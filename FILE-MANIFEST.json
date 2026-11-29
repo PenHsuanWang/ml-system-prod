@@ -159,8 +159,8 @@
     },
     {
       "path": "bootstrap/ingestion_cli.py",
-      "bytes": 8834,
-      "sha256": "3bed8cffda39d1ff9b98a1e599a44f795ac8ff00868c5fe6f07f5ac448d19740"
+      "bytes": 8926,
+      "sha256": "42286f6cfa0b44a4c0b026aaf0651d9c3757f6a8e7a8632efbd724cb1296a376"
     },
     {
       "path": "bootstrap/ingestion_wiring.py",

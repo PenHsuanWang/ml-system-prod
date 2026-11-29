@@ -76,6 +76,8 @@ def _main() -> None:
     reconcile.add_argument("--tenant-id", required=True)
     reconcile.add_argument("--job-id", required=True)
     args = parser.parse_args()
+    if args.operation == "work":
+        configure_telemetry("ingestion-worker")
     settings = IngestionSettings.from_env()
     if args.operation == "verify-snapshot":
         result = _verify_snapshot(settings, args.tenant_id, args.snapshot_id, args.manifest_digest)
@@ -179,15 +181,15 @@ def _main() -> None:
 
 
 def main() -> None:
-    configure_telemetry("ingestion")
     try:
         _main()
     except KeyboardInterrupt:
         return
     except Exception:
-        logger.error(
-            "Ingestion command failed", exc_info=True, extra={"event": "ingestion.command.failed"}
-        )
+        if sys.argv[1:2] == ["work"]:
+            logger.error(
+                "Ingestion worker failed", exc_info=True, extra={"event": "ingestion.worker.failed"}
+            )
         print('{"error":"INGESTION_COMMAND_FAILED"}', file=sys.stderr)
         raise SystemExit(1) from None
 
