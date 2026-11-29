@@ -12,6 +12,8 @@ services:
     user: ${ML_UID:-1000}:${ML_GID:-1000}
     command: [python, -m, bootstrap.ingestion_cli, work]
     environment:
+      ML_LOG_LEVEL: ${ML_LOG_LEVEL:-INFO}
+      ML_LOG_HEALTH_INTERVAL_SECONDS: ${ML_LOG_HEALTH_INTERVAL_SECONDS:-60}
       ML_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?set ML_DB_PASSWORD}@postgres:5432/ml
       ML_INGESTION_ENABLED: "true"
       ML_DATABRICKS_ENABLED: "false"

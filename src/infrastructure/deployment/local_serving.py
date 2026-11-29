@@ -1,6 +1,7 @@
 """Local/VM rollout adapter; every generation gets a separate serving process."""
 
 import json
+import logging
 import os
 import signal
 import socket
@@ -13,8 +14,10 @@ from uuid import uuid4
 import httpx
 
 from src.domain.deployments.models import Deployment
-from src.domain.ml import canonical_json, Conflict
+from src.domain.ml import Conflict, canonical_json
 from src.infrastructure.execution.local_process import process_identity
+
+logger = logging.getLogger(__name__)
 
 
 class LocalServingExecutor:
@@ -62,38 +65,91 @@ class LocalServingExecutor:
     def _launch(self, deployment: Deployment, directory: Path, spec: Path) -> None:
         # Compose may run a host UID absent from the image's passwd database.
         # Give this generation its own home without inheriting user credentials.
-        runtime_home = directory/"home"
+        runtime_home = directory / "home"
         runtime_home.mkdir(mode=0o700)
         runtime_home.chmod(0o700)
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         # Launch intent precedes the side effect. Recovery never blindly creates a second server.
-        self._persist(directory/"instance.json", canonical_json({"address": f"http://127.0.0.1:{port}",
-                                                                 "created_at": time.time(), "parent": process_identity(os.getpid())}))
+        self._persist(
+            directory / "instance.json",
+            canonical_json(
+                {
+                    "address": f"http://127.0.0.1:{port}",
+                    "created_at": time.time(),
+                    "parent": process_identity(os.getpid()),
+                }
+            ),
+        )
         self._persist(spec, deployment.spec_json)
-        permitted = {"PATH", "PYTHONPATH", "LANG", "LD_LIBRARY_PATH", "ML_ARTIFACT_ROOT",
-                     "ML_TRACKING_URI", "MLFLOW_TRACKING_URI", "MLFLOW_TRACKING_SERVER_CERT_PATH",
-                     "ML_TRACKER_BACKEND", "ML_MODEL_ENVIRONMENT", "ML_IMAGE_DIGEST",
-                     "ML_CODE_REVISION", "APP_MONGO_URI", "APP_MONGO_DATABASE", "APP_JWT_SECRET",
-                     "APP_JWT_ISSUER", "APP_JWT_AUDIENCE", "ML_PREDICTION_TIMEOUT_SECONDS",
-                     "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS"}
+        permitted = {
+            "PATH",
+            "PYTHONPATH",
+            "LANG",
+            "LD_LIBRARY_PATH",
+            "ML_ARTIFACT_ROOT",
+            "ML_TRACKING_URI",
+            "MLFLOW_TRACKING_URI",
+            "MLFLOW_TRACKING_SERVER_CERT_PATH",
+            "ML_TRACKER_BACKEND",
+            "ML_MODEL_ENVIRONMENT",
+            "ML_IMAGE_DIGEST",
+            "ML_CODE_REVISION",
+            "ML_LOG_LEVEL",
+            "APP_MONGO_URI",
+            "APP_MONGO_DATABASE",
+            "APP_JWT_SECRET",
+            "APP_JWT_ISSUER",
+            "APP_JWT_AUDIENCE",
+            "ML_PREDICTION_TIMEOUT_SECONDS",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+        }
         environment = {key: value for key, value in os.environ.items() if key in permitted}
-        for source, target in (("ML_SERVING_MLFLOW_USERNAME", "MLFLOW_TRACKING_USERNAME"),
-                               ("ML_SERVING_MLFLOW_PASSWORD", "MLFLOW_TRACKING_PASSWORD"),
-                               ("ML_SERVING_MLFLOW_TOKEN", "MLFLOW_TRACKING_TOKEN")):
+        for source, target in (
+            ("ML_SERVING_MLFLOW_USERNAME", "MLFLOW_TRACKING_USERNAME"),
+            ("ML_SERVING_MLFLOW_PASSWORD", "MLFLOW_TRACKING_PASSWORD"),
+            ("ML_SERVING_MLFLOW_TOKEN", "MLFLOW_TRACKING_TOKEN"),
+        ):
             if source in os.environ:
                 environment[target] = os.environ[source]
-        environment.update(HOME=str(runtime_home), ML_DEPLOYMENT_SPEC_PATH=str(spec),
-                           ML_DEPLOYMENT_SPEC_DIGEST=deployment.spec_digest,
-                           ML_DEPLOYMENT_ROLE="serving",
-                           ML_SERVING_EXECUTION_DIRECTORY=str(directory),
-                           OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
-        with (directory/"serving.log").open("wb") as stream:
+        environment.update(
+            HOME=str(runtime_home),
+            ML_DEPLOYMENT_SPEC_PATH=str(spec),
+            ML_DEPLOYMENT_SPEC_DIGEST=deployment.spec_digest,
+            ML_DEPLOYMENT_ROLE="serving",
+            ML_SERVING_EXECUTION_DIRECTORY=str(directory),
+            OMP_NUM_THREADS="1",
+            MKL_NUM_THREADS="1",
+            OPENBLAS_NUM_THREADS="1",
+        )
+        with (directory / "serving.log").open("wb") as stream:
             self._processes[deployment.deployment_id] = subprocess.Popen(
                 [sys.executable, "-m", "bootstrap.ml_serving", "--port", str(port)],
-                env=environment, stdin=subprocess.DEVNULL, stdout=stream,
-                stderr=subprocess.STDOUT, start_new_session=True)
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        if deployment.state == "ACTIVE":
+            logger.warning(
+                "Active serving instance recreated",
+                extra={
+                    "event": "deployment.recovery.started",
+                    "deployment_id": deployment.deployment_id,
+                },
+            )
+        logger.info(
+            "Serving process created",
+            extra={
+                "event": "deployment.runtime.created",
+                "deployment_id": deployment.deployment_id,
+                "generation": deployment.generation,
+                "current_state": deployment.state,
+            },
+        )
 
     def ready(self, deployment: Deployment) -> bool:
         directory = self.root/deployment.deployment_id

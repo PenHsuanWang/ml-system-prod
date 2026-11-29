@@ -6,6 +6,8 @@ services:
     user: ${ML_UID:-1000}:${ML_GID:-1000}
     command: [python, -m, bootstrap.dataset_build_worker]
     environment:
+      ML_LOG_LEVEL: ${ML_LOG_LEVEL:-INFO}
+      ML_LOG_HEALTH_INTERVAL_SECONDS: ${ML_LOG_HEALTH_INTERVAL_SECONDS:-60}
       ML_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?set ML_DB_PASSWORD}@postgres:5432/ml
       APP_MONGO_URI: ${ML_DATASET_BUILD_MONGO_URI:?set the dedicated Identity lookup connection}
       APP_MONGO_DATABASE: ${APP_MONGO_DATABASE:-backend}

@@ -6,9 +6,10 @@ The API is a no-op until bootstrap installs an explicit SDK/exporter.
 
 import json
 import logging
+import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from time import perf_counter
 from uuid import uuid4
 
 from opentelemetry import trace
@@ -17,7 +18,8 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from src.shared_models.context import current_request_id, job_id_context, request_id_context
+from src.shared_models.context import current_request_id, request_id_context
+from src.utils.logging import JsonFormatter
 from src.utils.validation import is_valid_request_id
 
 propagator = TraceContextTextMapPropagator()
@@ -47,27 +49,31 @@ def operation(name: str, *, carrier: Mapping[str, str] | None = None,
             raise
 
 
-class MLJsonFormatter(logging.Formatter):
+class MLJsonFormatter(JsonFormatter):
     def __init__(self, role: str) -> None:
-        super().__init__()
+        super().__init__(service_name="ml-" + role, role=role)
         self.role = role
 
     def format(self, record: logging.LogRecord) -> str:
+        value = json.loads(super().format(record))
         context = trace.get_current_span().get_span_context()
-        value = {"timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
-                 "level": record.levelname, "logger": record.name,
-                 "message": record.getMessage(), "role": self.role,
-                 "request_id": current_request_id(), "job_id": job_id_context.get(),
-                 "trace_id": format(context.trace_id, "032x") if context.is_valid else None,
-                 "span_id": format(context.span_id, "016x") if context.is_valid else None}
-        if record.exc_info and record.exc_info[0]:
-            value["exception_type"] = record.exc_info[0].__name__
+        value.update(
+            request_id=current_request_id(),
+            trace_id=format(context.trace_id, "032x") if context.is_valid else None,
+            span_id=format(context.span_id, "016x") if context.is_valid else None,
+        )
+        revision = os.environ.get("ML_CODE_REVISION", "")
+        if len(revision) in {40, 71} and all(
+            char in "abcdef0123456789sha256:" for char in revision
+        ):
+            value["code_revision"] = revision
         return json.dumps(value)
 
 
 class MLTraceMiddleware:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, log_http: bool = True) -> None:
         self.app = app
+        self.log_http = log_http
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -76,21 +82,33 @@ class MLTraceMiddleware:
         headers = Headers(scope=scope)
         candidate = headers.get("x-request-id", "")
         request_id = candidate if is_valid_request_id(candidate) else uuid4().hex
-        carrier = {name: headers[name] for name in ("traceparent", "tracestate")
-                   if name in headers and len(headers[name]) <= 512}
+        carrier = {
+            name: headers[name]
+            for name in ("traceparent", "tracestate")
+            if name in headers and len(headers[name]) <= 512
+        }
+        started = perf_counter()
+        status_code = 500
         token = request_id_context.set(request_id)
         scope.setdefault("state", {})["request_id"] = request_id
         with trace.get_tracer("ml-system-ebm").start_as_current_span(
-            "ml.http", context=propagator.extract(carrier), kind=SpanKind.SERVER,
-            record_exception=False, set_status_on_exception=False,
+            "ml.http",
+            context=propagator.extract(carrier),
+            kind=SpanKind.SERVER,
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
+
             async def send_response(message: Message) -> None:
+                nonlocal status_code
                 if message["type"] == "http.response.start":
+                    status_code = message["status"]
                     span.set_attribute("http.response.status_code", message["status"])
                     if message["status"] >= 500:
                         span.set_status(StatusCode.ERROR)
                     MutableHeaders(scope=message)["x-request-id"] = request_id
                 await send(message)
+
             try:
                 await self.app(scope, receive, send_response)
             except BaseException:
@@ -100,4 +118,15 @@ class MLTraceMiddleware:
                 route = scope.get("route")
                 span.set_attribute("http.route", getattr(route, "path", "unmatched"))
                 span.set_attribute("ml.request_id", request_id)
+                if self.log_http:
+                    logging.getLogger(__name__).info(
+                        "HTTP request completed",
+                        extra={
+                            "event": "http.request.completed",
+                            "http_method": scope["method"],
+                            "http_route": getattr(route, "path", "unmatched"),
+                            "http_status": status_code,
+                            "elapsed_ms": (perf_counter() - started) * 1000,
+                        },
+                    )
                 request_id_context.reset(token)

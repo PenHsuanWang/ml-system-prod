@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import resource
 from collections.abc import Callable, Iterable, Mapping
@@ -9,6 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from bootstrap.ml_telemetry import configure_telemetry
 from src.domain.ml import MLError
 from src.domain.training.workloads import (
     APPROVED_WORKLOADS,
@@ -17,6 +19,10 @@ from src.domain.training.workloads import (
     workload_for_spec,
 )
 from src.infrastructure.execution.local_process import process_identity
+from src.shared_models.context import job_id_context
+from src.shared_models.runtime_logging import runtime_log_context
+
+logger = logging.getLogger(__name__)
 
 
 def _train_ebm(
@@ -38,6 +44,10 @@ def _train_ebm(
     from src.plugins.training.ebm_trainer_v1 import EBMTrainerV1
 
     snapshot = EBMFileDatasetSource(dataset_root).load(spec["dataset"])
+    logger.info(
+        "training.dataset.materialized",
+        extra={"event": "training.dataset.materialized", "phase": "dataset"},
+    )
     EBMTrainerV1().train(
         EBMTrainingConfig.from_dict(spec["training"]),
         root,
@@ -67,6 +77,10 @@ def _train_mlp(
     from src.plugins.training.pytorch_trainer import PyTorchTrainer
 
     dataset = FileDatasetSource(dataset_root).load(spec["dataset"])
+    logger.info(
+        "training.dataset.materialized",
+        extra={"event": "training.dataset.materialized", "phase": "dataset"},
+    )
     PyTorchTrainer().train(spec, root, progress, producer=producer, dataset=dataset)
 
 
@@ -117,6 +131,7 @@ def run_training(
 
 
 def main() -> None:
+    configure_telemetry("training-execution")
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--cpu-seconds", type=int, required=True)
@@ -140,8 +155,16 @@ def main() -> None:
         if digest(["training-spec-v1", canonical_json(spec)]) != envelope["training_spec_digest"]:
             raise ValueError("Execution spec digest mismatch")
 
+        job_id_context.set(envelope["producer"]["job_id"])
+        runtime_log_context.set({"attempt_id": envelope["producer"]["attempt_id"]})
+        logger.info("Training fit starting", extra={"event": "training.fit.started"})
+
         def progress(step: int, values: dict[str, float]) -> None:
             atomic_json(root / "progress.json", {"step": step, "metrics": values})
+            logger.debug(
+                "training.checkpoint.saved",
+                extra={"event": "training.checkpoint.saved", "phase": "progress"},
+            )
 
         run_training(
             spec,
@@ -151,6 +174,10 @@ def main() -> None:
             platform_spec_digest=envelope["training_spec_digest"],
         )
         code = 0
+        logger.info("training.fit.completed", extra={"event": "training.fit.completed"})
+    except Exception:
+        logger.error("Training fit failed", exc_info=True, extra={"event": "training.fit.failed"})
+        raise
     finally:
         (root / "exit.json").write_text(json.dumps({"code": code}))
 

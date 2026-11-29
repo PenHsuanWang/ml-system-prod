@@ -1,8 +1,12 @@
+import logging
 import re
 
 from src.application.deployments.ports import DeploymentExecutor, DeploymentRepository
 from src.domain.deployments.models import Deployment
 from src.domain.ml import Actor, Conflict, MLError
+from src.shared_models.runtime_logging import diagnostic_context
+
+logger = logging.getLogger(__name__)
 
 
 def require_deployment_read(actor: Actor) -> None:
@@ -39,10 +43,30 @@ class DeploymentController:
         self.executor = executor
 
     def reconcile(self, deployment: Deployment) -> None:
+        with diagnostic_context(
+            deployment_id=deployment.deployment_id,
+            endpoint_id=deployment.endpoint_id,
+            model_binding_id=deployment.model_binding_id,
+            generation=deployment.generation,
+        ):
+            try:
+                self._reconcile(deployment)
+            except Exception:
+                logger.error(
+                    "Deployment reconciliation failed",
+                    exc_info=True,
+                    extra={"event": "deployment.reconcile.failed"},
+                )
+                raise
+
+    def _reconcile(self, deployment: Deployment) -> None:
         state = deployment.state
         if state == "ACTIVE":
             route = self.repository.route(deployment.tenant_id, deployment.endpoint_id)
-            if not deployment.resources_released and (route.deployment_id, route.generation) == (deployment.deployment_id, deployment.generation):
+            if not deployment.resources_released and (route.deployment_id, route.generation) == (
+                deployment.deployment_id,
+                deployment.generation,
+            ):
                 # Restore the approved physical instance without another activation/CAS.
                 # A stale ACTIVE snapshot must never recreate a superseded deployment.
                 self.executor.prepare(deployment)
@@ -50,28 +74,86 @@ class DeploymentController:
             return
         if state in {"FAILED", "RETIRING"}:
             if self.executor.retire(deployment):
+                logger.info(
+                    "deployment.runtime.stop_confirmed",
+                    extra={"event": "deployment.runtime.stop_confirmed"},
+                )
                 self.repository.release(deployment)
                 if state == "RETIRING":
                     self.repository.transition(deployment.deployment_id, "RETIRING", "RETIRED")
+                    logger.info(
+                        "deployment.state.changed",
+                        extra={
+                            "event": "deployment.state.changed",
+                            "previous_state": "RETIRING",
+                            "current_state": "RETIRED",
+                        },
+                    )
             return
         if state == "REQUESTED":
             self.repository.transition(deployment.deployment_id, "REQUESTED", "VALIDATING")
+            logger.info(
+                "deployment.state.changed",
+                extra={
+                    "event": "deployment.state.changed",
+                    "previous_state": "REQUESTED",
+                    "current_state": "VALIDATING",
+                },
+            )
             state = "VALIDATING"
         if state == "VALIDATING":
             self.repository.transition(deployment.deployment_id, "VALIDATING", "STARTING")
+            logger.info(
+                "deployment.state.changed",
+                extra={
+                    "event": "deployment.state.changed",
+                    "previous_state": "VALIDATING",
+                    "current_state": "STARTING",
+                },
+            )
             state = "STARTING"
         if state in {"STARTING", "WARMING", "READY", "ACTIVATING", "RECONCILING"}:
             self.executor.prepare(deployment)
+        logger.debug(
+            "deployment.runtime.observation", extra={"event": "deployment.runtime.observation"}
+        )
         if not self.executor.ready(deployment):
             return
+        logger.info("deployment.runtime.ready", extra={"event": "deployment.runtime.ready"})
         if state == "STARTING":
             self.repository.transition(deployment.deployment_id, "STARTING", "WARMING")
+            logger.info(
+                "deployment.state.changed",
+                extra={
+                    "event": "deployment.state.changed",
+                    "previous_state": "STARTING",
+                    "current_state": "WARMING",
+                },
+            )
             state = "WARMING"
         if state == "WARMING":
             self.repository.transition(deployment.deployment_id, "WARMING", "READY")
+            logger.info(
+                "deployment.state.changed",
+                extra={
+                    "event": "deployment.state.changed",
+                    "previous_state": "WARMING",
+                    "current_state": "READY",
+                },
+            )
         try:
-            self.repository.activate(deployment)
+            route = self.repository.activate(deployment)
+            logger.info(
+                "Route activation committed",
+                extra={
+                    "event": "deployment.route.activated",
+                    "route_revision": getattr(route, "revision", None),
+                },
+            )
         except Conflict:
+            logger.warning(
+                "deployment.fence.conflict", extra={"event": "deployment.fence.conflict"}
+            )
             # Seal the router revision before marking failure or destroying a runtime.
             if self.repository.fence(deployment):
                 if self.executor.retire(deployment):

@@ -1,0 +1,57 @@
+"""Allowlisted process-local diagnostic context using Python logging."""
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType
+from typing import Any
+
+runtime_log_context: ContextVar[Mapping[str, Any]] = ContextVar(
+    "runtime_log_context", default=MappingProxyType({})
+)
+FIELDS = frozenset(
+    {
+        "event",
+        "attempt_id",
+        "outbox_event_id",
+        "deployment_id",
+        "endpoint_id",
+        "generation",
+        "route_revision",
+        "model_binding_id",
+        "dataset_version_id",
+        "run_id",
+        "phase",
+        "outcome",
+        "elapsed_ms",
+        "error_code",
+        "code_revision",
+        "source_id",
+        "snapshot_id",
+        "manifest_digest",
+        "content_digest",
+        "receipt_digest",
+        "adapter_type",
+        "previous_state",
+        "current_state",
+        "iterations",
+        "processed",
+        "failures",
+        "uptime_seconds",
+        "stop_confirmed",
+        "http_method",
+        "http_route",
+        "http_status",
+        "pod_uid",
+        "job_id",
+    }
+)
+
+
+@contextmanager
+def diagnostic_context(**fields: Any) -> Iterator[None]:
+    token = runtime_log_context.set({**runtime_log_context.get(), **fields})
+    try:
+        yield
+    finally:
+        runtime_log_context.reset(token)

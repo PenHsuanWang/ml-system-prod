@@ -1,0 +1,398 @@
+"""Structured output, delivery ordering, context isolation and runtime progress."""
+
+import asyncio
+import io
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from bootstrap import runtime_logging
+from bootstrap.ml_telemetry import configure_telemetry
+from src.application.training.outbox import OutboxRelay
+from src.domain.training.models import TrainingCommand
+from src.infrastructure.ml_tracing import MLJsonFormatter
+from src.shared_models.context import bind_job_context
+from src.shared_models.runtime_logging import diagnostic_context
+from tests.ml import test_prediction_gateway_docs as gateway_fixtures
+from tests.ml.dataset_builder import conftest as builder_fixtures
+
+builder_lot_count = builder_fixtures.builder_lot_count
+published_builder_inputs = builder_fixtures.published_builder_inputs
+gateway_runtime = gateway_fixtures.gateway_runtime
+
+
+@pytest.fixture
+def output():
+    stream = io.StringIO()
+    handlers = []
+    for name in ("src", "bootstrap"):
+        root = logging.getLogger(name)
+        previous = (root.handlers[:], root.level, root.propagate)
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(MLJsonFormatter("test"))
+        root.handlers[:] = [handler]
+        root.setLevel(logging.DEBUG)
+        root.propagate = False
+        handlers.append((root, previous))
+    yield stream
+    for root, previous in handlers:
+        root.handlers[:], root.level, root.propagate = previous
+
+
+def records(stream):
+    return [json.loads(line) for line in stream.getvalue().splitlines()]
+
+
+def test_formatter_allowlist_exception_redaction_and_context(output):
+    logger = logging.getLogger("src.test")
+    with bind_job_context("job-one", "req-one"), diagnostic_context(attempt_id="attempt-one"):
+        try:
+            raise RuntimeError("postgresql://user:SECRET_SENTINEL@host/db")
+        except RuntimeError:
+            logger.error(
+                "Dependency failed",
+                exc_info=True,
+                extra={
+                    "event": "dependency.failed",
+                    "authorization": "Bearer SECRET_SENTINEL",
+                    "raw_tensor": [1, 2],
+                    "error_code": "DEPENDENCY_UNAVAILABLE",
+                },
+            )
+    (row,) = records(output)
+    assert row["job_id"] == "job-one" and row["request_id"] == "req-one"
+    assert row["attempt_id"] == "attempt-one" and row["role"] == "test"
+    assert row["event"] == "dependency.failed" and row["exception_type"] == "RuntimeError"
+    assert row["service"] == "ml-test" and row["timestamp"].endswith("+00:00")
+    assert "SECRET_SENTINEL" not in output.getvalue() and "raw_tensor" not in row
+
+
+def test_owned_handlers_reconfigure_role_without_duplicates(monkeypatch):
+    roots = [logging.getLogger(name) for name in ("src", "bootstrap")]
+    saved = [(r.handlers[:], r.level, r.propagate) for r in roots]
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setenv("ML_LOG_LEVEL", "DEBUG")
+    try:
+        for root in roots:
+            root.handlers[:] = []
+        configure_telemetry("relay")
+        configure_telemetry("control")
+        for root in roots:
+            assert len(root.handlers) == 1
+            assert root.isEnabledFor(logging.DEBUG)
+            record = logging.LogRecord(root.name, logging.INFO, __file__, 1, "Ready", (), None)
+            row = json.loads(root.handlers[0].formatter.format(record))
+            assert row["role"] == "control"
+        monkeypatch.setenv("ML_LOG_LEVEL", "WARNING")
+        configure_telemetry("control")
+        assert all(not root.isEnabledFor(logging.INFO) for root in roots)
+    finally:
+        for root, previous in zip(roots, saved, strict=True):
+            root.handlers[:], root.level, root.propagate = previous
+
+
+@pytest.mark.asyncio
+async def test_concurrent_contexts_do_not_leak(output):
+    async def run(key):
+        with bind_job_context(key, key), diagnostic_context(attempt_id=key):
+            await asyncio.sleep(0)
+            logging.getLogger("src.concurrent").info("Attempt", extra={"event": "attempt.observed"})
+
+    await asyncio.gather(run("first"), run("second"))
+    assert {(r["job_id"], r["request_id"], r["attempt_id"]) for r in records(output)} == {
+        ("first", "first", "first"),
+        ("second", "second", "second"),
+    }
+    logging.getLogger("src.concurrent").info("Outside")
+    assert records(output)[-1]["request_id"] is None
+    assert "attempt_id" not in records(output)[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "lease", "publish", "finalize", "retry"])
+async def test_relay_actual_formatted_events_follow_operation_results(output, failure):
+    calls = []
+    command = TrainingCommand(
+        "cmd-one",
+        "job-one",
+        "attempt-one",
+        "a" * 64,
+        context_json='{"x-request-id":"original-request"}',
+    )
+
+    class Repository:
+        def lease(self, limit):
+            if failure == "lease":
+                raise RuntimeError("DATABASE_SECRET_SENTINEL")
+            return (SimpleNamespace(command=command),)
+
+        def retry(self, item):
+            calls.append("retry")
+            if failure == "retry":
+                raise RuntimeError("RETRY_SECRET_SENTINEL")
+
+        def published(self, item):
+            # The broker result must already have been emitted.
+            assert "relay.publish.succeeded" in {r["event"] for r in records(output)}
+            calls.append("finalize")
+            if failure == "finalize":
+                raise RuntimeError("SQL_SECRET_SENTINEL")
+
+    class Publisher:
+        async def publish(self, value):
+            assert [r["event"] for r in records(output)] == ["relay.outbox.leased"]
+            calls.append("publish")
+            if failure in {"publish", "retry"}:
+                raise RuntimeError("AMQP_SECRET_SENTINEL")
+
+    relay = OutboxRelay(Repository(), Publisher())
+    if failure in {"lease", "finalize", "retry"}:
+        with pytest.raises(RuntimeError):
+            await relay.run_once()
+    else:
+        assert await relay.run_once() == (1 if failure is None else 0)
+    rows = [r for r in records(output) if r["event"] != "relay.outbox.leased"]
+    events = [r["event"] for r in rows]
+    assert ("relay.outbox.marked_published" in events) == (failure is None)
+    assert ("relay.retry.scheduled" in events) == (failure == "publish")
+    if failure == "finalize":
+        assert events == ["relay.publish.succeeded", "relay.outbox.finalization.failed"]
+    if failure != "lease":
+        assert all(r["request_id"] == "original-request" for r in rows)
+        assert all(r["job_id"] == "job-one" and r["attempt_id"] == "attempt-one" for r in rows)
+    assert "SECRET_SENTINEL" not in output.getvalue()
+
+
+def test_idle_progress_is_bounded_and_stalls_do_not_claim_progress(output, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(runtime_logging, "monotonic", lambda: clock[0])
+    monkeypatch.setenv("ML_LOG_HEALTH_INTERVAL_SECONDS", "60")
+    with runtime_logging.runtime_lifecycle("relay") as health:
+        for _ in range(100):
+            health.completed()
+        assert [r["event"] for r in records(output)] == ["relay.started"]
+        clock[0] = 61
+        assert len(records(output)) == 1
+        health.completed(2)
+        row = records(output)[-1]
+        assert row["event"] == "relay.health.summary"
+        assert row["iterations"] == 101 and row["processed"] == 2
+    assert records(output)[-1]["event"] == "relay.stopped"
+
+
+@pytest.mark.asyncio
+async def test_actual_http_completion_and_safe_route(output):
+    import httpx
+    from fastapi import FastAPI
+
+    from src.infrastructure.ml_tracing import MLTraceMiddleware
+
+    app = FastAPI()
+    app.add_middleware(MLTraceMiddleware)
+
+    @app.get("/resource/{resource_id}")
+    async def resource(resource_id: str, count: int):
+        await asyncio.sleep(0)
+        return {"ok": True}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            "/resource/PRIVATE_SENTINEL?count=1", headers={"X-Request-ID": "req-readable"}
+        )
+        assert response.headers["X-Request-ID"] == "req-readable"
+        invalid = await client.get(
+            "/resource/PRIVATE_SENTINEL?count=wrong", headers={"X-Request-ID": "x" * 512}
+        )
+        assert invalid.status_code == 422
+        assert len(invalid.headers["X-Request-ID"]) < 128
+    rows = records(output)
+    assert len(rows) == 2
+    assert [r["http_status"] for r in rows] == [200, 422]
+    assert all(
+        r["http_method"] == "GET" and r["http_route"] == "/resource/{resource_id}" for r in rows
+    )
+    assert all(r["elapsed_ms"] >= 0 for r in rows)
+    assert rows[0]["request_id"] == "req-readable"
+    assert rows[1]["request_id"] == invalid.headers["X-Request-ID"]
+    assert "PRIVATE_SENTINEL" not in output.getvalue()
+
+
+def test_control_logs_only_committed_transitions(output):
+    from dataclasses import replace
+
+    from src.application.deployments.service import DeploymentController
+    from src.domain.ml import Conflict
+    from tests.ml.test_serving_runtime import deployment as fixture
+
+    active = fixture.__wrapped__()
+    candidate = replace(active, state="REQUESTED")
+
+    class Repository:
+        def __init__(self):
+            self.fail = False
+            self.transitions = []
+
+        def transition(self, identity, old, new):
+            if self.fail:
+                raise Conflict("private-sql-secret")
+            self.transitions.append((old, new))
+
+        def activate(self, value):
+            self.fail = False
+            return SimpleNamespace(revision=9)
+
+        def route(self, tenant, endpoint):
+            return SimpleNamespace(deployment_id=active.deployment_id, generation=active.generation)
+
+    repository = Repository()
+    executor = SimpleNamespace(prepare=lambda _: None, ready=lambda _: True)
+    controller = DeploymentController(repository, executor)
+    controller.reconcile(candidate)
+    rows = records(output)
+    assert [
+        (r["previous_state"], r["current_state"])
+        for r in rows
+        if r["event"] == "deployment.state.changed"
+    ] == repository.transitions
+    assert rows[-1]["event"] == "deployment.route.activated" and rows[-1]["route_revision"] == 9
+    assert all(r["deployment_id"] == candidate.deployment_id for r in rows)
+    output.seek(0)
+    output.truncate()
+    controller.reconcile(active)
+    controller.reconcile(active)
+    assert records(output) == []
+    repository.fail = True
+    with pytest.raises(Conflict):
+        controller.reconcile(candidate)
+    assert [r["event"] for r in records(output)] == ["deployment.reconcile.failed"]
+    assert "private-sql-secret" not in output.getvalue()
+
+
+def test_repeated_failure_filter_keeps_first_and_new_identity(output, monkeypatch):
+    from src.utils import logging as application_logging
+
+    now = [0.0]
+    monkeypatch.setattr(application_logging, "monotonic", lambda: now[0])
+    handler = logging.getLogger("src").handlers[0]
+    handler.addFilter(application_logging.RepeatedFailureFilter())
+    logger = logging.getLogger("src.repeated")
+    logger.warning("Temporary failure", extra={"event": "dependency.failed", "job_id": "first"})
+    logger.warning("Temporary failure", extra={"event": "dependency.failed", "job_id": "first"})
+    logger.warning("Temporary failure", extra={"event": "dependency.failed", "job_id": "second"})
+    assert len(records(output)) == 2
+    now[0] = 31
+    logger.warning("Temporary failure", extra={"event": "dependency.failed", "job_id": "first"})
+    assert len(records(output)) == 3
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_control_bootstrap_logs_pending_only_on_failure(components, output, monkeypatch, pending):
+    from bootstrap import ml_cli
+    from src.domain.ml import Unavailable
+    from tests.ml.test_serving_runtime import deployment as fixture
+
+    value = fixture.__wrapped__()
+    rows = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: [{"synthetic": True}]))
+
+    class Transaction:
+        def __enter__(self):
+            return SimpleNamespace(execute=lambda query: rows)
+
+        def __exit__(self, *args):
+            return False
+
+    runtime = SimpleNamespace(
+        database=SimpleNamespace(transaction=Transaction, close=lambda: None),
+        training=SimpleNamespace(expire_queued=lambda: None, recoverable=lambda _: ()),
+        deployments=SimpleNamespace(),
+        supervisor=lambda: None,
+    )
+
+    def reconcile(*args):
+        if pending:
+            raise Unavailable("PRIVATE_CONNECTION_SENTINEL")
+
+    monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
+    monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
+    monkeypatch.setattr(ml_cli, "serving_executor", lambda _: None)
+    monkeypatch.setattr(ml_cli, "deployment_from_row", lambda _: value)
+    monkeypatch.setattr(
+        ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
+    )
+    ml_cli.control(components.settings, once=True)
+    events = [row["event"] for row in records(output)]
+    assert ("deployment.observation.failed" in events) is pending
+    assert events[-2:] == ["control.completed", "control.stopped"]
+    assert "PRIVATE_CONNECTION_SENTINEL" not in output.getvalue()
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_gateway_actual_failure_log_and_response(gateway_runtime, output, monkeypatch, timeout):
+    from bootstrap import ml_gateway
+    from src.api.prediction_docs import PREDICT_EXAMPLES
+
+    monkeypatch.setattr(ml_gateway, "configure_telemetry", lambda _: None)
+    factory, state = gateway_runtime
+    state["mode"] = "malformed"
+    with factory(transport_timeout=timeout) as client:
+        response = client.post(
+            "/api/v1/prediction/predict",
+            json={**PREDICT_EXAMPLES["mlp"]["value"], "endpoint_id": "synthetic-quality"},
+            headers={"Authorization": "Bearer valid", "X-Request-ID": "request-one"},
+        )
+    assert response.status_code == 503
+    errors = [r for r in records(output) if r["level"] == "WARNING"]
+    assert len(errors) == 1
+    assert errors[0]["event"] == "gateway.upstream.failed"
+    assert errors[0]["phase"] == ("readiness" if timeout else "prediction")
+    assert errors[0]["request_id"] == "request-one"
+    completion = [r for r in records(output) if r.get("http_status") == 503]
+    assert len(completion) == 1 and completion[0]["elapsed_ms"] >= 0
+    assert "synthetic-private" not in output.getvalue() + response.text
+
+
+def test_dataset_failed_build_never_emits_completion(
+    components, published_builder_inputs, output, tmp_path
+):
+    from bootstrap.dataset_build_wiring import build_worker
+    from src.api.datasets.build_jobs import BuildRequest
+    from src.application.datasets.build_jobs import DatasetBuildService
+    from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
+    from tests.ml.dataset_builder.test_build_jobs import request_body
+
+    fixture = published_builder_inputs
+    queue = SQLDatasetBuildJobs(components.database)
+    body = request_body(fixture)
+    body["configuration"]["recipe_id"] = "PRIVATE_RECIPE_SENTINEL"
+    service = DatasetBuildService(queue, fixture.ingress.jobs)
+    job = service.submit(fixture.operator, "logging-rejection", BuildRequest(**body).spec())
+    worker = build_worker(
+        components.settings, queue, tmp_path / "raw-snapshots", lambda *_: fixture.operator
+    )
+    assert worker.run_once(job.job_id) == job.job_id
+    assert service.get(fixture.operator, job.job_id).state == "FAILED"
+    events = [r["event"] for r in records(output)]
+    assert "dataset.build.interrupted" in events and "dataset.build.completed" not in events
+    error = next(r for r in records(output) if r["event"] == "dataset.build.interrupted")
+    assert error["job_id"] == job.job_id and error["error_code"] == "BUILD_REJECTED"
+    assert "PRIVATE_RECIPE_SENTINEL" not in output.getvalue()
+
+
+def test_serving_startup_failure_is_sanitized(output, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from bootstrap import ml_serving
+
+    monkeypatch.setattr(ml_serving, "configure_telemetry", lambda _: None)
+    path = tmp_path / "deployment.json"
+    path.write_text("PRIVATE_DEPLOYMENT_SENTINEL")
+    app = ml_serving.create_app(spec_path=path, expected_digest="a" * 64)
+    with pytest.raises(ValueError, match="Deployment spec digest mismatch"), TestClient(app):
+        pass
+    events = [row["event"] for row in records(output)]
+    assert events == ["serving.started", "serving.failed"]
+    assert "PRIVATE_DEPLOYMENT_SENTINEL" not in output.getvalue()

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import signal
 import sys
 import time
@@ -9,9 +10,12 @@ from pathlib import Path
 
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from bootstrap.ml_telemetry import configure_telemetry
+from bootstrap.runtime_logging import runtime_lifecycle
 from src.domain.ingestion.errors import SnapshotConflict
 from src.domain.ingestion.models import SourceDefinition, identifier, sha256
 from src.domain.ml import Actor, MLError
+
+logger = logging.getLogger(__name__)
 
 
 def _verify_snapshot(
@@ -147,33 +151,43 @@ def _main() -> None:
 
             signal.signal(signal.SIGTERM, stop_worker)
             supervisor = components.supervisor()
-            while True:
-                try:
-                    job = supervisor.run_once(job_id=args.job_id)
-                    if args.once:
-                        print(
-                            json.dumps(
-                                {"job_id": job.job_id, "state": job.state}
-                                if job
-                                else {"idle": True}
+            with runtime_lifecycle("ingestion") as health:
+                while True:
+                    try:
+                        job = supervisor.run_once(job_id=args.job_id)
+                        health.completed(int(job is not None))
+                        if args.once:
+                            print(
+                                json.dumps(
+                                    {"job_id": job.job_id, "state": job.state}
+                                    if job
+                                    else {"idle": True}
+                                )
                             )
+                            return
+                    except MLError:
+                        logger.warning(
+                            "ingestion.cycle.failed", extra={"event": "ingestion.cycle.failed"}
                         )
-                        return
-                except MLError:
-                    # Durable leases/intents remain available. Never print source/SDK details.
-                    if args.once:
-                        raise MLError("Ingestion worker could not persist progress") from None
-                time.sleep(settings.poll_seconds)
+                        health.completed(failed=True)
+                        # Durable leases/intents remain available. Never print source/SDK details.
+                        if args.once:
+                            raise MLError("Ingestion worker could not persist progress") from None
+                    time.sleep(settings.poll_seconds)
     finally:
         components.close()
 
 
 def main() -> None:
+    configure_telemetry("ingestion")
     try:
         _main()
     except KeyboardInterrupt:
         return
     except Exception:
+        logger.error(
+            "Ingestion command failed", exc_info=True, extra={"event": "ingestion.command.failed"}
+        )
         print('{"error":"INGESTION_COMMAND_FAILED"}', file=sys.stderr)
         raise SystemExit(1) from None
 

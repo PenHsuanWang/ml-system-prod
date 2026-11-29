@@ -1,6 +1,4 @@
-import json
 import logging
-import sys
 from time import perf_counter
 from uuid import uuid4
 
@@ -13,71 +11,13 @@ from src.shared_models.context import (
 from src.shared_models.context import (
     request_id_context as request_id_context,
 )
-from src.utils.time_helpers import utc_now_iso
+from src.utils.logging import JsonFormatter as JsonFormatter
+from src.utils.logging import configure_logging as configure_logging
 from src.utils.validation import is_valid_request_id
 
+__all__ = ["JsonFormatter", "configure_logging", "RequestContextMiddleware"]
+
 logger = logging.getLogger("src.api.http")
-
-
-class JsonFormatter(logging.Formatter):
-    def __init__(
-        self,
-        *,
-        service_name: str = "backend",
-        environment: str = "development",
-        role: str = "api",
-    ) -> None:
-        super().__init__()
-        self._service_name = service_name
-        self._environment = environment
-        self._role = role
-
-    def format(self, record: logging.LogRecord) -> str:
-        data = {
-            "timestamp": utc_now_iso(),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": record.getMessage(),
-            "service": self._service_name,
-            "environment": self._environment,
-            "role": self._role,
-            "request_id": request_id_context.get(),
-            "job_id": job_id_context.get(),
-            "process_id": record.process,
-        }
-        if record.exc_info and record.exc_info[0] is not None:
-            # Exception messages and source lines can contain connection secrets
-            # or task input. Emit only the type in the default application log.
-            data["exception_type"] = record.exc_info[0].__name__
-        return json.dumps(data, ensure_ascii=False)
-
-
-def configure_logging(
-    level: str,
-    *,
-    service_name: str = "backend",
-    environment: str = "development",
-    role: str = "api",
-) -> None:
-    # Own application roots, leaving Uvicorn/Taskiq host loggers unchanged.
-    for name in ("src", "bootstrap"):
-        application_logger = logging.getLogger(name)
-        owned = [
-            handler
-            for handler in application_logger.handlers
-            if getattr(handler, "_backend_handler", False)
-        ]
-        if not owned:
-            handler = logging.StreamHandler(sys.stdout)
-            handler._backend_handler = True  # type: ignore[attr-defined]
-            application_logger.addHandler(handler)
-            owned.append(handler)
-        for owned_handler in owned:
-            owned_handler.setFormatter(
-                JsonFormatter(service_name=service_name, environment=environment, role=role)
-            )
-        application_logger.setLevel(level.upper())
-        application_logger.propagate = False
 
 
 class RequestContextMiddleware:
@@ -111,9 +51,16 @@ class RequestContextMiddleware:
             logger.info(
                 "%s %s status=%s elapsed_ms=%.2f",
                 scope["method"],
-                scope["path"],
+                getattr(scope.get("route"), "path", "unmatched"),
                 status_code,
                 (perf_counter() - started) * 1000,
+                extra={
+                    "event": "http.request.completed",
+                    "http_method": scope["method"],
+                    "http_route": getattr(scope.get("route"), "path", "unmatched"),
+                    "http_status": status_code,
+                    "elapsed_ms": (perf_counter() - started) * 1000,
+                },
             )
             request_id_context.reset(token)
             job_id_context.reset(job_token)

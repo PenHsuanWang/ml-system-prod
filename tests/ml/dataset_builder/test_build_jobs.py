@@ -97,7 +97,8 @@ async def test_build_admission_logs_capacity_rejection_without_job(
         "request_id": "review-capacity",
         "retryable": False,
     }
-    record = json.loads(caplog.text)
+    records = [json.loads(line) for line in caplog.text.splitlines()]
+    (record,) = [item for item in records if item["level"] == "WARNING"]
     assert record["request_id"] == "review-capacity" and record["job_id"] == "-"
     assert f"dimension={dimension} observed={total} limit={total - 1}" in record["message"]
     assert all(
