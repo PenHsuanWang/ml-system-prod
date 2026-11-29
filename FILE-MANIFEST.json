@@ -988,6 +988,36 @@
       "sha256": "3a30122e6c1ccb327087ba2218e44e87043af94f80aacf05c4216d5c71220849"
     },
     {
+      "path": "docs/evidence/runtime-observability-20261130/SHA256SUMS.txt",
+      "bytes": 420,
+      "sha256": "087aec1d8c7c67dcc0d30eefbeeb992d28f5bb9a93553396347a19abcf5ea2ce"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-20261130/commands.json",
+      "bytes": 6413,
+      "sha256": "6d70708d29aff02aafce5901ea2c0c1ccf801a7dd294900ec0ba4ea9e8a44d71"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-20261130/gate-results.log",
+      "bytes": 613,
+      "sha256": "eaba65710b3bb9c3203e0f7180654b701cbbdc36440da095bd72af243e295c7a"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-20261130/log_probe.py",
+      "bytes": 538,
+      "sha256": "2e19938948f0edd263716a84541e8efbd6446219aaf19e2608a2d7a7b7ab73c8"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-20261130/representative-events.jsonl",
+      "bytes": 25448,
+      "sha256": "a8f04773ec947c526a2db3fb6e02ba96816b7f3555d011c60863246439fe27f9"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-20261130/verification.json",
+      "bytes": 7364,
+      "sha256": "04ee079f7ef0b304cd17612953db5108b24aa82703a51f958a768ef5f0142e17"
+    },
+    {
       "path": "docs/evidence/runtime-sources-20261125/checks.json",
       "bytes": 4158,
       "sha256": "ca3e826cb695ac0fa95829499f29158d0ec5879a38fb1a3c4005f480dbc35765"
@@ -1164,8 +1194,8 @@
     },
     {
       "path": "docs/reviews/runtime-observability-report.md",
-      "bytes": 2804,
-      "sha256": "256e2af58bae5af5f3677e927487f5eb36d5a2d07022ae1a41722516b88df3b0"
+      "bytes": 27891,
+      "sha256": "fa892d068200c60cb84fdc055ca2eaebfd55291fd544ef34bbdc6182a65d9b02"
     },
     {
       "path": "docs/reviews/runtime-source-management-plan.md",
