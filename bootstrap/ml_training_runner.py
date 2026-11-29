@@ -22,7 +22,8 @@ from src.infrastructure.execution.local_process import process_identity
 from src.shared_models.context import job_id_context
 from src.shared_models.runtime_logging import runtime_log_context
 
-logger = logging.getLogger(__name__)
+# Keep application handlers when invoked through python -m (__name__ is __main__).
+logger = logging.getLogger("bootstrap.ml_training_runner")
 
 
 def _train_ebm(
@@ -183,4 +184,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        logger.error(
+            "Training process failed", exc_info=True, extra={"event": "training.process.failed"}
+        )
+        raise SystemExit(1) from None

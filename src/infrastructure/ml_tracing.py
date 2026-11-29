@@ -7,6 +7,7 @@ The API is a no-op until bootstrap installs an explicit SDK/exporter.
 import json
 import logging
 import os
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from time import perf_counter
@@ -51,7 +52,13 @@ def operation(name: str, *, carrier: Mapping[str, str] | None = None,
 
 class MLJsonFormatter(JsonFormatter):
     def __init__(self, role: str) -> None:
-        super().__init__(service_name="ml-" + role, role=role)
+        super().__init__(
+            service_name="ml-" + role,
+            role=role,
+            environment=os.environ.get(
+                "APP_ENVIRONMENT", os.environ.get("ML_MODEL_ENVIRONMENT", "development")
+            ),
+        )
         self.role = role
 
     def format(self, record: logging.LogRecord) -> str:
@@ -63,9 +70,7 @@ class MLJsonFormatter(JsonFormatter):
             span_id=format(context.span_id, "016x") if context.is_valid else None,
         )
         revision = os.environ.get("ML_CODE_REVISION", "")
-        if len(revision) in {40, 71} and all(
-            char in "abcdef0123456789sha256:" for char in revision
-        ):
+        if re.fullmatch(r"(?:[a-f0-9]{40}|sha256:[a-f0-9]{64})", revision):
             value["code_revision"] = revision
         return json.dumps(value)
 

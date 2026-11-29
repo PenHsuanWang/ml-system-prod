@@ -29,7 +29,8 @@ from src.infrastructure.serving.pytorch_runtime import PyTorchRuntime
 from src.plugins.models.ebm_cnn_v1 import build_ebm_cnn
 from src.plugins.models.mlp import build_mlp
 
-logger = logging.getLogger(__name__)
+# Keep application handlers when invoked through python -m (__name__ is __main__).
+logger = logging.getLogger("bootstrap.ml_serving")
 
 
 def create_app(

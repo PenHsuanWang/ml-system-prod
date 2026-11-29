@@ -396,3 +396,50 @@ def test_serving_startup_failure_is_sanitized(output, monkeypatch, tmp_path):
     events = [row["event"] for row in records(output)]
     assert events == ["serving.started", "serving.failed"]
     assert "PRIVATE_DEPLOYMENT_SENTINEL" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "module,args,event",
+    [
+        (
+            "bootstrap.ml_training_runner",
+            ["--directory", "PRIVATE_MISSING_DIRECTORY", "--cpu-seconds", "1"],
+            "training.process.failed",
+        ),
+        ("bootstrap.ml_cli", ["control", "--once"], "runtime.command.failed"),
+    ],
+)
+def test_cli_process_failure_keeps_exit_status_without_private_trace(tmp_path, module, args, event):
+    import os
+    import subprocess
+    import sys
+
+    environment = {
+        **os.environ,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "",
+        "ML_LOG_LEVEL": "INFO",
+        "ML_DATABASE_URL": "invalid-private-PASSWORD_SENTINEL",
+        "ML_MODEL_ENVIRONMENT": "dev",
+    }
+    response = subprocess.run(
+        [sys.executable, "-m", module, *args],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert response.returncode == 1
+    assert event in response.stderr
+    assert "Traceback" not in response.stderr
+    assert "PRIVATE_MISSING_DIRECTORY" not in response.stderr
+    assert "PASSWORD_SENTINEL" not in response.stderr
+
+
+def test_formatter_preserves_deployment_environment_and_valid_revision(monkeypatch):
+    monkeypatch.setenv("APP_ENVIRONMENT", "production")
+    monkeypatch.setenv("ML_CODE_REVISION", "a" * 40)
+    record = logging.LogRecord("bootstrap.test", logging.INFO, __file__, 1, "Ready", (), None)
+    row = json.loads(MLJsonFormatter("control").format(record))
+    assert row["environment"] == "production" and row["code_revision"] == "a" * 40
+    monkeypatch.setenv("ML_CODE_REVISION", "s" * 40)
+    assert "code_revision" not in json.loads(MLJsonFormatter("control").format(record))

@@ -18,7 +18,8 @@ from src.infrastructure.ml_identity import MongoActiveActorResolver
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
 from src.infrastructure.persistence.ml_database import Database
 
-logger = logging.getLogger(__name__)
+# Keep application handlers when invoked through python -m (__name__ is __main__).
+logger = logging.getLogger("bootstrap.dataset_build_worker")
 
 
 def _interrupt(_signum: int, _frame: object) -> None:

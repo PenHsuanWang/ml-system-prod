@@ -74,8 +74,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 17006,
-      "sha256": "ddeb2a98afd3acdfa0d383b9faff1167e376200e28a93c5622544340b5cb1935"
+      "bytes": 17139,
+      "sha256": "232001ccb8c8959f29d34a3a054eeb5e28a984bf0df4f638bfa676b85eaedaeb"
     },
     {
       "path": "REVIEW-P1-P2-REMEDIATION.md",
@@ -124,8 +124,8 @@
     },
     {
       "path": "bootstrap/dataset_build_worker.py",
-      "bytes": 3023,
-      "sha256": "07dcf5b989c9ea3a54376e9ddfda803a349e677e750f9a28fc0c20ec03d04270"
+      "bytes": 3130,
+      "sha256": "6ffff1844f774649f6d00f414eef1298cd3b5148362a71691523b8d3bb216f29"
     },
     {
       "path": "bootstrap/dataset_builder_cli.py",
@@ -159,8 +159,8 @@
     },
     {
       "path": "bootstrap/ingestion_cli.py",
-      "bytes": 8926,
-      "sha256": "42286f6cfa0b44a4c0b026aaf0651d9c3757f6a8e7a8632efbd724cb1296a376"
+      "bytes": 9026,
+      "sha256": "c81f474388a1460482d65bdb82098fcf07ce91df89c5106abf991d4476eb3f4f"
     },
     {
       "path": "bootstrap/ingestion_wiring.py",
@@ -189,8 +189,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13197,
-      "sha256": "95f47245276854a35b9da32ee6ba64a1860008c2dd817ff58ed54846a4e6aead"
+      "bytes": 13415,
+      "sha256": "03cdca2d42039cf401c3c51198b67d4b2063f3c36ce6fe464ee1ecdb124293b3"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -204,8 +204,8 @@
     },
     {
       "path": "bootstrap/ml_serving.py",
-      "bytes": 9125,
-      "sha256": "058be08fdef318e19ee7888a4a0a5822fd6256837f0e4dd343db95c810015e1b"
+      "bytes": 9222,
+      "sha256": "d39d2937709654324b5d18e4dc9a2a854282b4840c5b1e6e62e37eadd99af5a1"
     },
     {
       "path": "bootstrap/ml_serving_wiring.py",
@@ -214,8 +214,8 @@
     },
     {
       "path": "bootstrap/ml_telemetry.py",
-      "bytes": 1438,
-      "sha256": "32c4241a6a82bcddb01c49e1dc8abe99c7308d45af8052d265bb41536e421749"
+      "bytes": 1505,
+      "sha256": "982ad59ac58acc8187d36eddee2c04aa9219299eb2c723d0356c22a33ad7b28e"
     },
     {
       "path": "bootstrap/ml_training_guardian.py",
@@ -224,8 +224,8 @@
     },
     {
       "path": "bootstrap/ml_training_runner.py",
-      "bytes": 6562,
-      "sha256": "592c323fc7831a105e581e787c85b0ad4106764e1cf489736ddddfe82ec5b788"
+      "bytes": 6869,
+      "sha256": "44deec615b3a5c6bf351029b51fdab9a1f160516a11a80d65a85249ce444c5f9"
     },
     {
       "path": "bootstrap/ml_training_wiring.py",
@@ -1049,8 +1049,8 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 45949,
-      "sha256": "5dd3728555674043dbdc04d526f8cce55099507548c4ecb4a520793698262376"
+      "bytes": 46126,
+      "sha256": "1823a542b191ef8e103baed09c116e5e8940cad748cfc0f3a3eb5aa944d30ad6"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
@@ -1163,6 +1163,11 @@
       "sha256": "09b59cc73b5431a499bd5d291a6cf6e27a3120cbd62256f5f3364745dfaf82c1"
     },
     {
+      "path": "docs/reviews/runtime-observability-report.md",
+      "bytes": 2804,
+      "sha256": "256e2af58bae5af5f3677e927487f5eb36d5a2d07022ae1a41722516b88df3b0"
+    },
+    {
       "path": "docs/reviews/runtime-source-management-plan.md",
       "bytes": 2448,
       "sha256": "ec4f3e5af8b86972e6c37da9381214cc92607d543ec789643ffb561eabf56840"
@@ -1206,6 +1211,11 @@
       "path": "docs/reviews/wp7-platform-usability-report.md",
       "bytes": 13276,
       "sha256": "47b40e91337868fcc9b79052f01553b76a49fb7180c13c65e1c918f62789e2fa"
+    },
+    {
+      "path": "docs/runtime-observability.md",
+      "bytes": 11948,
+      "sha256": "3cf884465ac30a8a7ab2a663b42216ffadf49972359b0432fdda1f41ec032164"
     },
     {
       "path": "docs/runtime-source-management.md",
@@ -2559,8 +2569,8 @@
     },
     {
       "path": "src/infrastructure/ml_tracing.py",
-      "bytes": 5261,
-      "sha256": "f9087c58c76344c805f5b61728417b5bccab8f9ad5412cd47b1513755435aa10"
+      "bytes": 5402,
+      "sha256": "a58444aa94f9cfb073c5c32e07ec8e5240867ccfd8bc9349f42827e40641ee4c"
     },
     {
       "path": "src/infrastructure/mlflow/__init__.py",
@@ -3324,8 +3334,8 @@
     },
     {
       "path": "tests/ml/test_runtime_logging.py",
-      "bytes": 16770,
-      "sha256": "8493f60d6d83a82a2eecf597d3446809212898de2303b3cbec6eea98e264b218"
+      "bytes": 18470,
+      "sha256": "90efece006c1885b9748461a2abdbd22b132df940fce68ce1a389bb44f6b1ae4"
     },
     {
       "path": "tests/ml/test_serving_runtime.py",

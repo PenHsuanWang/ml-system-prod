@@ -87,7 +87,7 @@ def control(settings: MLSettings, once: bool) -> None:
                     try:
                         supervisor.monitor(claim, ExecutionHandle(**json.loads(ref)))
                     except Exception:
-                        logging.getLogger(__name__).warning(
+                        logging.getLogger("bootstrap.ml_cli").warning(
                             "Job reconciliation pending job=%s",
                             claim.job.job_id,
                             extra={
@@ -127,7 +127,7 @@ def control(settings: MLSettings, once: bool) -> None:
                             if executor.retire(deployment):
                                 components.deployments.release(deployment)
                     except Unavailable:
-                        logging.getLogger(__name__).warning(
+                        logging.getLogger("bootstrap.ml_cli").warning(
                             "Serving reconciliation pending deployment=%s",
                             deployment.deployment_id,
                             extra={
@@ -304,3 +304,8 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
+    except Exception:
+        logging.getLogger("bootstrap.ml_cli").error(
+            "ML command failed", extra={"event": "runtime.command.failed"}
+        )
+        raise SystemExit(1) from None

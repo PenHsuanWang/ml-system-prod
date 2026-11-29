@@ -21,7 +21,8 @@ def configure_telemetry(role: str) -> None:
         for handler in logging.getLogger(name).handlers:
             if getattr(handler, "_backend_handler", False):
                 handler.setFormatter(MLJsonFormatter(role))
-                handler.setStream(sys.stderr)
+                if isinstance(handler, logging.StreamHandler):
+                    handler.setStream(sys.stderr)
     if _configured:
         return
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):

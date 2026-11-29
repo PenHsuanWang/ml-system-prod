@@ -170,6 +170,8 @@ Tests use isolated SQLite files by default. Set `ML_TEST_DATABASE_URL` to a dedi
 
 W3C trace context and request IDs propagate through HTTP, durable Outbox, publisher and worker; prediction ingress forwards the same context to the fixed serving process. Bodies, credentials and baggage are excluded. Install `.[observability]` and set `OTEL_EXPORTER_OTLP_ENDPOINT` to enable bounded OTLP HTTP export; the role images include this extra. Exporter availability is not business truth. The reference serving pool has two runtime slots and retains reservations until physical retirement is confirmed.
 
+See [runtime logging and diagnostics](docs/runtime-observability.md) for structured events, correlation and bounded idle summaries.
+
 Use the [Day-1 runbook](docs/deployment/day1-deployment-runbook.md) for installation and Go/No-Go, then the [runtime runbook](docs/ml-runbook.md) for recovery and backup/restore. Inherited template locks describe the upstream baseline; production dependency locks, image digests/SBOM, capacity/SLOs and restore objectives still require approved environment evidence.
 
 ## Design and provenance

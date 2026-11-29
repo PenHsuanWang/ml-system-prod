@@ -15,7 +15,8 @@ from src.domain.ingestion.errors import SnapshotConflict
 from src.domain.ingestion.models import SourceDefinition, identifier, sha256
 from src.domain.ml import Actor, MLError
 
-logger = logging.getLogger(__name__)
+# Keep application handlers when invoked through python -m (__name__ is __main__).
+logger = logging.getLogger("bootstrap.ingestion_cli")
 
 
 def _verify_snapshot(
