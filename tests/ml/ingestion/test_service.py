@@ -12,7 +12,7 @@ from sqlalchemy import func, select, update
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from src.domain.ingestion.errors import AcquisitionFailed, SourceRejected
 from src.domain.ingestion.models import ExtractionLimits, IngestionRequest, SourceDefinition
-from src.domain.ml import Forbidden, IdempotencyConflict, NotFound
+from src.domain.ml import Forbidden, IdempotencyConflict, NotFound, Unavailable
 from src.infrastructure.ingestion.persistence.schema import (
     ingestion_attempts,
     ingestion_jobs,
@@ -202,6 +202,54 @@ def test_service_enforces_permission_tenant_owner_and_operator_scope(ingress_env
     assert ingress.service.snapshot(operator, snapshot.snapshot_id) == snapshot
     with pytest.raises(SourceRejected):
         ingress.service.submit(other, "other-tenant", IngestionRequest("events", "v1"))
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "snapshot_id",
+        "tenant_id",
+        "job_id",
+        "manifest_digest",
+        "content_digest",
+        "source_id",
+        "source_version",
+        "source_configuration_digest",
+    ],
+)
+def test_snapshot_rejects_each_mismatched_catalog_identity(ingress_env, field):
+    ingress, _, actor, _, _ = ingress_env
+    job = ingress.service.submit(actor, "corruption", IngestionRequest("events", "v1"))
+    ingress.supervisor().run_once(job_id=job.job_id)
+    snapshot = ingress.service.result(actor, job.job_id)
+    corrupted = snapshot.to_dict()
+    corrupted[field] = "0" * 64 if field.endswith("digest") else "PRIVATE-MARKER"
+    with ingress.database.transaction() as connection:
+        connection.execute(
+            update(raw_snapshots)
+            .where(raw_snapshots.c.id == snapshot.snapshot_id)
+            .values(snapshot_json=json.dumps(corrupted))
+        )
+    with pytest.raises(Unavailable, match="^Stored snapshot metadata is unavailable$"):
+        ingress.service.result(actor, job.job_id)
+
+
+def test_ingestion_result_uses_authoritative_job_snapshot_id(ingress_env):
+    ingress, _, actor, _, _ = ingress_env
+    request = IngestionRequest("events", "v1")
+    first = ingress.service.submit(actor, "first", request)
+    second = ingress.service.submit(actor, "second", request)
+    for job in (first, second):
+        ingress.supervisor().run_once(job_id=job.job_id)
+    original = ingress.service.result(actor, first.job_id)
+    substituted = ingress.service.result(actor, second.job_id)
+    with ingress.database.transaction() as connection:
+        connection.execute(
+            update(ingestion_jobs)
+            .where(ingestion_jobs.c.id == first.job_id)
+            .values(result_json=json.dumps(substituted.to_dict()))
+        )
+    assert ingress.service.result(actor, first.job_id) == original
 
 
 def test_acquisition_retries_stop_at_the_approved_budget(ingress_env, monkeypatch):

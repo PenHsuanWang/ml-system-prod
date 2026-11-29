@@ -3,17 +3,21 @@
 These are provider workflow regressions, not real Warehouse qualification.
 """
 
+import json
 import multiprocessing
 import time
 from dataclasses import replace
 
 import pytest
+from sqlalchemy import select
 
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from src.domain.ingestion.models import IngestionRequest, SourceDefinition
 from src.domain.ml import Unavailable, canonical_json
 from src.infrastructure.ingestion.adapters import databricks_client
 from src.infrastructure.ingestion.adapters.databricks_sql import DatabricksSQLBatchAdapter
+from src.infrastructure.ingestion.persistence.schema import ingestion_attempts, raw_snapshots
+from src.infrastructure.ml_tracing import MLJsonFormatter
 from tests.ml.ingestion.test_databricks_wiring import configuration
 
 
@@ -72,6 +76,41 @@ def test_spawned_provider_rows_reach_existing_raw_snapshot_catalog(environment):
     assert result.record_count == 2 and result.source_revision.endswith(":7")
     assert ingress.store.verify(result) == result
     assert not multiprocessing.active_children()
+
+
+@pytest.mark.parametrize(
+    ("bounds", "code"),
+    [
+        ({"max_records": 1}, "INGESTION_RECORD_LIMIT_EXCEEDED"),
+        ({"max_bytes": 12}, "INGESTION_BYTE_LIMIT_EXCEEDED"),
+    ],
+)
+def test_provider_overflow_is_durable_and_never_publishes(environment, caplog, bounds, code):
+    ingress, actor, source, _ = environment
+    job = ingress.service.submit(
+        actor, "overflow", IngestionRequest(source.source_id, "v1", **bounds)
+    )
+    caplog.handler.setFormatter(MLJsonFormatter("ingestion-worker"))
+    outcome = ingress.supervisor().run_once(job_id=job.job_id)
+    assert (outcome.state, outcome.error_code, outcome.attempt_count) == ("FAILED", code, 1)
+    assert ingress.supervisor().run_once(job_id=job.job_id) is None
+    with ingress.database.transaction() as connection:
+        attempt = (
+            connection.execute(
+                select(ingestion_attempts).where(ingestion_attempts.c.job_id == job.job_id)
+            )
+            .mappings()
+            .one()
+        )
+        assert (attempt["state"], attempt["error_code"]) == ("FAILED", code)
+        assert connection.execute(select(raw_snapshots.c.id)).first() is None
+    assert not multiprocessing.active_children()
+    record = json.loads(caplog.text)
+    assert record["job_id"] == job.job_id
+    assert code in record["message"]
+    assert "parent_received_records=2 parent_received_bytes=24" in record["message"]
+    assert "approved_limits=" in record["message"]
+    assert '"value"' not in record["message"]
 
 
 def test_completed_provider_publication_recovers_without_reacquisition(environment, monkeypatch):

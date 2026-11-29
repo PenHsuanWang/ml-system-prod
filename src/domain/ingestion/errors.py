@@ -7,6 +7,21 @@ class IngestionError(MLError):
     code = "INGESTION_INVALID"
 
 
+class ExtractionLimitExceeded(IngestionError):
+    """An overflow with optional observations from the parent stream."""
+
+    parent_received_records: int | None = None
+    parent_received_bytes: int | None = None
+
+
+class ExtractionRecordLimitExceeded(ExtractionLimitExceeded):
+    code = "INGESTION_RECORD_LIMIT_EXCEEDED"
+
+
+class ExtractionByteLimitExceeded(ExtractionLimitExceeded):
+    code = "INGESTION_BYTE_LIMIT_EXCEEDED"
+
+
 class SourceRejected(IngestionError):
     code = "SOURCE_REJECTED"
 

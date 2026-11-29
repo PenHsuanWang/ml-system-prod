@@ -124,8 +124,8 @@
     },
     {
       "path": "bootstrap/dataset_build_worker.py",
-      "bytes": 2188,
-      "sha256": "d473ba7020269374183db1c0ab4fef8d2ad37f790332d932019dcc73e4c8c464"
+      "bytes": 2295,
+      "sha256": "715bc62bebd12e883ac7d4e8c898e58cdff2121b89fda16b6a8695cbf1cde83a"
     },
     {
       "path": "bootstrap/dataset_builder_cli.py",
@@ -159,8 +159,8 @@
     },
     {
       "path": "bootstrap/ingestion_cli.py",
-      "bytes": 5996,
-      "sha256": "3ce67a157aeeae9443d65aa2f6bbc31c928fb7684c6128e6e5f88e2f79fdfb5e"
+      "bytes": 8151,
+      "sha256": "f7f213826c7ed31dfb71f8f531c3e9c4f5b129aa7adafedf46f881534de44bbb"
     },
     {
       "path": "bootstrap/ingestion_wiring.py",
@@ -579,8 +579,8 @@
     },
     {
       "path": "docs/databricks-ingestion-runbook.md",
-      "bytes": 13934,
-      "sha256": "c446001f7f59d2c02ab3b11e0bac65750cbb31ac6fb4e147c8508927f1d5cbbe"
+      "bytes": 16152,
+      "sha256": "9c1cea79b7a8f8ce83c279c10b2c6ce01d1f84177c11ba08c5c72b3aef93215b"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
@@ -1101,6 +1101,11 @@
       "path": "docs/references/pdm-solution-kernel-original.svg",
       "bytes": 32763,
       "sha256": "aeb74970cff7a5c4b1b3b558b46ba0b6315a864bc160f43f38451279c8b2017a"
+    },
+    {
+      "path": "docs/reviews/databricks-ebm-staging-evidence.md",
+      "bytes": 5479,
+      "sha256": "02497a7f43c5853393a2794680ff283810848ed503690db47ea6bb518c4a2eb4"
     },
     {
       "path": "docs/reviews/day1-deployment-2026-11-10.md",
@@ -1814,13 +1819,13 @@
     },
     {
       "path": "src/application/datasets/build_jobs.py",
-      "bytes": 5247,
-      "sha256": "3729ed8f0089f89f91b85507226b2d86739045ac0a5993f164e7c0857bfbe972"
+      "bytes": 6866,
+      "sha256": "03f485146f8c883e60ca283e02af24e9cb602f6b2d87bd666c59476d2bb0a68d"
     },
     {
       "path": "src/application/datasets/builder.py",
-      "bytes": 4281,
-      "sha256": "ab433a9d9ade534519e1af23f41827fb5027c0f7a4d17ec70594beede5804d22"
+      "bytes": 4509,
+      "sha256": "520a0b7c212e7116f446b0d4c8547f7fc98e148a84eccdd91f0d83ae757db879"
     },
     {
       "path": "src/application/datasets/ports.py",
@@ -1904,8 +1909,8 @@
     },
     {
       "path": "src/application/ingestion/service.py",
-      "bytes": 6021,
-      "sha256": "2252e847dc3773033fa2aea444b582d9223572801ec4d80daf6cbca15b6483a7"
+      "bytes": 5941,
+      "sha256": "505cf8c4364c5b47be7afc2c2cf224d9dceffd959e873c3210d7aba0938c16d6"
     },
     {
       "path": "src/application/ingestion/source_management.py",
@@ -1914,8 +1919,8 @@
     },
     {
       "path": "src/application/ingestion/supervisor.py",
-      "bytes": 10487,
-      "sha256": "920094545bf6544bee28384ca4ca0ef588ca051cd7aca63406d7ebc20a50f113"
+      "bytes": 12223,
+      "sha256": "90a22c506c40a9db7b2f1f1f026b54533e1b01a1a56e2af98f4997ad13857917"
     },
     {
       "path": "src/application/jobs/__init__.py",
@@ -2079,8 +2084,8 @@
     },
     {
       "path": "src/domain/datasets/ebm_builder.py",
-      "bytes": 11380,
-      "sha256": "41c142f2d19616e297d575d5f17baf709368edf56f2ae2497b35fde1fac6b679"
+      "bytes": 12338,
+      "sha256": "e7890a71269122341d99de2cd1038197ffe54722b4c1b1a6b9abaf59c3067657"
     },
     {
       "path": "src/domain/datasets/lineage.py",
@@ -2169,8 +2174,8 @@
     },
     {
       "path": "src/domain/ingestion/errors.py",
-      "bytes": 842,
-      "sha256": "15a4c2a084560050b8ffed9dc90d407a59185d69b87c3fda4d1d4dced7365408"
+      "bytes": 1271,
+      "sha256": "a74e9110990f69a834cb01a896b56556f4c22743407a6944cf9b75b5fb58e4c7"
     },
     {
       "path": "src/domain/ingestion/models.py",
@@ -2414,8 +2419,8 @@
     },
     {
       "path": "src/infrastructure/ingestion/adapters/databricks_client.py",
-      "bytes": 9326,
-      "sha256": "4c729697fae07f0673389c6c3272ed365d717d245749002dd66da188c41cad26"
+      "bytes": 10422,
+      "sha256": "a701c32426bde119f5c217990bc88c419cd0ea7a321749b5d3c42ea621e4669e"
     },
     {
       "path": "src/infrastructure/ingestion/adapters/databricks_contract.py",
@@ -2444,8 +2449,8 @@
     },
     {
       "path": "src/infrastructure/ingestion/persistence/ingestion_jobs.py",
-      "bytes": 34219,
-      "sha256": "2a809567f79461a370160e1620b6420e34d1fd26afb8d8b2a2f571c0d910f1f4"
+      "bytes": 34140,
+      "sha256": "201c5777e8c86de588dbfecb573c0e467e3e86522cd45d750325bca071d194c8"
     },
     {
       "path": "src/infrastructure/ingestion/persistence/metrics.py",
@@ -2719,8 +2724,8 @@
     },
     {
       "path": "src/plugins/features/ebm_dataset_builder_v1.py",
-      "bytes": 10372,
-      "sha256": "fe494f3969036f24ac27086bb4e0ff6c4882706d84218375ba39d36595c3d298"
+      "bytes": 10901,
+      "sha256": "1a1a2e9518612d1c50ca102684bb1665d7e33489e17394ba324802d767404e6d"
     },
     {
       "path": "src/plugins/features/fdc_spectrogram_v1.py",
@@ -2939,8 +2944,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_build_jobs.py",
-      "bytes": 22520,
-      "sha256": "c9fa4c035accfe8599ab5e6802838b44ca993100980f9c9a4ae68dcf93dfd366"
+      "bytes": 25339,
+      "sha256": "be19de365a9d7e472adeff554ca55189138f8da2db905597f60013e1a91d9943"
     },
     {
       "path": "tests/ml/dataset_builder/test_builder.py",
@@ -3039,8 +3044,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_cli_operations.py",
-      "bytes": 2307,
-      "sha256": "b2cf5b62c4bef68d6e4ed9bdbecc592719ecda55d502a360d1098955f5720ce1"
+      "bytes": 6948,
+      "sha256": "ff92ec37c16f3330b591e6789559d6603ddeb3ecd7aaf050e28e0dbe4a1b139b"
     },
     {
       "path": "tests/ml/ingestion/test_contracts.py",
@@ -3054,8 +3059,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_databricks_client.py",
-      "bytes": 10258,
-      "sha256": "c9aef088a36813fba74b621e1d1f40b17bae25668ba0d2855f0eb6d11d76b9de"
+      "bytes": 11564,
+      "sha256": "2c0cfce193f30d758819c923a33f558d148fb781fad75da681be6ad0b994b51b"
     },
     {
       "path": "tests/ml/ingestion/test_databricks_contract.py",
@@ -3069,8 +3074,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_databricks_recovery.py",
-      "bytes": 4672,
-      "sha256": "2b9d6d5d9029bcf5cd0b322724193c65610ed53ecd05ed092152a6fe8446e6ec"
+      "bytes": 6377,
+      "sha256": "dc7d89a637236c55757184b63f33efa4a6e76af44c45b6f74f5c842f3d0f2fae"
     },
     {
       "path": "tests/ml/ingestion/test_databricks_token.py",
@@ -3144,8 +3149,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_service.py",
-      "bytes": 10691,
-      "sha256": "bb49c059e67212c14a5c29b0c1d4b4ce284413a940fea1791af2ed3455d664ac"
+      "bytes": 12600,
+      "sha256": "3c36858068810889192ec57c2ebe35c141e8e1549609b3a5589c683d101a76e3"
     },
     {
       "path": "tests/ml/ingestion/test_settings.py",

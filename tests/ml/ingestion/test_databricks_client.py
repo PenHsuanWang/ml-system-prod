@@ -11,6 +11,8 @@ import pytest
 from src.domain.ingestion.errors import (
     AcquisitionDeadline,
     AcquisitionFailed,
+    ExtractionByteLimitExceeded,
+    ExtractionRecordLimitExceeded,
     IngestionCancelled,
     IngestionError,
     SourceRejected,
@@ -306,11 +308,45 @@ def test_child_exception_details_and_stdout_never_cross_boundary(
     _assert_no_runtime_children()
 
 
-def test_parent_independently_rejects_record_overflow(connection, template):
-    with pytest.raises(IngestionError, match="limits"):
+@pytest.mark.parametrize(
+    ("limits", "expected_error"),
+    [
+        (ExtractionLimits(max_records=1), ExtractionRecordLimitExceeded),
+        (ExtractionLimits(max_bytes=9), ExtractionByteLimitExceeded),
+    ],
+)
+def test_parent_independently_rejects_overflow(connection, template, limits, expected_error):
+    with pytest.raises(expected_error, match="limits") as caught:
         list(
             DatabricksSQLClient(producer=_too_many_rows).stream(
-                connection, template, ExtractionLimits(max_records=1), Control()
+                connection, template, limits, Control()
             )
         )
+    assert not caught.value.retryable
+    assert (caught.value.parent_received_records, caught.value.parent_received_bytes) == (2, 18)
+    _assert_no_runtime_children()
+
+
+def _sdk_rows_for_limit_test(config, template, limits):
+    return _sdk_stream(config, template, limits, connect=lambda *_: Session(Cursor([(1,), (2,)])))
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected_error"),
+    [
+        (ExtractionLimits(max_records=1), ExtractionRecordLimitExceeded),
+        (ExtractionLimits(max_bytes=9), ExtractionByteLimitExceeded),
+    ],
+)
+def test_connector_limit_category_crosses_process_boundary(
+    connection, template, limits, expected_error
+):
+    with pytest.raises(expected_error) as caught:
+        list(
+            DatabricksSQLClient(producer=_sdk_rows_for_limit_test).stream(
+                connection, template, limits, Control()
+            )
+        )
+    assert caught.value.retryable is False
+    assert (caught.value.parent_received_records, caught.value.parent_received_bytes) == (1, 9)
     _assert_no_runtime_children()
