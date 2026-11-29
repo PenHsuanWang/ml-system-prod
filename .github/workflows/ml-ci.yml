@@ -1,6 +1,5 @@
 name: ML contracts and CPU lifecycle
 on:
-  push:
   pull_request:
   workflow_dispatch:
     inputs:
