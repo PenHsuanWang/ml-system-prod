@@ -12,6 +12,7 @@ from src.application.datasets.ports import (
 )
 from src.domain.datasets.build_jobs import MAX_INPUT_BYTES, MAX_INPUT_RECORDS, validate_build_inputs
 from src.domain.datasets.ebm_builder import (
+    EBMBuildInputRejected,
     EBMDatasetBuilderConfig,
     EBMDatasetBuildResult,
     EBMRawSnapshotReference,
@@ -43,7 +44,10 @@ def approve_build_inputs(
         total_bytes += snapshot.size_bytes
         total_records += snapshot.record_count
         if total_bytes > MAX_INPUT_BYTES or total_records > MAX_INPUT_RECORDS:
-            raise MLError("EBM DatasetBuilder snapshot set exceeds its bounded input profile")
+            raise EBMBuildInputRejected(
+                "INPUT_LIMIT_EXCEEDED",
+                "EBM DatasetBuilder snapshot set exceeds its bounded input profile",
+            )
         approved.append((reference, snapshot))
     return approved
 

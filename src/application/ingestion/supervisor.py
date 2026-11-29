@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from threading import Event, Lock, Thread
 from types import TracebackType
@@ -29,6 +30,9 @@ from src.domain.ingestion.models import (
 )
 from src.domain.ingestion.states import TERMINAL
 from src.domain.ml import Conflict, MLError
+from src.shared_models.context import job_id_context
+
+logger = logging.getLogger(__name__)
 
 
 class _LeaseGuard:
@@ -129,10 +133,14 @@ class IngestionSupervisor:
         claim = self.jobs.claim_next(job_id=job_id)
         if claim is None:
             return None
+        context = job_id_context.set(claim.job.job_id)
+        started = time.monotonic()
+        phase = "authorization"
         staged = None
         try:
             with _LeaseGuard(self.jobs, claim) as lease:
                 if claim.job.publication_intent_json is not None:
+                    phase = "reconciliation"
                     intent = PublicationIntent.parse(json.loads(claim.job.publication_intent_json))
                     return self._publish(claim, intent, lease)
                 # Approval/tenant/grants are checked again at actual execution, not just HTTP.
@@ -145,10 +153,20 @@ class IngestionSupervisor:
                 extraction = BatchExtraction(source, claim.execution, limits)
                 control = _AcquisitionControl(self.jobs, claim, limits.timeout_seconds, lease)
                 control.check()
+                phase = "acquisition"
+                acquisition_started = time.monotonic()
                 staged = adapter.acquire(extraction, control)
                 self._validate_stage(extraction, staged)
                 control.check()
                 claim = self.jobs.stage_complete(claim, staged)
+                logger.info(
+                    "Ingestion staged attempt_id=%s records=%d bytes=%d acquisition_ms=%.0f",
+                    claim.job.attempt_id,
+                    staged.record_count,
+                    staged.size_bytes,
+                    (time.monotonic() - acquisition_started) * 1000,
+                )
+                phase = "publication"
                 intent = self.publisher.prepare(extraction, staged)
                 if (
                     intent.snapshot_id != claim.job.snapshot_id
@@ -173,6 +191,14 @@ class IngestionSupervisor:
                 self._discard_uncommitted(claim, staged)
                 return current
             code = error.code if isinstance(error, MLError) else "INGESTION_EXECUTION_FAILED"
+            logger.warning(
+                "Ingestion attempt interrupted attempt_id=%s phase=%s "
+                "error_code=%s elapsed_ms=%.0f",
+                claim.job.attempt_id,
+                phase,
+                code,
+                (time.monotonic() - started) * 1000,
+            )
             try:
                 if current.publication_intent_json is not None:
                     # Retain the exact candidate when filesystem and SQL may disagree.
@@ -184,6 +210,8 @@ class IngestionSupervisor:
             except Conflict:
                 # Ownership may change after the observation above; SQL fences it again.
                 return self.jobs.get(claim.job.job_id)
+        finally:
+            job_id_context.reset(context)
 
     @staticmethod
     def _validate_stage(extraction: BatchExtraction, staged: StagedBatch) -> None:
@@ -220,6 +248,12 @@ class IngestionSupervisor:
         ):
             raise IngestionError("Published snapshot source lineage does not match the job")
         final = self.jobs.finish(claim, snapshot)
+        logger.info(
+            "Ingestion published attempt_id=%s snapshot_id=%s manifest_digest=%s",
+            claim.job.attempt_id,
+            snapshot.snapshot_id,
+            snapshot.manifest_digest,
+        )
         try:
             self.publisher.discard(intent.staged)
         except Exception:

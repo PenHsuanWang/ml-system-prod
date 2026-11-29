@@ -20,6 +20,8 @@ from threading import Event, Thread
 from src.domain.ingestion.errors import (
     AcquisitionDeadline,
     AcquisitionFailed,
+    ExtractionByteLimitExceeded,
+    ExtractionRecordLimitExceeded,
     IngestionError,
     SourceRejected,
 )
@@ -59,6 +61,13 @@ _connect_authenticated = connect_authenticated
 _read_secret = read_secret
 
 RowProducer = Callable[[ConnectionConfig, Template, ExtractionLimits], Iterable[bytes]]
+_LIMIT_ERRORS = {
+    b"RECORD_LIMIT": ExtractionRecordLimitExceeded,
+    b"BYTE_LIMIT": ExtractionByteLimitExceeded,
+}
+_LIMIT_ERROR_KINDS: dict[type[Exception], bytes] = {
+    error_type: kind for kind, error_type in _LIMIT_ERRORS.items()
+}
 
 
 def _sdk_stream(
@@ -99,11 +108,15 @@ def _sdk_stream(
             for row in rows:
                 count += 1
                 if count > limits.max_records:
-                    raise IngestionError("Databricks extraction exceeds its approved record limit")
+                    raise ExtractionRecordLimitExceeded(
+                        "Databricks extraction exceeds its approved record limit"
+                    )
                 value = encode_row(template, row, limits.max_line_bytes)
                 size += len(value)
                 if size > limits.max_bytes:
-                    raise IngestionError("Databricks extraction exceeds its approved byte limit")
+                    raise ExtractionByteLimitExceeded(
+                        "Databricks extraction exceeds its approved byte limit"
+                    )
                 yield value
     finally:
         if cursor is not None:
@@ -140,12 +153,15 @@ def _child_entry(
         sender.send_bytes(b"D")
     except Exception as error:
         with suppress(BrokenPipeError, EOFError, OSError):
-            sender.send_bytes(b"E" + _error_kind(error))
+            kind = _LIMIT_ERROR_KINDS.get(type(error)) or _error_kind(error)
+            sender.send_bytes(b"E" + kind)
     finally:
         sender.close()
 
 
 def _raise_remote_error(kind: bytes) -> None:
+    if limit_error := _LIMIT_ERRORS.get(kind):
+        raise limit_error("Databricks extraction exceeds its approved limits")
     if kind in {b"SOURCE", b"AUTH", b"RUNTIME"}:
         raise SourceRejected("Approved Databricks source or SQL runtime is unavailable")
     if kind == b"DATA":
@@ -227,12 +243,16 @@ class DatabricksSQLClient:
                 value = message[1:]
                 count += 1
                 size += len(value)
-                if (
-                    len(value) > limits.max_line_bytes
-                    or count > limits.max_records
-                    or size > limits.max_bytes
-                ):
-                    raise IngestionError("Databricks extraction exceeds its approved limits")
+                if len(value) > limits.max_line_bytes:
+                    raise IngestionError("Databricks extraction exceeds its approved line limit")
+                if count > limits.max_records:
+                    raise ExtractionRecordLimitExceeded(
+                        "Databricks extraction exceeds its approved limits (records)"
+                    )
+                if size > limits.max_bytes:
+                    raise ExtractionByteLimitExceeded(
+                        "Databricks extraction exceeds its approved limits (bytes)"
+                    )
                 yield value
         except OSError:
             raise AcquisitionFailed("Databricks SQL runtime is unavailable") from None

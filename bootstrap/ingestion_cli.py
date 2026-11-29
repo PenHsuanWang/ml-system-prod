@@ -8,8 +8,42 @@ import time
 from pathlib import Path
 
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
-from src.domain.ingestion.models import SourceDefinition
+from bootstrap.ml_telemetry import configure_telemetry
+from src.domain.ingestion.errors import SnapshotConflict
+from src.domain.ingestion.models import SourceDefinition, identifier, sha256
 from src.domain.ml import Actor, MLError
+
+
+def _verify_snapshot(
+    settings: IngestionSettings, tenant_id: str, snapshot_id: str, manifest_digest: str
+) -> dict[str, object]:
+    from src.infrastructure.ingestion.persistence.ingestion_jobs import SQLIngestionJobRepository
+    from src.infrastructure.ingestion.storage.raw_snapshot_writer import LocalRawSnapshotStore
+    from src.infrastructure.persistence.ml_database import Database
+
+    expected = sha256(manifest_digest)
+    actor = Actor(identifier(tenant_id), "ingestion-operator", frozenset({"ml:ingestion:operate"}))
+    database = Database(settings.database_url)
+    try:
+        snapshot = SQLIngestionJobRepository(database).snapshot(actor, identifier(snapshot_id))
+    finally:
+        database.close()
+    if snapshot.manifest_digest != expected:
+        raise SnapshotConflict("Published snapshot manifest differs from the requested digest")
+    snapshot = LocalRawSnapshotStore(settings.raw_root, create_directories=False).verify(snapshot)
+    return {
+        "verified": True,
+        "job_id": snapshot.job_id,
+        "snapshot_id": snapshot.snapshot_id,
+        "source_id": snapshot.source_id,
+        "source_version": snapshot.source_version,
+        "source_configuration_digest": snapshot.source_configuration_digest,
+        "source_revision": snapshot.source_revision,
+        "manifest_digest": snapshot.manifest_digest,
+        "content_digest": snapshot.content_digest,
+        "record_count": snapshot.record_count,
+        "size_bytes": snapshot.size_bytes,
+    }
 
 
 def _main() -> None:
@@ -17,6 +51,10 @@ def _main() -> None:
     commands = parser.add_subparsers(dest="operation", required=True)
     commands.add_parser("health")
     commands.add_parser("templates")
+    verify = commands.add_parser("verify-snapshot", help="Verify a published manifest and payload")
+    verify.add_argument("--tenant-id", required=True)
+    verify.add_argument("--snapshot-id", required=True)
+    verify.add_argument("--manifest-digest", required=True)
     register = commands.add_parser("register-source")
     register.add_argument("--definition-path", type=Path, required=True)
     register.add_argument("--tenant-id", required=True)
@@ -35,6 +73,10 @@ def _main() -> None:
     reconcile.add_argument("--job-id", required=True)
     args = parser.parse_args()
     settings = IngestionSettings.from_env()
+    if args.operation == "verify-snapshot":
+        result = _verify_snapshot(settings, args.tenant_id, args.snapshot_id, args.manifest_digest)
+        print(json.dumps(result))
+        return
     components = build_ingestion(settings)
     try:
         if args.operation == "health":
@@ -98,6 +140,7 @@ def _main() -> None:
             )
             print(json.dumps({"removed_private_staging_attempts": removed}))
         else:
+            configure_telemetry("ingestion-worker")
 
             def stop_worker(signum: int, frame: object) -> None:
                 raise KeyboardInterrupt

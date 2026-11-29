@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from src.domain.datasets.ebm import EBM_PAD_ORDER, EBM_SIGNAL_ORDER, EBMSample
 from src.domain.datasets.models import DatasetVersion
@@ -22,6 +22,26 @@ EBM_RAW_SNAPSHOT_ROLES = frozenset({"fdc", "wafer"})
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+class EBMBuildInputRejected(MLError):
+    """A rejection with a stable diagnostic that can be logged without input data."""
+
+    def __init__(
+        self,
+        reason: Literal[
+            "INPUT_LIMIT_EXCEEDED",
+            "INSUFFICIENT_LOTS",
+            "INCOMPLETE_TRACE_GRID",
+            "NO_COMMON_TRACE_INTERVAL",
+            "NO_MATCHING_RECIPE_SEGMENT",
+            "ORPHAN_LOTS",
+            "TARGET_BEFORE_TRACE_END",
+        ],
+        message: str,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _identifier(value: Any, name: str) -> str:

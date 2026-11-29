@@ -10,6 +10,7 @@ from pathlib import Path
 
 from bootstrap.dataset_build_wiring import build_worker
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_telemetry import configure_telemetry
 from src.domain.ml import Unavailable
 from src.infrastructure.ml_identity import MongoActiveActorResolver
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
@@ -26,6 +27,7 @@ def main() -> None:
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, _interrupt)
     try:
+        configure_telemetry("dataset-build-worker")
         settings = MLSettings.from_env()
         database = Database(settings.database_url)
         try:

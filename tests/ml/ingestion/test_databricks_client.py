@@ -11,6 +11,8 @@ import pytest
 from src.domain.ingestion.errors import (
     AcquisitionDeadline,
     AcquisitionFailed,
+    ExtractionByteLimitExceeded,
+    ExtractionRecordLimitExceeded,
     IngestionCancelled,
     IngestionError,
     SourceRejected,
@@ -307,10 +309,34 @@ def test_child_exception_details_and_stdout_never_cross_boundary(
 
 
 def test_parent_independently_rejects_record_overflow(connection, template):
-    with pytest.raises(IngestionError, match="limits"):
+    with pytest.raises(ExtractionRecordLimitExceeded, match="limits"):
         list(
             DatabricksSQLClient(producer=_too_many_rows).stream(
                 connection, template, ExtractionLimits(max_records=1), Control()
             )
         )
+    _assert_no_runtime_children()
+
+
+def _sdk_rows_for_limit_test(config, template, limits):
+    return _sdk_stream(config, template, limits, connect=lambda *_: Session(Cursor([(1,), (2,)])))
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected_error"),
+    [
+        (ExtractionLimits(max_records=1), ExtractionRecordLimitExceeded),
+        (ExtractionLimits(max_bytes=9), ExtractionByteLimitExceeded),
+    ],
+)
+def test_connector_limit_category_crosses_process_boundary(
+    connection, template, limits, expected_error
+):
+    with pytest.raises(expected_error) as caught:
+        list(
+            DatabricksSQLClient(producer=_sdk_rows_for_limit_test).stream(
+                connection, template, limits, Control()
+            )
+        )
+    assert caught.value.retryable is False
     _assert_no_runtime_children()

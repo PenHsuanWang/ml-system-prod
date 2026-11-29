@@ -163,6 +163,19 @@ Idempotency-Key 與 `{"source_id":"approved-events","source_version":"v1"}`。
 202 代表已接受工作；只有 result endpoint 返回已提交的 `PUBLISHED` metadata
 才代表成功。Raw payload 的 downstream reader 仍需驗證 manifest／content digest。
 
+在可唯讀存取已發布 RawSnapshot 的核准 operator 環境，可獨立驗證 SQL 中的
+發布紀錄，以及實際 manifest／JSONL 的 SHA-256、筆數與位元組數。使用 result
+endpoint 回傳的 `snapshot_id` 和 `manifest_digest`：
+
+```sh
+python -m bootstrap.ingestion_cli verify-snapshot \
+  --tenant-id tenant-a --snapshot-id '<published-snapshot-id>' \
+  --manifest-digest '<published-manifest-sha256>'
+```
+
+成功時輸出含 `verified`、source revision 和 digests 的 JSON，不輸出原始資料或儲存路徑。
+此指令讀取既有 SQL 和 snapshot storage，無需 Databricks token，也不發出新查詢。
+
 ## 格式與有界資源
 
 `dbx-jsonl-v1` 每筆為一個 object，projection 順序固定，保留 Null；boolean／
@@ -184,6 +197,11 @@ Driver socket timeout、SQL `STATEMENT_TIMEOUT` 與 parent deadline 各自有作
 
 ## 失敗、對帳與維運
 
+- `INGESTION_RECORD_LIMIT_EXCEEDED` 與 `INGESTION_BYTE_LIMIT_EXCEEDED` 表示
+  Databricks 擷取超出核准上限，worker 會拒絕發布並結束此次工作。用核准的篩選條件縮小範圍。
+- Worker JSON logs 可用 `job_id` 對應 API 結果。Ingestion 記錄 attempt、擷取時間、
+  筆數、位元組數與發布快照。Dataset Build 記錄發布 digests，或記錄缺少共同區間等固定
+  拒絕原因。Job 的最終狀態以 SQL／API 為準。
 - Acquisition failure 使用有界重試；認證／來源／schema 錯誤安全拒絕。
 - Worker 擷取前重驗 Source eligibility、tenant／actor grant、configuration digest；
   deployment template drift 也會拒絕。停用用 `disable-source`，恢復用 `enable-source`。

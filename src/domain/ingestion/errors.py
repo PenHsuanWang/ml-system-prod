@@ -7,6 +7,14 @@ class IngestionError(MLError):
     code = "INGESTION_INVALID"
 
 
+class ExtractionRecordLimitExceeded(IngestionError):
+    code = "INGESTION_RECORD_LIMIT_EXCEEDED"
+
+
+class ExtractionByteLimitExceeded(IngestionError):
+    code = "INGESTION_BYTE_LIMIT_EXCEEDED"
+
+
 class SourceRejected(IngestionError):
     code = "SOURCE_REJECTED"
 

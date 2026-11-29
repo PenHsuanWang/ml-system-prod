@@ -1,7 +1,9 @@
 """Metadata admission and background application orchestration for DatasetBuilder."""
 
+import logging
 from collections.abc import Callable
 from threading import Event, Thread
+from time import monotonic
 from typing import Protocol
 
 from src.application.datasets.builder import EBMDatasetPreparationService, approve_build_inputs
@@ -12,6 +14,7 @@ from src.domain.datasets.build_jobs import (
     DatasetBuildJob,
     DatasetBuildSpec,
 )
+from src.domain.datasets.ebm_builder import EBMBuildInputRejected
 from src.domain.ml import (
     Actor,
     Conflict,
@@ -24,6 +27,9 @@ from src.domain.ml import (
     digest,
 )
 from src.domain.pagination import CollectionWindow
+from src.shared_models.context import job_id_context
+
+logger = logging.getLogger(__name__)
 
 
 class BuildJobCatalog(Protocol):
@@ -107,9 +113,24 @@ class DatasetBuildWorker:
 
         heartbeat = Thread(target=renew_lease, name="dataset-build-lease", daemon=True)
         heartbeat.start()
+        context = job_id_context.set(job.job_id)
+        started = monotonic()
+
+        def fail(code: str, *, reason: str | None = None, retry: bool = False) -> None:
+            logger.warning(
+                "Dataset build attempt interrupted attempt=%d error_code=%s reason=%s "
+                "retry_requested=%s elapsed_ms=%.0f",
+                job.attempt_count,
+                code,
+                reason,
+                retry,
+                (monotonic() - started) * 1000,
+            )
+            self.queue.fail(claim, code, retry=retry)
+
         try:
             spec = DatasetBuildSpec.verified(job.spec_json, job.spec_digest)
-            self.preparation(claim).build(
+            result = self.preparation(claim).build(
                 authorize(),
                 spec.dataset_id,
                 spec.version,
@@ -119,17 +140,29 @@ class DatasetBuildWorker:
             )
         except TransientDependency:
             # If publication committed before a disconnect, this fenced write is a no-op.
-            self.queue.fail(claim, "BUILD_DEPENDENCY_UNAVAILABLE", retry=True)
+            fail("BUILD_DEPENDENCY_UNAVAILABLE", retry=True)
         except Unavailable:
-            self.queue.fail(claim, "BUILD_DEPENDENCY_UNAVAILABLE")
+            fail("BUILD_DEPENDENCY_UNAVAILABLE")
         except (Forbidden, NotFound):
-            self.queue.fail(claim, "BUILD_INPUT_ACCESS_DENIED")
+            fail("BUILD_INPUT_ACCESS_DENIED")
+        except EBMBuildInputRejected as error:
+            fail("BUILD_REJECTED", reason=error.reason)
         except MLError:
-            self.queue.fail(claim, "BUILD_REJECTED")
+            fail("BUILD_REJECTED")
         except Exception:
             # Persist a safe code. Private source paths and adapter errors stay out of HTTP.
-            self.queue.fail(claim, "BUILD_FAILED")
+            fail("BUILD_FAILED")
+        else:
+            logger.info(
+                "Dataset build published attempt=%d content_digest=%s receipt_digest=%s "
+                "elapsed_ms=%.0f",
+                job.attempt_count,
+                result.dataset.content_digest,
+                result.receipt_digest,
+                (monotonic() - started) * 1000,
+            )
         finally:
             stopped.set()
+            job_id_context.reset(context)
             heartbeat.join()
         return job.job_id

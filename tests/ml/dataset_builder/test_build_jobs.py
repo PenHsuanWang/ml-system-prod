@@ -46,6 +46,25 @@ def request_body(inputs, dataset_id="async-built"):
     }
 
 
+def test_worker_logs_safe_reason_for_rejected_recipe(
+    components, published_builder_inputs, caplog, tmp_path
+):
+    fixture = published_builder_inputs
+    actor = fixture.operator
+    queue = SQLDatasetBuildJobs(components.database)
+    service = DatasetBuildService(queue, fixture.ingress.jobs)
+    body = request_body(fixture)
+    body["configuration"]["recipe_id"] = "PRIVATE-RECIPE"
+    job = service.submit(actor, "reject-unmatched-recipe", BuildRequest(**body).spec())
+    worker = build_worker(components.settings, queue, tmp_path / "raw-snapshots", lambda *_: actor)
+
+    assert worker.run_once(job.job_id) == job.job_id
+    rejected = service.get(actor, job.job_id)
+    assert (rejected.state, rejected.error_code) == ("FAILED", "BUILD_REJECTED")
+    assert "reason=NO_MATCHING_RECIPE_SEGMENT" in caplog.text
+    assert "PRIVATE-RECIPE" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_api_only_dataset_build_produces_discoverable_verified_lineage(
     components, published_builder_inputs, monkeypatch, tmp_path

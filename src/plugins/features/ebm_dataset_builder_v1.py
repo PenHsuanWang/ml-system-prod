@@ -18,6 +18,7 @@ from src.domain.datasets.ebm import (
 from src.domain.datasets.ebm_builder import (
     EBM_DATASET_BUILDER_ID,
     EBM_DATASET_BUILDER_VERSION,
+    EBMBuildInputRejected,
     EBMDatasetBuilderConfig,
     EBMRawSnapshotSet,
     FDCTraceRecord,
@@ -46,7 +47,9 @@ class EBMDatasetBuilderV1:
     @staticmethod
     def _lot_splits(lot_ids: tuple[str, ...], seed: int) -> dict[str, str]:
         if len(lot_ids) < 3:
-            raise MLError("EBM DatasetBuilder requires at least three selected Lots")
+            raise EBMBuildInputRejected(
+                "INSUFFICIENT_LOTS", "EBM DatasetBuilder requires at least three selected Lots"
+            )
 
         def order(lot_id: str) -> tuple[bytes, str]:
             value = hashlib.sha256()
@@ -77,13 +80,19 @@ class EBMDatasetBuilderV1:
 
         expected = {(signal, pad) for signal in EBM_SIGNAL_ORDER for pad in EBM_PAD_ORDER}
         if set(traces) != expected:
-            raise MLError(f"EBM Lot {lot_id} does not contain exactly seven-by-four traces")
+            raise EBMBuildInputRejected(
+                "INCOMPLETE_TRACE_GRID",
+                f"EBM Lot {lot_id} does not contain exactly seven-by-four traces",
+            )
         common_start = max(record.observations[0].timestamp for record in traces.values())
         common_end = min(record.observations[-1].timestamp for record in traces.values())
         start_second = math.ceil(common_start.timestamp())
         end_second = math.floor(common_end.timestamp())
         if start_second > end_second:
-            raise MLError(f"EBM Lot {lot_id} has no common UTC one-Hz trace interval")
+            raise EBMBuildInputRejected(
+                "NO_COMMON_TRACE_INTERVAL",
+                f"EBM Lot {lot_id} has no common UTC one-Hz trace interval",
+            )
         # Equivalent to aligning the complete interval before the approved
         # feature transform keeps its final 256 seconds, without a large allocation.
         start_second = max(start_second, end_second - 255)
@@ -163,9 +172,14 @@ class EBMDatasetBuilderV1:
                     raise MLError("Unsupported EBM RawSnapshot role")
 
         if not traces_by_lot or not targets_by_lot:
-            raise MLError("EBM recipe/segment filtering selected no complete data")
+            raise EBMBuildInputRejected(
+                "NO_MATCHING_RECIPE_SEGMENT",
+                "EBM recipe/segment filtering selected no complete data",
+            )
         if set(traces_by_lot) != set(targets_by_lot):
-            raise MLError("EBM selected traces and wafer targets contain orphan Lots")
+            raise EBMBuildInputRejected(
+                "ORPHAN_LOTS", "EBM selected traces and wafer targets contain orphan Lots"
+            )
         lot_ids = tuple(sorted(traces_by_lot))
         splits_by_lot = self._lot_splits(lot_ids, config.split_seed)
 
@@ -175,7 +189,10 @@ class EBMDatasetBuilderV1:
             aligned_lots.append(aligned)
             for target in targets_by_lot[lot_id]:
                 if target.event_timestamp.timestamp() < aligned_end:
-                    raise MLError("EBM wafer target event_time precedes its aligned Lot trace")
+                    raise EBMBuildInputRejected(
+                        "TARGET_BEFORE_TRACE_END",
+                        "EBM wafer target event_time precedes its aligned Lot trace",
+                    )
 
         try:
             lot_features = FdcSpectrogramV1(
