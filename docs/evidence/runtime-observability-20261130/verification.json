@@ -238,5 +238,17 @@
     "kubernetes_runtime_qualified": false,
     "enterprise_observability_qualified": false,
     "production_accepted": false
+  },
+  "delivery": {
+    "git_push": "PASS",
+    "branch": "fix/runtime-observability-hardening",
+    "draft_pr_creation": "BLOCKED",
+    "attempted_command": "gh pr create --repo PenHsuanWang/ml-system-prod --base master --head fix/runtime-observability-hardening --draft --title TITLE --body-file PR_BODY",
+    "exit_status": 1,
+    "observed_error": "Post \"https://api.github.com/graphql\": Forbidden",
+    "pr_url": null,
+    "hosted_ci": "NOT_VERIFIED: GitHub API unavailable",
+    "master_modified": false,
+    "merged": false
   }
 }

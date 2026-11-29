@@ -300,3 +300,12 @@ production_accepted: false
 Implementation is prepared for independent code review, with the explicit target
 runtime blockers above. It is not a production or full-stack acceptance decision.
 No merge or production deployment is authorized or performed.
+
+
+Delivery closure: Git HTTPS push to `fix/runtime-observability-hardening` succeeded.
+The explicit `gh pr create --draft --base master --head
+fix/runtime-observability-hardening` operation with the prepared title/body failed
+(exit 1): `Post "https://api.github.com/graphql": Forbidden`. No Draft PR URL or
+hosted CI result can be confirmed. The [branch comparison](https://github.com/PenHsuanWang/ml-system-prod/compare/master...fix/runtime-observability-hardening)
+is available for review/manual Draft creation. Master was not modified; no PR was
+merged. No additional API retries or production actions were attempted.

@@ -990,7 +990,7 @@
     {
       "path": "docs/evidence/runtime-observability-20261130/SHA256SUMS.txt",
       "bytes": 420,
-      "sha256": "087aec1d8c7c67dcc0d30eefbeeb992d28f5bb9a93553396347a19abcf5ea2ce"
+      "sha256": "cd46324515d00f42e493d4b18fbde3b200aa3f1b2a86c5ad5ecce9f09d081e9e"
     },
     {
       "path": "docs/evidence/runtime-observability-20261130/commands.json",
@@ -1014,8 +1014,8 @@
     },
     {
       "path": "docs/evidence/runtime-observability-20261130/verification.json",
-      "bytes": 7364,
-      "sha256": "04ee079f7ef0b304cd17612953db5108b24aa82703a51f958a768ef5f0142e17"
+      "bytes": 7898,
+      "sha256": "93728db982b5f6965b3f3294309cc8ae0823043a93cfa4d2f33ca504e52d6817"
     },
     {
       "path": "docs/evidence/runtime-sources-20261125/checks.json",
@@ -1194,8 +1194,8 @@
     },
     {
       "path": "docs/reviews/runtime-observability-report.md",
-      "bytes": 27891,
-      "sha256": "fa892d068200c60cb84fdc055ca2eaebfd55291fd544ef34bbdc6182a65d9b02"
+      "bytes": 28512,
+      "sha256": "376bcf4b601d54cabad948e37d9b54806dbcd7ac6917d17ccfb3c28c1678166d"
     },
     {
       "path": "docs/reviews/runtime-source-management-plan.md",
