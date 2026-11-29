@@ -164,8 +164,10 @@ Idempotency-Key 與 `{"source_id":"approved-events","source_version":"v1"}`。
 才代表成功。Raw payload 的 downstream reader 仍需驗證 manifest／content digest。
 
 在可唯讀存取已發布 RawSnapshot 的核准 operator 環境，可獨立驗證 SQL 中的
-發布紀錄，以及實際 manifest／JSONL 的 SHA-256、筆數與位元組數。使用 result
-endpoint 回傳的 `snapshot_id` 和 `manifest_digest`：
+發布紀錄，以及實際 manifest／JSONL 的 SHA-256、筆數與位元組數。CLI
+使用部署端授權的 operator 身分和明確 tenant 範圍，應由受信任的 operator
+執行並使用核准的 database 與 RawSnapshot root。使用 result endpoint
+回傳的 `snapshot_id` 和 `manifest_digest`：
 
 ```sh
 python -m bootstrap.ingestion_cli verify-snapshot \
@@ -173,8 +175,11 @@ python -m bootstrap.ingestion_cli verify-snapshot \
   --manifest-digest '<published-manifest-sha256>'
 ```
 
-成功時輸出含 `verified`、source revision 和 digests 的 JSON，不輸出原始資料或儲存路徑。
-此指令讀取既有 SQL 和 snapshot storage，無需 Databricks token，也不發出新查詢。
+驗證要求 SQL job 已發布，並核對 SQL 資料列與 snapshot JSON 的三個身分
+（snapshot、tenant、job）、manifest／content digests 及 source ID、version、
+configuration digest。成功時輸出含 `verified`、source revision 和 digests 的
+JSON。失敗時以非零狀態結束，stderr 維持 `INGESTION_COMMAND_FAILED`。輸出
+僅含安全的 metadata，且此指令不需要 Databricks token 或發出 Warehouse 查詢。
 
 ## 格式與有界資源
 
@@ -202,6 +207,14 @@ Driver socket timeout、SQL `STATEMENT_TIMEOUT` 與 parent deadline 各自有作
 - Worker JSON logs 可用 `job_id` 對應 API 結果。Ingestion 記錄 attempt、擷取時間、
   筆數、位元組數與發布快照。Dataset Build 記錄發布 digests，或記錄缺少共同區間等固定
   拒絕原因。Job 的最終狀態以 SQL／API 為準。
+- Ingestion 失敗日誌包含當次有效的核准限額。Databricks 超限紀錄的
+  `parent_received_records` 和 `parent_received_bytes` 是父程序已取出的
+  row frames 及其 JSONL 位元組數，包含由父程序判定超限的那一筆。若由子程序
+  先判定超限，父程序可能只收到限額內的部分。未取得的計數顯示為 `None`。
+  子程序的處理量及 Warehouse 掃描量需另從核准的來源取得。
+- Dataset Build admission 在建立 job 前檢查累計容量。若超限，可在
+  Management JSON logs 以 `request_id` 對應請求，查到超限的單位、累計值與上限。
+  此拒絕維持原有 HTTP 回應，且沒有 durable build job。
 - Acquisition failure 使用有界重試；認證／來源／schema 錯誤安全拒絕。
 - Worker 擷取前重驗 Source eligibility、tenant／actor grant、configuration digest；
   deployment template drift 也會拒絕。停用用 `disable-source`，恢復用 `enable-source`。

@@ -21,6 +21,7 @@ from src.domain.ingestion.errors import (
     AcquisitionDeadline,
     AcquisitionFailed,
     ExtractionByteLimitExceeded,
+    ExtractionLimitExceeded,
     ExtractionRecordLimitExceeded,
     IngestionError,
     SourceRejected,
@@ -254,6 +255,10 @@ class DatabricksSQLClient:
                         "Databricks extraction exceeds its approved limits (bytes)"
                     )
                 yield value
+        except ExtractionLimitExceeded as error:
+            error.parent_received_records = count
+            error.parent_received_bytes = size
+            raise
         except OSError:
             raise AcquisitionFailed("Databricks SQL runtime is unavailable") from None
         finally:

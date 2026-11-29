@@ -95,6 +95,7 @@ def published_snapshot_query(actor: Actor) -> Any:
                 and_(
                     raw_snapshots.c.job_id == ingestion_jobs.c.id,
                     raw_snapshots.c.tenant_id == ingestion_jobs.c.tenant_id,
+                    raw_snapshots.c.id == ingestion_jobs.c.snapshot_id,
                 ),
             )
         )
@@ -726,21 +727,17 @@ class SQLIngestionJobRepository:
         with self.db.transaction() as connection:
             snapshot = (
                 connection.execute(
-                    select(raw_snapshots).where(
-                        raw_snapshots.c.id == snapshot_id,
-                        raw_snapshots.c.tenant_id == actor.tenant_id,
-                    )
+                    published_snapshot_query(actor).where(raw_snapshots.c.id == snapshot_id)
                 )
                 .mappings()
                 .first()
             )
             if snapshot is None:
                 raise NotFound("Raw snapshot not found")
-            job = self._job(connection, snapshot["job_id"])
-            _visible(actor, job)
-            if job["state"] != "PUBLISHED":
-                raise NotFound("Raw snapshot publication is not durable")
-            return RawSnapshot.parse(json.loads(snapshot["snapshot_json"]))
+            try:
+                return snapshot_from_catalog_row(snapshot)
+            except (IngestionError, ValueError, OverflowError, RecursionError):
+                raise Unavailable("Stored snapshot metadata is unavailable") from None
 
     def protected_job_ids(self) -> frozenset[str]:
         """Maintenance must retain every nonterminal job, even an exhausted/expired one."""

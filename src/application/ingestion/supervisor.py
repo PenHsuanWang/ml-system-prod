@@ -16,6 +16,7 @@ from src.application.ingestion.ports import (
 )
 from src.domain.ingestion.errors import (
     AcquisitionDeadline,
+    ExtractionLimitExceeded,
     IngestionCancelled,
     IngestionError,
 )
@@ -137,6 +138,7 @@ class IngestionSupervisor:
         started = time.monotonic()
         phase = "authorization"
         staged = None
+        limits = None
         try:
             with _LeaseGuard(self.jobs, claim) as lease:
                 if claim.job.publication_intent_json is not None:
@@ -191,13 +193,18 @@ class IngestionSupervisor:
                 self._discard_uncommitted(claim, staged)
                 return current
             code = error.code if isinstance(error, MLError) else "INGESTION_EXECUTION_FAILED"
+            overflow = error if isinstance(error, ExtractionLimitExceeded) else None
             logger.warning(
                 "Ingestion attempt interrupted attempt_id=%s phase=%s "
-                "error_code=%s elapsed_ms=%.0f",
+                "error_code=%s elapsed_ms=%.0f approved_limits=%s "
+                "parent_received_records=%s parent_received_bytes=%s",
                 claim.job.attempt_id,
                 phase,
                 code,
                 (time.monotonic() - started) * 1000,
+                limits.to_dict() if limits else None,
+                overflow.parent_received_records if overflow else None,
+                overflow.parent_received_bytes if overflow else None,
             )
             try:
                 if current.publication_intent_json is not None:

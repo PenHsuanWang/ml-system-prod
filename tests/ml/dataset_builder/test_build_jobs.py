@@ -1,6 +1,7 @@
 """WP6 acceptance on actual immutable File Batch inputs and SQL publication."""
 
 import errno
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -23,6 +24,7 @@ from src.infrastructure.datasets.ebm_builder import LocalEBMDatasetPublisher
 from src.infrastructure.ingestion.storage import raw_snapshot_writer
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import LocalRawSnapshotStore
 from src.infrastructure.ml_identity import MongoActiveActorResolver
+from src.infrastructure.ml_tracing import MLJsonFormatter
 from src.infrastructure.persistence.dataset_build_jobs import (
     BUILD_DEADLINE_SECONDS,
     BUILD_LEASE_SECONDS,
@@ -63,6 +65,47 @@ def test_worker_logs_safe_reason_for_rejected_recipe(
     assert (rejected.state, rejected.error_code) == ("FAILED", "BUILD_REJECTED")
     assert "reason=NO_MATCHING_RECIPE_SEGMENT" in caplog.text
     assert "PRIVATE-RECIPE" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dimension", "field", "constant"),
+    [("bytes", "size_bytes", "MAX_INPUT_BYTES"), ("records", "record_count", "MAX_INPUT_RECORDS")],
+)
+async def test_build_admission_logs_capacity_rejection_without_job(
+    components, published_builder_inputs, caplog, monkeypatch, dimension, field, constant
+):
+    from src.application.datasets import builder
+
+    fixture = published_builder_inputs
+    total = getattr(fixture.fdc_snapshot, field) + getattr(fixture.wafer_snapshot, field)
+    monkeypatch.setattr(builder, constant, total - 1)
+    app = create_app(services=components.services, identity=Identity(fixture.operator))
+    headers = {**AUTH, "X-Request-ID": "review-capacity", "Idempotency-Key": "PRIVATE-KEY"}
+    payload = request_body(fixture, dataset_id="private-dataset")
+    caplog.handler.setFormatter(MLJsonFormatter("management"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://ml.test",
+        headers=headers,
+    ) as client:
+        response = await client.post(JOBS, json=payload)
+    assert response.status_code == 400
+    assert response.json() == {
+        "code": "INVALID_REQUEST",
+        "message": "EBM DatasetBuilder snapshot set exceeds its bounded input profile",
+        "request_id": "review-capacity",
+        "retryable": False,
+    }
+    record = json.loads(caplog.text)
+    assert record["request_id"] == "review-capacity" and record["job_id"] == "-"
+    assert f"dimension={dimension} observed={total} limit={total - 1}" in record["message"]
+    assert all(
+        secret not in caplog.text
+        for secret in ("PRIVATE-KEY", "private-dataset", fixture.fdc_snapshot.snapshot_ref)
+    )
+    with components.database.transaction() as connection:
+        assert connection.execute(select(dataset_build_jobs.c.id)).first() is None
 
 
 @pytest.mark.asyncio

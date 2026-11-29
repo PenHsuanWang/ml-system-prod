@@ -1,7 +1,5 @@
 """Admission and metadata access; external acquisition never runs in HTTP."""
 
-import json
-
 from src.application.ingestion.ports import (
     IngestionDiscoveryRepository,
     IngestionJobRepository,
@@ -106,8 +104,7 @@ class IngestionService:
         job = self.get(actor, job_id)
         if job.state != "PUBLISHED" or job.result_json is None:
             raise Conflict("Raw snapshot is not durably published")
-        result = RawSnapshot.parse(json.loads(job.result_json))
-        return self.snapshot(actor, result.snapshot_id)
+        return self.snapshot(actor, job.snapshot_id)
 
     def snapshot(self, actor: Actor, snapshot_id: str) -> RawSnapshot:
         if not actor.permissions.intersection(

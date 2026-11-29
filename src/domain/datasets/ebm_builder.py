@@ -44,6 +44,17 @@ class EBMBuildInputRejected(MLError):
         self.reason = reason
 
 
+class EBMBuildInputLimitExceeded(EBMBuildInputRejected):
+    """Safe observed and allowed totals for each exceeded input budget."""
+
+    def __init__(self, overflows: tuple[tuple[str, int, int], ...]) -> None:
+        super().__init__(
+            "INPUT_LIMIT_EXCEEDED",
+            "EBM DatasetBuilder snapshot set exceeds its bounded input profile",
+        )
+        self.overflows = overflows
+
+
 def _identifier(value: Any, name: str) -> str:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise MLError(f"Invalid EBM raw {name}")

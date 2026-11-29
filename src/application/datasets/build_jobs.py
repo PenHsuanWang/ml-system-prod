@@ -14,7 +14,7 @@ from src.domain.datasets.build_jobs import (
     DatasetBuildJob,
     DatasetBuildSpec,
 )
-from src.domain.datasets.ebm_builder import EBMBuildInputRejected
+from src.domain.datasets.ebm_builder import EBMBuildInputLimitExceeded, EBMBuildInputRejected
 from src.domain.ml import (
     Actor,
     Conflict,
@@ -56,7 +56,18 @@ class DatasetBuildService:
         actor.require("ml:dataset:manage")
         if not 1 <= len(key) <= 128 or any(not 33 <= ord(char) <= 126 for char in key):
             raise SchemaMismatch("Idempotency-Key must be 1..128 visible ASCII characters")
-        approve_build_inputs(self.snapshots, actor, spec.inputs)
+        try:
+            approve_build_inputs(self.snapshots, actor, spec.inputs)
+        except EBMBuildInputLimitExceeded as error:
+            for dimension, observed, limit in error.overflows:
+                logger.warning(
+                    "Dataset build admission rejected reason=%s dimension=%s observed=%d limit=%d",
+                    error.reason,
+                    dimension,
+                    observed,
+                    limit,
+                )
+            raise
         raw = spec.to_json()
         return self.jobs.submit(actor, key, spec, raw, digest(["dataset-build-spec-v1", raw]))
 
