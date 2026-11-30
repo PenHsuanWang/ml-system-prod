@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -13,11 +14,16 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import insert, update
 
+import server as server_mod
+from bootstrap.components import ModuleDefinition, ModuleExports
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from bootstrap.ml_api import create_app as create_management
+from src.api.auth import IdentityServices
+from src.api.identity.routers import router as identity_router
 from src.api.ingestion.schemas import IngestionSubmitRequest
 from src.api.ingestion.source_schemas import SourceRegisterRequest, SourceVersionRequest
 from src.application.catalog.service import CatalogService
+from src.application.identity.service import IdentityService
 from src.config.settings import Settings
 from src.domain.catalog.models import (
     DiscoveryFailed,
@@ -28,7 +34,9 @@ from src.domain.catalog.models import (
 from src.domain.ingestion.models import ExtractionLimits, RawSnapshot
 from src.domain.ml import Actor, CapacityExceeded, canonical_json
 from src.infrastructure.ingestion.persistence.schema import ingestion_jobs, raw_snapshots
+from src.infrastructure.security import JwtTokenCodec
 from tests.ml.test_api import Identity
+from tests.test_identity import PASSWORD, SECRET, FakePasswords, FakeRepository
 
 EXPECTED_PRB_OPERATION_IDS: dict[tuple[str, str], str] = {
     ("post", "/api/v1/ingestion/jobs"): "submit_api_v1_ingestion_jobs_post",
@@ -225,6 +233,23 @@ def test_prb_openapi_preserves_operation_ids_reuses_dtos_and_hardens_errors(comp
         desc_503 = spec["paths"][path][method]["responses"]["503"]["description"].lower()
         assert "retry with bounded backoff" not in desc_503
 
+    # Source registration maps unknown/unauthorized connection_ref to 403 (no spurious 404).
+    for path in ("/api/v1/ingestion/sources", "/api/v1/ingestion/sources/{source_id}/versions"):
+        responses = spec["paths"][path]["post"]["responses"]
+        assert "404" not in responses
+        assert "connection_ref" in responses["403"]["description"]
+
+    # Stored snapshot metadata integrity failure maps to 503 (no spurious 400); 404/409 preserved.
+    for path, expect_conflict in (
+        ("/api/v1/ingestion/jobs/{job_id}/result", True),
+        ("/api/v1/ingestion/snapshots/{snapshot_id}", False),
+    ):
+        responses = spec["paths"][path]["get"]["responses"]
+        assert "400" not in responses
+        assert "404" in responses
+        assert ("409" in responses) is expect_conflict
+        assert "stored snapshot metadata" in responses["503"]["description"].lower()
+
     # Audited Dataset Discovery and Build operation IDs remain unchanged.
     for (method, path), expected_id in EXPECTED_DATASET_AUDIT_OPERATION_IDS.items():
         assert spec["paths"][path][method]["operationId"] == expected_id
@@ -252,27 +277,91 @@ async def test_optional_capability_mounting_and_unconfigured_source_management(c
         assert (await client.get("/api/v1/ingestion/connections")).status_code == 404
         assert (await client.get("/api/v1/catalog/connections")).status_code == 404
 
-    # When ingestion is wired without Databricks source management, source endpoints return 503.
+    # When ingestion is wired without Databricks source management, source routes are mounted
+    # and authenticated requests reach the source management dependency and receive HTTP 503.
+    repo, passwords = FakeRepository(), FakePasswords()
+    codec = JwtTokenCodec(SECRET, "backend", "backend-api")
+    identity_service = IdentityService(
+        repo,
+        passwords,
+        codec,
+        access_token_seconds=900,
+        dummy_password_hash="dummy-test-hash",
+    )
+    await identity_service.bootstrap_admin(
+        "tenant-one",
+        "admin",
+        PASSWORD,
+        additional_permissions=frozenset({"ml.source.manage", "ml.ingestion.read"}),
+    )
+
+    @asynccontextmanager
+    async def id_lifespan(_ctx: Any):
+        yield ModuleExports(services=IdentityServices(identity_service))
+
+    id_module = ModuleDefinition(
+        name="identity", kind="platform", routers=(identity_router,), lifespan=id_lifespan
+    )
     config = Settings(
         _env_file=None,
         task_backend="disabled",
         mongo_enabled=True,
         identity_enabled=True,
-        jwt_secret="synthetic-secret-for-prb-capability-check",
+        jwt_secret=SECRET,
     )
+    no_mongo = Settings(
+        _env_file=None, task_backend="disabled", mongo_enabled=False, identity_enabled=False
+    )
+    real_open = server_mod.open_resources
+
+    async def open_without_mongo(stack: Any, _cfg: Any) -> Any:
+        return await real_open(stack, no_mongo)
+
     fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=None)
     with (
         patch("bootstrap.config.load_settings", return_value=config),
+        patch("bootstrap.wiring.build_modules", return_value=[id_module]),
         patch("bootstrap.ml_api.build_components", return_value=components),
         patch("bootstrap.ml_api.MLSettings.from_env", return_value=components.settings),
         patch("bootstrap.ingestion_wiring.ingress_enabled", return_value=True),
         patch("bootstrap.ingestion_wiring.build_ingestion", return_value=fake_ingress),
         patch("bootstrap.catalog_wiring.build_catalog", return_value=None),
+        patch("server.open_resources", side_effect=open_without_mongo),
     ):
         prod_app = create_management()
-    spec = prod_app.openapi()
-    assert "/api/v1/ingestion/connections" in spec["paths"]
-    assert "/api/v1/catalog/connections" not in spec["paths"]
+        spec = prod_app.openapi()
+        assert "/api/v1/ingestion/connections" in spec["paths"]
+        assert "/api/v1/catalog/connections" not in spec["paths"]
+
+        async with prod_app.router.lifespan_context(prod_app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=prod_app),
+                base_url="http://management",
+            ) as prod_client:
+                # Unauthenticated call fails at auth (401), confirming auth executes first.
+                unauth = await prod_client.get("/api/v1/ingestion/connections")
+                assert unauth.status_code == 401
+
+                login = await prod_client.post(
+                    "/api/v1/identity/login",
+                    json={"tenant_id": "tenant-one", "username": "admin", "password": PASSWORD},
+                )
+                assert login.status_code == 200
+                token = login.json()["access_token"]
+
+                # Authenticated call reaches SourceManagementDependency -> 503.
+                res = await prod_client.get(
+                    "/api/v1/ingestion/connections",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert res.status_code == 503
+                body = res.json()
+                assert body["code"] == "DEPENDENCY_UNAVAILABLE"
+                assert body["message"] == "Source management is not configured"
+                assert body["retryable"] is True
+                assert "request_id" in body
+                for sensitive in ("databricks", "token", "secret", "http_path", "/"):
+                    assert sensitive not in body["message"].lower()
 
 
 @pytest.mark.asyncio
@@ -358,6 +447,28 @@ async def test_ingestion_wire_contracts_idempotency_states_and_source_management
         assert reg.status_code == 201
         assert reg.json()["enabled"] is True
         assert reg.json()["external_qualification"] == "not_verified"
+
+        # Unknown connection_ref returns 403 FORBIDDEN on both registration endpoints.
+        unknown_reg = await client.post(
+            "/management/api/v1/ingestion/sources",
+            json={**reg_body, "source_id": "trace-unknown", "connection_ref": "unknown-warehouse"},
+        )
+        assert unknown_reg.status_code == 403
+        assert unknown_reg.json()["code"] == "FORBIDDEN"
+        assert "warehouse" not in unknown_reg.text
+
+        unknown_ver = await client.post(
+            "/management/api/v1/ingestion/sources/trace/versions",
+            json={
+                "version": "v2",
+                **template,
+                "connection_ref": "unknown-warehouse",
+                "allowed_actor_ids": [owner.actor_id],
+            },
+        )
+        assert unknown_ver.status_code == 403
+        assert unknown_ver.json()["code"] == "FORBIDDEN"
+        assert "warehouse" not in unknown_ver.text
 
         # Legacy SourcePage preserves items/limit/offset/next_offset without has_more.
         listed = await client.get(
@@ -551,9 +662,30 @@ async def test_ingestion_wire_contracts_idempotency_states_and_source_management
             }
             assert "/private/raw" not in res.text
 
+        # Corrupt stored snapshot metadata triggers 503 DEPENDENCY_UNAVAILABLE (not 400).
+        with components.database.transaction() as c:
+            c.execute(
+                update(raw_snapshots)
+                .where(raw_snapshots.c.id == snap.snapshot_id)
+                .values(manifest_digest="0" * 64)
+            )
+        for url in (
+            job["result_url"],
+            f"/management/api/v1/ingestion/snapshots/{snap.snapshot_id}",
+        ):
+            corrupt = await client.get(url)
+            assert corrupt.status_code == 503
+            corrupt_body = corrupt.json()
+            assert corrupt_body["code"] == "DEPENDENCY_UNAVAILABLE"
+            assert corrupt_body["message"] == "Stored snapshot metadata is unavailable"
+
 
 @pytest.mark.asyncio
-async def test_catalog_error_codes_and_all_five_levels(components, actor):
+async def test_catalog_hierarchy_discovery_and_error_codes(components, actor):
+    """Verify catalog/schema/table hierarchy discovery and Catalog-specific error envelopes.
+
+    Connection and column discovery are covered by tests/ml/catalog/test_catalog_api.py.
+    """
     catalog_actor = replace(actor, permissions=frozenset({"ml:catalog:read"}))
 
     class Policy:
@@ -582,7 +714,7 @@ async def test_catalog_error_codes_and_all_five_levels(components, actor):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://management", headers=headers
     ) as client:
-        # Catalogs, schemas, tables (with 'schema' query alias), columns all preserve contract.
+        # Catalogs, schemas, and tables (with 'schema' query alias) preserve the response contract.
         provider.items = (MetadataItem("synthetic"),)
         cats = await client.get("/api/v1/catalog/warehouse/catalogs")
         assert cats.status_code == 200 and cats.json()["version_discovery"] == "unavailable"

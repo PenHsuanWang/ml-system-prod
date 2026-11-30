@@ -216,7 +216,6 @@ def get_job(
         "`POST /api/v1/datasets/build-jobs` to build a training dataset."
     ),
     responses=management_responses(
-        bad_request="Published snapshot metadata failed stored identity verification.",
         forbidden=(
             "The authenticated account lacks ml:ingest, ml:ingestion:read, "
             "and ml:ingestion:operate."
@@ -224,6 +223,11 @@ def get_job(
         not_found="Ingestion job or published snapshot is not visible under tenant/owner rules.",
         conflict="STALE_REVISION — raw snapshot is not durably published.",
         validation="SCHEMA_MISMATCH — invalid path parameter.",
+        unavailable=(
+            "DEPENDENCY_UNAVAILABLE — stored snapshot metadata could not be safely read or "
+            "validated, data ingestion is not configured, or Identity/SQL storage is unavailable. "
+            "Retry with bounded backoff if transient."
+        ),
     ),
 )
 def get_result(
@@ -291,13 +295,17 @@ def cancel_job(
         "filesystem paths, and download links are never exposed."
     ),
     responses=management_responses(
-        bad_request="Published snapshot metadata failed stored identity verification.",
         forbidden=(
             "The authenticated account lacks ml:ingest, ml:ingestion:read, "
             "and ml:ingestion:operate."
         ),
         not_found="Published raw snapshot does not exist or is not visible to this caller.",
         validation="SCHEMA_MISMATCH — invalid path parameter.",
+        unavailable=(
+            "DEPENDENCY_UNAVAILABLE — stored snapshot metadata could not be safely read or "
+            "validated, data ingestion is not configured, or Identity/SQL storage is unavailable. "
+            "Retry with bounded backoff if transient."
+        ),
     ),
 )
 def get_snapshot(

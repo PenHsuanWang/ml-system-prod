@@ -1309,8 +1309,8 @@
     },
     {
       "path": "src/api/ingestion/routers.py",
-      "bytes": 19512,
-      "sha256": "0de4da5f3d89106613d8368394baa76c94c50f49dd62d58be821e8e6613ec6a1"
+      "bytes": 19902,
+      "sha256": "4f2ed98cc1e7f37cbf9288fe28598a0a91344ac749dd396d65b7c24929d325a6"
     },
     {
       "path": "src/api/ingestion/schemas.py",
@@ -1319,8 +1319,8 @@
     },
     {
       "path": "src/api/ingestion/source_routers.py",
-      "bytes": 17214,
-      "sha256": "1e50ec87dbcbb84e01e9f7c4b38340e6a2ecdc4aa81da4261931393f04a10fd3"
+      "bytes": 17241,
+      "sha256": "c286e66b7c7a6bee553f2b819799959bd53ee329a6583a93bd0ebc044bb7cde1"
     },
     {
       "path": "src/api/ingestion/source_schemas.py",
@@ -2914,8 +2914,8 @@
     },
     {
       "path": "tests/ml/test_data_api_contract.py",
-      "bytes": 27036,
-      "sha256": "6e942136755f524db12f2fb503a271b2ab1aaa076c41678a80ea195cfe56ccb0"
+      "bytes": 32996,
+      "sha256": "bf5392dc91b2e02fe47ea1f2165a2f535334bb2bef861017b83c07e8446b706a"
     },
     {
       "path": "tests/ml/test_datasets.py",

@@ -130,10 +130,10 @@ def connections(
     responses=management_responses(
         bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
         forbidden=(
-            "Caller lacks ml:source:manage or request exceeds deployment access policy grants "
-            "(connection, table scope, columns, predicates, limits, or allowed_actor_ids)."
+            "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
+            "request exceeds deployment access policy grants (connection, table scope, columns, "
+            "predicates, limits, or allowed_actor_ids)."
         ),
-        not_found="Unknown tenant or connection reference.",
         conflict="Approved source versions are immutable (existing version has different content).",
         validation=(
             "SCHEMA_MISMATCH — invalid request body, unknown fields, or out-of-range values."
@@ -178,8 +178,10 @@ def register(
     ),
     responses=management_responses(
         bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
-        forbidden="Caller lacks ml:source:manage or request exceeds deployment access policy.",
-        not_found="Unknown tenant or connection reference.",
+        forbidden=(
+            "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
+            "request exceeds deployment access policy grants."
+        ),
         conflict="Approved source versions are immutable (existing version has different content).",
         validation="SCHEMA_MISMATCH — invalid path parameter or request body.",
         unavailable=(
