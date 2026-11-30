@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from src.domain.ml import MLError
+from src.infrastructure.mlflow.diagnostics import observe_mlflow
 from src.infrastructure.serving.artifacts import ArtifactVerifier
 from src.infrastructure.serving.ebm_artifacts import EBMArtifactVerifier, read_json
 
@@ -38,16 +39,20 @@ class BundleMaterializer:
             cache = self.local_root/expected_digest
             if not cache.exists():
                 with tempfile.TemporaryDirectory(dir=self.local_root) as staging:
-                    result = Path(client.download_artifacts(match[1], "bundle", staging))
-                    verify_bundle(result, expected_digest)
+                    with observe_mlflow("artifact.download", run_id=match[1]):
+                        result = Path(client.download_artifacts(match[1], "bundle", staging))
+                    with observe_mlflow("artifact.verify", run_id=match[1]):
+                        verify_bundle(result, expected_digest)
                     try:
                         result.rename(cache)
                     except FileExistsError:
                         pass
             directory = cache
+            with observe_mlflow("artifact.verify", run_id=match[1]):
+                verify_bundle(directory, expected_digest)
         else:
             directory = Path(artifact_ref).resolve(strict=True)
             if self.local_root not in directory.parents:
                 raise MLError("Artifact is outside the approved store")
-        verify_bundle(directory, expected_digest)
+            verify_bundle(directory, expected_digest)
         return directory

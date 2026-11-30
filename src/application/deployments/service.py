@@ -1,5 +1,6 @@
 import logging
 import re
+from time import monotonic
 
 from src.application.deployments.ports import DeploymentExecutor, DeploymentRepository
 from src.domain.deployments.models import Deployment
@@ -49,13 +50,19 @@ class DeploymentController:
             model_binding_id=deployment.model_binding_id,
             generation=deployment.generation,
         ):
+            started = monotonic()
             try:
                 self._reconcile(deployment)
             except Exception:
                 logger.error(
                     "Deployment reconciliation failed",
                     exc_info=True,
-                    extra={"event": "deployment.reconcile.failed"},
+                    extra={
+                        "event": "deployment.reconcile.failed",
+                        "phase": "reconcile",
+                        "current_state": deployment.state,
+                        "elapsed_ms": (monotonic() - started) * 1000,
+                    },
                 )
                 raise
 

@@ -189,8 +189,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13701,
-      "sha256": "535e0abc2ebd1ec0f82fe281576a54df5a519ae447fe388b90e2cfc7e201026c"
+      "bytes": 14820,
+      "sha256": "0db34bba6af749688851b0b6d9a2463ac534109acfa4551770187e3c5bf7121d"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -199,8 +199,8 @@
     },
     {
       "path": "bootstrap/ml_gateway.py",
-      "bytes": 11209,
-      "sha256": "35f6f973d90805e8f3564e63a805c43090092047048b57e4b0fdaa2dc3e9c12f"
+      "bytes": 12128,
+      "sha256": "a7d48b4163f201c8971cebbf11bcfaf84247f8bf9707d25fcf6a81c186aedd9e"
     },
     {
       "path": "bootstrap/ml_serving.py",
@@ -234,13 +234,13 @@
     },
     {
       "path": "bootstrap/ml_wiring.py",
-      "bytes": 5860,
-      "sha256": "060ea544a65dc8cbf7cfaf23e8d3fa1411b5102e6d0d5d5ad2d4c2f2a3ca3728"
+      "bytes": 6591,
+      "sha256": "9fdbc6f312b531363842b14abc30486f9b3ea655cab8d608212bde548d085cfa"
     },
     {
       "path": "bootstrap/ml_worker.py",
-      "bytes": 6890,
-      "sha256": "2a291b8ff2333c6c2de703a02940918829bedd7fe3f2555c804e083838f0be60"
+      "bytes": 7690,
+      "sha256": "21f6c0edbace1a1138e4933fe0dd132bf36bd22d120a7b5657ae6a82e8b0edfd"
     },
     {
       "path": "bootstrap/plugin_loader.py",
@@ -1919,8 +1919,8 @@
     },
     {
       "path": "src/application/deployments/service.py",
-      "bytes": 6691,
-      "sha256": "26f39f026627f3404f8576ed1f5aec1141b1d9979ef7a631dbfb0dfb01f6655c"
+      "bytes": 6974,
+      "sha256": "c530d33e4b92bd73caa46357fcbe9be11f0b9bd55b4cfc5bb9479683d06a93ab"
     },
     {
       "path": "src/application/exports/__init__.py",
@@ -2069,8 +2069,8 @@
     },
     {
       "path": "src/application/training/delivery.py",
-      "bytes": 1538,
-      "sha256": "e55dd572ed7516a532b0e3aa22e988f271c526fe2d7fb716df3cdf201cc14358"
+      "bytes": 2158,
+      "sha256": "b75b62c6f2144910aac934e6822ad27d86cd115100d3c7b5b9c006dfede64b67"
     },
     {
       "path": "src/application/training/outbox.py",
@@ -2084,8 +2084,8 @@
     },
     {
       "path": "src/application/training/reconciliation.py",
-      "bytes": 1562,
-      "sha256": "4c12af4fdbf92feee974d8dcaf58676c9c5b2dfe2a96c02b3209ae571d2e55a0"
+      "bytes": 3063,
+      "sha256": "02c9bf140832f1b0084dc4750cbf1e242dadacb9e57ed416d37f46188690efdc"
     },
     {
       "path": "src/application/training/service.py",
@@ -2094,8 +2094,8 @@
     },
     {
       "path": "src/application/training/supervisor.py",
-      "bytes": 21216,
-      "sha256": "e8326a19b4b0227201a5ef307aa21fdf09a8e901ca84cb0354443cc97c4913e8"
+      "bytes": 22875,
+      "sha256": "71cfaf7766ef5552996aadc6947ab6d907592f22649a57d81f2a4cbbf5f92f5f"
     },
     {
       "path": "src/application/use_cases.py",
@@ -2449,8 +2449,8 @@
     },
     {
       "path": "src/infrastructure/deployment/local_serving.py",
-      "bytes": 9339,
-      "sha256": "925f94fb8476b37a5c733752889df61f508fefa50b4d92ac3ad85de90aa1d98d"
+      "bytes": 10607,
+      "sha256": "de498f469c34e0b716ae7fea34023b7227b225ef58443c3ed29eccfb457a0308"
     },
     {
       "path": "src/infrastructure/downstream/__init__.py",
@@ -2633,9 +2633,14 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
+      "path": "src/infrastructure/mlflow/diagnostics.py",
+      "bytes": 2173,
+      "sha256": "ae989ff9dcdd7e592287cec8f2b7d32f42cce61085c52d5c6c56c6c5534b25f6"
+    },
+    {
       "path": "src/infrastructure/mlflow/tracking.py",
-      "bytes": 5069,
-      "sha256": "ef08e1a62acb5b6cce1233f4409c5627578575a78f7792c2fc1c2bb53890b6ac"
+      "bytes": 6376,
+      "sha256": "bc13cd970055a068a6a8641c8ea649809cfa364ed7f0be3224665299822311de"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -2759,8 +2764,8 @@
     },
     {
       "path": "src/infrastructure/serving/materializer.py",
-      "bytes": 2398,
-      "sha256": "0f1d1f85716c5a0cc6f7d21234c4c75f85a8805002aae9d746a72d6b0074d030"
+      "bytes": 2758,
+      "sha256": "ca338eb6a5601872573454704dd0ac1f70f299f7a1f8d5fb62cafdd54008ca7b"
     },
     {
       "path": "src/infrastructure/serving/pytorch_runtime.py",
@@ -2904,8 +2909,8 @@
     },
     {
       "path": "src/shared_models/runtime_logging.py",
-      "bytes": 1399,
-      "sha256": "1e78c60d6aea826bd5422a39c820e9e64fb807a5e7ae5b7f763c97cb21aeffbd"
+      "bytes": 1610,
+      "sha256": "753591c3c2e2aa9281afc8c4820bc6e590791449d14ab820099e67e599d497d4"
     },
     {
       "path": "src/shared_models/schemas.py",
@@ -2929,8 +2934,8 @@
     },
     {
       "path": "src/utils/logging.py",
-      "bytes": 4456,
-      "sha256": "f8752fe43b986b8e1050384bc2283f8f78f37c0589fd11e76951893e228acf8e"
+      "bytes": 4707,
+      "sha256": "dc21034faa76740a5f795f60fafc373443d743dd41c1aa77f655b138b7b9a048"
     },
     {
       "path": "src/utils/time_helpers.py",
@@ -3389,8 +3394,8 @@
     },
     {
       "path": "tests/ml/test_runtime_logging.py",
-      "bytes": 26145,
-      "sha256": "43ad6e11765875a299e490a1114f2a55ba9797a1c593ca7abc0e43a6e9b29dfd"
+      "bytes": 32179,
+      "sha256": "ed336727c1a429d2e783fd62ce72992328c7ac5f74c2fab0ad3f1c109bcbb0ed"
     },
     {
       "path": "tests/ml/test_serving_runtime.py",

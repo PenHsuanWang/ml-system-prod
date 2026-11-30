@@ -41,8 +41,27 @@ async def acknowledge_terminal(
     snapshot = AcknowledgementSnapshot(
         command.command_id, job.job_id, job.attempt_id, job.spec_digest, job.state, job.revision
     )
-    await store.persist(snapshot)
-    await ack()
+    fields = {
+        "job_id": command.job_id,
+        "attempt_id": command.attempt_id,
+        "outbox_event_id": command.command_id,
+    }
+    logger.debug(
+        "Terminal delivery is eligible for acknowledgement",
+        extra={**fields, "event": "training.ack.eligible", "current_state": job.state},
+    )
+    phase = "ack_snapshot"
+    try:
+        await store.persist(snapshot)
+        phase = "ack_transport"
+        await ack()
+    except Exception:
+        logger.warning(
+            "Training acknowledgement interrupted",
+            exc_info=True,
+            extra={**fields, "event": "training.ack.failed", "phase": phase},
+        )
+        raise
     logger.info(
         "training.message.acked",
         extra={

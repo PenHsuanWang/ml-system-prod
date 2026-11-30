@@ -4,12 +4,23 @@ import json
 import logging
 import sys
 from collections import OrderedDict
+from math import isfinite
 from threading import Lock
 from time import monotonic
 
 from src.shared_models.context import job_id_context, request_id_context
 from src.shared_models.runtime_logging import FIELDS, runtime_log_context
 from src.utils.time_helpers import utc_now_iso
+
+
+def _safe_scalar(value: object) -> bool:
+    if type(value) is str:
+        return len(value) <= 256
+    if type(value) is int:
+        return value.bit_length() <= 848
+    if type(value) is float:
+        return isfinite(value)
+    return type(value) is bool
 
 
 class JsonFormatter(logging.Formatter):
@@ -38,17 +49,13 @@ class JsonFormatter(logging.Formatter):
             "job_id": job_id_context.get(),
             "process_id": record.process,
         }
-        data["event"] = getattr(record, "event", "application.message")
+        data["event"] = "application.message"
         fields = {
             **runtime_log_context.get(),
             **{key: value for key, value in record.__dict__.items() if key in FIELDS},
         }
         for key, value in fields.items():
-            if (
-                key in FIELDS
-                and isinstance(value, (str, int, float, bool))
-                and len(str(value)) <= 256
-            ):
+            if key in FIELDS and _safe_scalar(value):
                 data[key] = value
         if record.exc_info and record.exc_info[0] is not None:
             # Exception messages and source lines can contain connection secrets
@@ -67,7 +74,7 @@ class RepeatedFailureFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         event = getattr(record, "event", "")
-        if record.levelno < logging.WARNING or not event:
+        if record.levelno < logging.WARNING or type(event) is not str or not event:
             return True
         fields = runtime_log_context.get()
         key = (
@@ -80,6 +87,7 @@ class RepeatedFailureFilter(logging.Filter):
             getattr(record, "attempt_id", fields.get("attempt_id")),
             getattr(record, "error_code", fields.get("error_code")),
         )
+        key = tuple(value if _safe_scalar(value) else None for value in key)
         now = monotonic()
         with self.lock:
             previous = self.seen.get(key)

@@ -18,6 +18,7 @@ from src.infrastructure.messaging.ml_rabbitmq import TASK_NAME
 from src.infrastructure.messaging.training_ack import RedisAcknowledgementStore
 from src.infrastructure.ml_tracing import operation
 from src.shared_models.context import bind_job_context
+from src.shared_models.runtime_logging import diagnostic_context
 
 
 def build_broker():
@@ -83,6 +84,10 @@ def build_broker():
                 ):
                     break
                 if draining.is_set():
+                    logging.getLogger(__name__).info(
+                        "Training delivery waiting for capacity during drain",
+                        extra={"event": "training.delivery.draining", "phase": "capacity"},
+                    )
                     return {"state": "DRAINING", "command_id": command.command_id}
                 await asyncio.sleep(1)
         try:
@@ -117,6 +122,10 @@ def build_broker():
                 )
             if draining.is_set():
                 # Manual mode leaves this delivery unacked; channel closure requeues it.
+                logging.getLogger(__name__).info(
+                    "Training delivery unacknowledged at drain",
+                    extra={"event": "training.delivery.draining", "phase": "ack_wait"},
+                )
                 return {"state": "DRAINING", "command_id": command.command_id}
             # Only Control recovers stale SQL claims in the Pod profile. A Worker
             # never steals another attempt to decide whether its delivery can ACK.
@@ -151,6 +160,7 @@ def build_broker():
         carrier = json.loads(command.context_json)
         with (
             bind_job_context(command.job_id, carrier.get("x-request-id")),
+            diagnostic_context(attempt_id=command.attempt_id, outbox_event_id=command.command_id),
             operation(
                 "ml.training.execute",
                 carrier=carrier,
@@ -161,6 +171,10 @@ def build_broker():
                 },
             ),
         ):
+            logging.getLogger(__name__).info(
+                "Training command received",
+                extra={"event": "training.delivery.received"},
+            )
             return await run(command, context)
 
     return broker

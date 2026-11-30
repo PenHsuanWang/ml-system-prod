@@ -623,3 +623,155 @@ def test_gateway_initial_route_failures_preserve_http_and_safe_diagnostics(
     assert diagnostics[0]["phase"] == "route_lookup"
     assert response.json()["request_id"] == response.headers["x-request-id"] == "route-review"
     assert "SQL_PASSWORD_SENTINEL" not in output.getvalue() + response.text
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("auth", "AUTHENTICATION_FAILURE"),
+        ("denied", "AUTHORIZATION_FAILURE"),
+        ("timeout", "DEPENDENCY_TIMEOUT"),
+        ("connection", "CONNECTION_FAILURE"),
+        ("unknown", "UNEXPECTED_ERROR"),
+    ],
+)
+def test_mlflow_failure_uses_typed_evidence_and_re_raises(output, monkeypatch, failure, expected):
+    import mlflow
+    from mlflow.exceptions import MlflowException
+    from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
+    from requests.exceptions import ConnectionError as RequestsConnectionError
+    from requests.exceptions import Timeout
+
+    from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
+
+    private = "https://PRIVATE_HOST/token=PRIVATE_TOKEN"
+    error = {
+        "auth": MlflowException(private, error_code=UNAUTHENTICATED),
+        "denied": MlflowException(private, error_code=PERMISSION_DENIED),
+        "timeout": Timeout(private),
+        "connection": RequestsConnectionError(private),
+        "unknown": RuntimeError(f"token expired at {private}"),
+    }[failure]
+
+    def reject(name):
+        raise error
+
+    monkeypatch.setattr(
+        mlflow, "MlflowClient", lambda **kwargs: SimpleNamespace(get_experiment_by_name=reject)
+    )
+    with bind_job_context("job-one", "req-one"), pytest.raises(type(error)) as raised:
+        MLflowExperimentTracker(private)
+    assert raised.value is error
+    (row,) = [row for row in records(output) if row["event"] == "mlflow.operation.failed"]
+    assert row["phase"] == "experiment.lookup" and row["dependency"] == "mlflow"
+    assert row["error_code"] == expected and row["elapsed_ms"] >= 0
+    assert row["request_id"] == "req-one" and row["job_id"] == "job-one"
+    assert "PRIVATE_" not in output.getvalue()
+
+
+def test_mlflow_download_and_integrity_failures_are_distinct(output, monkeypatch, tmp_path):
+    import mlflow
+    from requests.exceptions import Timeout
+
+    from src.domain.ml import MLError
+    from src.infrastructure.serving.materializer import BundleMaterializer
+
+    run_id = "a" * 32
+    cache = tmp_path / ("b" * 64)
+    materializer = BundleMaterializer(tmp_path, "https://example.test")
+    error = Timeout("PRIVATE_ARTIFACT_URL")
+
+    def download(*args):
+        raise error
+
+    monkeypatch.setattr(
+        mlflow, "MlflowClient", lambda **kwargs: SimpleNamespace(download_artifacts=download)
+    )
+    with pytest.raises(Timeout) as raised:
+        materializer.materialize(f"runs:/{run_id}/bundle", cache.name)
+    assert raised.value is error and not cache.exists()
+    cache.mkdir()
+    with pytest.raises(MLError, match="Invalid EBM JSON contract"):
+        materializer.materialize(f"runs:/{run_id}/bundle", cache.name)
+    failures = [row for row in records(output) if row["event"] == "mlflow.operation.failed"]
+    assert [(r["phase"], r["error_code"], r["run_id"]) for r in failures] == [
+        ("artifact.download", "DEPENDENCY_TIMEOUT", run_id),
+        ("artifact.verify", "ARTIFACT_VERIFICATION_FAILURE", run_id),
+    ]
+    assert "PRIVATE_ARTIFACT_URL" not in output.getvalue()
+
+
+def test_tracking_termination_failure_preserves_terminal_sql(components, actor, intent, output):
+    from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
+
+    job = components.services.training.submit(actor, "tracking-fault", intent)
+    command = SQLOutboxRepository(components.database).lease(1)[0].command
+    supervisor = components.supervisor()
+    error = RuntimeError("PRIVATE_TRACKING_SECRET")
+
+    def reject(run_id, status):
+        assert components.training.get(job.job_id).state == "SUCCEEDED"
+        raise error
+
+    supervisor.tracker.finish = reject
+    with pytest.raises(RuntimeError) as raised:
+        supervisor.execute(command)
+    assert raised.value is error
+    assert components.training.get(job.job_id).state == "SUCCEEDED"
+    rows = [row for row in records(output) if row["job_id"] == job.job_id]
+    events = [row["event"] for row in rows]
+    assert events.index("training.attempt.finalized") < events.index(
+        "training.tracking.finish_failed"
+    )
+    assert "training.finalize.failed" not in events
+    assert "training.tracking.finished" not in events
+    assert "PRIVATE_TRACKING_SECRET" not in output.getvalue()
+
+
+def test_optional_unsupported_fields_do_not_break_failure_filter(output):
+    from src.utils.logging import RepeatedFailureFilter
+
+    handler = logging.getLogger("src").handlers[0]
+    handler.addFilter(RepeatedFailureFilter())
+    logging.getLogger("src.test").warning(
+        "Operation remained pending",
+        extra={
+            "event": "operation.pending",
+            "phase": ["PRIVATE_PHASE"],
+            "elapsed_ms": float("nan"),
+        },
+    )
+    (row,) = records(output)
+    assert row["event"] == "operation.pending"
+    assert "phase" not in row and "elapsed_ms" not in row
+
+
+def test_local_serving_readiness_failure_does_not_assert_physical_stop(
+    output, monkeypatch, tmp_path
+):
+    import httpx
+
+    from src.infrastructure.deployment.local_serving import LocalServingExecutor
+    from tests.ml.test_serving_runtime import deployment as fixture
+
+    deployment = fixture.__wrapped__()
+    executor = LocalServingExecutor(tmp_path)
+    directory = tmp_path / deployment.deployment_id
+    directory.mkdir()
+    import time
+
+    (directory / "instance.json").write_text(
+        json.dumps({"address": "http://localhost:8000", "created_at": time.time()})
+    )
+
+    def probe(*args, **kwargs):
+        raise httpx.ReadTimeout("PRIVATE_READINESS_URL")
+
+    monkeypatch.setattr(httpx, "get", probe)
+    assert executor.ready(deployment) is False
+    (row,) = records(output)
+    assert row["event"] == "deployment.runtime.readiness_pending"
+    assert row["error_code"] == "UPSTREAM_TIMEOUT"
+    assert row["deployment_id"] == deployment.deployment_id
+    assert row["generation"] == deployment.generation
+    assert "stop_confirmed" not in row and "PRIVATE_READINESS_URL" not in output.getvalue()
