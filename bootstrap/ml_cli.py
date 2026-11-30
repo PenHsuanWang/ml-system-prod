@@ -84,7 +84,7 @@ def control(settings: MLSettings, once: bool) -> None:
                 )
                 components.training.expire_queued()
                 if settings.training_backend == "pod":
-                    reconciler.tick()
+                    cycle_failed = reconciler.tick()
                 for claim, ref in (
                     ()
                     if settings.training_backend == "pod"

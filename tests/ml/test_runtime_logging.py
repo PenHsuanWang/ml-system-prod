@@ -495,18 +495,39 @@ async def test_sql_relay_retry_return_does_not_assert_a_scheduled_retry(
     assert before["lease_token"] not in output.getvalue()
 
 
-@pytest.mark.parametrize("scenario", ["idle", "pending", "unavailable", "conflict", "training"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "idle",
+        "pending",
+        "unavailable",
+        "conflict",
+        "training",
+        "pod-running",
+        "pod-unknown",
+        "pod-stopped",
+        "pod-failed",
+        "pod-fenced",
+    ],
+)
 def test_control_health_counts_observed_failures_without_claiming_completion(
     components, output, monkeypatch, scenario
 ):
+    from dataclasses import replace
+
     from bootstrap import ml_cli
+    from src.application.training.supervisor import TrainingSupervisor
     from src.domain.ml import Conflict, Unavailable
+    from src.domain.training.execution import ExecutionObservation
     from tests.ml.test_serving_runtime import deployment as fixture
 
     clock = [0.0]
     monkeypatch.setattr(runtime_logging, "monotonic", lambda: clock[0])
     monkeypatch.setenv("ML_LOG_HEALTH_INTERVAL_SECONDS", "1")
+    pod = scenario.startswith("pod-")
     has_deployment = scenario not in {"idle", "training"}
+    reconciled = []
+    stop_outcomes = []
     value = fixture.__wrapped__()
 
     class Transaction:
@@ -527,14 +548,41 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
     def monitor(*args):
         raise Unavailable("PRIVATE_TRAINING_DEPENDENCY")
 
-    def reconcile(*args):
+    def reconcile(deployment):
+        reconciled.append(deployment)
         if scenario == "unavailable":
             raise Unavailable("PRIVATE_SERVING_DEPENDENCY")
         if scenario == "conflict":
             raise Conflict("PRIVATE_FENCE_DETAIL")
         # A returned reconcile call can still mean pending; it does not prove activation.
 
-    claim = SimpleNamespace(job=SimpleNamespace(job_id="synthetic-recovery-job"))
+    job = SimpleNamespace(
+        job_id="synthetic-recovery-job",
+        attempt_id="recovery-attempt",
+        cancel_requested=False,
+        deadline=float("inf"),
+        phase="RUNNING",
+        state="RUNNING",
+    )
+    claim = SimpleNamespace(job=job)
+
+    def inspect(handle):
+        if scenario == "pod-failed":
+            raise Unavailable("PRIVATE_POD_DEPENDENCY")
+        if scenario == "pod-fenced":
+            raise Conflict("PRIVATE_FENCE_DETAIL")
+        return ExecutionObservation(scenario.removeprefix("pod-").upper(), exit_code=1)
+
+    supervisor = TrainingSupervisor(
+        repository=SimpleNamespace(
+            heartbeat=lambda _: job,
+            stop=lambda _, code, *, confirmed: stop_outcomes.append((code, confirmed)),
+        ),
+        executor=SimpleNamespace(inspect=inspect, result=lambda _: None),
+        registry=None,
+        tracker=None,
+        evaluator=None,
+    )
     reference = json.dumps(
         {"execution_id": "exec-one", "directory": "/synthetic", "identity_json": "{}"}
     )
@@ -542,10 +590,10 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
         database=SimpleNamespace(transaction=Transaction, close=lambda: None),
         training=SimpleNamespace(
             expire_queued=lambda: None,
-            recoverable=lambda _: [(claim, reference)] if scenario == "training" else [],
+            recoverable=lambda _: [(claim, reference)] if pod or scenario == "training" else [],
         ),
         deployments=SimpleNamespace(),
-        supervisor=lambda: SimpleNamespace(monitor=monitor),
+        supervisor=lambda: supervisor if pod else SimpleNamespace(monitor=monitor),
     )
     monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
     monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
@@ -554,11 +602,45 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
     monkeypatch.setattr(
         ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
     )
-    ml_cli.control(components.settings, once=True)
+    settings = replace(components.settings, training_backend="pod") if pod else components.settings
+    ml_cli.control(settings, once=True)
     (summary,) = [r for r in records(output) if r["event"] == "control.health.summary"]
     assert summary["iterations"] == 1
     assert summary["processed"] == int(has_deployment)  # Scanned rows, never a success count.
-    assert summary["failures"] == int(scenario in {"unavailable", "conflict", "training"})
+    assert summary["failures"] == int(
+        scenario in {"unavailable", "conflict", "training", "pod-failed"}
+    )
+    assert reconciled == ([value] if has_deployment else [])
+    if pod:
+        recovery_rows = [
+            row
+            for row in records(output)
+            if row["event"].startswith("training.recovery.")
+            or row["event"] == "training.execution.stop_observed"
+        ]
+        expected_events = {
+            "pod-running": ["training.recovery.observed"],
+            "pod-unknown": ["training.recovery.observed", "training.execution.stop_observed"],
+            "pod-stopped": [
+                "training.recovery.observed",
+                "training.execution.stop_observed",
+                "training.recovery.completed",
+            ],
+            "pod-failed": ["training.recovery.pending"],
+            "pod-fenced": ["training.recovery.claim_rejected"],
+        }
+        assert [row["event"] for row in recovery_rows] == [
+            "training.recovery.claimed",
+            *expected_events[scenario],
+        ]
+        for row in recovery_rows:
+            assert row["job_id"] == job.job_id and row["attempt_id"] == job.attempt_id
+            assert row["execution_id"] == "exec-one"
+            assert row["request_id"] is None and "outbox_event_id" not in row
+        assert stop_outcomes == {
+            "pod-unknown": [("EXECUTION_UNCERTAIN", False)],
+            "pod-stopped": [("TRAINING_FAILED", True)],
+        }.get(scenario, [])
     assert not any(r.get("outcome") == "success" for r in records(output))
     assert not any(r["event"] == "deployment.route.activated" for r in records(output))
     assert "PRIVATE_" not in output.getvalue()
@@ -775,3 +857,127 @@ def test_local_serving_readiness_failure_does_not_assert_physical_stop(
     assert row["deployment_id"] == deployment.deployment_id
     assert row["generation"] == deployment.generation
     assert "stop_confirmed" not in row and "PRIVATE_READINESS_URL" not in output.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery_raises", [False, True])
+async def test_worker_recovers_another_job_without_inheriting_delivery_context(
+    components, monkeypatch, output, recovery_raises
+):
+    from dataclasses import asdict
+    from threading import get_ident
+
+    from taskiq import TaskiqEvents
+
+    from bootstrap import ml_worker
+    from src.domain.training.execution import ExecutionHandle, ExecutionObservation
+    from src.infrastructure.messaging import ml_topology
+
+    command = TrainingCommand(
+        "command-a",
+        "job-a",
+        "attempt-a",
+        "a" * 64,
+        context_json=json.dumps(
+            {
+                "x-request-id": "request-a",
+                "traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+            }
+        ),
+    )
+    claim = SimpleNamespace(
+        job=SimpleNamespace(job_id="job-b", attempt_id="attempt-b"),
+    )
+    handle = ExecutionHandle("execution-b", "/synthetic", "{}")
+    loop_thread = get_ident()
+    inspections = []
+
+    def inspect(execution):
+        assert execution == handle
+        assert get_ident() != loop_thread
+        inspections.append(execution.execution_id)
+        logging.getLogger("src.test").info(
+            "Recovery inspection", extra={"event": "test.recovery.inspect"}
+        )
+        if recovery_raises:
+            raise RuntimeError("PRIVATE_RECOVERY_SENTINEL")
+        return ExecutionObservation("STOPPED", exit_code=1)
+
+    supervisor = components.supervisor()
+    supervisor.execute = lambda _: None
+    supervisor.executor = SimpleNamespace(inspect=inspect, result=lambda _: None)
+    supervisor.repository = SimpleNamespace(
+        heartbeat=lambda _: SimpleNamespace(cancel_requested=False, deadline=float("inf")),
+        stop=lambda *args, **kwargs: None,
+    )
+
+    class Broker:
+        def __init__(self):
+            self.callbacks = {}
+
+        def on_event(self, event):
+            def register(callback):
+                self.callbacks[event] = callback
+                return callback
+
+            return register
+
+        def task(self, **kwargs):
+            def register(callback):
+                self.delivery = callback
+                return callback
+
+            return register
+
+    async def acknowledge(repository, delivered, store, ack):
+        assert delivered == command
+        if inspections:
+            logging.getLogger("src.test").info(
+                "Delivery resumed", extra={"event": "test.delivery.resumed"}
+            )
+            return {"job_id": command.job_id}
+        return None
+
+    broker = Broker()
+    monkeypatch.setattr(ml_topology, "build_training_broker", lambda *args: broker)
+    monkeypatch.setattr(ml_worker, "configure_telemetry", lambda _: None)
+    monkeypatch.setattr(ml_worker.MLSettings, "from_env", lambda: components.settings)
+    monkeypatch.setattr(
+        ml_worker,
+        "build_components",
+        lambda _: SimpleNamespace(
+            supervisor=lambda **kwargs: supervisor,
+            training=SimpleNamespace(recoverable=lambda _: [(claim, json.dumps(asdict(handle)))]),
+            database=SimpleNamespace(close=lambda: None),
+        ),
+    )
+    monkeypatch.setattr(ml_worker, "acknowledge_terminal", acknowledge)
+    ml_worker.build_broker()
+    await broker.callbacks[TaskiqEvents.WORKER_STARTUP](None)
+    try:
+        assert await broker.delivery(asdict(command), SimpleNamespace(ack=None)) == {
+            "job_id": "job-a"
+        }
+    finally:
+        await broker.callbacks[TaskiqEvents.WORKER_SHUTDOWN](None)
+
+    rows = records(output)
+    recovered = [row for row in rows if row["job_id"] == "job-b"]
+    expected = ["test.recovery.inspect"]
+    if recovery_raises:
+        expected += ["training.monitor.failed", "training.reconciliation.pending"]
+    else:
+        expected += ["training.execution.stop_observed"]
+    assert [row["event"] for row in recovered] == expected
+    for row in recovered:
+        assert row["attempt_id"] == "attempt-b" and row["execution_id"] == "execution-b"
+        assert row["request_id"] is None and "outbox_event_id" not in row
+        assert row["trace_id"] is None and row["span_id"] is None
+    delivered = next(row for row in rows if row["event"] == "training.delivery.received")
+    resumed = next(row for row in rows if row["event"] == "test.delivery.resumed")
+    assert resumed["trace_id"] == "a" * 32 and delivered["span_id"] is not None
+    for key in ("job_id", "attempt_id", "outbox_event_id", "request_id", "trace_id", "span_id"):
+        assert resumed[key] == delivered[key]
+    assert resumed["job_id"] == "job-a" and resumed["request_id"] == "request-a"
+    assert resumed["attempt_id"] == "attempt-a" and resumed["outbox_event_id"] == "command-a"
+    assert "PRIVATE_RECOVERY_SENTINEL" not in output.getvalue()

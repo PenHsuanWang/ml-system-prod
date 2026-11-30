@@ -7,6 +7,8 @@ import os
 import signal
 import threading
 
+from opentelemetry import context as trace_context
+
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.ml_wiring import build_components
@@ -135,20 +137,26 @@ def build_broker():
                 else await asyncio.to_thread(components.training.recoverable, settings.stale_after)
             )
             for claim, ref in recoveries:
-                try:
-                    await asyncio.to_thread(
-                        state["supervisor"].monitor, claim, ExecutionHandle(**json.loads(ref))
-                    )
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Reconciliation pending job=%s",
-                        claim.job.job_id,
-                        extra={
-                            "event": "training.reconciliation.pending",
-                            "job_id": claim.job.job_id,
-                            "attempt_id": claim.job.attempt_id,
-                        },
-                    )
+                with (
+                    bind_job_context(claim.job.job_id, None),
+                    diagnostic_context(isolate=True, attempt_id=claim.job.attempt_id),
+                ):
+                    # Recovery has no authoritative delivery carrier. to_thread copies this scope.
+                    trace_token = trace_context.attach(trace_context.Context())
+                    handle = None
+                    try:
+                        handle = ExecutionHandle(**json.loads(ref))
+                        await asyncio.to_thread(state["supervisor"].monitor, claim, handle)
+                    except Exception:
+                        logging.getLogger(__name__).warning(
+                            "Recovery reconciliation pending",
+                            extra={
+                                "event": "training.reconciliation.pending",
+                                "execution_id": handle.execution_id if handle else None,
+                            },
+                        )
+                    finally:
+                        trace_context.detach(trace_token)
             await asyncio.sleep(2)
 
     @broker.task(task_name=TASK_NAME, ack_type="manual")
