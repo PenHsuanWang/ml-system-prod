@@ -178,3 +178,49 @@ qualification, log access control, dashboards and alert policy remain deployment
 responsibilities. [The implementation report](reviews/runtime-observability-report.md)
 separates local process evidence, blocked Compose/Kubernetes checks and enterprise
 qualification. Production acceptance remains false.
+
+## Diagnosing training and MLflow operation failures
+
+Use the request ID or job ID to find `training.delivery.received`. Follow the
+outbox event and attempt IDs through `training.execution.launched`, the execution
+ID, bundle registration and `training.attempt.finalized`. A finalize event
+records the SQL terminal commit. `training.tracking.finished` records the
+subsequent tracker return. If `training.tracking.finish_failed` appears with
+`outcome=sql_terminal`, inspect the matching tracker run and SQL job individually.
+The delivery loop retains its existing acknowledgement eligibility check. At DEBUG,
+`training.ack.eligible` follows the terminal SQL check. `training.ack.failed`
+identifies snapshot persistence or broker ACK callback. `training.message.acked`
+records the successful callback.
+
+For MLflow, filter `event=mlflow.operation.failed`. The `phase` describes the
+existing SDK operation and `elapsed_ms` includes its elapsed time. An SDK
+authentication or authorization status is classified separately. Typed transport
+timeouts and connection errors are classified without reading exception text.
+Unknown codes remain `UNEXPECTED_ERROR`. The diagnostic does not infer token
+expiration, retry eligibility or the identity of a private server. Artifact
+download and bundle verification have distinct phases. An immutable registry
+origin conflict has its own code. Enable DEBUG for operation returns or confirmed
+model version reuse. Experiment and run names, remote response bodies, URLs,
+local artifact paths, metric values and credentials are omitted.
+
+At DEBUG, `control.phase.started` and `control.phase.returned` show the existing
+sequential Training and Deployment reconciliation intervals. Their order helps
+locate an iteration that stops progressing. The readiness of an existing local
+instance can remain unconfirmed because the request timed out, the request
+failed, a response could not be parsed, or the response did not confirm readiness.
+The DEBUG event preserves the observed result while the existing timeout and
+ownership checks govern execution. A malformed instance metadata read emits a
+warning. A Gateway 503 can be correlated to the initial route lookup, assignment,
+resolution, readiness, upstream response or final route recheck. Gateway errors
+keep their existing public status and envelope. No prediction request or response
+payload is included in the diagnostic.
+
+Runtime role and environment come from the existing formatter. Supervisor
+configuration reports the selected backends, training timeout, pending limit and
+a supplied syntactically valid image digest. These fields describe configuration.
+Image and source qualification still follow the existing deployment contract.
+
+Serving recovery and stale metadata handling remain PR-B scope. MLflow
+dependency and durable termination behavior belong to PR-C. Reconciliation
+isolation and delivery liveness belong to PR-D. Runtime configuration, experiment
+tracking and canonical data transformation are assigned to PR-E through PR-G.

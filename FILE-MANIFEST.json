@@ -1018,6 +1018,26 @@
       "sha256": "93728db982b5f6965b3f3294309cc8ae0823043a93cfa4d2f33ca504e52d6817"
     },
     {
+      "path": "docs/evidence/runtime-observability-pr-a/SHA256SUMS.txt",
+      "bytes": 266,
+      "sha256": "f3dd7cdf0bb89d2ea6e0532463877199d69136c7280181d1c266962b8f3f6c90"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr-a/representative-events.jsonl",
+      "bytes": 38143,
+      "sha256": "6ee59eab7cb17a6910134543298e484d457972bbb446ec4598563b2c4a954558"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr-a/review-description.md",
+      "bytes": 1590,
+      "sha256": "63ef9b154604f67af0837e047793afd858c4822286e735c6800e4265b8bf1bcf"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr-a/verification.json",
+      "bytes": 7861,
+      "sha256": "7cac866f0e579ad6622c289ea73ee745bf21bd325202725385640ff55253bf0a"
+    },
+    {
       "path": "docs/evidence/runtime-observability-pr26-20261130/SHA256SUMS.txt",
       "bytes": 351,
       "sha256": "19f778abb6f17f546d32593b2ce9225b2e97fd8ce388cbdadb99c81ddc077ccc"
@@ -1218,6 +1238,11 @@
       "sha256": "09b59cc73b5431a499bd5d291a6cf6e27a3120cbd62256f5f3364745dfaf82c1"
     },
     {
+      "path": "docs/reviews/runtime-observability-hardening.md",
+      "bytes": 13178,
+      "sha256": "c18b96c5356c2f4cd5478ecd5d4db794540bbd98514ff24de7e08b5f011c561f"
+    },
+    {
       "path": "docs/reviews/runtime-observability-report.md",
       "bytes": 39495,
       "sha256": "7fed245e9e815bde333b485857252a68d36bc70291c2a971814e1cc6da54f8b0"
@@ -1269,8 +1294,8 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 14407,
-      "sha256": "440556db105c6565a0c7593b6ec8264a092c00a7c7d1575a494f57ca30ebbbbb"
+      "bytes": 17432,
+      "sha256": "58b749aa51b60465eb3acd4f20a9f0cba06328c8607fe455bcd4fb04dd812304"
     },
     {
       "path": "docs/runtime-source-management.md",
