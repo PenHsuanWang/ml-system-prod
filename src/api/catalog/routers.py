@@ -14,12 +14,35 @@ from src.api.catalog.schemas import (
     SchemaQuery,
     TableQuery,
 )
+from src.api.ml_error_schemas import management_responses
 from src.api.ml_http import ActorDependency
 from src.application.catalog.service import CatalogService
 from src.domain.catalog.models import MetadataPage, MetadataQuery
 from src.domain.ml import Unavailable
 
 router = APIRouter(tags=["catalog discovery"])
+
+_CATALOG_BROWSE_RESPONSES = management_responses(
+    forbidden=(
+        "FORBIDDEN — caller lacks ml:catalog:read, connection/scope is not authorized under "
+        "the deny-by-default discovery policy, policy is unavailable, or policy changed during "
+        "the request."
+    ),
+    validation="SCHEMA_MISMATCH — invalid connection_ref, metadata identifier, or pagination.",
+    capacity_exceeded=(
+        "CAPACITY_EXCEEDED — bounded catalog discovery concurrency slots are occupied. "
+        "Retry with bounded backoff."
+    ),
+    unavailable=(
+        "CATALOG_UNAVAILABLE (external metadata query failed or connection unavailable; "
+        "retryable=false) or DEPENDENCY_UNAVAILABLE (catalog discovery not configured or "
+        "Identity unavailable)."
+    ),
+    gateway_timeout=(
+        "CATALOG_TIMEOUT (retryable=true) — bounded metadata query exceeded its execution "
+        "deadline. Retry with bounded backoff."
+    ),
+)
 
 
 def get_catalog(request: Request) -> CatalogService:
@@ -38,7 +61,31 @@ def response(page: MetadataPage) -> MetadataPageResponse:
     )
 
 
-@router.get("/connections", response_model=ConnectionsResponse)
+@router.get(
+    "/connections",
+    operation_id="connections_api_v1_catalog_connections_get",
+    response_model=ConnectionsResponse,
+    summary="List authorized catalog discovery connections",
+    description=(
+        "Requires `ml:catalog:read` (distinct from `ml:source:manage` and `ml:ingest`). "
+        "Synchronous read-only metadata discovery (safe for bounded retry on transient 503). "
+        "Returns sorted tenant-scoped discovery `connection_ref` names authorized by the "
+        "deny-by-default `databricks-discovery-v1` policy.\n\n"
+        "Discovery is metadata-only and uses a separate deployment-owned identity from "
+        "ingestion workers. Connection visibility does not grant source registration or "
+        "ingestion permission. Mounted only when `ML_CATALOG_ENABLED=true` with approved "
+        "discovery connection and policy files (otherwise returns 404). Pagination: `limit` "
+        "1–100 (default 50), `offset` 0–1,000,000, `next_offset` + `has_more`."
+    ),
+    responses=management_responses(
+        forbidden=("FORBIDDEN — caller lacks ml:catalog:read or discovery policy is unavailable."),
+        validation="SCHEMA_MISMATCH — invalid limit or offset query parameters.",
+        unavailable=(
+            "Catalog discovery is not configured, or Identity service is unavailable. "
+            "Retry with bounded backoff if transient."
+        ),
+    ),
+)
 def connections(
     actor: ActorDependency, service: CatalogDependency, page: Annotated[PageQuery, Query()]
 ) -> ConnectionsResponse:
@@ -52,7 +99,24 @@ def connections(
     )
 
 
-@router.get("/{connection_ref}/catalogs", response_model=MetadataPageResponse)
+@router.get(
+    "/{connection_ref}/catalogs",
+    operation_id="catalogs_api_v1_catalog__connection_ref__catalogs_get",
+    response_model=MetadataPageResponse,
+    summary="List authorized catalogs for a discovery connection",
+    description=(
+        "Requires `ml:catalog:read` and a deny-by-default tenant/actor discovery grant on "
+        "`connection_ref`. Synchronous read-only bounded metadata query (parameterized "
+        "`system.information_schema.catalogs`, bounded deadline, concurrency, and 256 KiB "
+        "response budget). Policy grants are re-validated before and after fetching; a policy "
+        "change mid-request returns 403.\n\n"
+        "Populates `name` on each item (table/column fields are null) and always returns "
+        "`version_discovery='unavailable'`. Metadata visibility never registers sources, "
+        "submits ingestion jobs, or grants ingestion access. Paginated with `limit` 1–100 "
+        "(default 50), `offset` 0–1,000,000, `next_offset`, and `has_more`."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
 def catalogs(
     connection_ref: ConnectionReference,
     actor: ActorDependency,
@@ -66,7 +130,20 @@ def catalogs(
     )
 
 
-@router.get("/{connection_ref}/schemas", response_model=MetadataPageResponse)
+@router.get(
+    "/{connection_ref}/schemas",
+    operation_id="schemas_api_v1_catalog__connection_ref__schemas_get",
+    response_model=MetadataPageResponse,
+    summary="List authorized schemas in a catalog",
+    description=(
+        "Requires `ml:catalog:read` and an authorized discovery scope matching `(connection_ref, "
+        "catalog)`. Synchronous read-only bounded metadata query against "
+        "`system.information_schema.schemata` with pre/post policy revalidation.\n\n"
+        "Populates `name` on each item (table/column fields are null) and always returns "
+        "`version_discovery='unavailable'`. Does not authorize data ingestion."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
 def schemas(
     connection_ref: ConnectionReference,
     actor: ActorDependency,
@@ -82,7 +159,23 @@ def schemas(
     )
 
 
-@router.get("/{connection_ref}/tables", response_model=MetadataPageResponse)
+@router.get(
+    "/{connection_ref}/tables",
+    operation_id="tables_api_v1_catalog__connection_ref__tables_get",
+    response_model=MetadataPageResponse,
+    summary="List authorized tables in a schema",
+    description=(
+        "Requires `ml:catalog:read` and an authorized discovery scope matching `(connection_ref, "
+        "catalog, schema)`. Pass the schema identifier using the query parameter name `schema`. "
+        "Synchronous read-only bounded metadata query against `system.information_schema.tables` "
+        "with pre/post policy revalidation.\n\n"
+        "Populates `name`, `table_type`, and `data_format` (column fields are null) and always "
+        "returns `version_discovery='unavailable'` (Delta version discovery is unsupported; "
+        "obtain an approved fixed `delta_version` separately before calling "
+        "`POST /api/v1/ingestion/sources`)."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
 def tables(
     connection_ref: ConnectionReference,
     actor: ActorDependency,
@@ -98,7 +191,23 @@ def tables(
     )
 
 
-@router.get("/{connection_ref}/columns", response_model=MetadataPageResponse)
+@router.get(
+    "/{connection_ref}/columns",
+    operation_id="columns_api_v1_catalog__connection_ref__columns_get",
+    response_model=MetadataPageResponse,
+    summary="List authorized columns in a table",
+    description=(
+        "Requires `ml:catalog:read` and an authorized discovery scope matching `(connection_ref, "
+        "catalog, schema, table)` and column allowlist. Pass the schema identifier using query "
+        "parameter `schema`. Synchronous read-only bounded metadata query against "
+        "`system.information_schema.columns` with pre/post policy revalidation.\n\n"
+        "Populates `name`, `native_type`, `nullable`, `ingestion_type` (null when unsupported), "
+        "and `supported` (table-level fields are null). Always returns "
+        "`version_discovery='unavailable'`. Returns metadata only; never reads table rows or "
+        "authorizes ingestion."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
 def columns(
     connection_ref: ConnectionReference,
     actor: ActorDependency,

@@ -3,7 +3,7 @@
 import json
 from typing import Annotated, cast
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Path, Query, Request
 
 from src.api.ingestion.source_schemas import (
     ConnectionResponse,
@@ -12,12 +12,46 @@ from src.api.ingestion.source_schemas import (
     SourceResponse,
     SourceVersionRequest,
 )
+from src.api.ml_error_schemas import management_responses
 from src.api.ml_http import ActorDependency
 from src.application.ingestion.source_management import SourceManagementService
 from src.domain.ingestion.models import ExtractionLimits, SourceDefinition
 from src.domain.ml import Unavailable
 
 router = APIRouter(tags=["data sources"])
+
+_SOURCE_REGISTER_EXAMPLES = {
+    "databricks_sql": {
+        "summary": "Register an immutable Databricks SQL source version within policy scope",
+        "value": {
+            "source_id": "synthetic-source",
+            "version": "v1",
+            "adapter_type": "databricks-sql",
+            "connection_ref": "synthetic-warehouse",
+            "table": ["synthetic_catalog", "synthetic_schema", "synthetic_table"],
+            "delta_version": 128,
+            "projection": [{"name": "temperature", "type": "float"}],
+            "predicates": [{"column": "temperature", "operator": "ge", "value": 0}],
+            "allowed_actor_ids": ["synthetic-ingestion-client"],
+        },
+    },
+}
+
+_SOURCE_VERSION_EXAMPLES = {
+    "next_version": {
+        "summary": "Register a new immutable version for an existing source_id",
+        "value": {
+            "version": "v2",
+            "adapter_type": "databricks-sql",
+            "connection_ref": "synthetic-warehouse",
+            "table": ["synthetic_catalog", "synthetic_schema", "synthetic_table"],
+            "delta_version": 129,
+            "projection": [{"name": "temperature", "type": "float"}],
+            "predicates": [{"column": "temperature", "operator": "ge", "value": 0}],
+            "allowed_actor_ids": ["synthetic-ingestion-client"],
+        },
+    },
+}
 
 
 def management(request: Request) -> SourceManagementService:
@@ -47,16 +81,74 @@ def public_source(value: tuple[SourceDefinition, bool]) -> dict[str, object]:
     }
 
 
-@router.get("/connections", response_model=list[ConnectionResponse])
+@router.get(
+    "/connections",
+    operation_id="connections_api_v1_ingestion_connections_get",
+    response_model=list[ConnectionResponse],
+    summary="List authorized source management connections",
+    description=(
+        "Requires `ml:source:manage` (distinct from `ml:catalog:read` and `ml:ingest`). "
+        "Synchronous read-only listing (safe for bounded retry on transient 503) of backend-"
+        "owned `connection_ref` identifiers permitted for the authenticated tenant by the "
+        "deployment access policy. Credentials, hostnames, and tokens are never returned. "
+        "Returns 503 when ingestion is enabled without Databricks source management."
+    ),
+    responses=management_responses(
+        forbidden="The authenticated account lacks ml:source:manage or policy access.",
+        unavailable=(
+            "Source management is not configured (for example ML_DATABRICKS_ENABLED=false), "
+            "or Identity/SQL storage is unavailable. Retry with bounded backoff if transient."
+        ),
+    ),
+)
 def connections(
     actor: ActorDependency, service: SourceManagementDependency
 ) -> list[dict[str, str]]:
     return [{"connection_ref": ref} for ref in service.connections(actor)]
 
 
-@router.post("/sources", response_model=SourceResponse, status_code=201)
+@router.post(
+    "/sources",
+    operation_id="register_api_v1_ingestion_sources_post",
+    response_model=SourceResponse,
+    status_code=201,
+    summary="Register an immutable runtime source version",
+    description=(
+        "Requires `ml:source:manage` and a matching tenant grant in the deployment access "
+        "policy. Registers an immutable `(tenant_id, source_id, version)` definition for "
+        "`adapter_type='databricks-sql'` referencing a backend-owned `connection_ref`, three-"
+        "part `table`, fixed `delta_version`, typed `projection`, structured AND `predicates`, "
+        "`limits`, and `allowed_actor_ids`.\n\n"
+        "**Immutability & replay semantics:** No `Idempotency-Key` header is used. Repeating an "
+        "equivalent canonical registration for the same `(source_id, version)` returns the "
+        "existing resource with HTTP 201 preserving its current `enabled` flag (replay never "
+        "re-enables a disabled source). Submitting different configuration for an existing "
+        "version returns 409; configuration updates require a new version. Always returns "
+        "`external_qualification='not_verified'` (does not verify live warehouse connectivity "
+        "or Delta history availability)."
+    ),
+    responses=management_responses(
+        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        forbidden=(
+            "Caller lacks ml:source:manage or request exceeds deployment access policy grants "
+            "(connection, table scope, columns, predicates, limits, or allowed_actor_ids)."
+        ),
+        not_found="Unknown tenant or connection reference.",
+        conflict="Approved source versions are immutable (existing version has different content).",
+        validation=(
+            "SCHEMA_MISMATCH — invalid request body, unknown fields, or out-of-range values."
+        ),
+        unavailable=(
+            "Source management is not configured, or Identity/SQL storage is unavailable. "
+            "Re-read GET /api/v1/ingestion/sources/{source_id}/versions/{version} before retrying "
+            "after an ambiguous failure."
+        ),
+    ),
+)
 def register(
-    body: SourceRegisterRequest, actor: ActorDependency, service: SourceManagementDependency
+    body: Annotated[SourceRegisterRequest, Body(openapi_examples=_SOURCE_REGISTER_EXAMPLES)],
+    actor: ActorDependency,
+    service: SourceManagementDependency,
 ) -> dict[str, object]:
     return public_source(
         service.register(
@@ -70,10 +162,36 @@ def register(
     )
 
 
-@router.post("/sources/{source_id}/versions", response_model=SourceResponse, status_code=201)
+@router.post(
+    "/sources/{source_id}/versions",
+    operation_id="version_api_v1_ingestion_sources__source_id__versions_post",
+    response_model=SourceResponse,
+    status_code=201,
+    summary="Register a new immutable version of a source",
+    description=(
+        "Requires `ml:source:manage` and a matching deployment access policy grant. Creates a "
+        "new immutable version under `source_id` without modifying earlier versions.\n\n"
+        "**Immutability & replay semantics:** Same contract as `POST /api/v1/ingestion/sources`: "
+        "identical canonical re-registration returns HTTP 201 preserving the existing `enabled` "
+        "flag; conflicting configuration for an existing version returns 409. Always reports "
+        "`external_qualification='not_verified'`."
+    ),
+    responses=management_responses(
+        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        forbidden="Caller lacks ml:source:manage or request exceeds deployment access policy.",
+        not_found="Unknown tenant or connection reference.",
+        conflict="Approved source versions are immutable (existing version has different content).",
+        validation="SCHEMA_MISMATCH — invalid path parameter or request body.",
+        unavailable=(
+            "Source management is not configured, or Identity/SQL storage is unavailable. "
+            "Re-read GET /api/v1/ingestion/sources/{source_id}/versions/{version} before retrying "
+            "after an ambiguous failure."
+        ),
+    ),
+)
 def version(
-    source_id: str,
-    body: SourceVersionRequest,
+    source_id: Annotated[str, Path(description="Tenant-scoped source family identifier.")],
+    body: Annotated[SourceVersionRequest, Body(openapi_examples=_SOURCE_VERSION_EXAMPLES)],
     actor: ActorDependency,
     service: SourceManagementDependency,
 ) -> dict[str, object]:
@@ -89,14 +207,60 @@ def version(
     )
 
 
-@router.get("/sources", response_model=SourcePage)
-@router.get("/sources/{source_id}/versions", response_model=SourcePage)
+@router.get(
+    "/sources",
+    operation_id="sources_api_v1_ingestion_sources_get",
+    response_model=SourcePage,
+    summary="List authorized runtime source versions",
+    description=(
+        "Requires `ml:source:manage`. Synchronous read-only listing (safe for bounded retry on "
+        "transient 503) of tenant source versions authorized by deployment policy, ordered "
+        "lexicographically by `(source_id, version)`. Includes disabled versions.\n\n"
+        "**Pagination contract:** Uses `limit` (1–100, default 50) and `offset` (0–10,000, "
+        "default 0). SQL pagination precedes policy authorization filtering, and `next_offset` "
+        "is always `offset + limit` (no `has_more` field). A policy-filtered page may be empty "
+        "even when later offsets contain authorized items; advance until the offset ceiling "
+        "(10,000). Concurrent registrations may shift offset pages (not snapshot-consistent)."
+    ),
+    responses=management_responses(
+        bad_request="Invalid source page bounds or stored source integrity verification failure.",
+        forbidden="The authenticated account lacks ml:source:manage.",
+        validation="SCHEMA_MISMATCH — invalid query parameters.",
+    ),
+)
+@router.get(
+    "/sources/{source_id}/versions",
+    operation_id="sources_api_v1_ingestion_sources__source_id__versions_get",
+    response_model=SourcePage,
+    summary="List authorized versions for a source family",
+    description=(
+        "Requires `ml:source:manage`. Synchronous read-only listing (safe for bounded retry on "
+        "transient 503) of policy-authorized versions for `source_id` in ascending version "
+        "order, including disabled versions.\n\n"
+        "**Pagination contract:** Same legacy `SourcePage` contract as "
+        "`GET /api/v1/ingestion/sources` (`limit` 1–100 default 50, `offset` 0–10,000 default 0, "
+        "`next_offset = offset + limit`, no `has_more`; SQL paging precedes policy filtering)."
+    ),
+    responses=management_responses(
+        bad_request="Invalid source page bounds or stored source integrity verification failure.",
+        forbidden="The authenticated account lacks ml:source:manage.",
+        validation="SCHEMA_MISMATCH — invalid path or query parameters.",
+    ),
+)
 def sources(
     actor: ActorDependency,
     service: SourceManagementDependency,
     source_id: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1, le=100, description="Maximum SQL rows to scan before policy filtering (1–100)."
+        ),
+    ] = 50,
+    offset: Annotated[
+        int,
+        Query(ge=0, le=10000, description="Zero-based SQL offset (0–10,000, default 0)."),
+    ] = 0,
 ) -> dict[str, object]:
     return {
         "items": [public_source(v) for v in service.list(actor, source_id, limit, offset)],
@@ -106,22 +270,98 @@ def sources(
     }
 
 
-@router.get("/sources/{source_id}/versions/{version}", response_model=SourceResponse)
+@router.get(
+    "/sources/{source_id}/versions/{version}",
+    operation_id="get_api_v1_ingestion_sources__source_id__versions__version__get",
+    response_model=SourceResponse,
+    summary="Get runtime source version metadata",
+    description=(
+        "Requires `ml:source:manage` and deployment policy authorization. Synchronous read-only "
+        "lookup (safe for bounded retry on transient 503) returning immutable source version "
+        "metadata, `configuration_digest`, `enabled`, and `external_qualification='not_verified'`. "
+        "Disabled versions remain readable to authorized managers. Credentials are excluded."
+    ),
+    responses=management_responses(
+        bad_request="SOURCE_REJECTED — stored source integrity verification failed.",
+        forbidden="Caller lacks ml:source:manage or deployment policy access for this source.",
+        not_found="Source version does not exist in the authenticated tenant.",
+        validation="SCHEMA_MISMATCH — invalid path parameters.",
+    ),
+)
 def get(
-    source_id: str, version: str, actor: ActorDependency, service: SourceManagementDependency
+    source_id: Annotated[str, Path(description="Tenant-scoped source family identifier.")],
+    version: Annotated[str, Path(description="Immutable source version identifier.")],
+    actor: ActorDependency,
+    service: SourceManagementDependency,
 ) -> dict[str, object]:
     return public_source(service.get(actor, source_id, version))
 
 
-@router.post("/sources/{source_id}/versions/{version}/enable", response_model=SourceResponse)
+@router.post(
+    "/sources/{source_id}/versions/{version}/enable",
+    operation_id="enable_api_v1_ingestion_sources__source_id__versions__version__enable_post",
+    response_model=SourceResponse,
+    summary="Enable a registered source version for ingestion",
+    description=(
+        "Requires `ml:source:manage` and deployment policy authorization. Sets `enabled=true` on "
+        "an existing immutable source version without altering its configuration or verifying "
+        "live external connectivity (`external_qualification` remains `'not_verified'`).\n\n"
+        "**Retry semantics:** No idempotency-key or conditional-revision contract exists; blind "
+        "replay after an ambiguous failure could overwrite a concurrent disable by another "
+        "manager. Re-read `GET /api/v1/ingestion/sources/{source_id}/versions/{version}` before "
+        "retrying."
+    ),
+    responses=management_responses(
+        bad_request="SOURCE_REJECTED — stored source integrity verification failed.",
+        forbidden="Caller lacks ml:source:manage or deployment policy access for this source.",
+        not_found="Source version does not exist in the authenticated tenant.",
+        validation="SCHEMA_MISMATCH — invalid path parameters.",
+        unavailable=(
+            "Source management is not configured, or Identity/SQL storage is unavailable. "
+            "Re-read source version metadata before retrying after an ambiguous failure."
+        ),
+    ),
+)
 def enable(
-    source_id: str, version: str, actor: ActorDependency, service: SourceManagementDependency
+    source_id: Annotated[str, Path(description="Tenant-scoped source family identifier.")],
+    version: Annotated[str, Path(description="Immutable source version identifier.")],
+    actor: ActorDependency,
+    service: SourceManagementDependency,
 ) -> dict[str, object]:
     return public_source(service.set_enabled(actor, source_id, version, True))
 
 
-@router.post("/sources/{source_id}/versions/{version}/disable", response_model=SourceResponse)
+@router.post(
+    "/sources/{source_id}/versions/{version}/disable",
+    operation_id="disable_api_v1_ingestion_sources__source_id__versions__version__disable_post",
+    response_model=SourceResponse,
+    summary="Disable a registered source version for ingestion",
+    description=(
+        "Requires `ml:source:manage` and deployment policy authorization. Sets `enabled=false` on "
+        "an existing immutable source version. Prevents new ingestion submissions and queued or "
+        "retried acquisitions for this version.\n\n"
+        "**Revocation boundaries:** Disabling does **not** delete historical immutable raw "
+        "snapshots, does **not** promise immediate cancellation of already-running remote "
+        "queries, and existing durable publication intents continue reconciling their frozen "
+        "candidate. No idempotency-key or conditional-revision contract exists; re-read "
+        "`GET /api/v1/ingestion/sources/{source_id}/versions/{version}` before retrying after "
+        "an ambiguous failure."
+    ),
+    responses=management_responses(
+        bad_request="SOURCE_REJECTED — stored source integrity verification failed.",
+        forbidden="Caller lacks ml:source:manage or deployment policy access for this source.",
+        not_found="Source version does not exist in the authenticated tenant.",
+        validation="SCHEMA_MISMATCH — invalid path parameters.",
+        unavailable=(
+            "Source management is not configured, or Identity/SQL storage is unavailable. "
+            "Re-read source version metadata before retrying after an ambiguous failure."
+        ),
+    ),
+)
 def disable(
-    source_id: str, version: str, actor: ActorDependency, service: SourceManagementDependency
+    source_id: Annotated[str, Path(description="Tenant-scoped source family identifier.")],
+    version: Annotated[str, Path(description="Immutable source version identifier.")],
+    actor: ActorDependency,
+    service: SourceManagementDependency,
 ) -> dict[str, object]:
     return public_source(service.set_enabled(actor, source_id, version, False))
