@@ -184,8 +184,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13850,
-      "sha256": "8ffcd6f3c79b0d7cff666712e0f1a12bcea6880cb296324def7bc35e9f45b9eb"
+      "bytes": 14274,
+      "sha256": "d6a13e2cc91e4a956919757fc125d5b072634b6f3f85d8a6dec7c7b11e3188e0"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -219,8 +219,8 @@
     },
     {
       "path": "bootstrap/ml_telemetry.py",
-      "bytes": 1505,
-      "sha256": "982ad59ac58acc8187d36eddee2c04aa9219299eb2c723d0356c22a33ad7b28e"
+      "bytes": 1593,
+      "sha256": "a3b70b850cd9f395f1a2c7aba917c9a18f849e9404fd5212fbf1facdcce0871e"
     },
     {
       "path": "bootstrap/ml_training_guardian.py",
@@ -2974,8 +2974,8 @@
     },
     {
       "path": "tests/ml/test_pytorch_e2e.py",
-      "bytes": 4059,
-      "sha256": "44deaa45195b7dfedeb54428b2357a15865d68ccfb2194e200b5b58680e11c25"
+      "bytes": 4318,
+      "sha256": "8af2a5e84fbd20289e4defba0d17a6753c1d02bd1e53390dd727631d981de660"
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
