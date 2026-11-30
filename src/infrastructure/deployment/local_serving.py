@@ -122,7 +122,8 @@ class LocalServingExecutor:
                     raise Unavailable("Persisted Serving specification does not match")
                 if not enrolled and not self._legacy_no_child(directory, launch, deployment):
                     if (
-                        launch is not None
+                        deployment.state == "ACTIVE"
+                        or launch is not None
                         or old_spec is not None
                         or any(
                             read_file(directory / name) is not None
@@ -134,27 +135,41 @@ class LocalServingExecutor:
                         if deployment.deployment_id not in self._legacy_blocked:
                             self._legacy_blocked.add(deployment.deployment_id)
                             logger.warning(
-                                "Legacy Serving runtime ownership requires qualification",
+                                "Local Serving runtime ownership requires qualification",
                                 extra={
                                     "event": "deployment.recovery.blocked",
-                                    "error_code": "LEGACY_OWNER_UNKNOWN",
+                                    "error_code": (
+                                        "LEGACY_OWNER_UNKNOWN"
+                                        if launch or old_spec
+                                        else "RUNTIME_OWNER_UNKNOWN"
+                                    ),
                                 },
                             )
                         return
                 previous = self._processes.get(deployment.deployment_id)
                 if previous is not None:
                     previous.poll()
-                # Fail closed before publishing or spawning with a different qualified image/code.
+                now = time.time()
+                if launch is not None and enrolled and deployment.state != "ACTIVE":
+                    enrolment_time = launch.get("created_at")
+                    if (
+                        not isinstance(enrolment_time, (float, int))
+                        or isinstance(enrolment_time, bool)
+                        or not 0 <= enrolment_time <= now
+                    ):
+                        raise Unavailable("Invalid local Serving launch timestamp")
+                    if now - enrolment_time > self.startup_timeout:
+                        raise Conflict("Serving rollout did not become ready before its deadline")
                 prior = read_record(directory / "instance.json")
                 if enrolled and prior is not None:
                     stamp = prior.get("created_at")
                     if (
                         not isinstance(stamp, (float, int))
                         or isinstance(stamp, bool)
-                        or not 0 <= stamp <= time.time()
+                        or not 0 <= stamp <= now
                     ):
                         raise Unavailable("Invalid local Serving instance timestamp")
-                    if time.time() - stamp < min(5, self.startup_timeout):
+                    if now - stamp < min(5, self.startup_timeout):
                         return
                 with self.authority(deployment, False) as route:
                     if not enrolled:
@@ -166,6 +181,7 @@ class LocalServingExecutor:
                                 "protocol": PROTOCOL,
                                 "spec_digest": deployment.spec_digest,
                                 "lock_inode": list(inode(fd)),
+                                "created_at": now,
                             },
                             exclusive=launch is None,
                         )

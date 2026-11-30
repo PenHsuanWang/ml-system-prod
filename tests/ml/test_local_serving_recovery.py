@@ -18,9 +18,7 @@ def test_dead_serving_child_does_not_leave_active_deployment_permanently_unavail
         actor, "recovery", binding.binding_id, approval.approval_id
     )
     repo = components.deployments
-    repo.transition(deployment.deployment_id, "REQUESTED", "READY")
-    route = repo.activate(deployment)
-    active = replace(deployment, state="ACTIVE")
+    repo.transition(deployment.deployment_id, "REQUESTED", "STARTING")
     children = []
     spawn = subprocess.Popen
 
@@ -31,9 +29,11 @@ def test_dead_serving_child_does_not_leave_active_deployment_permanently_unavail
 
     monkeypatch.setattr(subprocess, "Popen", disposable)
     first = LocalServingExecutor(tmp_path, authority=repo.runtime_guard, startup_timeout=0)
-    monkeypatch.setattr(first, "ready", lambda _: False)
     try:
-        DeploymentController(repo, first).reconcile(active)
+        first.prepare(deployment)
+        repo.transition(deployment.deployment_id, "STARTING", "READY")
+        route = repo.activate(deployment)
+        active = replace(deployment, state="ACTIVE")
         children[0].kill()
         children[0].wait(timeout=5)
         second = LocalServingExecutor(tmp_path, authority=repo.runtime_guard, startup_timeout=0)
@@ -70,16 +70,22 @@ from contextlib import nullcontext
 from pathlib import Path
 from src.domain.deployments.models import Deployment, Route
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
+from src.infrastructure.deployment import local_serving
 import json
 
 root, snapshot, mode = sys.argv[1:]
 deployment = Deployment(**json.loads(snapshot))
 spawn = subprocess.Popen
 
+if mode == "after-intent":
+    local_serving.publish = lambda *args, **kwargs: os._exit(11)
+elif mode != "compete":
+    deployment = Deployment(**{**json.loads(snapshot), "state": "ACTIVE"})
+
 def interrupted(command, **kwargs):
     if mode == "no-child":
         os._exit(12)
-    if mode == "spawn":
+    if mode in {"spawn", "compete"}:
         spawn([sys.executable, "-c", "import time; time.sleep(4)"], **kwargs)
         os._exit(13)
     raise AssertionError("Second process was launched")
@@ -87,10 +93,14 @@ def interrupted(command, **kwargs):
 subprocess.Popen = interrupted
 route = Route(deployment.tenant_id, deployment.endpoint_id, 0, None, None)
 LocalServingExecutor(Path(root), authority=lambda *_: nullcontext(route),
-                     startup_timeout=0).prepare(deployment)
+                     startup_timeout=60 if mode in {"after-intent", "compete"} else 0
+                     ).prepare(deployment)
 """
     command = [sys.executable, "-c", contender, str(tmp_path), snapshot]
     directory = tmp_path / deployment.deployment_id
+    assert subprocess.run([*command, "after-intent"], timeout=7).returncode == 11
+    assert (directory / "launch.json").exists()
+    assert not (directory / "deployment.json").exists()
     assert subprocess.run([*command, "no-child"], timeout=7).returncode == 12
     interrupted = read_record(directory / "instance.json")
     assert interrupted is not None
@@ -115,6 +125,19 @@ LocalServingExecutor(Path(root), authority=lambda *_: nullcontext(route),
     assert subprocess.run([*command, "no-child"], timeout=7).returncode == 12
     assert read_record(directory / "instance.json") != created
 
+    # Start independent executors on a fresh path, all eligible to launch.
+    competition = [sys.executable, "-c", contender, str(tmp_path / "race"), snapshot, "compete"]
+    contenders = [subprocess.Popen(competition) for _ in range(3)]
+    try:
+        assert sorted(process.wait(timeout=5) for process in contenders) == [0, 0, 13]
+        race = tmp_path / "race" / deployment.deployment_id
+        assert len(list(race.glob("serving-*.log"))) == 1
+    finally:
+        for process in contenders:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+
 
 def test_sql_authority_serializes_launch_with_activation_and_rejects_stale_recovery(
     components, actor, intent, tmp_path, monkeypatch
@@ -131,12 +154,15 @@ def test_sql_authority_serializes_launch_with_activation_and_rejects_stale_recov
     binding, _, approval = evidence(components, actor, intent)
     service, repo = components.services.deployments, components.deployments
     old = service.create(actor, "race", binding.binding_id, approval.approval_id)
-    repo.transition(old.deployment_id, "REQUESTED", "READY")
+    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
+    repo.transition(old.deployment_id, "REQUESTED", "STARTING")
+    monkeypatch.setattr(executor, "_launch", lambda *_: None)
+    executor.prepare(old)
+    repo.transition(old.deployment_id, "STARTING", "READY")
     old_route = repo.activate(old)
     active = repo.get(actor, old.deployment_id)
     next_deploy = service.rollback(actor, old.deployment_id)
     repo.transition(next_deploy.deployment_id, "REQUESTED", "READY")
-    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
     entered, leave, activating = Event(), Event(), Event()
 
     def before_spawn(*_):
@@ -237,6 +263,58 @@ def test_legacy_no_child_proof_is_distinct_from_unknown_foreign_owner(
     assert read_record(proven / "launch.json")["protocol"] == PROTOCOL
 
 
+def test_active_with_no_ownership_evidence_keeps_capacity_and_does_not_launch(
+    components, actor, intent, tmp_path, monkeypatch
+):
+    binding, _, approval = evidence(components, actor, intent)
+    deployment = components.services.deployments.create(
+        actor, "missing-runtime-store", binding.binding_id, approval.approval_id
+    )
+    repo = components.deployments
+    repo.transition(deployment.deployment_id, "REQUESTED", "READY")
+    route = repo.activate(deployment)
+    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
+
+    def forbidden_launch(*_):
+        raise AssertionError("An empty execution directory cannot prove an ACTIVE runtime stopped")
+
+    monkeypatch.setattr(executor, "_launch", forbidden_launch)
+    active = repo.get(actor, deployment.deployment_id)
+    DeploymentController(repo, executor).reconcile(active)
+    assert not (tmp_path / active.deployment_id / "launch.json").exists()
+    assert repo.get(actor, active.deployment_id) == active and not active.resources_released
+    assert repo.route(actor.tenant_id, active.endpoint_id) == route
+
+
+def test_interrupted_candidate_respects_original_rollout_deadline(
+    components, actor, intent, tmp_path, monkeypatch
+):
+    from time import time
+
+    import pytest
+
+    from src.domain.ml import Conflict
+    from src.infrastructure.deployment.local_runtime import publish_record, read_record
+
+    binding, _, approval = evidence(components, actor, intent)
+    deployment = components.services.deployments.create(
+        actor, "rollout-budget", binding.binding_id, approval.approval_id
+    )
+    repo = components.deployments
+    repo.transition(deployment.deployment_id, "REQUESTED", "STARTING")
+    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
+    launch_attempts = []
+    monkeypatch.setattr(executor, "_launch", lambda *args: launch_attempts.append(args))
+    executor.prepare(deployment)
+    launch_path = tmp_path / deployment.deployment_id / "launch.json"
+    record = read_record(launch_path)
+    assert record is not None
+    publish_record(launch_path, {**record, "created_at": time() - 61})
+    with pytest.raises(Conflict, match="before its deadline"):
+        executor.prepare(deployment)
+    assert len(launch_attempts) == 1
+
+
 def test_real_serving_and_gateway_recover_same_approved_sql_route(
     components, actor, intent, monkeypatch, tmp_path
 ):
@@ -255,7 +333,7 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     from pymongo import MongoClient
 
     from src.infrastructure.deployment.endpoints import LocalEndpointResolver
-    from src.infrastructure.deployment.local_runtime import publish_record, read_record
+    from src.infrastructure.deployment.local_runtime import publish, publish_record, read_record
     from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 
     mongo_uri = os.getenv("ML_TEST_SERVING_MONGO_URI")
@@ -429,6 +507,15 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
             assert restarted._processes[active.deployment_id] is replacement
             assert (directory / f"serving-{initial.runtime_id}.log").is_file()
             assert (directory / f"serving-{recovered.runtime_id}.log").is_file()
+            instance_path = directory / "instance.json"
+            local_instance = read_record(instance_path)
+            assert local_instance is not None
+            try:
+                publish(instance_path, b'{"private-marker":')
+                corrupted = client.post(endpoint, json=payload)
+                assert corrupted.status_code == 503 and "private-marker" not in corrupted.text
+            finally:
+                publish_record(instance_path, local_instance)
             # Exercise authorized rollback followed by retirement from an executor
             # without the original parent's Popen reference.
             rollback = components.services.deployments.rollback(actor, active.deployment_id)

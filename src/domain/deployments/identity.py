@@ -11,7 +11,10 @@ from src.domain.ml import Conflict
 def deployment_spec(deployment: Deployment) -> dict[str, Any]:
     if hashlib.sha256(deployment.spec_json.encode()).hexdigest() != deployment.spec_digest:
         raise Conflict("Deployment specification digest mismatch")
-    spec = json.loads(deployment.spec_json)
+    try:
+        spec = json.loads(deployment.spec_json)
+    except (ValueError, RecursionError):
+        raise Conflict("Invalid deployment specification") from None
     if not isinstance(spec, dict):
         raise Conflict("Invalid deployment specification")
     for key in ("deployment_id", "tenant_id", "endpoint_id", "generation"):

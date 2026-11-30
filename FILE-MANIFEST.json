@@ -2209,8 +2209,8 @@
     },
     {
       "path": "src/domain/deployments/identity.py",
-      "bytes": 1572,
-      "sha256": "9a25ad739b6e45a68e2cd833bd66e7857b7bc0e58ae28da5686d3d7e605fb4bb"
+      "bytes": 1695,
+      "sha256": "337328397fcffbb129c489243f9d2edf82a7c9cf26e6b37a94516faa52ee09b4"
     },
     {
       "path": "src/domain/deployments/models.py",
@@ -2489,8 +2489,8 @@
     },
     {
       "path": "src/infrastructure/deployment/local_serving.py",
-      "bytes": 20224,
-      "sha256": "8409183156b6a3b13b6d404a123b1617aa1b400d368e4136529fea53b7814d06"
+      "bytes": 21093,
+      "sha256": "40a7357c96d60da38a39a0c8c04c97abadb73b56a66fe6a5351aef9a29dc802d"
     },
     {
       "path": "src/infrastructure/downstream/__init__.py",
@@ -3399,8 +3399,8 @@
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
-      "bytes": 22460,
-      "sha256": "2f37bf4ad947b1de46a6ac279d8f981c5d64a39352e05b00c674af4ce44c1a1d"
+      "bytes": 26499,
+      "sha256": "5607e7c79c81c3a1445bccdc7dbceac4c8d7b745a62c997aabf212bd365bf6a7"
     },
     {
       "path": "tests/ml/test_model_governance.py",
