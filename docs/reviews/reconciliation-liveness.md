@@ -325,3 +325,60 @@ Remote branch and master matched the reviewed head
 | 04 · Dead-letter qualification | The inspected Taskiq/aio-pika topology routes to the existing durable quorum `taskiq.dead_letter` queue. A fresh disposable vhost test reads both persistent copies and their rejected-source metadata from that actual queue. It consumes only its own copies before resuming SQL replay. The malformed envelope has no Redis ACK or execution and the valid command later settles from SQL. Disposition logs carry no destination persistence guarantee. |
 
 [Operator qualification and retention procedure](../ml-runbook.md#unresolved-delivery-settlement-after-upgrading-from-0010).
+
+### Closure verification commands
+
+The implementation source is `5098329a364c22aa88fbc899ba10ffd5167ab0e7`.
+The disposable runtime used PostgreSQL 17, RabbitMQ 4.4, Redis 7, MongoDB 7
+and MLflow 3.18. Each full lane used the required Serving and MLflow
+fixtures and a fresh, dedicated broker vhost for
+`ML_TEST_DEAD_LETTER_AMQP_URL`. Only that vhost's fixture-owned copies
+were consumed for observation. The Python commands below used the existing
+project virtual environment.
+
+```sh
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-c-final-full-sqlite --junitxml=/workspace/pr-d-closure-evidence/full-sqlite.xml
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-c-final-full-postgres --junitxml=/workspace/pr-d-closure-evidence/full-postgres.xml
+# The same focused selection ran once per database lane.
+python -m pytest tests/ml/dataset_builder/test_lineage_migration.py tests/ml/test_reconciliation_liveness.py tests/ml/test_runtime_logging.py tests/ml/test_mlflow_recovery.py -q -k 'historical_terminal_enrollment or finalization_keeps_sql_owned or control_health_counts or sync_logs_only' -p no:cacheprovider --basetemp="/tmp/pr-d-closure-focused-$lane" --junitxml="/workspace/pr-d-closure-evidence/focused-$lane.xml"
+docker exec pr26-observability-rabbit rabbitmqctl list_queues -p pr-d-close-full-postgres name durable type messages_ready --formatter json
+ML_ACCEPTANCE_VAR_DIR="$compose_dir/var" docker compose --env-file "$compose_dir/.env.ml" -f compose.ml.yaml -f compose.ml.acceptance.yaml -p pr-d-closure-config config --quiet
+kubectl kustomize deploy/k8s/overlays/minikube-training
+python scripts/check_docs.py
+python scripts/update_manifest.py --check
+git diff --check 038159a
+```
+
+Architecture, Pyflakes, Mypy, ingestion, deployment, Serving, Kubernetes,
+Training, EBM and initialization gates repeated the corresponding exact
+commands in the PR-D verification block above. Their exit statuses are in
+`/workspace/pr-d-closure-evidence/gates.json`. JUnit and command output are
+in the same directory.
+
+| Closure verification | Source | Exit | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SQLite full, with real broker, MLflow and Serving fixtures | `5098329` | 0 | 1,691 | 0 | 3 |
+| PostgreSQL full, with the same real integration fixtures | `5098329` | 0 | 1,691 | 0 | 3 |
+| SQLite focused migration, heartbeat and counters | `5098329` | 0 | 19 | 0 | 0 |
+| PostgreSQL focused migration, heartbeat and counters | `5098329` | 0 | 19 | 0 | 0 |
+| Architecture, lint, typing and engineering gates | `5098329` | 0 | N/A | 0 | N/A |
+| Compose and Kustomize render, durable quorum DLQ inspection | `5098329` | 0 | N/A | 0 | N/A |
+| Documentation, manifest and whitespace | Delivery | 0 | N/A | 0 | N/A |
+
+The full SQLite and PostgreSQL suites took 311.73 and 343.05 seconds,
+respectively. Their three conditional skips were the release-image Backend
+Stack, live Databricks, and external Management/Prediction endpoints.
+Both full lanes executed the PR-A, PR-B and PR-C regressions, held-Training
+Serving recovery, and real legacy and dead-letter qualification. The shared
+DLQ was observed as durable and quorum. The broker readback establishes
+retention for those copies in this fixture. Default forwarding can still
+lose messages under an unavailable destination. SQL remains authoritative
+for valid deferred commands.
+
+The complete release-image Backend Stack and native Kubernetes remain
+**BLOCKED** locally. Docker uses `vfs`, with 763–905 MiB available during
+closure inventory and more than 4.8 GB needed for independent writable
+container copies from the cached images. The isolated Minikube profile list
+returned 14 with no profile. Workflow definitions and Kubernetes manifests
+are unchanged. Enterprise qualification and production acceptance are
+outside this local evidence. [Sanitized PostgreSQL closure record](../evidence/reconciliation-liveness/final-review-postgresql.json).

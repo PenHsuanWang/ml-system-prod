@@ -1013,6 +1013,11 @@
       "sha256": "3a30122e6c1ccb327087ba2218e44e87043af94f80aacf05c4216d5c71220849"
     },
     {
+      "path": "docs/evidence/reconciliation-liveness/final-review-postgresql.json",
+      "bytes": 1836,
+      "sha256": "6e8a4f5bac03ed2f4296f22577d864cd9db8c38b5c8d6789490dcfa310096eda"
+    },
+    {
       "path": "docs/evidence/reconciliation-liveness/postgresql-delivery.json",
       "bytes": 1444,
       "sha256": "b5ea566c6e52a3a1443599e31c84c3b917e650f1cbfd0fd3524103b1777ef962"
@@ -1299,8 +1304,8 @@
     },
     {
       "path": "docs/reviews/reconciliation-liveness.md",
-      "bytes": 27428,
-      "sha256": "d2c3abb01c3bc8001107801bd6532bc8a326771e6eab99d15a43383d9c04431e"
+      "bytes": 31499,
+      "sha256": "71dfbc7118228765cdfb7f2345484ea288b035c4e51aa09e4ada72c360cd824c"
     },
     {
       "path": "docs/reviews/runtime-observability-hardening.md",
