@@ -269,6 +269,10 @@ def test_serving_recovers_during_real_control_training_fault(
     with pytest.raises(Unavailable, match="Synthetic training"):
         supervisor.execute(command)
 
+    from src.infrastructure.persistence.ml_database import jobs
+
+    waiting = components.services.training.submit(actor, "liveness-queue-deadline", intent)
+
     sentinel = tmp_path / "training-entered"
     release = tmp_path / "training-release"
     harness = tmp_path / "control_fault.py"
@@ -355,6 +359,12 @@ main()
                 )
             await_condition(lambda: sentinel.exists() and sentinel.stat().st_size, seconds=15)
             fault_at = float(sentinel.read_text())
+            with components.database.transaction() as connection:
+                connection.execute(
+                    update(jobs)
+                    .where(jobs.c.id == waiting.job_id)
+                    .values(queue_deadline=time.time() + 0.1)
+                )
             child.kill()
             child.wait(timeout=5)
             failure_at = time.monotonic()
@@ -372,6 +382,13 @@ main()
             assert backend.route(actor.tenant_id, active.endpoint_id) == route
             assert backend.get(actor, active.deployment_id) == active
             assert control.poll() is None and not release.exists()
+            assert await_condition(
+                lambda: components.training.get(waiting.job_id).error_code == "QUEUE_DEADLINE",
+                seconds=5,
+            )
+            running_log = (tmp_path / "control.log").read_text()
+            assert "control.deployment.health.summary" in running_log
+            assert "control.training.health.summary" not in running_log
             assert components.training.get(pending.job_id).state == "NEEDS_RECONCILIATION"
 
             # A real SIGTERM drains and joins the blocked lane before disposing SQL.
@@ -398,6 +415,7 @@ main()
                             "replacement_runtime_id": replacement.runtime_id,
                             "predictions": [200, 503, 200],
                             "training_fault_active_through_recovery": True,
+                            "queue_deadline_enforced_while_training_blocked": True,
                             "fault_started_at_monotonic": fault_at,
                             "serving_failed_at_monotonic": failure_at,
                             "prediction_restored_at_monotonic": recovered_at,
@@ -438,3 +456,34 @@ def test_initial_publication_exhaustion_keeps_separate_command_fallback(
         assert connection.scalar(select(outbox.c.state)) == "DEAD"
     [deferred] = deliveries.lease(1)
     assert deferred.redelivery and deferred.command == item.command
+
+
+def test_invalid_output_after_confirmed_fit_stop_does_not_hold_physical_slot(
+    components,
+    actor,
+    intent,
+):
+    from src.domain.ml import SchemaMismatch
+    from src.domain.training.execution import ExecutionObservation
+
+    _, a = submit(components, actor, intent, "invalid-stopped-result")
+    _, b = submit(components, actor, intent, "next-fit-after-invalid-result")
+    supervisor = components.supervisor()
+    owner = components.training.claim(a)
+    components.training.prepare_execution(owner, "{}")
+
+    def invalid_output(_):
+        raise SchemaMismatch("Synthetic invalid output")
+
+    supervisor.executor = SimpleNamespace(
+        inspect=lambda _: ExecutionObservation("STOPPED", exit_code=0),
+        result=invalid_output,
+    )
+    with pytest.raises(SchemaMismatch):
+        supervisor.monitor(owner, ExecutionHandle("synthetic", "/test", "{}"))
+    assert components.training.get(a.job_id).state == "RUNNING"
+    with components.database.transaction() as connection:
+        assert connection.scalar(
+            select(attempts.c.physical_stopped).where(attempts.c.id == a.attempt_id)
+        )
+    assert components.training.claim(b).job.job_id == b.job_id

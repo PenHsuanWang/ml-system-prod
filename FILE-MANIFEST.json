@@ -189,8 +189,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13826,
-      "sha256": "6a38e4ccb5eab2a6cb624d3ccbf4be4e6c17d8ebb0ae56efadd1a22c31efd7df"
+      "bytes": 13856,
+      "sha256": "f60ea34f5fdcdfb7c209fa7d1c32f893d43041e8f72fecd8d8aded27719c87d1"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -609,8 +609,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 7081,
-      "sha256": "11537bac27e2f191457710406221d27b42f4758d2463f23b5501056d425ac7dc"
+      "bytes": 7581,
+      "sha256": "b4bb7b497f3be7edb59e908d6742077dd837a806d5661821fef175a3adf520d5"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
@@ -1284,8 +1284,8 @@
     },
     {
       "path": "docs/reviews/reconciliation-liveness.md",
-      "bytes": 4128,
-      "sha256": "7abfe1ff30111acd0766c0a8faa521c874e1576bdfd297a652db787638d1e048"
+      "bytes": 19869,
+      "sha256": "b4a0e9c1561ccf0fdffd9c6cfae1481c8033013099c361facf4c10e84c8828e1"
     },
     {
       "path": "docs/reviews/runtime-observability-hardening.md",
@@ -1564,8 +1564,8 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 5120,
-      "sha256": "bf6a29548e566a99a7a4d49b47c723444c3868a298a32c9e0e7e3c4cd8245d65"
+      "bytes": 5872,
+      "sha256": "b9b7b972617df54adc8637470c800e72d114fb5aa2f66169397864262c65a3ff"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
@@ -1594,8 +1594,8 @@
     },
     {
       "path": "scripts/k8s_training_fixture.py",
-      "bytes": 8595,
-      "sha256": "e7aed202da6233ea99f160ce956a09e4a23a1c89ad3e78e52628ad79e7ac8e9e"
+      "bytes": 9392,
+      "sha256": "ce09c18d4b3d4e8c7ad33fb77011528b1ce9a7e180ff6d8a329908f9e9bbdbaf"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -1654,8 +1654,8 @@
     },
     {
       "path": "scripts/verify_k8s_training.py",
-      "bytes": 12504,
-      "sha256": "4d7b6782eb92d37f3f5b90a673fe00957732cc3dbb552067e366ba06f926fdb1"
+      "bytes": 14275,
+      "sha256": "f970eec3a0079ef9b4e89196a568a964f4301dba3e3661fe537afab21c2d2506"
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
@@ -2189,8 +2189,8 @@
     },
     {
       "path": "src/application/training/supervisor.py",
-      "bytes": 24450,
-      "sha256": "b706ac9a3c9f12cc7d0ed5e8253fca8f864a5bed0589b2913045d97afa8443ca"
+      "bytes": 24540,
+      "sha256": "cc3c709e1a6534fe4b422042929dde00f17b13a890f15d969efd886c16eb5a4d"
     },
     {
       "path": "src/application/use_cases.py",
@@ -2564,8 +2564,8 @@
     },
     {
       "path": "src/infrastructure/execution/local_process.py",
-      "bytes": 8721,
-      "sha256": "a86fb68aaccd6a85696ba3ea84acf11567e39d5128b6b16179ac6828590056fb"
+      "bytes": 8818,
+      "sha256": "d4b56ed42722372707da7d99b192e68fd5800511a0a5a71c8ef683052292f2ef"
     },
     {
       "path": "src/infrastructure/execution/pod_process.py",
@@ -2789,8 +2789,8 @@
     },
     {
       "path": "src/infrastructure/persistence/ml_database.py",
-      "bytes": 12897,
-      "sha256": "7e47368d73e1257821e170343f70aff9ab24bf7bd17abbd09073f26ebaefc3f8"
+      "bytes": 12910,
+      "sha256": "2ed57a8a29c4490d3f0cfa38b595bff77c08a8102a25c08aa9029388c6153098"
     },
     {
       "path": "src/infrastructure/persistence/ml_datasets.py",
@@ -2814,8 +2814,8 @@
     },
     {
       "path": "src/infrastructure/persistence/ml_training.py",
-      "bytes": 25196,
-      "sha256": "6dad74f30672819321f14749130a38d47c42e7db6650c6b7dada181e93cc82db"
+      "bytes": 25292,
+      "sha256": "41249765e8cc3e2995598fc6dfb8cd860241c386a78a24b5c48b8dae62f341a2"
     },
     {
       "path": "src/infrastructure/persistence/mongo.py",
@@ -3399,8 +3399,8 @@
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
-      "bytes": 21926,
-      "sha256": "ce4945ae535b1e92178fab9f30b1a7d01a9a4c46979d153a651940f31d62c68d"
+      "bytes": 22662,
+      "sha256": "1a86395cf9cd331aac02c432c175d8385a92d9dd29e8a907332c832a911687c1"
     },
     {
       "path": "tests/ml/k8s/__init__.py",
@@ -3409,8 +3409,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 8828,
-      "sha256": "d053adc09920d8c44cc2ec63dc7b41d9268234d61849abe1310dac4fbfe8d8eb"
+      "bytes": 9769,
+      "sha256": "6525f1103d4f6ec322ce243a29da85d0f391e16e32c07d4e05a8fcbe711d9a8a"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
@@ -3524,13 +3524,13 @@
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
-      "bytes": 17880,
-      "sha256": "00d8bb73a9c65b7d0e3340177383f5b9827ade68444d1ac2bafc7ac28a758f77"
+      "bytes": 19965,
+      "sha256": "a745812b03a0d95592fc949c101cc6b97bdabede4bd98d74e5890ca42ff857f5"
     },
     {
       "path": "tests/ml/test_runtime_logging.py",
-      "bytes": 38507,
-      "sha256": "6e35ed1e74ac9557be1cf3effaf0b08d5535365ca823b0822edb362187b72b79"
+      "bytes": 38988,
+      "sha256": "ac524affb02bbef62f7f6a64c7ab8be76caaad5fcd5a501dd9a2b5a4b6c1b731"
     },
     {
       "path": "tests/ml/test_serving_runtime.py",

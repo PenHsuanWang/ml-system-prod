@@ -183,7 +183,8 @@ class SQLTrainingRepository:
             if not intent or command.schema_version != "1" or (
                 row["current_attempt_id"], row["spec_digest"], row["id"]
             ) != (command.attempt_id, command.spec_digest, intent["job_id"]) or (
-                intent["attempt_id"] != command.attempt_id or intent["spec_digest"] != command.spec_digest
+                intent["attempt_id"] != command.attempt_id
+                or intent["spec_digest"] != command.spec_digest
             ):
                 raise Conflict("Command does not match durable intent")
             if row["state"] in TERMINAL:
@@ -212,9 +213,14 @@ class SQLTrainingRepository:
                 if occupied is not None:
                     raise CapacityExceeded("Local physical training slot remains occupied")
             owner = str(uuid4())
-            result = c.execute(update(attempts).where(attempts.c.id == command.attempt_id,
-                                                      attempts.c.state == "PENDING").values(state="STARTING", owner_token=owner,
-                                                                                            heartbeat_at=time.time(), launch_intent=False, phase="STARTING", revision=attempts.c.revision+1))
+            result = c.execute(
+                update(attempts).where(
+                    attempts.c.id == command.attempt_id, attempts.c.state == "PENDING",
+                ).values(
+                    state="STARTING", owner_token=owner, heartbeat_at=time.time(),
+                    launch_intent=False, phase="STARTING", revision=attempts.c.revision + 1,
+                )
+            )
             if result.rowcount != 1:
                 raise Conflict("Attempt already owned; reconcile before replay")
             c.execute(update(jobs).where(jobs.c.id == row["id"]).values(
@@ -259,7 +265,8 @@ class SQLTrainingRepository:
         with self.db.transaction() as c:
             self._owned(c, claim)
             c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
-                execution_ref=execution_ref, launch_intent=True, heartbeat_at=time.time(), phase="STARTING",
+                execution_ref=execution_ref, launch_intent=True,
+                heartbeat_at=time.time(), phase="STARTING",
                 revision=attempts.c.revision+1))
 
     @contextmanager
@@ -330,7 +337,11 @@ class SQLTrainingRepository:
                 owner = str(uuid4())
                 reference = attempt["execution_ref"]
                 count = attempt["reconciliation_count"]
-                if not reference and attempt["launch_intent"] is False and attempt["state"] == "STARTING":
+                if (
+                    not reference
+                    and attempt["launch_intent"] is False
+                    and attempt["state"] == "STARTING"
+                ):
                     # The row lock fences the original owner before it can commit launch intent.
                     terminal = "CANCELLED" if row["cancel_requested"] else "FAILED"
                     c.execute(update(attempts).where(key).values(

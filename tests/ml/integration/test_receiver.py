@@ -282,6 +282,15 @@ MLflowTransport.call = call
     worker = start_worker(configuration)
     started = time.monotonic()
     try:
+        # A malformed envelope must be quarantined ahead of both actual commands.
+        await publisher.exchange.publish(
+            aio_pika.Message(
+                b'{"synthetic-invalid-envelope": true}',
+                message_id="invalid-liveness-probe",
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+            ),
+            routing_key=queue, mandatory=True, timeout=10,
+        )
         # Admit A ahead of B independent of the SQL IDs used to break equal deadlines.
         items = {item.command.job_id: item for item in repository.lease(2)}
         for job in (a, b):
@@ -310,6 +319,9 @@ MLflowTransport.call = call
         log = (tmp_path / "worker.log").read_text()
         assert "training.recovery.handoff_committed" in log
         assert "training.delivery.deferred" in log
+        assert "training.delivery.quarantined" in log
+        assert "synthetic-invalid-envelope" not in log
+        assert await snapshots.get("ml:ack:invalid-liveness-probe") is None
         assert await relay.run_once() == 0
         queue_state = await channel.declare_queue(queue, passive=True)
         assert queue_state.declaration_result.message_count == 0
@@ -319,7 +331,10 @@ MLflowTransport.call = call
         worker = start_worker({**configuration, "ML_REDIS_URL": "redis://127.0.0.1:1/0"})
         fault.unlink()
         deadline = time.monotonic() + 35
-        while time.monotonic() < deadline and components.training.get(a.job_id).state not in TERMINAL:
+        while (
+            time.monotonic() < deadline
+            and components.training.get(a.job_id).state not in TERMINAL
+        ):
             control = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "bootstrap.ml_cli", "control", "--once",
                 env={**configuration, "ML_DEPLOYMENT_ROLE": "control"},
@@ -332,7 +347,9 @@ MLflowTransport.call = call
         assert completed.state == "SUCCEEDED"
         binding = components.registry.get_model(actor, completed.model_binding_id)
         assert binding.run_id == remote_run
-        assert components.training.attempt_result(a.job_id, a.attempt_id) == stopped_output
+        assert (
+            components.training.attempt_result(a.job_id, a.attempt_id) == stopped_output
+        )
 
         async def redeliver_after_redis_error():
             await relay.run_once()
@@ -351,9 +368,9 @@ MLflowTransport.call = call
         assert json.loads(await until(a_acked, seconds=20))["state"] == "SUCCEEDED"
         async def settled():
             with components.database.transaction() as connection:
-                return connection.scalar(select(outbox.c.delivery_settled).where(
-                    outbox.c.id == commands[a.job_id]
-                ))
+                return connection.scalar(
+                    select(outbox.c.delivery_settled).where(outbox.c.id == commands[a.job_id])
+                )
 
         await until(settled, seconds=5)
         with components.database.transaction() as connection:
@@ -451,6 +468,7 @@ async def test_quorum_delivery_limit_and_lost_confirmation_preserve_sql_replay(
                 raise Unavailable("Synthetic confirmation lost after accepted publication")
 
         # SQL replays even after the quorum broker exhausted its delivery limit.
+        repository = SQLOutboxRepository(components.database, lease_seconds=4)
         assert await OutboxRelay(repository, LostConfirmation()).run_once() == 0
         replay = await get(resumed)
         assert replay is not None and replay.message_id == command_id

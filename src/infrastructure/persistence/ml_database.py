@@ -6,7 +6,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import sqlite3
 
-from sqlalchemy import false, Boolean, Column, create_engine, event, Float, ForeignKey, Index, Integer, MetaData, String, Table, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean, Column, Float, ForeignKey, Index, Integer, MetaData, String,
+    Table, Text, UniqueConstraint, create_engine, event, false,
+)
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError, TimeoutError
 

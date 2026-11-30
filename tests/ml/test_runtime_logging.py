@@ -864,8 +864,9 @@ def test_local_serving_readiness_failure_does_not_assert_physical_stop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost_disposition", [False, True])
 async def test_worker_defers_only_its_own_command_with_delivery_context(
-    components, actor, intent, monkeypatch, output
+    components, actor, intent, monkeypatch, output, lost_disposition
 ):
     from dataclasses import asdict, replace
 
@@ -907,6 +908,8 @@ async def test_worker_defers_only_its_own_command_with_delivery_context(
             async def reject(*, requeue):
                 assert not requeue
                 assert components.training.get(job.job_id).state == "RUNNING"
+                if lost_disposition:
+                    raise RuntimeError("Synthetic closed broker channel")
                 logging.getLogger("src.test").info(
                     "Broker rejected original", extra={"event": "test.delivery.reject"}
                 )
@@ -926,18 +929,24 @@ async def test_worker_defers_only_its_own_command_with_delivery_context(
     monkeypatch.setattr(ml_worker, "build_components", lambda _: components)
     monkeypatch.setattr(components.training, "recoverable", forbidden_recovery)
     monkeypatch.setattr(ml_worker.signal, "signal", lambda *_: None)
+    drains = []
+    monkeypatch.setattr(ml_worker.os, "kill", lambda *args: drains.append(args))
     ml_worker.build_broker()
     await broker.callbacks[TaskiqEvents.WORKER_STARTUP](None)
     try:
         assert await broker.delivery(asdict(command), SimpleNamespace(ack=forbidden_ack)) == {
-            "state": "DEFERRED"
+            "state": "DISPOSITION_UNCERTAIN" if lost_disposition else "DEFERRED"
         }
     finally:
         await broker.callbacks[TaskiqEvents.WORKER_SHUTDOWN](None)
 
     by_event = {row["event"]: row for row in records(output)}
     delivered = by_event["training.delivery.received"]
-    deferred = by_event["training.delivery.deferred"]
+    assert bool(drains) is lost_disposition
+    outcome = (
+        "training.delivery.disposition_failed" if lost_disposition else "training.delivery.deferred"
+    )
+    deferred = by_event[outcome]
     assert deferred["request_id"] == "request-a"
     assert deferred["trace_id"] == "a" * 32 and delivered["span_id"] is not None
     for key in ("job_id", "attempt_id", "outbox_event_id", "request_id", "trace_id", "span_id"):

@@ -51,7 +51,9 @@ async def relay(settings: MLSettings, once: bool) -> None:
         )
         await publisher.start()
         service = OutboxRelay(
-            SQLOutboxRepository(components.database, delivery_timeout=settings.ack_timeout_ms / 1000),
+            SQLOutboxRepository(
+                components.database, delivery_timeout=settings.ack_timeout_ms / 1000
+            ),
             publisher,
         )
         try:

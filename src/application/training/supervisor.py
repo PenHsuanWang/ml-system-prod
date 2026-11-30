@@ -262,8 +262,11 @@ class TrainingSupervisor:
                         },
                     )
                     return
-                result = self.executor.result(handle)
-                if observation.exit_code != 0 or result is None:
+                result = None
+                if observation.exit_code == 0:
+                    self.repository.execution_stopped(claim)
+                    result = self.executor.result(handle)
+                if result is None:
                     self.repository.stop(claim, "TRAINING_FAILED", confirmed=True)
                     logger.warning(
                         "Training stop outcome recorded",
@@ -274,7 +277,6 @@ class TrainingSupervisor:
                         },
                     )
                     return
-                self.repository.execution_stopped(claim)
                 if self.draining():
                     raise Unavailable("Completed fit is pending finalization after drain")
                 self.finalize(claim, result)
@@ -336,8 +338,12 @@ class TrainingSupervisor:
             if job.phase == "STARTING":
                 self.repository.execution_started(claim, canonical_json(asdict(handle)))
             return "RUNNING"
-        result = self.executor.result(handle)
-        if observation.exit_code != 0 or result is None:
+        result = None
+        if observation.exit_code == 0:
+            if not claim.physical_stopped:
+                self.repository.execution_stopped(claim)
+            result = self.executor.result(handle)
+        if result is None:
             self.repository.stop(claim, "TRAINING_FAILED", confirmed=True)
             logger.warning(
                 "Training stop outcome recorded",
@@ -348,8 +354,6 @@ class TrainingSupervisor:
                 },
             )
         else:
-            if not claim.physical_stopped:
-                self.repository.execution_stopped(claim)
             self.finalize(claim, result)
         return "DONE"
 

@@ -115,3 +115,12 @@ force deletion, CNI enforcement, enterprise identity/MLflow authorization,
 production SLO/capacity, backup/restore and deployment operations unqualified.
 The final Production Operations work package must qualify the actual company
 environment. `production_accepted` remains false.
+
+### Redis interruption and deferred Training delivery
+
+The native Training qualification verifies terminal SQL evidence while Redis
+is unavailable. It requires the original command's committed redelivery
+schedule and matches the Worker negative disposition to that command. After
+restoring Redis, it requires the original command's Redis snapshot and the
+post-ACK settlement. Historical evidence for the previous unacknowledged
+callback behavior remains recorded under its original source revision.

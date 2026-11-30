@@ -96,7 +96,9 @@ class LocalProcessExecutor:
             ):
                 raise ValueError("invalid execution directory")
             launch = directory / "launch.json"
-            if launch.is_symlink() or json.loads(launch.read_text()) != json.loads(handle.identity_json):
+            if launch.is_symlink() or (
+                json.loads(launch.read_text()) != json.loads(handle.identity_json)
+            ):
                 raise ValueError("inconsistent launch identity")
         except (OSError, ValueError, RecursionError):
             raise SchemaMismatch("Training execution identity is invalid") from None
@@ -135,7 +137,11 @@ class LocalProcessExecutor:
             actual = process_identity(int(str(saved["pid"])))
         except OSError:
             return ExecutionObservation("UNKNOWN")
-        if actual is not None and actual["start_ticks"] == saved["start_ticks"] and actual["state"] != "Z":
+        if (
+            actual is not None
+            and actual["start_ticks"] == saved["start_ticks"]
+            and actual["state"] != "Z"
+        ):
             return ExecutionObservation("RUNNING")
         try:
             code = json.loads((directory / "exit.json").read_text())["code"]
@@ -201,7 +207,8 @@ class LocalProcessExecutor:
                 for item in value["metrics"]
             )
             return TrainingOutput(
-                str(path.parent / "bundle"), value["manifest_digest"], metrics, value["dataset_digest"]
+                str(path.parent / "bundle"), value["manifest_digest"],
+                metrics, value["dataset_digest"],
             )
         except FileNotFoundError:
             return None
