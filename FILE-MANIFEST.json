@@ -39,8 +39,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 14693,
-      "sha256": "09a4e4a7ec93b7b49e2cd25fc799a3432a003650508eb7da07253e94f13c28c3"
+      "bytes": 15157,
+      "sha256": "ff306342f3646e4aec25a2cc1c015426f6f56f4ad23e3ede48755951f433bc12"
     },
     {
       "path": ".gitignore",
@@ -189,8 +189,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 14859,
-      "sha256": "ab4b66288890d5e2ff017a2a7dda5942a03e56878bcbd885e40630a8cd3bc9b9"
+      "bytes": 15164,
+      "sha256": "5e27a7f76024676c7adf13eac56579ee0c4491f50a0a3f7c7c3897a15238c8ff"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -1103,6 +1103,11 @@
       "sha256": "c71aaf7ba1588c6065a27f4ac97a32f2204e6b7ae20567bbc53c06b58fa0310d"
     },
     {
+      "path": "docs/evidence/serving-runtime-recovery/compose.yaml",
+      "bytes": 1750,
+      "sha256": "6b7e49fe11dc2d6507fb11278dfd187731edc31cb0d873150c2167f9ecd8b996"
+    },
+    {
       "path": "docs/evidence/wp2-review-closure-20261127/qualification.json",
       "bytes": 10819,
       "sha256": "3dfb49d6dfe9c65982fac6acf11926f42c01ca761707f05c34f92f7361d49e23"
@@ -1543,6 +1548,11 @@
       "sha256": "e7aed202da6233ea99f160ce956a09e4a23a1c89ad3e78e52628ad79e7ac8e9e"
     },
     {
+      "path": "scripts/qualify_serving_compose.py",
+      "bytes": 15450,
+      "sha256": "e7a1af183c6bd39ee1d73e1b27e06168b870085866bfe90227748e6d05257503"
+    },
+    {
       "path": "scripts/storage_contracts.py",
       "bytes": 24698,
       "sha256": "dace7dde65e91740630273d35e6167f718773c0c9c2b7178a25fdb3a0eefacc3"
@@ -1949,13 +1959,13 @@
     },
     {
       "path": "src/application/deployments/ports.py",
-      "bytes": 1008,
-      "sha256": "9d7e7ced2b8cab96973b9e9c5fd0267fe977f80e0d1f05846b2869ab094c3f6e"
+      "bytes": 1044,
+      "sha256": "3dcff695a325df230238d4384f8af7317dfe11a4f06e40f611b8a06c1dfd245b"
     },
     {
       "path": "src/application/deployments/service.py",
-      "bytes": 6974,
-      "sha256": "c530d33e4b92bd73caa46357fcbe9be11f0b9bd55b4cfc5bb9479683d06a93ab"
+      "bytes": 7423,
+      "sha256": "9983a964b68d24d36ac6077164042faff3b54436b27cbafd85ac5f62b3611621"
     },
     {
       "path": "src/application/exports/__init__.py",
@@ -2489,8 +2499,8 @@
     },
     {
       "path": "src/infrastructure/deployment/local_serving.py",
-      "bytes": 21093,
-      "sha256": "40a7357c96d60da38a39a0c8c04c97abadb73b56a66fe6a5351aef9a29dc802d"
+      "bytes": 21622,
+      "sha256": "cda79a5792a2671ded3bac048e32447f64724eec556e59e23a4ea954731d0032"
     },
     {
       "path": "src/infrastructure/downstream/__init__.py",
@@ -2729,8 +2739,8 @@
     },
     {
       "path": "src/infrastructure/persistence/ml_deployments.py",
-      "bytes": 12924,
-      "sha256": "3ccb1e9b6dbfeb57664dcf9194ef6b2278502876441c3bf9ac4ca7400121d16d"
+      "bytes": 13278,
+      "sha256": "2e807797da5fd9ca68f07f774f9f53616981fdfca980aee9b86e6d6663a3ef17"
     },
     {
       "path": "src/infrastructure/persistence/ml_outbox.py",
@@ -3399,8 +3409,8 @@
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
-      "bytes": 26743,
-      "sha256": "ac9655fb19d2b67516e2ad6631071b3e23b5753c6ca53b56edf14fe9b6f446ed"
+      "bytes": 33599,
+      "sha256": "501bd11c0e9f05276dc0d890fc8201cf0e7239c175f1ad68c8605a71910ccda6"
     },
     {
       "path": "tests/ml/test_model_governance.py",

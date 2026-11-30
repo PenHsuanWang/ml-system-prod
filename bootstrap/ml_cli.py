@@ -18,6 +18,7 @@ from src.application.deployments.service import DeploymentController
 from src.application.training.outbox import OutboxRelay
 from src.domain.ml import Actor, Conflict, Unavailable, canonical_json
 from src.domain.training.execution import ExecutionHandle
+from src.infrastructure.deployment.local_serving import LocalServingExecutor
 from src.infrastructure.messaging.ml_rabbitmq import RabbitMQCommandPublisher
 from src.infrastructure.ml_tracing import operation
 from src.infrastructure.persistence.ml_database import deployments
@@ -69,7 +70,13 @@ def control(settings: MLSettings, once: bool) -> None:
 
         components = build_components(settings)
         executor = serving_executor(settings, components.deployments)
-        controller = DeploymentController(components.deployments, executor)
+        controller = (
+            DeploymentController(
+                components.deployments, executor, rollout_deadline=executor.rollout_deadline
+            )
+            if isinstance(executor, LocalServingExecutor)
+            else DeploymentController(components.deployments, executor)
+        )
         supervisor = components.supervisor()
         from src.application.training.reconciliation import TrainingReconciler
 

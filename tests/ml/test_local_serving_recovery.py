@@ -5,6 +5,8 @@ import sys
 from dataclasses import replace
 from datetime import UTC
 
+import pytest
+
 from src.application.deployments.service import DeploymentController
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
 from tests.ml.test_model_governance import evidence
@@ -286,6 +288,61 @@ def test_active_with_no_ownership_evidence_keeps_capacity_and_does_not_launch(
     assert repo.route(actor.tenant_id, active.endpoint_id) == route
 
 
+@pytest.mark.parametrize("state", ["FAILED", "RETIRING"])
+def test_verified_legacy_enrolment_allows_retirement_to_release_capacity(
+    components, actor, intent, tmp_path, state
+):
+    from time import time
+
+    from src.infrastructure.deployment.local_runtime import PROTOCOL, publish_record
+
+    binding, _, approval = evidence(components, actor, intent)
+    service = components.services.deployments
+    repo = components.deployments
+    legacy = service.create(actor, "legacy-retirement", binding.binding_id, approval.approval_id)
+    if state == "FAILED":
+        assert repo.fence(legacy)
+    else:
+        repo.transition(legacy.deployment_id, "REQUESTED", "READY")
+        repo.activate(legacy)
+        replacement = service.create(
+            actor, legacy.endpoint_id, binding.binding_id, approval.approval_id
+        )
+        repo.transition(replacement.deployment_id, "REQUESTED", "READY")
+        repo.activate(replacement)
+    terminal = repo.get(actor, legacy.deployment_id)
+    assert terminal.state == state
+    directory = tmp_path / legacy.deployment_id
+    directory.mkdir(mode=0o700)
+    original = {"spec_digest": legacy.spec_digest}
+    launch = directory / "launch.json"
+    publish_record(launch, original)
+    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
+    controller = DeploymentController(repo, executor)
+    controller.reconcile(terminal)
+    assert not repo.get(actor, legacy.deployment_id).resources_released
+
+    # Simulate offline enrollment after independently verified termination.
+    # This fixture never had a process, so the stable inode is safe to enroll.
+    lock = directory / "lifetime.lock"
+    lock.touch(mode=0o600, exist_ok=True)
+    info = lock.stat()
+    publish_record(directory / "legacy-launch.json", original)
+    publish_record(
+        launch,
+        {
+            **original,
+            "protocol": PROTOCOL,
+            "lock_inode": [info.st_dev, info.st_ino],
+            "created_at": time(),
+        },
+    )
+    controller.reconcile(terminal)
+    retired = repo.get(actor, legacy.deployment_id)
+    assert retired.resources_released
+    assert retired.state == ("RETIRED" if state == "RETIRING" else "FAILED")
+
+
 def test_interrupted_candidate_respects_original_rollout_deadline(
     components, actor, intent, tmp_path, monkeypatch
 ):
@@ -315,6 +372,105 @@ def test_interrupted_candidate_respects_original_rollout_deadline(
     assert len(launch_attempts) == 1
 
 
+@pytest.mark.parametrize("expiration", ["before_probe", "in_probe", "in_activation"])
+def test_late_replacement_candidate_cannot_activate_or_release_live_child(
+    components, actor, intent, tmp_path, monkeypatch, expiration
+):
+    from time import time
+
+    import httpx
+
+    from src.domain.deployments.identity import serving_identity
+    from src.domain.ml import Conflict
+    from src.infrastructure.deployment.local_runtime import (
+        INSTANCE_HEADER,
+        publish_record,
+        read_record,
+    )
+
+    binding, _, approval = evidence(components, actor, intent)
+    candidate = components.services.deployments.create(
+        actor, "late-replacement", binding.binding_id, approval.approval_id
+    )
+    repo = components.deployments
+    repo.transition(candidate.deployment_id, "REQUESTED", "STARTING")
+    route = repo.route(actor.tenant_id, candidate.endpoint_id)
+    executor = LocalServingExecutor(tmp_path, authority=repo.runtime_guard)
+    controller = DeploymentController(repo, executor, rollout_deadline=executor.rollout_deadline)
+    directory = tmp_path / candidate.deployment_id
+    initial = directory / "instance.json"
+    enrolment = directory / "launch.json"
+    children = []
+    spawn = subprocess.Popen
+
+    def disposable(command, **kwargs):
+        child = spawn([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", disposable)
+    try:
+        executor.prepare(candidate)
+        children[0].kill()
+        children[0].wait(timeout=5)
+        record = read_record(initial)
+        publish_record(initial, {**record, "created_at": time() - 6})
+        executor.prepare(candidate)
+        assert len(children) == 2 and children[-1].poll() is None
+        replacement, launch = read_record(initial), read_record(enrolment)
+        assert replacement["runtime_id"] != record["runtime_id"]
+
+        def expire():
+            publish_record(enrolment, {**launch, "created_at": time() - 61})
+
+        def probe(*args, **kwargs):
+            if expiration == "in_probe":
+                expire()
+            return httpx.Response(
+                200,
+                headers={INSTANCE_HEADER: replacement["runtime_id"]},
+                json={
+                    **serving_identity(candidate),
+                    "ready": True,
+                    "tenant_id": candidate.tenant_id,
+                },
+            )
+
+        if expiration == "before_probe":
+            expire()
+        monkeypatch.setattr(httpx, "get", probe)
+        if expiration == "in_activation":
+            # The health and controller checks pass. Advance only the SQL
+            # activation clock to model lock contention inside the transaction.
+            monkeypatch.setattr(
+                "src.infrastructure.persistence.ml_deployments.time",
+                lambda: launch["created_at"] + executor.startup_timeout,
+            )
+            controller.reconcile(repo.get(actor, candidate.deployment_id))
+            assert repo.get(actor, candidate.deployment_id).state == "FAILED"
+            assert repo.route(actor.tenant_id, candidate.endpoint_id).revision == route.revision + 1
+        else:
+            with pytest.raises(Conflict, match="before its deadline"):
+                controller.reconcile(repo.get(actor, candidate.deployment_id))
+            assert repo.route(actor.tenant_id, candidate.endpoint_id) == route
+            assert repo.fence(candidate)
+        failed = repo.get(actor, candidate.deployment_id)
+        controller.reconcile(failed)
+        assert len(children) == 2 and children[-1].poll() is None
+        assert not repo.get(actor, candidate.deployment_id).resources_released
+        assert repo.route(actor.tenant_id, candidate.endpoint_id).deployment_id is None
+
+        children[-1].kill()
+        children[-1].wait(timeout=5)
+        controller.reconcile(failed)
+        assert repo.get(actor, candidate.deployment_id).resources_released
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+
 def test_real_serving_and_gateway_recover_same_approved_sql_route(
     components, actor, intent, monkeypatch, tmp_path
 ):
@@ -338,10 +494,13 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 
     mongo_uri = os.getenv("ML_TEST_SERVING_MONGO_URI")
-    if mongo_uri is None:
-        pytest.skip(
+    if not mongo_uri:
+        message = (
             "Set ML_TEST_SERVING_MONGO_URI to a disposable MongoDB for authenticated TCP recovery"
         )
+        if os.getenv("ML_REQUIRE_SERVING_RECOVERY") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
     settings, repo = components.settings, components.deployments
     mongo_name, secret = "recovery_" + uuid4().hex, secrets.token_hex(32)
     env = {
@@ -379,7 +538,7 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     root = settings.execution_root / "serving"
     executor = LocalServingExecutor(root, authority=repo.runtime_guard)
     restarted = LocalServingExecutor(root, authority=repo.runtime_guard)
-    controller = DeploymentController(repo, executor)
+    controller = DeploymentController(repo, executor, rollout_deadline=executor.rollout_deadline)
     resolver = LocalEndpointResolver(root)
     gateway = None
     mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
@@ -480,6 +639,10 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
             recovered_controller.reconcile(active)
             assert resolver.instance(active) == initial and not restarted._processes
 
+            launch_path = directory / "launch.json"
+            launch = read_record(launch_path)
+            historical_launch = {**launch, "created_at": time.time() - executor.startup_timeout - 1}
+            publish_record(launch_path, historical_launch)
             child.kill()
             child.wait(timeout=5)
             failure_detected_at = time.time()
@@ -504,6 +667,7 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
             assert result.headers["x-request-id"] == result.json()["request_id"]
             assert repo.route(actor.tenant_id, active.endpoint_id) == route
             assert repo.get(actor, active.deployment_id) == active
+            assert read_record(launch_path) == historical_launch
             replacement = restarted._processes[active.deployment_id]
             assert replacement.poll() is None and child.poll() is not None
             assert replacement.pid != child.pid and recovered.runtime_id != initial.runtime_id

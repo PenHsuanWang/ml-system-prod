@@ -106,6 +106,29 @@ class LocalServingExecutor:
             # Never LOCK_UN: the serving child inherits this open file description.
             os.close(fd)
 
+    def rollout_deadline(self, deployment: Deployment) -> float | None:
+        if deployment.state == "ACTIVE":
+            return None
+        resource_name(deployment)
+        directory = self.root / deployment.deployment_id
+        if directory.is_symlink():
+            raise Unavailable("Local Serving execution directory is invalid")
+        launch = read_record(directory / "launch.json")
+        if launch is None or launch.get("protocol") != PROTOCOL:
+            return None
+        now = time.time()
+        started = launch.get("created_at")
+        if (
+            not isinstance(started, (float, int))
+            or isinstance(started, bool)
+            or not 0 <= started <= now
+        ):
+            raise Unavailable("Invalid local Serving launch timestamp")
+        deadline = float(started) + self.startup_timeout
+        if now >= deadline:
+            raise Conflict("Serving rollout did not become ready before its deadline")
+        return deadline
+
     def prepare(self, deployment: Deployment) -> None:
         resource_name(deployment)
         spec = deployment_spec(deployment)
@@ -113,6 +136,7 @@ class LocalServingExecutor:
         try:
             private_directory(directory)
             with self._lifetime(directory, deployment) as (fd, locked):
+                self.rollout_deadline(deployment)
                 if not locked:
                     return
                 launch = read_record(directory / "launch.json")
@@ -150,16 +174,6 @@ class LocalServingExecutor:
                 if previous is not None:
                     previous.poll()
                 now = time.time()
-                if launch is not None and enrolled and deployment.state != "ACTIVE":
-                    enrolment_time = launch.get("created_at")
-                    if (
-                        not isinstance(enrolment_time, (float, int))
-                        or isinstance(enrolment_time, bool)
-                        or not 0 <= enrolment_time <= now
-                    ):
-                        raise Unavailable("Invalid local Serving launch timestamp")
-                    if now - enrolment_time > self.startup_timeout:
-                        raise Conflict("Serving rollout did not become ready before its deadline")
                 prior = read_record(directory / "instance.json")
                 if enrolled and prior is not None:
                     stamp = prior.get("created_at")
@@ -320,6 +334,7 @@ class LocalServingExecutor:
         )
 
     def ready(self, deployment: Deployment) -> bool:
+        self.rollout_deadline(deployment)
         resource_name(deployment)
         directory = self.root / deployment.deployment_id
         if directory.is_symlink():
@@ -362,6 +377,7 @@ class LocalServingExecutor:
             with self.authority(deployment, False) as route:
                 if resolver.instance(deployment) != instance:
                     return False
+                self.rollout_deadline(deployment)
                 if (
                     deployment.state == "ACTIVE"
                     and instance.runtime_id is not None
@@ -389,6 +405,7 @@ class LocalServingExecutor:
                 "elapsed_ms": (time.monotonic() - started) * 1000,
             },
         )
+        self.rollout_deadline(deployment)
         if time.time() - instance.created_at > self.startup_timeout:
             raise Conflict("Serving startup did not become ready")
         return False

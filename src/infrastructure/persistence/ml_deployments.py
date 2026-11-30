@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 from uuid import uuid4
 from collections.abc import Iterator, Mapping
 from typing import Any
+from time import time
 
 from sqlalchemy import func, insert, select, update
 
@@ -147,7 +148,7 @@ class SQLDeploymentRepository:
                 raise Conflict("Local Serving operation is no longer authorized")
             yield route
 
-    def activate(self, deployment: Deployment) -> Route:
+    def activate(self, deployment: Deployment, *, expires_at: float | None = None) -> Route:
         with self.db.transaction() as c:
             row = c.execute(select(deployments).where(
                 deployments.c.id == deployment.deployment_id).with_for_update()).mappings().one()
@@ -165,6 +166,10 @@ class SQLDeploymentRepository:
                                                 deployments.c.state == "ACTIVE").values(state="RETIRING"))
             c.execute(update(deployments).where(deployments.c.id == deployment.deployment_id)
                       .values(state="ACTIVE"))
+            # Roll back the uncommitted route and deployment updates if lock
+            # contention consumed the remaining rollout budget.
+            if expires_at is not None and time() >= expires_at:
+                raise Conflict("Serving rollout did not become ready before its deadline")
         return self.route(deployment.tenant_id, deployment.endpoint_id)
 
     def fence(self, deployment: Deployment) -> bool:
