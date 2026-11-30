@@ -172,7 +172,7 @@ complete release-image Stack require separate execution.
 | R20 Training stall | Deployment continues | Actual authenticated inference recovery with Training held | PASS |
 | R21 Tracking stall | Deployment continues | Controlled lane concurrency, with separate real MLflow regressions | PASS |
 | R22 Actual Serving crash | Restore same SQL identity | Actual replacement process while fault remains active | PASS |
-| R23 Shared SQL interruption | Report shared failure and preserve uncertainty | Existing dependency translation and controlled lane failure tests. Live network partition of PostgreSQL was not run. | PASS |
+| R23 Shared SQL interruption | Report shared failure and preserve uncertainty | Real PostgreSQL connection refusal made each enabled SQL lane report a dependency failure and zero processed items. An in-flight server partition was not exercised. | PASS |
 | R24 Worker drain | Keep unresolved recovery evidence | Actual Taskiq restart after deferral, with tested channel-closure recovery | PASS |
 | R25 Control SIGTERM | Join in-flight work | Actual signal held process until the blocked operation returned | PASS |
 | R26 Uncertain Pod identity | Keep guardian capacity | Pod adapter and host guardian tests preserve uncertainty | PASS |
@@ -212,6 +212,32 @@ python scripts/update_manifest.py --check
 git diff --check 86bda973
 ```
 
+| Verification | Source | Exit | Passed | Failed | Skipped | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sixth recovery attempt on master, expected defect | `86bda973` | 1 | 0 | 1 | 0 | 0.07 s |
+| SQLite full with required broker, MLflow and Serving fixtures | `2644dc9` | 0 | 1,687 | 0 | 3 | 298.89 s |
+| PostgreSQL full with the same required fixtures | `2644dc9` | 0 | 1,687 | 0 | 3 | 331.06 s |
+| Architecture, scoped Ruff, Mypy, initialization and engineering gates | `2644dc9` | 0 | N/A | 0 | N/A | See gate logs |
+| Compose and Kustomize configuration render | Implementation | 0 | N/A | 0 | N/A | Static |
+| Refused PostgreSQL endpoint with actual Control `--once` | `2644dc9` | 0 | 1 probe | 0 | 0 | Under 1 s |
+| Documentation, manifest and diff whitespace | Delivery | 0 | N/A | 0 | N/A | Static |
+
+The three conditional skips per full lane were release-image Backend Stack
+qualification, live Databricks, and external Management/Prediction URL
+qualification. The required real broker, Redis, MLflow, serving and database
+migration tests ran. Development focused runs include six real PostgreSQL
+broker tests and 84 local reconciliation, native-verifier and runtime logging
+tests. Those counts overlap the full suites.
+
+Kubernetes render commands were
+`kubectl kustomize deploy/k8s/base` and
+`kubectl kustomize deploy/k8s/overlays/minikube-training`. The SQL failure
+probe ran `timeout 20 python -m bootstrap.ml_cli control --once` with
+`ML_DEPLOYMENT_ROLE=control`, `ML_TRACKER_BACKEND=local`, a disposable root
+and an intentionally refused local PostgreSQL port. The gate JSON and raw
+qualification logs under `/workspace/pr-d-evidence` are local evidence.
+Only the selected sanitized records accompany this report.
+
 ## PR description
 
 **fix(runtime): isolate reconciliation and recover stalled training deliveries**
@@ -229,3 +255,58 @@ Before rollout, quiesce the previous Supervisor and relay and apply revision
 `0011_training_liveness`. Use disposable validation for the actual broker,
 Redis and Serving recovery scenarios. The full release-image Stack and native
 Kubernetes require their own qualification. PR-E through PR-G remain separate.
+
+## Runtime evidence
+
+The final source tested was `2644dc922414c3a9b1b3695bb5c923a4d0d7973e`.
+The implementation began at `6e2da5c0d7d0ae6f264ba5e596e10bf39bcdcf6e`.
+The first commit passed both full suites with 1,682 passed and three conditional
+skips each. The follow-up added stricter acceptance evidence and separated the
+stop checkpoint from output decoding. A development assertion initially
+counted healthy Training iterations before the injected hold. The final
+assertion checks the window after the fault begins.
+
+- In the [PostgreSQL broker record](../evidence/reconciliation-liveness/postgresql-delivery.json),
+  Job A was RUNNING in REGISTER with a verified stopped fit and an unresolved
+  version-create response. It negatively disposed the original delivery after
+  its SQL schedule committed. B received a new delivery about four milliseconds
+  after A's disposition and reached SUCCEEDED with a Redis-backed ACK. A had no
+  positive ACK at that time or during a later Redis outage. New Control and
+  Worker processes resumed the same attempt, run, version and command ID
+  after the faults cleared. Each attempt had one fit. B's ACK was observed
+  23.72 seconds after relay began, and A's verified SQL recovery and final ACK
+  were observed after 36.52 and 47.35 seconds, respectively.
+- In the [PostgreSQL Serving record](../evidence/reconciliation-liveness/postgresql-serving-isolation.json),
+  authenticated requests observed 200 → 503 → 200. SQL deployment, generation
+  and route revision 1 remained the same. The recovered runtime ID changed.
+  Training was held throughout the measured 3.13-second recovery. A separate
+  queued job expired without a broker delivery while Training was held.
+  Control drained after actual SIGTERM and exited in 0.41 seconds after the
+  held operation was allowed to return. These are sample times under local
+  qualification load.
+- The refused-SQL probe ran the real Control CLI with an isolated unused
+  PostgreSQL loopback endpoint. The training, deployment and deadlines
+  summaries each counted one dependency failure and zero processed items.
+  It left the existing disposable databases available for their independent
+  test lanes.
+
+## Qualification limits
+
+The complete release-image Backend Stack is **BLOCKED** locally. Docker uses
+`vfs` on the same overlay as the workspace. Available space during testing
+was approximately 0.8–1.2 GiB. Existing image sizes alone imply more than
+4.8 GB of writable storage for the required independent container copies.
+The actual acceptance Compose configuration rendered successfully.
+
+Native Kubernetes qualification is **BLOCKED** here. The isolated Minikube
+home had no profile (profile query exit 14). Its disposable node and images
+would require additional writable storage. Kustomize rendered both the base
+and Training overlay successfully. The existing workflow files and manifests
+are unchanged. The current native verifier now requires SQL deferral,
+correlated negative disposition and the same command's restored Redis and
+settlement evidence. Earlier runtime qualifications remain historical.
+GitHub's PR/Actions API is forbidden from this workspace. Hosted CI and
+external company services remain unverified.
+
+The locally tested behavior is **READY_FOR_REVIEW_WITH_ENVIRONMENT_QUALIFICATION_PENDING**.
+Production acceptance remains false.

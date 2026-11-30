@@ -1,0 +1,30 @@
+{
+  "source_commit": "2644dc922414c3a9b1b3695bb5c923a4d0d7973e",
+  "qualification": "Disposable real PostgreSQL, RabbitMQ, Redis, MongoDB and MLflow with application subprocesses",
+  "deployment_id": "dbf691fb-cb37-4c5f-b8f8-91391cb49824",
+  "generation": 1,
+  "route_revision": 1,
+  "binding_id": "d7ab1e98-bbdc-4a28-a342-7a653e3bd9c1",
+  "initial_runtime_id": "c5edb1d79481423e9abe4906189553d2",
+  "replacement_runtime_id": "766cf5a5a9114acca39c5abc49bd1412",
+  "predictions": [
+    200,
+    503,
+    200
+  ],
+  "training_fault_active_through_recovery": true,
+  "queue_deadline_enforced_while_training_blocked": true,
+  "fault_started_at_monotonic": 501240.918296543,
+  "serving_failed_at_monotonic": 501241.062611696,
+  "prediction_restored_at_monotonic": 501244.187799414,
+  "serving_recovery_seconds": 3.125187717960216,
+  "control_shutdown_seconds": 0.4138028809684329,
+  "lane_started_at_utc": {
+    "deployment": "2026-11-30T14:21:21.198114+00:00",
+    "training": "2026-11-30T14:21:21.196920+00:00",
+    "deadlines": "2026-11-30T14:21:21.198905+00:00"
+  },
+  "serving_verified_ready_at_utc": "2026-11-30T14:21:26.463990+00:00",
+  "managed_sigterm_drain": true,
+  "maximum_in_flight_per_lane": 1
+}
