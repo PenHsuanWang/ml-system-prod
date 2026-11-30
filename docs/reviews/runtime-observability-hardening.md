@@ -1,5 +1,9 @@
 # Runtime observability after PR #26
 
+The [final review closure](#final-review-closure) records the later recovery fixes
+and the verification at their implementation commit. Earlier results retain
+their original source and qualification scope.
+
 The development base is master commit
 `d9606c2f7bfb2662ff0e38ab008acfa6ad8edbaa`, which merged PR #26.
 The existing `fix/runtime-observability-hardening` branch was fast-forwarded
@@ -108,8 +112,8 @@ and process logging.
 | AC-05 | PASS | Actual SQL result remains terminal and original injected tracking termination exception propagates. Distinct success/failure markers. |
 | AC-06 | PASS at source, adapter and ASGI scope | Existing local/native adapter tests, direct local probe fault and loaded Serving. Live native recovery remains NOT RUN. |
 | AC-07 | PASS | Actual Gateway HTTP fixtures retain 503's contract with correlated phase and bounded output. |
-| AC-08 | PASS | Control phase DEBUG events and existing caught-failure/idle/stall tests. Sequential execution coupling remains PR-D scope. |
-| AC-09 | PASS | Existing concurrent ContextVar coverage and scoped delivery context |
+| AC-08 | PASS | Control phase DEBUG events and caught-failure/idle/stall tests. The final review adds direct Pod recovery failure accounting coverage. Sequential execution coupling remains PR-D scope. |
+| AC-09 | PASS | Concurrent ContextVar coverage plus final review tests for cross-job threaded recovery and Pod observation context |
 | AC-10 | PASS at tested boundaries | Synthetic SDK secret and URL omission, plus original HTTP/payload checks |
 | AC-11 | PASS | Unsupported optional metadata dropped before formatter and rate-limit key. Original propagated exception checks pass. |
 | AC-12 | PASS | Full application regressions on SQLite/PostgreSQL including real broker receiver tests. Full enterprise deployment qualification remains pending. |
@@ -138,3 +142,50 @@ These are distinct from diagnostics of existing paths.
 `READY_FOR_REVIEW_WITH_EXTERNAL_QUALIFICATION_PENDING`
 and `production_accepted=false`.
 [Prepared review description](../evidence/runtime-observability-pr-a/review-description.md)
+
+
+<a id="final-review-closure"></a>
+
+## Final review closure
+
+Branch `fix/runtime-observability-hardening` continues from reviewed head
+`07e4d5170e7636cbfccf8dac45f8f5463f610b61`. Remote master was verified at
+`d9606c2f7bfb2662ff0e38ab008acfa6ad8edbaa`. The implementation and tested source
+is `de73afc9568071a86dfec064e3eb8f4fdfcd72cc`. The subsequent delivery commit
+adds documentation, verification evidence and the regenerated manifest.
+
+| Finding | Implementation | Test evidence |
+| --- | --- | --- |
+| 01 / P1, cross-job worker context | `bootstrap/ml_worker.py` binds the recovered job and attempt, clears the delivery request and trace, and replaces inherited optional diagnostic fields using `src/shared_models/runtime_logging.py`. The monitor supplies the execution ID, and the catch path uses the parsed handle when available. Each scope restores its prior context. | `test_worker_recovers_another_job_without_inheriting_delivery_context` exercises the registered worker callback and actual `asyncio.to_thread()` with controlled process observation. Formatted logs for B omit A's request, command, trace and span. The ACK loop sees A's complete context after both normal return and exception. |
+| 02 / P2, Pod correlation | `src/application/training/reconciliation.py` binds the recovered job, attempt and execution around the existing supervisor call and catch branches. Nested diagnostics inherit the scoped fields. | `test_control_health_counts_observed_failures_without_claiming_completion` exercises actual `reconcile_once()` with running, unknown, stopped, rejected and failed observations. Observation, stop and exception records carry the recovered IDs without a fabricated request or command. |
+| 03 / P2, Control accounting | The same reconciler returns whether it caught an unexpected recovery exception. `bootstrap/ml_cli.py` uses that result in the existing cycle failure count. Expected fenced-claim rejection retains its own event. | The Control summary reports one failed iteration for the injected caught error and zero for ordinary pending or expected claim rejection. The Deployment callback still runs and the row count still reflects scanned rows. |
+
+The fix uses existing claim and handle metadata. Source review confirms the
+same SQL calls, retry and recovery sequence, ownership decisions, sleeps and
+manual ACK path. No separate reconciliation task or topology change is needed.
+
+| Execution | Passed | Failed | Skipped | Exit |
+| --- | ---: | ---: | ---: | ---: |
+| Reviewed source reproduction | 7 | 5 | 0 | 1 |
+| Focused | 93 | 0 | 0 | 0 |
+| Sqlite | 1,611 | 0 | 3 | 0 |
+| Postgresql | 1,611 | 0 | 3 | 0 |
+| Architecture, scoped lint/type/format, documentation and manifest | PASS | 0 | — | 0 |
+
+The pre-fix reproduction ran the new cases against reviewed implementation
+`07e4d51` with a test-only diff. It reproduced five expected failures. The same
+cases pass on the fixed source. The verification record includes exact commands,
+exit statuses and skip reasons. Only synthetic fixture data and isolated
+loopback test dependencies were used.
+[Final review verification](../evidence/runtime-observability-pr-a-final.json)
+
+| Updated criteria | Disposition and scope |
+| --- | --- |
+| AC-01, AC-09, AC-10 | PASS. Formatted recovery records carry the applicable IDs across the thread boundary and remain free of unrelated delivery fields or the synthetic exception message. |
+| AC-03, AC-08 | PASS. Pod observation and stop outcomes retain correlation. Control counts unexpected caught Pod failures and preserves existing pending and Deployment semantics. |
+| AC-12, AC-14, AC-15 | PASS at application and documentation scope. SQLite/PostgreSQL and real broker receiver regressions, dependency boundary checks and the updated guide cover the affected paths. |
+
+Other criteria retain the earlier scope and limitations. Hosted CI is
+unverified. Complete deployed Compose, Kubernetes and enterprise qualification
+were not run for this closure. Real SDK wrapping and enterprise MLflow
+qualification remain PR-C scope. `production_accepted=false`.

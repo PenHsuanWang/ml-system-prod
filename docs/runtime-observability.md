@@ -116,12 +116,13 @@ is no independent timer asserting progress while a loop stalls. Summaries report
 iterations, processed items, explicitly counted loop failures and uptime. For
 Control, processed means scanned Deployment rows, including pending or rejected
 observations, not successful operations or rollouts. Its failure count is the number
-of loop iterations with at least one directly caught Training/Serving reconciliation
-failure or Conflict. Multiple caught failures within one iteration count once. A
-normal return from reconcile does not certify activation. Worker processed counts
-similarly do not certify publication. Internal failures not propagated to the loop
-still require their per-operation diagnostics. Taskiq idle waiting
-is broker-owned and has no fabricated SQL polling heartbeat.
+of loop iterations with a caught Training/Serving reconciliation failure.
+This includes unexpected exceptions caught inside Pod recovery. Ordinary pending
+Pod observations and expected loss of a fenced Pod claim are reported through
+their own diagnostics. Multiple failures count once per iteration. Deployment
+Conflict accounting and the scanned-row count follow the existing Control
+contract. Worker processed counts similarly do not certify publication.
+Taskiq idle waiting is broker-owned and has no fabricated SQL polling heartbeat.
 
 An application handler retains the first structured WARNING/ERROR, then bounds
 identical event/logger/request/job/attempt/deployment/phase/error-code diagnostics
@@ -202,6 +203,12 @@ download and bundle verification have distinct phases. An immutable registry
 origin conflict has its own code. Enable DEBUG for operation returns or confirmed
 model version reuse. Experiment and run names, remote response bodies, URLs,
 local artifact paths, metric values and credentials are omitted.
+
+Recovery uses the recovered job, attempt and execution IDs. Local worker
+recovery starts with an empty request, delivery and trace context because its
+claim has no authoritative carrier. The worker restores the original delivery
+context before returning to the ACK loop. Pod recovery binds the same recovered
+identifiers around observation, stop, finalization and failure events.
 
 At DEBUG, `control.phase.started` and `control.phase.returned` show the existing
 sequential Training and Deployment reconciliation intervals. Their order helps
