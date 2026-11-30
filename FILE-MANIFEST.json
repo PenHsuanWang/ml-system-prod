@@ -973,6 +973,11 @@
       "sha256": "150909eb87dbae7189724c09310bfffe464a19b6f1844ddea66464cefffa96d1"
     },
     {
+      "path": "docs/evidence/mlflow-dependency-recovery/postgresql-closure-gateway.json",
+      "bytes": 1395,
+      "sha256": "cf40589af49248e1a4edf9aad7e73da7299ab938888de0d721f317a7f1b5ae2e"
+    },
+    {
       "path": "docs/evidence/mlflow-dependency-recovery/postgresql-recovery.json",
       "bytes": 883,
       "sha256": "60884b0d08c72733745fdb28e111f97a3072ee936bc8485b07cc4ab9d685a2e8"
@@ -1264,8 +1269,8 @@
     },
     {
       "path": "docs/reviews/mlflow-dependency-recovery.md",
-      "bytes": 32163,
-      "sha256": "ed6a7999888257f8bd1815facd37f799df7f73809a658884fe902c32091fb036"
+      "bytes": 34968,
+      "sha256": "c585c3e831052d7929ccb434156a9750867af8908beeacf39f166fad6004330c"
     },
     {
       "path": "docs/reviews/production-profile-check.json",

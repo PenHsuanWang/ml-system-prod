@@ -313,3 +313,120 @@ The historical Kubernetes Governed Acceptance failure remains
 unqualified. The complete release-image Compose fixture, hosted Actions
 and enterprise TLS, credentials, and non-local artifact transport require
 separate qualification. PR-D through PR-G remain separate work packages.
+
+## Final review closure
+
+Review base was `cde1b59d701134751a97f99470c37303133d88c1` on
+`fix/mlflow-dependency-recovery`. Remote `master` was
+`a96b6793d28cd9e1eafd844feed3c94210f0693d`. Implementation started with
+`3deb5da131650b428321cdda4baf87926bbcf7a1`. The final source revision
+`8401186e821426274d945d44f483e54ad7bf9bb4` narrows the diagnostic types
+for structured HTTP status and the optional synchronization error code.
+
+| Finding | Disposition | Verification |
+| --- | --- | --- |
+| 01 · Mutation dispatch | `tracking.py`, `transport.py` and `tracking_operations.py` preserve the durable pre-spawn intent and allow the same operation to be authorized again only after conclusive local non-dispatch and a current, matching, uncancelled and unexpired SQL claim. Timeout configuration is checked before dispatch. Preparation errors and a failed POSIX exec of the specified interpreter have typed proof. Once the helper could execute, its timeout, exit, HTTP rejection or missing result keeps the operation observation-only. | Actual POSIX missing-interpreter probe, synthetic interpreter launch failure followed by a single real run creation, invalid configuration for RUN and VERSION, stale/expired claims and actual committed-then-lost-response injections. |
+| 02 · Dependency classification | `diagnostics.py` gives recognized structured HTTP status precedence over contradictory SDK codes. The explicit named-uniqueness SDK code can refine generic HTTP 400 or 409. Typed transport failures and SDK codes remain available without recognized HTTP evidence. HTTP 429 and 503 remain retryable for FINISH. Classification carries no proof of mutation non-commit. | Contradictory 503/429, HTTP 401/403, consistent and SDK-only errors, wrapped connection/timeout, and actual SDK requests to synthetic HTTP faults. |
+| 03 · Committed synchronization and transport logs | `transport.py` restores `mlflow.operation.completed` at debug with phase, duration and available structured identity. `finalization.py` and `tracking_operations.py` report `PENDING`, `BLOCKED` and `DONE` after the corresponding SQL commit. Rejected completion logs the lost lease separately. Pending retries follow the existing persisted pacing. | Tests cover transport response/credential redaction, retry, exhaustion, permanent failure, verified completion, stale lease and invalid authoritative evidence. |
+| 04 · Existing-serving outage | The mandatory tracking scenario reuses PR-B's synthetic MongoDB and TCP Gateway fixtures and deploys a real MLflow-backed model. It closes the isolated MLflow endpoint used by the fixture and verifies both authenticated Gateway responses are 200, with identical route revision, approved model provenance, Serving identity and PID. A cold uncached artifact fails closed. An independent deployment from a verified cache starts offline and returns 200. | Real disposable MLflow 3.18.0 and 3.6.0, actual Serving/Gateway subprocesses and SQL state. The mandatory test fails when the synthetic Identity fixture is missing. |
+
+### Operator procedure for unresolved RUN or VERSION operations
+
+Use approved read-only SQL access to identify the attempt, operation kind,
+tracking-store identity hash, fingerprint and state. With authorized read
+access to that same configured MLflow store, compare the expected experiment,
+job and attempt tags and spec digest. For VERSION also verify the registered
+name, version status, original run and exact artifact source and manifest
+digest. A unique matching object can be observed by an existing authorized
+attempt through its normal reconciliation path.
+
+Keep `DISPATCH_POSSIBLE` and `REJECTED` rows intact when evidence is missing,
+delayed or conflicting. Retain the SQL and remote identifiers for operator
+investigation of the underlying store. Empty search results, transport
+failure and HTTP rejection leave the remote outcome uncertain. This release
+offers no reset or force-retry operation for these rows. `NOT_DISPATCHED` can
+be persisted only from conclusive local evidence under the original SQL
+fence. Reauthorization checks the claim, store, fingerprint and deadline
+before the intent returns to `DISPATCH_POSSIBLE`. A crash between the durable
+intent and recording local proof intentionally leaves the outcome ambiguous.
+The historical FINISH enrollment path is only for verified SQL success.
+
+### Verification commands
+
+Run from the repository checkout. Local verification used Python 3.12.14,
+PostgreSQL 17, RabbitMQ 4.4, Redis 7 and MongoDB 7.
+The full and focused lanes used isolated broker, Redis, MongoDB and MLflow
+fixtures. The PostgreSQL lane used the existing disposable SQL fixture and
+the SQLite lane used pytest-owned storage. For the real tests set the
+disposable `ML_TEST_TRACKING_RECOVERY_URI`, `ML_TEST_SERVING_MONGO_URI`,
+`ML_REQUIRE_TRACKING_RECOVERY=1` and `ML_REQUIRE_SERVING_RECOVERY=1`.
+Raw logs, JUnit and command/exit metadata are under
+`/workspace/pr-c-closure-evidence`.
+
+```sh
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-c-final-full-sqlite --junitxml=/workspace/pr-c-closure-evidence/full-sqlite.xml
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-c-final-full-postgres --junitxml=/workspace/pr-c-closure-evidence/full-postgres.xml
+python -m pytest tests/ml/test_mlflow_recovery.py tests/ml/test_runtime_logging.py tests/ml/test_local_serving_recovery.py tests/ml/integration/test_receiver.py tests/ml/dataset_builder/test_lineage_migration.py -q -p no:cacheprovider --basetemp=/tmp/pr-c-final-focus-postgres --junitxml=/workspace/pr-c-closure-evidence/focus-postgres.xml
+# The compatible lower SDK version uses the isolated MLflow 3.6.0 server.
+PYTHONPATH=/workspace/pr-c-evidence/client36 python -m pytest tests/ml/test_mlflow_recovery.py -q -k 'real_mlflow_durable or real_sdk_http_failures' -p no:cacheprovider --basetemp=/tmp/pr-c-closure-client36 --junitxml=/workspace/pr-c-closure-evidence/client36.xml
+# Expected failure with mandatory tracking acceptance and missing Identity.
+env -u ML_TEST_SERVING_MONGO_URI ML_REQUIRE_TRACKING_RECOVERY=1 python -m pytest tests/ml/test_mlflow_recovery.py -q -k real_mlflow_durable -p no:cacheprovider --basetemp=/tmp/pr-c-closure-missing-identity
+PYTHONPATH=. python /workspace/pr-c-closure-evidence/verify_posix_exec.py
+python scripts/check_boundaries.py
+python -m pyflakes bootstrap src tests/ml
+python -m mypy --follow-imports=skip src/domain/ml.py src/domain/training src/domain/deployments src/domain/model_registry src/domain/prediction src/domain/datasets src/application/training src/application/deployments src/application/model_registry src/application/prediction src/application/datasets src/application/ml_services.py
+python scripts/check_ingestion.py
+python scripts/check_deployment.py
+python scripts/check_serving_runtime.py
+python scripts/check_k8s_acceptance.py
+python scripts/check_training_runtime.py
+python scripts/check_ebm_typing.py
+python scripts/check_init.py
+python -m ruff check src/infrastructure/mlflow src/infrastructure/persistence/tracking_operations.py tests/ml/serving_fixture.py tests/ml/tracking_fixture.py tests/ml/test_mlflow_recovery.py tests/ml/test_local_serving_recovery.py tests/ml/test_runtime_logging.py
+python -m ruff format --check src/infrastructure/mlflow src/infrastructure/persistence/tracking_operations.py tests/ml/serving_fixture.py tests/ml/tracking_fixture.py tests/ml/test_mlflow_recovery.py tests/ml/test_local_serving_recovery.py tests/ml/test_runtime_logging.py
+python -m mypy --follow-imports=skip src/domain/ml.py src/infrastructure/mlflow src/infrastructure/persistence/tracking_operations.py
+ML_ACCEPTANCE_VAR_DIR="$compose_probe_dir/var" docker compose --env-file "$compose_probe_dir/.env.ml" -f compose.ml.yaml -f compose.ml.acceptance.yaml -p pr-c-closure-config config --quiet
+python scripts/check_docs.py
+python scripts/update_manifest.py --check
+git diff --check cde1b59
+```
+
+| Verification | Source | Exit | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| SQLite full, SDK/server 3.18.0 | `8401186` | 0 | 1,672 | 0 | 3 |
+| PostgreSQL full, SDK/server 3.18.0 | `8401186` | 0 | 1,672 | 0 | 3 |
+| PostgreSQL focused, SDK/server 3.18.0 | `8401186` | 0 | 112 | 0 | 0 |
+| SDK/server 3.6.0 recovery and real HTTP faults | `8401186` | 0 | 6 | 0 | 0 |
+| Mandatory fixture without Identity, expected nonzero | `8401186` | 1 | 0 | 1 | 0 |
+| Actual POSIX exec proof | `8401186` | 0 | 1 probe | 0 | 0 |
+| Architecture, Ruff, formatting, Mypy, engineering gates and Compose render | `8401186` | 0 | N/A | 0 | N/A |
+| Documentation, generated manifest and whitespace | Delivery | 0 | N/A | 0 | N/A |
+
+Both complete database lanes also passed on `3deb5da` with the same counts.
+The three conditional skips in each full lane were the complete Backend
+Stack fixture, live Databricks, and the external Management/Prediction URL
+fixture. The required MLflow and Gateway scenarios, PostgreSQL and SQLite
+migration checks, and manual ACK regressions were executed.
+
+### Qualification scope
+
+The local checkout exercised actual PostgreSQL transactions, 0009 → 0010
+migration and empty downgrade, SQLite persistence, broker/Redis
+manual ACK, PR-B real Serving recovery, and the mandatory MLflow recovery
+case. The tracked [sanitized PostgreSQL record](../evidence/mlflow-dependency-recovery/postgresql-closure-gateway.json)
+includes the original run, model version, route revision, runtime identity,
+authenticated response statuses and synchronization timing.
+
+The complete release-image Backend Stack is **BLOCKED** locally.
+The Docker daemon uses `vfs`, which deep-copies each container's layers.
+Only about 0.8–1.4 GiB was available during testing. Even the existing
+Control and Supervisor images plus PostgreSQL, MongoDB, MLflow, Gateway and
+MinIO would require more than 4.8 GB for container copies alone. The existing
+Compose acceptance overlay rendered successfully with disposable settings.
+Its hosted workflow already requires the real tracking and Identity
+fixtures. GitHub's PR API was forbidden in this workspace. Hosted Actions
+results and complete release-image acceptance remain unverified.
+
+Native Kubernetes and enterprise MLflow/Databricks remain **NOT RUN**.
+The existing Kubernetes workflow and PR-B production files were unchanged.
+The scope is `READY_FOR_REVIEW_WITH_ENVIRONMENT_QUALIFICATION_PENDING`.
