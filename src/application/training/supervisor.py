@@ -514,7 +514,7 @@ class TrainingSupervisor:
                     "stop_confirmed": True,
                 },
             )
-            return
+            return None
         self.repository.finish(claim, binding.binding_id, evaluation.evaluation_id)
         logger.info(
             "training.attempt.finalized",

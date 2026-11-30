@@ -2094,8 +2094,8 @@
     },
     {
       "path": "src/application/training/supervisor.py",
-      "bytes": 22875,
-      "sha256": "71cfaf7766ef5552996aadc6947ab6d907592f22649a57d81f2a4cbbf5f92f5f"
+      "bytes": 22880,
+      "sha256": "a83e967cf63270e1b8e9bcebfc25f33a1105f9099cc1d832eb72b4b547d4e7cc"
     },
     {
       "path": "src/application/use_cases.py",
