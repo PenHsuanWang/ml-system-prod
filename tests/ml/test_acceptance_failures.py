@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import httpx
@@ -12,7 +13,8 @@ from sqlalchemy import event, func, select
 from sqlalchemy.exc import OperationalError
 
 from bootstrap.ml_api import create_app
-from src.domain.ml import Conflict, MLError
+from src.domain.deployments.models import Route
+from src.domain.ml import Conflict, MLError, Unavailable
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
 from src.infrastructure.persistence.ml_database import attempts, jobs, keys, outbox
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
@@ -28,31 +30,23 @@ def deployment(components, actor, intent):
     return components.services.deployments.create(actor, "quality", binding.binding_id, approval.approval_id)
 
 
+def allow_test_runtime(deployment, retirement):
+    return nullcontext(Route(deployment.tenant_id, deployment.endpoint_id, 0, None, 0))
+
+
 def test_concurrent_serving_prepare_creates_only_one_process(tmp_path, deployment, monkeypatch):
     entered, release = threading.Event(), threading.Event()
     launches = []
 
-    class Reservation:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def bind(self, address):
-            entered.set()
-            assert release.wait(5)
-
-        def getsockname(self):
-            return ("127.0.0.1", 18001)
-
     def launch(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
         launches.append(args)
         return SimpleNamespace(pid=123)
 
-    monkeypatch.setattr("src.infrastructure.deployment.local_serving.socket.socket", Reservation)
     monkeypatch.setattr("src.infrastructure.deployment.local_serving.subprocess.Popen", launch)
-    first, second = LocalServingExecutor(tmp_path), LocalServingExecutor(tmp_path)
+    first = LocalServingExecutor(tmp_path, authority=allow_test_runtime)
+    second = LocalServingExecutor(tmp_path, authority=allow_test_runtime)
     with ThreadPoolExecutor(max_workers=2) as pool:
         one = pool.submit(first.prepare, deployment)
         assert entered.wait(5)
@@ -107,27 +101,13 @@ def test_serving_child_preserves_tracking_uri_without_inheriting_parent_secrets(
             monkeypatch.setenv("ML_SERVING_MLFLOW_TOKEN", "readonly-serving-token")
     launched = {}
 
-    class Reservation:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def bind(self, address):
-            pass
-
-        def getsockname(self):
-            return ("127.0.0.1", 18001)
-
     def launch(command, **options):
         launched.update(options["env"])
         return SimpleNamespace(pid=123)
 
     with monkeypatch.context() as launch_patch:
-        launch_patch.setattr("src.infrastructure.deployment.local_serving.socket.socket", Reservation)
         launch_patch.setattr("src.infrastructure.deployment.local_serving.subprocess.Popen", launch)
-        LocalServingExecutor(tmp_path).prepare(deployment)
+        LocalServingExecutor(tmp_path, authority=allow_test_runtime).prepare(deployment)
 
     assert launched["ML_TRACKING_URI"] == launched["MLFLOW_TRACKING_URI"] == tracking_uri
     assert launched["MLFLOW_TRACKING_SERVER_CERT_PATH"] == str(certificate)
@@ -180,15 +160,15 @@ def test_serving_private_home_cannot_redirect_to_an_existing_directory(tmp_path,
     outside.mkdir(mode=0o755)
     original_mode = stat.S_IMODE(outside.stat().st_mode)
     directory = tmp_path / deployment.deployment_id
-    directory.mkdir()
+    directory.mkdir(mode=0o700)
     (directory / "home").symlink_to(outside, target_is_directory=True)
 
     def forbidden_launch(*args, **kwargs):
         pytest.fail("An existing home link must never launch a serving child")
 
     monkeypatch.setattr("src.infrastructure.deployment.local_serving.subprocess.Popen", forbidden_launch)
-    with pytest.raises(Conflict):
-        LocalServingExecutor(tmp_path).prepare(deployment)
+    with pytest.raises(Unavailable):
+        LocalServingExecutor(tmp_path, authority=allow_test_runtime).prepare(deployment)
     assert stat.S_IMODE(outside.stat().st_mode) == original_mode
     assert not list(outside.iterdir())
 
@@ -197,11 +177,11 @@ def test_serving_requires_positive_readiness(tmp_path, deployment, monkeypatch):
     directory = tmp_path/deployment.deployment_id
     directory.mkdir()
     (directory /
-     "instance.json").write_text(json.dumps({"address": "http://controlled", "created_at": time.time()}))
+     "instance.json").write_text(json.dumps({"address": "http://127.0.0.1:18001", "created_at": time.time()}))
     monkeypatch.setattr("src.infrastructure.deployment.local_serving.httpx.get", lambda *args, **kwargs:
                         httpx.Response(200, json={"ready": False, "deployment_id": deployment.deployment_id,
                                                   "generation": deployment.generation, "manifest_digest": json.loads(deployment.spec_json)["manifest_digest"]}))
-    assert not LocalServingExecutor(tmp_path).ready(deployment)
+    assert not LocalServingExecutor(tmp_path, authority=allow_test_runtime).ready(deployment)
 
 
 def test_failed_port_allocation_is_a_safe_closed_launch(tmp_path, deployment, monkeypatch):
@@ -213,7 +193,7 @@ def test_failed_port_allocation_is_a_safe_closed_launch(tmp_path, deployment, mo
             pass
 
     monkeypatch.setattr("src.infrastructure.deployment.local_serving.socket.socket", DeniedSocket)
-    executor = LocalServingExecutor(tmp_path)
+    executor = LocalServingExecutor(tmp_path, authority=allow_test_runtime)
     with pytest.raises(Conflict):
         executor.prepare(deployment)
     assert executor.retire(deployment)
@@ -221,9 +201,9 @@ def test_failed_port_allocation_is_a_safe_closed_launch(tmp_path, deployment, mo
 
 def test_incomplete_serving_launch_times_out_without_claiming_stop(tmp_path, deployment):
     directory = tmp_path/deployment.deployment_id
-    directory.mkdir()
+    directory.mkdir(mode=0o700)
     (directory/"launch.json").write_text('{}')
-    executor = LocalServingExecutor(tmp_path, startup_timeout=0)
+    executor = LocalServingExecutor(tmp_path, startup_timeout=0, authority=allow_test_runtime)
     with pytest.raises(Conflict):
         executor.ready(deployment)
     assert not executor.retire(deployment)

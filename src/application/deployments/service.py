@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Callable
 from time import monotonic
 
 from src.application.deployments.ports import DeploymentExecutor, DeploymentRepository
@@ -39,9 +40,16 @@ class DeploymentService:
 
 
 class DeploymentController:
-    def __init__(self, repository: DeploymentRepository, executor: DeploymentExecutor) -> None:
+    def __init__(
+        self,
+        repository: DeploymentRepository,
+        executor: DeploymentExecutor,
+        *,
+        rollout_deadline: Callable[[Deployment], float | None] | None = None,
+    ) -> None:
         self.repository = repository
         self.executor = executor
+        self.rollout_deadline = rollout_deadline
 
     def reconcile(self, deployment: Deployment) -> None:
         with diagnostic_context(
@@ -149,7 +157,12 @@ class DeploymentController:
                 },
             )
         try:
-            route = self.repository.activate(deployment)
+            deadline = self.rollout_deadline(deployment) if self.rollout_deadline else None
+            route = (
+                self.repository.activate(deployment, expires_at=deadline)
+                if deadline is not None
+                else self.repository.activate(deployment)
+            )
             logger.info(
                 "Route activation committed",
                 extra={

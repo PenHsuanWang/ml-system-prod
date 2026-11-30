@@ -162,8 +162,18 @@ existing execution adapter:
 | --- | --- | --- |
 | Local/Compose Training (`LocalProcessExecutor`) | `ML_EXECUTION_ROOT/<execution_id>/runner.log` combines compute stdout/stderr | On the worker host, or `docker compose exec -T supervisor tail -n 200 /app/var/executions/EXECUTION_ID/runner.log` when using the reference mount |
 | Pod-aware Training (`PodProcessExecutor`) | `ML_EXECUTION_ROOT/<execution_id>/guardian.log` combines guardian stdout/stderr; its compute child inherits those descriptors, so its records are in the same file, not a separate runner.log | `kubectl exec -n APPROVED_NAMESPACE SUPERVISOR_POD -c supervisor -- tail -n 200 /app/var/executions/EXECUTION_ID/guardian.log` |
-| Local/Compose Serving (`LocalServingExecutor`) | `ML_EXECUTION_ROOT/serving/<deployment_id>/serving.log` combines Serving stdout/stderr | On the Control host, or `docker compose exec -T control tail -n 200 /app/var/executions/serving/DEPLOYMENT_ID/serving.log` |
-| Native Kubernetes Serving | Main Serving process stdout/stderr, not the local executor's serving.log | `kubectl logs -n APPROVED_NAMESPACE SERVING_POD -c serving --tail=200` |
+| Local/Compose Serving (`LocalServingExecutor`) | `ML_EXECUTION_ROOT/serving/<deployment_id>/serving-<runtime_id>.log` combines stdout/stderr for one physical instance | Match `runtime_id` in Control recovery events with the corresponding file. Older installations may also have a preserved `serving.log`. |
+| Native Kubernetes Serving | Main Serving process stdout/stderr | `kubectl logs -n APPROVED_NAMESPACE SERVING_POD -c serving --tail=200` |
+
+For local Serving, `deployment.recovery.ownership_acquired` records the
+exclusive launch attempt, `deployment.recovery.started` records child creation
+for an ACTIVE deployment, and `deployment.recovery.ready` records the first
+verified observation of an ACTIVE physical instance by that Control process.
+`deployment.recovery.blocked` identifies missing or legacy ownership evidence.
+Use the deployment ID, generation, SQL route revision where present, and
+physical runtime ID to correlate events. Control may observe an existing healthy
+instance after restarting. See the lifecycle and operator checklist.
+[Serving runtime recovery](reviews/serving-runtime-recovery.md#operator-procedure)
 
 Replace the uppercase placeholders using approved operator metadata and verify
 context/namespace before retrieval. Paths above use the reference execution root;

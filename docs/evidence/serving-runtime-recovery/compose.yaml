@@ -1,0 +1,48 @@
+x-runtime: &runtime
+  image: ${PRB_COMPOSE_IMAGE:?Set a local development runtime image}
+  pull_policy: never
+  user: ${PRB_COMPOSE_UID}:${PRB_COMPOSE_GID}
+  working_dir: /app
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  init: true
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=384m,mode=1777"]
+  environment: &runtime_environment
+    ML_DATABASE_URL: ${PRB_COMPOSE_DATABASE_URL:?isolated database URL required}
+    APP_MONGO_URI: mongodb://id:27017
+    APP_MONGO_DATABASE: ${PRB_COMPOSE_IDENTITY_DB:?isolated identity database required}
+    APP_JWT_SECRET: ${PRB_COMPOSE_JWT_SECRET:?synthetic JWT key required}
+    ML_ARTIFACT_ROOT: ${PRB_COMPOSE_DATA}/artifacts
+    ML_DATASET_ROOT: ${PRB_COMPOSE_DATA}/datasets
+    ML_EXECUTION_ROOT: ${PRB_COMPOSE_DATA}/executions
+    ML_TRACKER_BACKEND: local
+    PYTHONPATH: /app
+    PYTHONDONTWRITEBYTECODE: "1"
+    HOME: /tmp
+    HTTP_PROXY: http://127.0.0.1:1
+    HTTPS_PROXY: http://127.0.0.1:1
+    ALL_PROXY: http://127.0.0.1:1
+    NO_PROXY: ""
+  volumes:
+    - "${PRB_COMPOSE_SOURCE}:/app:ro"
+    - "${PRB_COMPOSE_DATA}:${PRB_COMPOSE_DATA}:rw"
+services:
+  control:
+    <<: *runtime
+    environment:
+      <<: *runtime_environment
+      ML_DEPLOYMENT_ROLE: control
+    command: ["${PRB_COMPOSE_PYTHON}", "-m", "bootstrap.ml_cli", "control"]
+    ports: ["127.0.0.1::8001"]
+  gateway:
+    <<: *runtime
+    network_mode: service:control
+    environment:
+      <<: *runtime_environment
+      ML_DEPLOYMENT_ROLE: gateway
+    command: ["${PRB_COMPOSE_PYTHON}", "-m", "uvicorn", "bootstrap.ml_gateway:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001"]
+networks:
+  default:
+    name: ${PRB_COMPOSE_NETWORK:?Use a disposable network with pg and id aliases}
+    external: true

@@ -24,6 +24,7 @@ FIELDS = frozenset(
         "phase",
         "dependency",
         "execution_id",
+        "runtime_id",
         "training_backend",
         "serving_backend",
         "tracker_backend",
