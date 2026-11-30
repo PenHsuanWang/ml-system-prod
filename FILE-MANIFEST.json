@@ -244,8 +244,8 @@
     },
     {
       "path": "bootstrap/ml_worker.py",
-      "bytes": 9351,
-      "sha256": "a5a2d20c986d5035964deabb17898ed79369f8874ac18ab57b5bba7d0649487d"
+      "bytes": 9506,
+      "sha256": "66589cd0d04c4aafca2618a13af2ab3745e3996a5d752c2c028288a573beadda"
     },
     {
       "path": "bootstrap/mlflow_recovery.py",
@@ -2699,8 +2699,8 @@
     },
     {
       "path": "src/infrastructure/messaging/ml_topology.py",
-      "bytes": 4272,
-      "sha256": "9387b60794c88db75c3ece9bf5ef1a64a42523be3af419b1a80281729b828b86"
+      "bytes": 4882,
+      "sha256": "6cdfed76eccb4959b8951f8846e406023e4089c352249532dc08a1b5d749af99"
     },
     {
       "path": "src/infrastructure/messaging/redis_store.py",
@@ -3524,8 +3524,8 @@
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
-      "bytes": 19965,
-      "sha256": "a745812b03a0d95592fc949c101cc6b97bdabede4bd98d74e5890ca42ff857f5"
+      "bytes": 20255,
+      "sha256": "90f1d4404d912e92b1b4fbff68e9eeff3d966817630ee0966a9694486f2e064f"
     },
     {
       "path": "tests/ml/test_runtime_logging.py",

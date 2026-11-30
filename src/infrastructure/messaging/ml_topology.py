@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 from hashlib import sha256
+from string import hexdigits
+from uuid import UUID
 
 from aio_pika.exceptions import AMQPException
 from taskiq.acks import AckableMessage, AcknowledgeType
@@ -11,6 +13,7 @@ from taskiq_aio_pika import AioPikaBroker, Exchange, Queue, QueueType
 
 from src.domain.training.models import TrainingCommand
 from src.infrastructure.messaging.ml_rabbitmq import TASK_NAME
+from src.utils.validation import is_valid_request_id
 
 TRANSPORT_FAILURES = (AMQPException, OSError, RuntimeError)
 logger = logging.getLogger(__name__)
@@ -21,7 +24,7 @@ def training_command(payload: dict) -> TrainingCommand:
     if (
         command.schema_version != "1"
         or not all(
-            isinstance(key, str) and 0 < len(key) <= 64
+            isinstance(key, str) and len(key) == 36 and str(UUID(key)) == key
             for key in (
                 command.command_id,
                 command.job_id,
@@ -30,11 +33,23 @@ def training_command(payload: dict) -> TrainingCommand:
         )
         or not isinstance(command.spec_digest, str)
         or len(command.spec_digest) != 64
+        or any(character not in hexdigits for character in command.spec_digest)
         or not isinstance(command.context_json, str)
         or len(command.context_json) > 8192
-        or not isinstance(json.loads(command.context_json), dict)
     ):
         raise ValueError("Invalid training command")
+    carrier = json.loads(command.context_json)
+    if (
+        not isinstance(carrier, dict)
+        or any(
+            key not in {"traceparent", "tracestate", "x-request-id"}
+            or not isinstance(value, str)
+            or len(value) > 512
+            for key, value in carrier.items()
+        )
+        or ("x-request-id" in carrier and not is_valid_request_id(carrier["x-request-id"]))
+    ):
+        raise ValueError("Invalid training delivery context")
     return command
 
 

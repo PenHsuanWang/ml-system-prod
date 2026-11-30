@@ -42,6 +42,8 @@ def build_broker():
     @broker.on_event(TaskiqEvents.WORKER_STARTUP)
     async def startup(_):
         configure_telemetry("supervisor")
+        # Taskiq's receiver debug logging includes the whole decoded message.
+        logging.getLogger("taskiq.receiver.receiver").setLevel(logging.INFO)
         logger.info("Training worker starting", extra={"event": "training.worker.started"})
         components = build_components(settings)
         for signum in (signal.SIGTERM, signal.SIGINT):

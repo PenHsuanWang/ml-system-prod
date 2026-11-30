@@ -359,6 +359,9 @@ main()
                 )
             await_condition(lambda: sentinel.exists() and sentinel.stat().st_size, seconds=15)
             fault_at = float(sentinel.read_text())
+            started_log = (tmp_path / "control.log").read_text()
+            training_summaries = started_log.count("control.training.health.summary")
+            deployment_summaries = started_log.count("control.deployment.health.summary")
             with components.database.transaction() as connection:
                 connection.execute(
                     update(jobs)
@@ -387,8 +390,8 @@ main()
                 seconds=5,
             )
             running_log = (tmp_path / "control.log").read_text()
-            assert "control.deployment.health.summary" in running_log
-            assert "control.training.health.summary" not in running_log
+            assert running_log.count("control.deployment.health.summary") > deployment_summaries
+            assert running_log.count("control.training.health.summary") == training_summaries
             assert components.training.get(pending.job_id).state == "NEEDS_RECONCILIATION"
 
             # A real SIGTERM drains and joins the blocked lane before disposing SQL.
