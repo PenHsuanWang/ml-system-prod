@@ -1,8 +1,9 @@
 """An authoritative transactional router revision rejects late activation commands."""
 
-from dataclasses import asdict
+from contextlib import contextmanager
+from dataclasses import asdict, replace
 from uuid import uuid4
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from sqlalchemy import func, insert, select, update
@@ -108,6 +109,43 @@ class SQLDeploymentRepository:
             if row is None:
                 raise NotFound("Endpoint not found")
             return Route(**dict(row))
+
+    @contextmanager
+    def runtime_guard(self, deployment: Deployment, retirement: bool = False) -> Iterator[Route]:
+        """Serialize bounded local runtime side effects with current SQL authority."""
+        with self.db.transaction() as c:
+            assigned = c.execute(select(routes).where(
+                routes.c.tenant_id == deployment.tenant_id,
+                routes.c.endpoint_id == deployment.endpoint_id,
+            ).with_for_update()).mappings().first()
+            # Rollout/retirement writers can hold a deployment row before taking
+            # the route. Never wait for that row while holding the route lock.
+            row = c.execute(select(deployments).where(
+                deployments.c.id == deployment.deployment_id,
+            ).with_for_update(nowait=True)).mappings().first()
+            if assigned is None or row is None:
+                raise Conflict("Local Serving authority is missing")
+            route = Route(**dict(assigned))
+            current = deployment_from_row(row)
+            if current != replace(
+                deployment, state=current.state, resources_released=current.resources_released
+            ):
+                raise Conflict("Local Serving deployment identity changed")
+            if retirement:
+                eligible = (current.state in {"FAILED", "RETIRING", "RETIRED"}
+                            and route.deployment_id != current.deployment_id)
+            elif deployment.state == "ACTIVE":
+                eligible = (current.state == "ACTIVE" and not current.resources_released
+                            and route.deployment_id == current.deployment_id
+                            and route.generation == current.generation)
+            else:
+                eligible = (current.state in {"STARTING", "WARMING", "READY", "ACTIVATING",
+                                              "RECONCILING"} and not current.resources_released
+                            and route.revision == current.expected_route_revision
+                            and route.deployment_id != current.deployment_id)
+            if not eligible:
+                raise Conflict("Local Serving operation is no longer authorized")
+            yield route
 
     def activate(self, deployment: Deployment) -> Route:
         with self.db.transaction() as c:

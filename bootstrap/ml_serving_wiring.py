@@ -6,6 +6,7 @@ from src.infrastructure.deployment.endpoints import (
     LocalEndpointResolver,
 )
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
+from src.infrastructure.persistence.ml_deployments import SQLDeploymentRepository
 
 
 def endpoint_resolver(settings: MLSettings):
@@ -14,7 +15,7 @@ def endpoint_resolver(settings: MLSettings):
     return LocalEndpointResolver(settings.execution_root / "serving")
 
 
-def serving_executor(settings: MLSettings):
+def serving_executor(settings: MLSettings, repository: SQLDeploymentRepository):
     if settings.serving_backend == "kubernetes":
         from src.infrastructure.deployment.kubernetes_serving import (
             KubernetesAPI,
@@ -26,4 +27,6 @@ def serving_executor(settings: MLSettings):
             settings.serving_namespace,
             settings.serving_image_repository,
         )
-    return LocalServingExecutor(settings.execution_root / "serving")
+    return LocalServingExecutor(
+        settings.execution_root / "serving", authority=repository.runtime_guard
+    )

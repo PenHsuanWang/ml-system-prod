@@ -1,92 +1,203 @@
-"""Local/VM rollout adapter; every generation gets a separate serving process."""
+"""Recover local Serving through a Linux lifetime lock inherited by the child."""
 
-import json
+import fcntl
 import logging
 import os
+import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
 
-from src.domain.deployments.models import Deployment
-from src.domain.ml import Conflict, canonical_json
+from src.domain.deployments.identity import deployment_spec, matches_identity
+from src.domain.deployments.models import Deployment, Route
+from src.domain.ml import Conflict, Unavailable
+from src.infrastructure.deployment.endpoints import LocalEndpointResolver, resource_name
+from src.infrastructure.deployment.local_runtime import (
+    INSTANCE_HEADER,
+    PROTOCOL,
+    holds_lifetime_lock,
+    inode,
+    network_scope,
+    private_directory,
+    publish,
+    publish_record,
+    read_file,
+    read_record,
+    valid_runtime_id,
+)
 from src.infrastructure.execution.local_process import process_identity
 
 logger = logging.getLogger(__name__)
+Authority = Callable[[Deployment, bool], AbstractContextManager[Route]]
 
 
 class LocalServingExecutor:
-    def __init__(self, root: Path, *, startup_timeout: int = 60) -> None:
+    def __init__(self, root: Path, *, authority: Authority, startup_timeout: int = 60) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.authority = authority
         self.startup_timeout = startup_timeout
-        self._processes = {}
-
-    def prepare(self, deployment: Deployment) -> None:
-        directory = self.root/deployment.deployment_id
-        directory.mkdir(mode=0o700, exist_ok=True)
-        spec = directory/"deployment.json"
-        if spec.exists():
-            logger.debug(
-                "Existing serving specification observed",
-                extra={"event": "deployment.runtime.spec_present", "phase": "prepare"},
-            )
-            return
-        # Exclusive intent spans controllers sharing the local/VM execution store.
-        # An interrupted intent stays uncertain; recovery must never spawn twice.
-        try:
-            with (directory/"launch.json").open("x") as stream:
-                stream.write(canonical_json({"created_at": time.time(),
-                                             "parent": process_identity(os.getpid()), "spec_digest": deployment.spec_digest}))
-                stream.flush()
-                os.fsync(stream.fileno())
-        except FileExistsError:
-            return
-        try:
-            self._launch(deployment, directory, spec)
-        except OSError:
-            if deployment.deployment_id not in self._processes:
-                self._persist(directory/"launch-failed", "No child was created")
-            raise Conflict("Serving process could not be launched") from None
+        self._processes: dict[str, subprocess.Popen[bytes]] = {}
+        self._ready_runtime: dict[str, str] = {}
+        self._legacy_blocked: set[str] = set()
 
     @staticmethod
-    def _persist(path: Path, data: str) -> None:
-        temporary = path.with_name(path.name+"."+uuid4().hex+".tmp")
-        try:
-            with temporary.open("x") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-    def _launch(self, deployment: Deployment, directory: Path, spec: Path) -> None:
-        # Compose may run a host UID absent from the image's passwd database.
-        # Give this generation its own home without inheriting user credentials.
-        runtime_home = directory / "home"
-        runtime_home.mkdir(mode=0o700)
-        runtime_home.chmod(0o700)
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            port = reservation.getsockname()[1]
-        # Launch intent precedes the side effect. Recovery never blindly creates a second server.
-        self._persist(
-            directory / "instance.json",
-            canonical_json(
-                {
-                    "address": f"http://127.0.0.1:{port}",
-                    "created_at": time.time(),
-                    "parent": process_identity(os.getpid()),
-                }
-            ),
+    def _legacy_no_child(
+        directory: Path, launch: dict[str, Any] | None, deployment: Deployment
+    ) -> bool:
+        return (
+            launch is not None
+            and "protocol" not in launch
+            and launch.get("spec_digest") == deployment.spec_digest
+            and read_file(directory / "launch-failed") == b"No child was created"
+            and read_record(directory / "process.json") is None
         )
-        self._persist(spec, deployment.spec_json)
+
+    @contextmanager
+    def _lifetime(
+        self,
+        directory: Path,
+        deployment: Deployment,
+    ) -> Iterator[tuple[int, bool]]:
+        path = directory / "lifetime.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                raise Unavailable("Invalid local Serving lifetime lock")
+            locked = True
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                locked = False
+            # Re-read the enrolment after attempting the lock. A concurrent
+            # controller may have completed enrolment while we were opening it.
+            launch = read_record(directory / "launch.json")
+            current = path.lstat()
+            if (current.st_dev, current.st_ino) != inode(fd):
+                raise Unavailable("Local Serving lifetime lock inode changed")
+            if (
+                launch
+                and "protocol" in launch
+                and (
+                    launch.get("protocol") != PROTOCOL
+                    or launch.get("spec_digest") != deployment.spec_digest
+                    or launch.get("lock_inode") != list(inode(fd))
+                )
+            ):
+                raise Unavailable("Local Serving lifetime enrolment does not match")
+            yield fd, locked
+        finally:
+            # Never LOCK_UN: the serving child inherits this open file description.
+            os.close(fd)
+
+    def prepare(self, deployment: Deployment) -> None:
+        resource_name(deployment)
+        spec = deployment_spec(deployment)
+        directory = self.root / deployment.deployment_id
+        try:
+            private_directory(directory)
+            with self._lifetime(directory, deployment) as (fd, locked):
+                if not locked:
+                    return
+                launch = read_record(directory / "launch.json")
+                enrolled = launch is not None and launch.get("protocol") == PROTOCOL
+                old_spec = read_file(directory / "deployment.json")
+                if old_spec is not None and old_spec != deployment.spec_json.encode():
+                    raise Unavailable("Persisted Serving specification does not match")
+                if not enrolled and not self._legacy_no_child(directory, launch, deployment):
+                    if (
+                        launch is not None
+                        or old_spec is not None
+                        or any(
+                            read_file(directory / name) is not None
+                            for name in ("instance.json", "process.json", "launch-failed")
+                        )
+                    ):
+                        # A legacy process may still be usable. Probe it through
+                        # full readiness, but this lock cannot authorize replacement.
+                        if deployment.deployment_id not in self._legacy_blocked:
+                            self._legacy_blocked.add(deployment.deployment_id)
+                            logger.warning(
+                                "Legacy Serving runtime ownership requires qualification",
+                                extra={
+                                    "event": "deployment.recovery.blocked",
+                                    "error_code": "LEGACY_OWNER_UNKNOWN",
+                                },
+                            )
+                        return
+                previous = self._processes.get(deployment.deployment_id)
+                if previous is not None:
+                    previous.poll()
+                # Fail closed before publishing or spawning with a different qualified image/code.
+                prior = read_record(directory / "instance.json")
+                if enrolled and prior is not None:
+                    stamp = prior.get("created_at")
+                    if (
+                        not isinstance(stamp, (float, int))
+                        or isinstance(stamp, bool)
+                        or not 0 <= stamp <= time.time()
+                    ):
+                        raise Unavailable("Invalid local Serving instance timestamp")
+                    if time.time() - stamp < min(5, self.startup_timeout):
+                        return
+                with self.authority(deployment, False) as route:
+                    if not enrolled:
+                        if launch is not None:
+                            publish_record(directory / "legacy-launch.json", launch)
+                        publish_record(
+                            directory / "launch.json",
+                            {
+                                "protocol": PROTOCOL,
+                                "spec_digest": deployment.spec_digest,
+                                "lock_inode": list(inode(fd)),
+                            },
+                            exclusive=launch is None,
+                        )
+                    if old_spec is None:
+                        publish(
+                            directory / "deployment.json",
+                            deployment.spec_json.encode(),
+                            exclusive=True,
+                        )
+                    if spec.get("runtime_image_digest") != os.environ.get(
+                        "ML_IMAGE_DIGEST", "unqualified-development"
+                    ) or spec.get("runtime_code_revision", "development") != os.environ.get(
+                        "ML_CODE_REVISION", "development"
+                    ):
+                        raise Unavailable("Local Serving runtime qualification does not match")
+                    runtime_id = uuid4().hex
+                    logger.info(
+                        "Local Serving lifetime ownership acquired",
+                        extra={
+                            "event": "deployment.recovery.ownership_acquired",
+                            "runtime_id": runtime_id,
+                            "route_revision": route.revision,
+                        },
+                    )
+                    self._launch(deployment, directory, fd, runtime_id)
+        except OSError:
+            raise Conflict("Serving process could not be prepared") from None
+
+    def _launch(self, deployment: Deployment, directory: Path, fd: int, runtime_id: str) -> None:
+        runtime_home = directory / "home"
+        private_directory(runtime_home)
+        spec = directory / "deployment.json"
         permitted = {
             "PATH",
             "PYTHONPATH",
@@ -128,134 +239,233 @@ class LocalServingExecutor:
             MKL_NUM_THREADS="1",
             OPENBLAS_NUM_THREADS="1",
         )
-        with (directory / "serving.log").open("wb") as stream:
-            self._processes[deployment.deployment_id] = subprocess.Popen(
-                [sys.executable, "-m", "bootstrap.ml_serving", "--port", str(port)],
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        if deployment.state == "ACTIVE":
-            logger.warning(
-                "Active serving instance recreated",
-                extra={
-                    "event": "deployment.recovery.started",
-                    "deployment_id": deployment.deployment_id,
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            boot, namespace = network_scope()
+            publish_record(
+                directory / "instance.json",
+                {
+                    "address": f"http://127.0.0.1:{listener.getsockname()[1]}",
+                    "created_at": time.time(),
+                    "runtime_id": runtime_id,
+                    "spec_digest": deployment.spec_digest,
+                    "boot_id": boot,
+                    "network_namespace": namespace,
                 },
             )
+            # Preserve incident logs. Only this lock owner may prune managed log files.
+            logs = sorted(
+                (
+                    p
+                    for p in directory.glob("serving-*.log")
+                    if valid_runtime_id(p.stem.removeprefix("serving-")) and not p.is_symlink()
+                ),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old in logs[4:]:
+                old.unlink()
+            logfile = directory / f"serving-{runtime_id}.log"
+            with os.fdopen(
+                os.open(logfile, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb"
+            ) as stream:
+                self._processes[deployment.deployment_id] = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "bootstrap.ml_serving",
+                        "--fd",
+                        str(listener.fileno()),
+                        "--lifetime-fd",
+                        str(fd),
+                        "--runtime-id",
+                        runtime_id,
+                    ],
+                    env=environment,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    pass_fds=(fd, listener.fileno()),
+                )
         logger.info(
-            "Serving process created",
+            "Local Serving process created",
             extra={
-                "event": "deployment.runtime.created",
+                "event": (
+                    "deployment.recovery.started"
+                    if deployment.state == "ACTIVE"
+                    else "deployment.runtime.created"
+                ),
+                "runtime_id": runtime_id,
                 "deployment_id": deployment.deployment_id,
                 "generation": deployment.generation,
-                "current_state": deployment.state,
             },
         )
 
     def ready(self, deployment: Deployment) -> bool:
-        directory = self.root/deployment.deployment_id
-        instance = directory/"instance.json"
-        fields = {
-            "deployment_id": deployment.deployment_id,
-            "generation": deployment.generation,
-            "phase": "readiness",
-        }
-        started = time.monotonic()
-        if (directory/"launch-failed").exists():
-            raise Conflict("Serving launch failed before readiness")
-        if not instance.exists():
-            intent = directory/"launch.json"
-            if intent.exists() and time.time()-intent.stat().st_mtime > self.startup_timeout:
-                raise Conflict("Serving launch intent requires reconciliation")
+        resource_name(deployment)
+        directory = self.root / deployment.deployment_id
+        if directory.is_symlink():
+            raise Unavailable("Local Serving execution directory is invalid")
+        launch = read_record(directory / "launch.json")
+        if read_record(directory / "instance.json") is None:
+            if launch is not None and launch.get("protocol") != PROTOCOL:
+                raise Conflict("Legacy Serving launch ownership requires qualification")
             return False
+        resolver = LocalEndpointResolver(self.root)
+        instance = resolver.instance(deployment)
+        started = time.monotonic()
+        code = "READINESS_NOT_CONFIRMED"
         try:
-            metadata = json.loads(instance.read_text())
-        except (OSError, ValueError):
-            logger.warning(
-                "Serving instance metadata could not be read",
-                extra={**fields, "event": "deployment.runtime.metadata_unreadable"},
+            response = httpx.get(
+                instance.address + "/health/ready",
+                timeout=2,
+                trust_env=False,
+                follow_redirects=False,
             )
-            raise
-        try:
-            response = httpx.get(metadata["address"]+"/health/ready", timeout=2)
             actual = response.json()
-            if response.status_code == 200 and actual.get("ready") is True and actual.get("deployment_id") == deployment.deployment_id and (
-                actual.get("generation") == deployment.generation and
-                actual.get("manifest_digest") == json.loads(deployment.spec_json)["manifest_digest"]
-            ):
-                return True
-        except (httpx.HTTPError, ValueError) as error:
-            code = (
-                "UPSTREAM_TIMEOUT" if isinstance(error, httpx.TimeoutException) else
-                "READINESS_REQUEST_FAILED" if isinstance(error, httpx.HTTPError) else
-                "READINESS_RESPONSE_INVALID"
+            ready = (
+                response.status_code == 200
+                and isinstance(actual, dict)
+                and actual.get("ready") is True
+                and actual.get("tenant_id") == deployment.tenant_id
+                and matches_identity(deployment, actual)
+                and response.headers.get(INSTANCE_HEADER) == instance.runtime_id
             )
-        else:
-            code = "READINESS_NOT_CONFIRMED"
+        except (httpx.HTTPError, ValueError) as error:
+            ready = False
+            code = (
+                "UPSTREAM_TIMEOUT"
+                if isinstance(error, httpx.TimeoutException)
+                else "READINESS_REQUEST_FAILED"
+                if isinstance(error, httpx.HTTPError)
+                else "READINESS_RESPONSE_INVALID"
+            )
+        if ready:
+            with self.authority(deployment, False) as route:
+                if resolver.instance(deployment) != instance:
+                    return False
+                if (
+                    deployment.state == "ACTIVE"
+                    and instance.runtime_id is not None
+                    and self._ready_runtime.get(deployment.deployment_id) != instance.runtime_id
+                ):
+                    self._ready_runtime[deployment.deployment_id] = instance.runtime_id
+                    logger.info(
+                        "Active local Serving runtime verified ready",
+                        extra={
+                            "event": "deployment.recovery.ready",
+                            "runtime_id": instance.runtime_id,
+                            "route_revision": route.revision,
+                            "elapsed_ms": (time.time() - instance.created_at) * 1000,
+                        },
+                    )
+            return True
         logger.debug(
             "Serving readiness remains unconfirmed",
             extra={
-                **fields,
+                "deployment_id": deployment.deployment_id,
+                "generation": deployment.generation,
+                "phase": "readiness",
                 "event": "deployment.runtime.readiness_pending",
                 "error_code": code,
                 "elapsed_ms": (time.monotonic() - started) * 1000,
             },
         )
-        if time.time()-metadata["created_at"] > self.startup_timeout:
+        if time.time() - instance.created_at > self.startup_timeout:
             raise Conflict("Serving startup did not become ready")
         return False
 
     def address(self, deployment_id: str) -> str:
-        return json.loads((self.root/deployment_id/"instance.json").read_text())["address"]
+        # Retain the operator convenience method for existing trusted callers.
+        from uuid import UUID
+
+        UUID(deployment_id)
+        record = read_record(self.root / deployment_id / "instance.json")
+        address = record.get("address") if record is not None else None
+        if not isinstance(address, str):
+            raise Unavailable("Local Serving instance is missing")
+        return address
 
     def retire(self, deployment: Deployment) -> bool:
-        directory = self.root/deployment.deployment_id
-        marker = directory/"process.json"
-        if not marker.exists():
-            if (directory/"launch-failed").exists():
-                return True
-            process = self._processes.get(deployment.deployment_id)
-            if process is None:
-                return False
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=40)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            return True
+        resource_name(deployment)
+        directory = self.root / deployment.deployment_id
         try:
-            saved = json.loads(marker.read_text())
-            if not isinstance(saved, dict) or not {"host", "pid", "boot_id", "start_ticks"} <= saved.keys():
+            private_directory(directory)
+            launch = read_record(directory / "launch.json")
+            if not launch or launch.get("protocol") != PROTOCOL:
+                return self._legacy_no_child(directory, launch, deployment)
+            with self._lifetime(directory, deployment) as (fd, locked):
+                with self.authority(deployment, True):
+                    if locked:
+                        process = self._processes.pop(deployment.deployment_id, None)
+                        self._ready_runtime.pop(deployment.deployment_id, None)
+                        if process is not None:
+                            process.poll()
+                        return True
+                    pidfd = self._request_stop(directory, fd)
+            if pidfd is None:
                 return False
-        except (OSError, ValueError):
-            return False
-        if saved.get("host") != socket.gethostname():
-            return False
-        actual = process_identity(saved["pid"])
-        if actual is None or actual.get("state") == "Z" or any(actual.get(k) != saved.get(k) for k in ("host", "boot_id", "start_ticks")):
-            return True
-        try:
-            os.killpg(saved["pid"], signal.SIGTERM)
-        except ProcessLookupError:
-            return True
-        # Uvicorn drains in-flight requests before releasing the model.
-        process = self._processes.get(deployment.deployment_id)
-        if process is not None:
             try:
-                process.wait(timeout=40)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            return True
-        deadline = time.monotonic()+40
-        while time.monotonic() < deadline:
-            actual = process_identity(saved["pid"])
-            if actual is None or actual.get("start_ticks") != saved["start_ticks"] or actual["state"] == "Z":
-                return True
-            time.sleep(0.1)
-        return False
+                poller = select.poll()
+                poller.register(pidfd, select.POLLIN)
+                if not poller.poll(40000):
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    if not poller.poll(5000):
+                        return False
+            finally:
+                os.close(pidfd)
+            # A signal, pidfd exit or PID absence alone cannot release capacity.
+            with self._lifetime(directory, deployment) as (_, locked):
+                with self.authority(deployment, True):
+                    if locked:
+                        process = self._processes.pop(deployment.deployment_id, None)
+                        self._ready_runtime.pop(deployment.deployment_id, None)
+                        if process is not None:
+                            process.poll()
+                    return locked
+        except (OSError, Unavailable, Conflict):
+            return False
+
+    @staticmethod
+    def _request_stop(directory: Path, fd: int) -> int | None:
+        saved = read_record(directory / "process.json")
+        instance = read_record(directory / "instance.json")
+        if not saved or not instance or not valid_runtime_id(instance.get("runtime_id")):
+            return None
+        pid, inherited = saved.get("pid"), saved.get("lifetime_fd")
+        if (
+            saved.get("runtime_id") != instance["runtime_id"]
+            or type(pid) is not int
+            or not 1 < pid <= 2_147_483_647
+            or type(inherited) is not int
+            or not 3 <= inherited <= 2_147_483_647
+            or saved.get("pid_namespace") != os.readlink("/proc/self/ns/pid")
+        ):
+            return None
+        pidfd = os.pidfd_open(pid)
+        keep = False
+        try:
+            actual = process_identity(pid)
+            held = Path(f"/proc/{pid}/fd/{inherited}").stat()
+            if (
+                not actual
+                or actual.get("state") == "Z"
+                or actual["boot_id"] != saved.get("boot_id")
+                or not isinstance(saved.get("start_ticks"), str)
+                or actual["start_ticks"] != saved["start_ticks"]
+                or os.readlink(f"/proc/{pid}/ns/pid") != saved["pid_namespace"]
+                or (held.st_dev, held.st_ino) != inode(fd)
+                or not holds_lifetime_lock(pid, inherited)
+            ):
+                return None
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+            keep = True
+            return pidfd
+        finally:
+            if not keep:
+                os.close(pidfd)

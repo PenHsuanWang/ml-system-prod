@@ -318,7 +318,7 @@ def test_control_bootstrap_logs_pending_only_on_failure(components, output, monk
 
     monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
     monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
-    monkeypatch.setattr(ml_cli, "serving_executor", lambda _: None)
+    monkeypatch.setattr(ml_cli, "serving_executor", lambda *_: None)
     monkeypatch.setattr(ml_cli, "deployment_from_row", lambda _: value)
     monkeypatch.setattr(
         ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
@@ -597,7 +597,7 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
     )
     monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
     monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
-    monkeypatch.setattr(ml_cli, "serving_executor", lambda _: None)
+    monkeypatch.setattr(ml_cli, "serving_executor", lambda *_: None)
     monkeypatch.setattr(ml_cli, "deployment_from_row", lambda _: value)
     monkeypatch.setattr(
         ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
@@ -837,13 +837,15 @@ def test_local_serving_readiness_failure_does_not_assert_physical_stop(
     from tests.ml.test_serving_runtime import deployment as fixture
 
     deployment = fixture.__wrapped__()
-    executor = LocalServingExecutor(tmp_path)
+    from tests.ml.test_acceptance_failures import allow_test_runtime
+
+    executor = LocalServingExecutor(tmp_path, authority=allow_test_runtime)
     directory = tmp_path / deployment.deployment_id
     directory.mkdir()
     import time
 
     (directory / "instance.json").write_text(
-        json.dumps({"address": "http://localhost:8000", "created_at": time.time()})
+        json.dumps({"address": "http://127.0.0.1:8000", "created_at": time.time()})
     )
 
     def probe(*args, **kwargs):

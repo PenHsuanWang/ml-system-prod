@@ -32,6 +32,8 @@ from src.api.prediction_docs import (
 from src.application.prediction.catalog import EndpointDiscoveryService
 from src.domain.deployments.identity import matches_identity
 from src.domain.ml import Conflict, Unavailable
+from src.infrastructure.deployment.endpoints import LocalEndpointResolver
+from src.infrastructure.deployment.local_runtime import INSTANCE_HEADER
 from src.infrastructure.ml_identity import MongoActorResolver
 from src.infrastructure.ml_tracing import MLTraceMiddleware, capture_context
 from src.infrastructure.persistence.prediction_catalog import SQLPredictionCatalog
@@ -208,7 +210,13 @@ def create_app(
                 route_error_code = "DEPLOYMENT_ASSIGNMENT_MISMATCH"
                 raise Unavailable("Serving route identity mismatch")
             phase = "resolution"
-            address = state["resolver"].resolve(deployment)
+            resolver = state["resolver"]
+            local_instance = (
+                resolver.instance(deployment)
+                if isinstance(resolver, LocalEndpointResolver)
+                else None
+            )
+            address = local_instance.address if local_instance else resolver.resolve(deployment)
             phase = "readiness"
             health = await state["client"].get(address + "/health/ready")
             actual = health.json()
@@ -218,6 +226,10 @@ def create_app(
                 or actual.get("ready") is not True
                 or actual.get("tenant_id") != actor.tenant_id
                 or not matches_identity(deployment, actual)
+                or (
+                    local_instance
+                    and health.headers.get(INSTANCE_HEADER) != local_instance.runtime_id
+                )
             ):
                 route_error_code = (
                     "SERVING_NOT_READY"
@@ -240,6 +252,10 @@ def create_app(
                 not isinstance(value, dict)
                 or not matches_identity(deployment, value.get("provenance"))
                 or value["provenance"].get("pod_uid", "") != actual.get("pod_uid", "")
+                or (
+                    local_instance
+                    and response.headers.get(INSTANCE_HEADER) != local_instance.runtime_id
+                )
             ):
                 route_error_code = "SERVING_RESPONSE_IDENTITY_MISMATCH"
                 raise Unavailable("Serving response identity mismatch")
@@ -249,7 +265,11 @@ def create_app(
             current = await asyncio.to_thread(
                 state["components"].deployments.route, actor.tenant_id, body.endpoint_id
             )
-            if current != route or response.is_redirect:
+            if (
+                current != route
+                or response.is_redirect
+                or (local_instance and resolver.instance(deployment) != local_instance)
+            ):
                 route_error_code = "ROUTE_RECHECK_REJECTED"
                 raise Unavailable("Serving route changed during prediction")
             return JSONResponse(value, status_code=response.status_code)

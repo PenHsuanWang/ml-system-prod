@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_telemetry import configure_telemetry
@@ -19,6 +19,15 @@ from src.api.ml_schemas import PredictionRequest
 from src.application.prediction.service import EBMPredictionService, PredictionService
 from src.domain.ml import SchemaMismatch
 from src.domain.prediction.models import ServingDeployment
+from src.infrastructure.deployment.local_runtime import (
+    INSTANCE_HEADER,
+    PROTOCOL,
+    holds_lifetime_lock,
+    inode,
+    publish_record,
+    read_record,
+    valid_runtime_id,
+)
 from src.infrastructure.ml_identity import MongoActorResolver
 from src.infrastructure.ml_tracing import MLTraceMiddleware, operation
 from src.infrastructure.serving.bounded_ebm_prediction import BoundedEBMPredictionExecutor
@@ -39,6 +48,7 @@ def create_app(
     expected_digest: str | None = None,
     identity: object | None = None,
     runtime_factory: object | None = None,
+    runtime_id: str | None = None,
 ) -> FastAPI:
     path = spec_path or Path(os.environ["ML_DEPLOYMENT_SPEC_PATH"])
     trusted_digest = expected_digest or os.environ["ML_DEPLOYMENT_SPEC_DIGEST"]
@@ -158,7 +168,9 @@ def create_app(
         return {"live": True}
 
     @app.get("/health/ready")
-    def ready() -> dict[str, object]:
+    def ready(response: Response) -> dict[str, object]:
+        if runtime_id is not None:
+            response.headers[INSTANCE_HEADER] = runtime_id
         return {
             "ready": bool(state),
             "deployment_id": state["spec"]["deployment_id"],
@@ -174,7 +186,10 @@ def create_app(
 
     @app.post("/api/v1/prediction/predict")
     def predict(
-        body: PredictionRequest | EBMPredictionRequest, actor: ActorDependency, request: Request
+        body: PredictionRequest | EBMPredictionRequest,
+        actor: ActorDependency,
+        request: Request,
+        response: Response,
     ) -> object:
         if body.schema_version != state["input_schema_version"]:
             raise SchemaMismatch("Request does not match the deployed model input contract")
@@ -199,6 +214,8 @@ def create_app(
             manifest_digest=state["spec"]["manifest_digest"],
             pod_uid=os.environ.get("ML_SERVING_POD_UID", ""),
         )
+        if runtime_id is not None:
+            response.headers[INSTANCE_HEADER] = runtime_id
         return result
 
     return app
@@ -206,16 +223,66 @@ def create_app(
 
 def main() -> None:
     import uvicorn
+
     from src.infrastructure.execution.local_process import process_identity
+
     directory = os.environ.get("ML_SERVING_EXECUTION_DIRECTORY")
-    if directory:
-        (Path(directory)/"process.json").write_text(json.dumps(process_identity(os.getpid())))
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8001)
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--fd", type=int)
+    parser.add_argument("--lifetime-fd", type=int)
+    parser.add_argument("--runtime-id")
     args = parser.parse_args()
-    uvicorn.run("bootstrap.ml_serving:create_app", factory=True, host=args.host,
-                port=args.port, workers=1, limit_concurrency=64, timeout_graceful_shutdown=30)
+    if any(value is not None for value in (args.fd, args.lifetime_fd, args.runtime_id)):
+        if (
+            not directory
+            or args.fd is None
+            or args.lifetime_fd is None
+            or not valid_runtime_id(args.runtime_id)
+            or args.fd == args.lifetime_fd
+        ):
+            parser.error("Incomplete local Serving ownership arguments")
+        root = Path(directory)
+        launch = read_record(root / "launch.json")
+        current = read_record(root / "instance.json")
+        if (
+            not launch
+            or launch.get("protocol") != PROTOCOL
+            or launch.get("lock_inode") != list(inode(args.lifetime_fd))
+            or not holds_lifetime_lock(os.getpid(), args.lifetime_fd)
+            or not current
+            or current.get("runtime_id") != args.runtime_id
+            or current.get("spec_digest") != launch.get("spec_digest")
+        ):
+            raise ValueError("Local Serving ownership mismatch")
+        # Keep the lock descriptor open until process exit. Further execs must
+        # not extend this child's lifetime ownership.
+        os.set_inheritable(args.lifetime_fd, False)
+        os.set_inheritable(args.fd, False)
+        identity = process_identity(os.getpid())
+        if identity is None:
+            raise ValueError("Local Serving process identity unavailable")
+        publish_record(
+            root / "process.json",
+            {
+                **identity,
+                "runtime_id": args.runtime_id,
+                "pid_namespace": os.readlink("/proc/self/ns/pid"),
+                "lifetime_fd": args.lifetime_fd,
+            },
+        )
+    elif directory:
+        publish_record(Path(directory) / "process.json", process_identity(os.getpid()) or {})
+    uvicorn.run(
+        create_app(runtime_id=args.runtime_id),
+        host=args.host,
+        port=args.port,
+        fd=args.fd,
+        workers=1,
+        limit_concurrency=64,
+        timeout_graceful_shutdown=30,
+    )
 
 
 if __name__ == "__main__":

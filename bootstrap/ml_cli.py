@@ -68,7 +68,7 @@ def control(settings: MLSettings, once: bool) -> None:
         from sqlalchemy import or_, select
 
         components = build_components(settings)
-        executor = serving_executor(settings)
+        executor = serving_executor(settings, components.deployments)
         controller = DeploymentController(components.deployments, executor)
         supervisor = components.supervisor()
         from src.application.training.reconciliation import TrainingReconciler
