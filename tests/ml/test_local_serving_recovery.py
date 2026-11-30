@@ -332,6 +332,7 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     import pytest
     from pymongo import MongoClient
 
+    from src.domain.ml import Conflict
     from src.infrastructure.deployment.endpoints import LocalEndpointResolver
     from src.infrastructure.deployment.local_runtime import publish, publish_record, read_record
     from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
@@ -484,6 +485,9 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
             failure_detected_at = time.time()
             invalid = client.post(endpoint, json=payload)
             assert invalid.status_code == 503
+            with pytest.raises(Conflict, match="specification digest mismatch"):
+                recovered_controller.reconcile(replace(active, spec_json="{}"))
+            assert not restarted._processes
             recovery_started_at = time.time()
 
             def recover():

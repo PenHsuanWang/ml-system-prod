@@ -3399,8 +3399,8 @@
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
-      "bytes": 26499,
-      "sha256": "5607e7c79c81c3a1445bccdc7dbceac4c8d7b745a62c997aabf212bd365bf6a7"
+      "bytes": 26743,
+      "sha256": "ac9655fb19d2b67516e2ad6631071b3e23b5753c6ca53b56edf14fe9b6f446ed"
     },
     {
       "path": "tests/ml/test_model_governance.py",
