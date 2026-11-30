@@ -25,6 +25,12 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from bootstrap.ml_config import MLSettings
+from src.infrastructure.mlflow.environment import (
+    PROCESS_KEYS,
+    http_timeout,
+    network_environment,
+    proxied_artifact,
+)
 
 REQUIRED_ROLES = frozenset(
     {
@@ -338,19 +344,8 @@ def client_factory(uri: str) -> Any:
 
 def reader_environment(parent: Mapping[str, str], private_home: Path) -> dict[str, str]:
     """Mirror serving's explicit read identity, without parent/cloud/DB credentials."""
-    environment = {
-        key: parent[key]
-        for key in (
-            "PATH",
-            "PYTHONPATH",
-            "LANG",
-            "LD_LIBRARY_PATH",
-            "SSL_CERT_FILE",
-            "REQUESTS_CA_BUNDLE",
-            "MLFLOW_TRACKING_SERVER_CERT_PATH",
-        )
-        if key in parent
-    }
+    environment = {key: parent[key] for key in PROCESS_KEYS if key in parent}
+    environment.update(network_environment(parent))
     uri = parent.get("ML_TRACKING_URI", "")
     validate_endpoint(uri)
     if parent.get("MLFLOW_TRACKING_INSECURE_TLS", "false").lower() not in {"false", "0", ""}:
@@ -359,8 +354,12 @@ def reader_environment(parent: Mapping[str, str], private_home: Path) -> dict[st
         HOME=str(private_home),
         ML_TRACKING_URI=uri,
         MLFLOW_TRACKING_URI=uri,
-        MLFLOW_HTTP_REQUEST_TIMEOUT="5",
-        MLFLOW_HTTP_REQUEST_MAX_RETRIES="1",
+        MLFLOW_REGISTRY_URI=uri,
+        MLFLOW_HTTP_REQUEST_TIMEOUT=str(http_timeout(parent)),
+        MLFLOW_HTTP_REQUEST_MAX_RETRIES="0",
+        MLFLOW_ALLOW_HTTP_REDIRECTS="false",
+        NETRC=os.devnull,
+        AWS_EC2_METADATA_DISABLED="true",
     )
     scoped = {
         "ML_SERVING_MLFLOW_USERNAME": "MLFLOW_TRACKING_USERNAME",
@@ -451,7 +450,7 @@ def verify_reader(
         or version.tags.get("purpose") != "day1-dependency-qualification"
     ):
         raise QualificationError("QUALIFICATION_ORIGIN_MISMATCH")
-    if not str(run.info.artifact_uri).startswith("mlflow-artifacts:/"):
+    if not proxied_artifact(str(run.info.artifact_uri)):
         raise QualificationError("MLFLOW_ARTIFACT_PROXY_REQUIRED")
     approved_sources = {
         f"runs:/{request['run_id']}/day1",
@@ -555,7 +554,7 @@ def qualify_mlflow(
             run = client.create_run(experiment_id, tags=tags)
             run_id = str(run.info.run_id)
             report["run_id"] = run_id
-            if not str(run.info.artifact_uri).startswith("mlflow-artifacts:/"):
+            if not proxied_artifact(str(run.info.artifact_uri)):
                 raise QualificationError("MLFLOW_ARTIFACT_PROXY_REQUIRED")
             client.log_metric(run_id, "qualification_probe", 1.0, timestamp=int(time.time() * 1000))
             payload = {

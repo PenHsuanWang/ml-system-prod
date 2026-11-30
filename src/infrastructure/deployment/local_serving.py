@@ -36,6 +36,7 @@ from src.infrastructure.deployment.local_runtime import (
     valid_runtime_id,
 )
 from src.infrastructure.execution.local_process import process_identity
+from src.infrastructure.mlflow.environment import network_environment
 
 logger = logging.getLogger(__name__)
 Authority = Callable[[Deployment, bool], AbstractContextManager[Route]]
@@ -236,7 +237,6 @@ class LocalServingExecutor:
             "ML_ARTIFACT_ROOT",
             "ML_TRACKING_URI",
             "MLFLOW_TRACKING_URI",
-            "MLFLOW_TRACKING_SERVER_CERT_PATH",
             "ML_TRACKER_BACKEND",
             "ML_MODEL_ENVIRONMENT",
             "ML_IMAGE_DIGEST",
@@ -252,6 +252,7 @@ class LocalServingExecutor:
             "OTEL_EXPORTER_OTLP_HEADERS",
         }
         environment = {key: value for key, value in os.environ.items() if key in permitted}
+        environment.update(network_environment(os.environ))
         for source, target in (
             ("ML_SERVING_MLFLOW_USERNAME", "MLFLOW_TRACKING_USERNAME"),
             ("ML_SERVING_MLFLOW_PASSWORD", "MLFLOW_TRACKING_PASSWORD"),

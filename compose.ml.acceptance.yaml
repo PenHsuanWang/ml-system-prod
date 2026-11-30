@@ -55,6 +55,7 @@ services:
       MKL_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
     depends_on:
+      mlflow: {condition: service_healthy}
       management: {condition: service_started}
       gateway: {condition: service_started}
       supervisor: {condition: service_started}

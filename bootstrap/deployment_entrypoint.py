@@ -12,6 +12,44 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from bootstrap.ml_config import MLSettings, RuntimeSettingError, positive_seconds
+from src.infrastructure.mlflow.environment import (
+    NETWORK_KEYS,
+    http_timeout,
+    validate_production_network,
+)
+
+SOURCE_REVISION_FILE = Path("/etc/ml-system-source-revision")
+SDK_SETTINGS = frozenset(NETWORK_KEYS) | {
+    "MLFLOW_TRACKING_URI",
+    "MLFLOW_REGISTRY_URI",
+    "MLFLOW_TRACKING_INSECURE_TLS",
+    "MLFLOW_HTTP_REQUEST_MAX_RETRIES",
+}
+
+
+class ReleaseIdentityError(ValueError):
+    pass
+
+
+def verify_release_revision(environment: Mapping[str, str]) -> None:
+    try:
+        descriptor = os.open(SOURCE_REVISION_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as record:
+            info = os.fstat(record.fileno())
+            source = record.read(42)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or info.st_mode & 0o222
+            or re.fullmatch(rb"[a-f0-9]{40}\n", source) is None
+            or source[:-1].decode() != environment.get("ML_CODE_REVISION")
+        ):
+            raise ReleaseIdentityError("Release source revision does not match")
+    except OSError:
+        raise ReleaseIdentityError("Release source revision is unavailable") from None
+
+
 ROLES = {
     "migrate": "management",
     "management": "management",
@@ -119,11 +157,15 @@ def _credential_identity(value: Mapping[str, str], prefix: str) -> tuple[str, ..
 
 def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """Return resolved configuration without printing secrets or mutating the caller."""
-    environment = dict(environ)
+    environment = {
+        key: value
+        for key, value in environ.items()
+        if not key.startswith("MLFLOW_") or key in SDK_SETTINGS or key in WRITER_KEYS
+    }
     role = environment.get("ML_RUNTIME_ROLE", "")
     if role not in ROLES:
         raise ValueError("Unknown production runtime role")
-    if any(environment.get(key) for key in PRIVATE_KEYS):
+    if any(environ.get(key) for key in PRIVATE_KEYS):
         raise ValueError("Private values must come from the role configuration file")
     private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
     allowed = set(REQUIRED[role])
@@ -148,9 +190,15 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
         ("APP_MONGO_URI", {"mongodb", "mongodb+srv"}),
     ):
         if key in private:
-            uri = urlsplit(private[key])
-            if uri.scheme not in schemes or not uri.hostname:
-                raise ValueError("Invalid connection configuration")
+            try:
+                uri = urlsplit(private[key])
+                # MongoDB can have a comma-delimited replica set seed list.
+                invalid_port = key != "APP_MONGO_URI" and uri.port == 0
+                if uri.scheme in schemes and uri.hostname and not invalid_port:
+                    continue
+            except ValueError:
+                pass
+            raise ValueError(f"Invalid connection configuration {key}") from None
     if "APP_JWT_SECRET" in private and len(private["APP_JWT_SECRET"].encode()) < 32:
         raise ValueError("JWT signing material is too short")
     if (
@@ -160,24 +208,8 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
         or re.fullmatch(r"[a-f0-9]{40}", environment.get("ML_CODE_REVISION", "")) is None
     ):
         raise ValueError("Production requires a pinned MLflow release")
-    endpoint = environment.get("ML_TRACKING_URI", "")
-    uri = urlsplit(endpoint)
-    if (
-        uri.scheme != "https"
-        or not uri.hostname
-        or uri.username
-        or uri.password
-        or uri.query
-        or uri.fragment
-        or len(endpoint) > 4096
-        or environment.get("MLFLOW_TRACKING_URI") != endpoint
-        or environment.get("MLFLOW_TRACKING_INSECURE_TLS", "").lower() != "false"
-    ):
-        raise ValueError("Production MLflow requires matching verified HTTPS endpoints")
-    certificate = Path(environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", ""))
-    if not certificate.is_absolute() or not certificate.is_file() or certificate.is_symlink():
-        raise ValueError("Approved MLflow CA bundle is required")
-    ssl.create_default_context(cafile=str(certificate))
+    if writer or reader:
+        _validate_tracking_environment(environment)
     environment.update(private)
     if role == "serving":
         for suffix in ("USERNAME", "PASSWORD", "TOKEN"):
@@ -186,6 +218,42 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
                 environment["MLFLOW_TRACKING_" + suffix] = private[key]
     environment["ML_DEPLOYMENT_ROLE"] = ROLES[role]
     return environment
+
+
+def _validate_tracking_environment(environment: Mapping[str, str]) -> None:
+    endpoint = environment.get("ML_TRACKING_URI", "")
+    try:
+        uri = urlsplit(endpoint)
+        valid = (
+            uri.scheme == "https"
+            and uri.hostname
+            and uri.port != 0
+            and uri.username is None
+            and uri.password is None
+            and not uri.query
+            and not uri.fragment
+            and len(endpoint) <= 4096
+            and not any(c.isspace() for c in endpoint)
+        )
+    except ValueError:
+        valid = False
+    if (
+        not valid
+        or environment.get("MLFLOW_TRACKING_URI") != endpoint
+        or environment.get("MLFLOW_REGISTRY_URI", endpoint) != endpoint
+        or environment.get("MLFLOW_TRACKING_INSECURE_TLS", "").lower() != "false"
+    ):
+        raise ValueError("Production MLflow requires matching verified HTTPS endpoints")
+    validate_production_network(environment)
+    http_timeout(environment)
+    certificate = Path(environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", ""))
+    if (
+        not certificate.is_absolute()
+        or not certificate.is_file()
+        or any(path.is_symlink() for path in (certificate, *certificate.parents))
+    ):
+        raise ValueError("Approved MLflow CA bundle is required")
+    ssl.create_default_context(cafile=str(certificate))
 
 
 def configure_runtime_home(environment: dict[str, str]) -> None:
@@ -200,6 +268,16 @@ def configure_runtime_home(environment: dict[str, str]) -> None:
         raise ValueError("Runtime home has a different owner")
     home.chmod(0o700)
     environment["HOME"] = str(home)
+    # Prevent requests and the AWS credential chain from consulting inherited
+    # per-user files when running explicit one-shot operator commands.
+    environment["NETRC"] = "/dev/null"
+    for key in tuple(environment):
+        if key.startswith(("AWS_", "AZURE_", "GOOGLE_")):
+            del environment[key]
+    environment["AWS_EC2_METADATA_DISABLED"] = "true"
+    environment["MLFLOW_ALLOW_HTTP_REDIRECTS"] = "false"
+    environment["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] = "0"
+    environment["MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER"] = "false"
 
 
 def main() -> int:
@@ -207,8 +285,33 @@ def main() -> int:
         if not sys.argv[1:]:
             raise ValueError("A runtime command is required")
         environment = load_runtime_environment(os.environ)
-        configure_runtime_home(environment)
+        verify_release_revision(environment)
+        MLSettings.from_env(environment)
+        role = environment["ML_RUNTIME_ROLE"]
+        if role in {"relay", "supervisor", "control", "ingestion-worker", "dataset-build-worker"}:
+            positive_seconds(environment, "ML_LOG_HEALTH_INTERVAL_SECONDS", "60", minimum=1)
+        if role in {"serving", "control"}:
+            positive_seconds(environment, "ML_PREDICTION_TIMEOUT_SECONDS", "5")
+        try:
+            configure_runtime_home(environment)
+        except (OSError, ValueError):
+            print(
+                '{"error":"STORAGE_ACCESS_DENIED","setting":"ML_EXECUTION_ROOT"}', file=sys.stderr
+            )
+            return 2
         os.execvpe(sys.argv[1], sys.argv[1:], environment)
+    except ReleaseIdentityError:
+        print('{"error":"RELEASE_REVISION_MISMATCH","setting":"ML_CODE_REVISION"}', file=sys.stderr)
+        return 2
+    except RuntimeSettingError as error:
+        print(
+            json.dumps({"error": "INVALID_RUNTIME_CONFIGURATION", "setting": error.setting}),
+            file=sys.stderr,
+        )
+        return 2
+    except ssl.SSLError:
+        print('{"error":"TLS_VERIFICATION_FAILURE"}', file=sys.stderr)
+        return 2
     except Exception:
         print('{"error":"DEPLOYMENT_CONFIGURATION_REJECTED"}', file=sys.stderr)
         return 2

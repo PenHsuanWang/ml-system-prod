@@ -6,6 +6,8 @@ metadata:
   ML_LOG_HEALTH_INTERVAL_SECONDS: '60'
   name: ml-runtime
 data:
+  ML_LOG_LEVEL: INFO
+  ML_LOG_HEALTH_INTERVAL_SECONDS: '60'
   ML_RUNTIME_CONFIG_FILE: /run/private/config/runtime.json
   ML_MODEL_ENVIRONMENT: prod
   ML_TRACKER_BACKEND: mlflow

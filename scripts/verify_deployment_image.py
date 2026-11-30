@@ -27,7 +27,16 @@ def main() -> None:
         or inspection["Architecture"] != "amd64"
     ):
         raise SystemExit("Unified image metadata does not match this build")
-    (args.output_dir / "image-inspect.json").write_text(json.dumps(inspection, indent=2) + "\n")
+    public_metadata = {
+        "image_config_id": inspection["Id"],
+        "repo_digests": inspection.get("RepoDigests", []),
+        "revision_label": inspection["Config"]["Labels"]["org.opencontainers.image.revision"],
+        "os": inspection["Os"],
+        "architecture": inspection["Architecture"],
+    }
+    (args.output_dir / "image-inspect.json").write_text(
+        json.dumps(public_metadata, indent=2) + "\n"
+    )
     packages = docker(
         "run",
         "--rm",
@@ -58,7 +67,7 @@ def main() -> None:
         configuration.chmod(0o600)
         runtime = root / "runtime"
         runtime.mkdir(mode=0o700)
-        output = docker(
+        command = [
             "run",
             "--rm",
             "--user",
@@ -89,9 +98,13 @@ def main() -> None:
             "-e",
             "ML_EXECUTION_ROOT=/app/var/executions",
             "-e",
-            "ML_IMAGE_DIGEST=" + inspection["Id"],
+            # This disconnected bootstrap exercise cannot establish a registry digest.
+            "ML_IMAGE_DIGEST=sha256:" + "a" * 64,
             "-e",
             "ML_CODE_REVISION=" + args.code_revision,
+        ]
+        output = docker(
+            *command,
             args.image,
             "python",
             "-c",
@@ -101,10 +114,50 @@ def main() -> None:
             "assert stat.S_IMODE(Path.home().stat().st_mode)==0o700; "
             'print("PRIVATE_CONFIGURATION_ENTRYPOINT_PASSED")',
         )
+        other_revision = ("b" if args.code_revision == "a" * 40 else "a") * 40
+        mismatch = [
+            argument
+            if not argument.startswith("ML_CODE_REVISION=")
+            else "ML_CODE_REVISION=" + other_revision
+            for argument in command
+        ]
+
+        def require_rejection(arguments: list[str], expected: dict[str, str]) -> None:
+            rejection = subprocess.run(
+                ["docker", *arguments, args.image, "python", "-c", "raise SystemExit(99)"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if rejection.returncode != 2 or json.loads(rejection.stderr) != expected:
+                raise SystemExit("Runtime did not reject unsafe bootstrap input")
+
+        require_rejection(
+            mismatch, {"error": "RELEASE_REVISION_MISMATCH", "setting": "ML_CODE_REVISION"}
+        )
+        configuration.chmod(0o644)
+        require_rejection(command, {"error": "DEPLOYMENT_CONFIGURATION_REJECTED"})
+        configuration.chmod(0o600)
+        locked = runtime / "read-only-execution"
+        locked.mkdir(mode=0o500)
+        inaccessible = [
+            arg
+            if not arg.startswith("ML_EXECUTION_ROOT=")
+            else "ML_EXECUTION_ROOT=/app/var/read-only-execution"
+            for arg in command
+        ]
+        require_rejection(
+            inaccessible, {"error": "STORAGE_ACCESS_DENIED", "setting": "ML_EXECUTION_ROOT"}
+        )
+
     report = {
         "status": "UNIFIED_IMAGE_SMOKE_PASSED",
         "packages": packages,
         "entrypoint": output,
+        "revision_mismatch_rejected": True,
+        "unsafe_private_mode_rejected": True,
+        "unwritable_execution_root_rejected": True,
+        "runtime_image_digest_fixture": "synthetic-format-only",
         "image_config_id": inspection["Id"],
         "code_revision": args.code_revision,
         "registry_release_qualified": False,

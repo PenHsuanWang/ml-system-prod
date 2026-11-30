@@ -33,11 +33,6 @@ x-ml-app: &ml-app
   restart: unless-stopped
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  depends_on:
-    postgres: {condition: service_healthy}
-    mongo: {condition: service_healthy}
-    rabbitmq: {condition: service_healthy}
-    mlflow: {condition: service_healthy}
 
 services:
   postgres:
@@ -94,6 +89,7 @@ services:
     <<: *ml-app
     restart: "no"
     command: [python, -m, bootstrap.ml_cli, migrate]
+    depends_on: {postgres: {condition: service_healthy}}
   management:
     <<: *ml-app
     ports: [127.0.0.1:8000:8000]
@@ -101,17 +97,22 @@ services:
     cpus: 1
     depends_on:
       migrate: {condition: service_completed_successfully}
+      mongo: {condition: service_healthy}
   relay:
     <<: *ml-app
     command: [python, -m, bootstrap.ml_cli, relay]
     environment: {<<: *ml-environment, ML_DEPLOYMENT_ROLE: relay}
-    depends_on: {migrate: {condition: service_completed_successfully}}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
     mem_limit: 256m
   supervisor:
     <<: *ml-app
     build: {context: ., dockerfile: Dockerfile.ml, target: training}
     environment: {<<: *ml-environment, ML_DEPLOYMENT_ROLE: supervisor}
-    depends_on: {migrate: {condition: service_completed_successfully}}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
     mem_limit: 1g
     cpus: 1
     pids_limit: 128
@@ -121,7 +122,9 @@ services:
     <<: *ml-app
     build: {context: ., dockerfile: Dockerfile.ml, target: training}
     environment: {<<: *ml-environment, ML_DEPLOYMENT_ROLE: control}
-    depends_on: {migrate: {condition: service_completed_successfully}}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      mongo: {condition: service_healthy}
     command: [python, -m, bootstrap.ml_cli, control]
     mem_limit: 2g
     cpus: 2
@@ -136,7 +139,9 @@ services:
       ML_DEPLOYMENT_ROLE: gateway
       ML_GATEWAY_IDENTITY_PREFIX: ${ML_GATEWAY_IDENTITY_PREFIX:-}
     command: [uvicorn, "bootstrap.ml_gateway:create_app", --factory, --host, 0.0.0.0, --port, "8001", --limit-concurrency, "64"]
-    depends_on: {control: {condition: service_started}}
+    depends_on:
+      control: {condition: service_started}
+      mongo: {condition: service_healthy}
     mem_limit: 256m
 
 volumes:

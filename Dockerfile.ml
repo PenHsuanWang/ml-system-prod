@@ -5,7 +5,9 @@ COPY pyproject.toml README.md alembic.ini server.py worker.py manage.py ./
 COPY src ./src
 COPY bootstrap ./bootstrap
 COPY migrations ./migrations
-RUN pip install --no-cache-dir '.[observability]' && useradd --uid 10001 --create-home mlapp && mkdir -p var && chown mlapp:mlapp var
+# COPY preserves host modes. Package source must be readable by the non-root runtime.
+RUN chmod -R a+rX src bootstrap migrations && chmod a+r pyproject.toml README.md alembic.ini server.py worker.py manage.py \
+    && pip install --no-cache-dir '.[observability]' && useradd --uid 10001 --create-home mlapp && mkdir -p var && chown mlapp:mlapp var
 USER mlapp
 CMD ["uvicorn", "bootstrap.ml_api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--limit-concurrency", "64"]
 
@@ -52,7 +54,7 @@ FROM ebm AS production
 USER root
 RUN pip install --no-cache-dir '.[databricks]'
 ARG ML_RELEASE_CODE_REVISION
-RUN python -c 'import re,sys; assert re.fullmatch(r"[a-f0-9]{40}", sys.argv[1]), "A complete release Git revision is required"' "$ML_RELEASE_CODE_REVISION"
+RUN python -c 'import re,sys; from pathlib import Path; assert re.fullmatch(r"[a-f0-9]{40}", sys.argv[1]), "A complete release Git revision is required"; record = Path("/etc/ml-system-source-revision"); record.write_text(sys.argv[1] + "\n"); record.chmod(0o444)' "$ML_RELEASE_CODE_REVISION"
 LABEL org.opencontainers.image.revision="${ML_RELEASE_CODE_REVISION}" \
       org.opencontainers.image.source="https://github.com/PenHsuanWang/ml-system-prod"
 USER mlapp
@@ -75,6 +77,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 MKL_NUM_THREA
 RUN pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir 'numpy>=1.26,<3' 'fastapi>=0.115,<1' 'uvicorn>=0.30,<1' 'pydantic>=2.8,<3' 'httpx>=0.27,<1' 'PyJWT[crypto]>=2.10,<3' 'pymongo>=4.13,<5' 'mlflow-skinny==3.6.0' 'opentelemetry-sdk>=1.28,<2' 'opentelemetry-exporter-otlp-proto-http>=1.28,<2'
 COPY src ./src
 COPY bootstrap ./bootstrap
-RUN useradd --uid 10001 --create-home mlapp
+RUN chmod -R a+rX src bootstrap && useradd --uid 10001 --create-home mlapp
 USER mlapp
 CMD ["python", "-m", "bootstrap.ml_serving", "--host", "0.0.0.0", "--port", "8001"]

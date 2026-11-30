@@ -263,7 +263,13 @@ def writer_environment():
 
 def test_reader_environment_uses_only_scoped_identity_and_private_home(tmp_path):
     parent = writer_environment()
+    parent["HTTPS_PROXY"] = "http://proxy.example:8080"
+    parent["NO_PROXY"] = "runtime.example"
+    parent["MLFLOW_TRACKING_AUTH"] = "synthetic-provider"
     result = cli.reader_environment(parent, tmp_path)
+    assert result["HTTPS_PROXY"] == parent["HTTPS_PROXY"]
+    assert result["NO_PROXY"] == parent["NO_PROXY"]
+    assert "MLFLOW_TRACKING_AUTH" not in result
     assert result["HOME"] == str(tmp_path)
     assert result["MLFLOW_TRACKING_PASSWORD"] == "reader-secret"
     assert result["MLFLOW_TRACKING_USERNAME"] == "reader"
@@ -560,3 +566,24 @@ def test_existing_report_does_not_trigger_external_writes(tmp_path, monkeypatch)
         == 1
     )
     assert json.loads(report.read_text()) == {"keep": "original"}
+
+
+def test_reference_compose_bootstrap_dependencies_are_role_specific():
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    services = yaml.safe_load((root / "compose.ml.yaml").read_text())["services"]
+    assert services["migrate"]["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+    for role in ("management", "relay", "supervisor", "control"):
+        assert (
+            services[role]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+        )
+        assert "mlflow" not in services[role]["depends_on"]
+    assert set(services["management"]["depends_on"]) == {"migrate", "mongo"}
+    assert set(services["supervisor"]["depends_on"]) == {"migrate", "rabbitmq"}
+    assert set(services["relay"]["depends_on"]) == {"migrate", "rabbitmq"}
+    assert services["gateway"]["network_mode"] == "service:control"
+    overlay = yaml.safe_load((root / "compose.ml.acceptance.yaml").read_text())
+    assert overlay["services"]["acceptance"]["depends_on"]["mlflow"] == {
+        "condition": "service_healthy"
+    }

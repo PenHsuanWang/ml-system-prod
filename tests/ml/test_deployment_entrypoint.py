@@ -6,6 +6,7 @@ import ssl
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import certifi
 import pytest
@@ -233,6 +234,19 @@ def test_entrypoint_error_never_prints_secret_payload(deployment_environment, mo
 def test_entrypoint_exec_preserves_command_and_only_resolves_approved_configuration(
     deployment_environment, monkeypatch
 ):
+    record = Path(deployment_environment["ML_RUNTIME_CONFIG_FILE"]).with_name("source-revision")
+    record.write_text(deployment_environment["ML_CODE_REVISION"] + "\n")
+    record.chmod(0o444)
+    actual_fstat = os.fstat
+
+    def root_owned_record(fd):
+        info = actual_fstat(fd)
+        if info.st_ino == record.stat().st_ino:
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+        return info
+
+    monkeypatch.setattr(entrypoint, "SOURCE_REVISION_FILE", record)
+    monkeypatch.setattr(entrypoint.os, "fstat", root_owned_record)
     observed = []
     monkeypatch.setattr(entrypoint.os, "environ", deployment_environment)
     monkeypatch.setattr(sys, "argv", ["entrypoint", "python", "-m", "bootstrap.ml_cli", "migrate"])
@@ -271,3 +285,87 @@ def test_serving_role_accepts_only_identity_and_readonly_tracking(deployment_env
     )
     with pytest.raises(ValueError, match="credential"):
         entrypoint.load_runtime_environment(environment)
+
+
+def test_valid_format_wrong_release_fails_before_exec(deployment_environment, monkeypatch, capsys):
+    record = Path(deployment_environment["ML_RUNTIME_CONFIG_FILE"]).with_name("source-revision")
+    record.write_text("f" * 40 + "\n")
+    record.chmod(0o444)
+    monkeypatch.setattr(entrypoint, "SOURCE_REVISION_FILE", record)
+    monkeypatch.setattr(entrypoint.os, "environ", deployment_environment)
+    monkeypatch.setattr(sys, "argv", ["entrypoint", "run"])
+    assert entrypoint.main() == 2
+    assert json.loads(capsys.readouterr().err) == {
+        "error": "RELEASE_REVISION_MISMATCH",
+        "setting": "ML_CODE_REVISION",
+    }
+
+
+def test_production_nontracking_role_does_not_need_ca_or_mlflow_identity(deployment_environment):
+    environment = dict(deployment_environment, ML_RUNTIME_ROLE="migrate")
+    path = Path(environment["ML_RUNTIME_CONFIG_FILE"])
+    values = json.loads(path.read_text())
+    path.write_text(json.dumps({"ML_DATABASE_URL": values["ML_DATABASE_URL"]}))
+    for key in ("ML_TRACKING_URI", "MLFLOW_TRACKING_SERVER_CERT_PATH", "MLFLOW_TRACKING_URI"):
+        environment.pop(key)
+    assert entrypoint.load_runtime_environment(environment)["ML_DEPLOYMENT_ROLE"] == "management"
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("MLFLOW_REGISTRY_URI", "https://other.example"),
+        ("HTTPS_PROXY", "http://synthetic:private@proxy.example:8080"),
+        ("HTTPS_PROXY", "invalid-proxy-sentinel"),
+        ("REQUESTS_CA_BUNDLE", "/different/ca.pem"),
+    ],
+)
+def test_invalid_external_network_configuration(deployment_environment, key, value):
+    with pytest.raises(ValueError) as error:
+        entrypoint.load_runtime_environment({**deployment_environment, key: value})
+    assert value not in str(error.value)
+
+
+def test_production_filters_alternate_sdk_and_cloud_identity(deployment_environment):
+    environment = entrypoint.load_runtime_environment(
+        {
+            **deployment_environment,
+            "MLFLOW_TRACKING_AUTH": "synthetic-provider",
+            "MLFLOW_TRACKING_AWS_SIGV4": "true",
+            "MLFLOW_TRACKING_CLIENT_CERT_PATH": "/foreign/cert.pem",
+            "AWS_SHARED_CREDENTIALS_FILE": "/foreign/credentials",
+            "GOOGLE_APPLICATION_CREDENTIALS": "/foreign/credentials",
+            "NETRC": "/foreign/netrc",
+        }
+    )
+    entrypoint.configure_runtime_home(environment)
+    assert (
+        not {
+            "MLFLOW_TRACKING_AUTH",
+            "MLFLOW_TRACKING_AWS_SIGV4",
+            "MLFLOW_TRACKING_CLIENT_CERT_PATH",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        }
+        & environment.keys()
+    )
+    assert environment["NETRC"] == os.devnull
+
+
+@pytest.mark.parametrize("invalid", ["", "nan", "inf", "-1", "0", "opaque-sentinel"])
+def test_serving_prediction_timeout_fails_before_opening_deployment(monkeypatch, invalid):
+    from bootstrap.ml_serving import create_app
+
+    monkeypatch.setenv("ML_PREDICTION_TIMEOUT_SECONDS", invalid)
+    with pytest.raises(ValueError, match="ML_PREDICTION_TIMEOUT_SECONDS") as error:
+        create_app()
+    assert "opaque-sentinel" not in str(error.value)
+
+
+def test_mlflow_operation_settings_only_required_for_consuming_roles():
+    from bootstrap.ml_config import MLSettings
+
+    settings = {"ML_TRACKER_BACKEND": "mlflow", "MLFLOW_HTTP_REQUEST_TIMEOUT": "nan"}
+    assert MLSettings.from_env(settings).role == "management"
+    with pytest.raises(ValueError, match="MLFLOW_HTTP_REQUEST_TIMEOUT"):
+        MLSettings.from_env({**settings, "ML_DEPLOYMENT_ROLE": "supervisor"})
