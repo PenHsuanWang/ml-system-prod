@@ -88,6 +88,7 @@ class MLflowFinalization:
         if claim is None:
             return
         with diagnostic_context(job_id=claim.job_id, attempt_id=claim.attempt_id):
+            code: str | None = None
             try:
                 self.tracker.terminate(
                     claim.run_id,
@@ -102,7 +103,6 @@ class MLflowFinalization:
                 code = error.code
                 state = self.sync.complete(claim, code, retryable=error.retryable)
             else:
-                code = None
                 state = self.sync.complete(claim)
             outcome = state or "REJECTED"
             event = {

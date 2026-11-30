@@ -72,7 +72,7 @@ def error_code(error: Exception) -> str:
         current_sdk_code = (
             _SDK_CODES.get(current.error_code) if isinstance(current, MlflowException) else None
         )
-        if status := _HTTP_CODES.get(http_status):
+        if isinstance(http_status, int) and (status := _HTTP_CODES.get(http_status)):
             # Some MLflow releases encode a named uniqueness collision as 400.
             # Only this exact application code refines a generic 400/409.
             if http_status in {400, 409} and current_sdk_code == "REMOTE_ALREADY_EXISTS":
