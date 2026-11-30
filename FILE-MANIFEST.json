@@ -319,8 +319,8 @@
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 6106,
-      "sha256": "37c88f0c0c59fde1e9b0d6733ee653c7320fa93509ea490cc23bf673eff1a6c9"
+      "bytes": 6060,
+      "sha256": "6b3454e01c72315eb71b1dc63493938ab691a6b200df92ea1757a987626671b1"
     },
     {
       "path": "compose.validation.yaml",
@@ -589,8 +589,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 20993,
-      "sha256": "93056e454600d87e0cb0dfbe644ae72f2c00d43cbb69bf38fccb4bdfdf13614c"
+      "bytes": 20975,
+      "sha256": "23dffbdbf93bf877ad9e873d9d6317d5391403de6a31f39679b11809cf84e971"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -2919,8 +2919,8 @@
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",
-      "bytes": 22419,
-      "sha256": "983f47ce6f7b532f9dc05b77bb05caaedb331df3202e6829a0bcf2ab7f291c88"
+      "bytes": 22484,
+      "sha256": "5998c8c64acc224bd88afd3cc759975187093af878c88b90b65dd06035e0b490"
     },
     {
       "path": "tests/ml/test_governance_discovery.py",

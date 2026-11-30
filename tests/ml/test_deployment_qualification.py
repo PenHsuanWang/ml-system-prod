@@ -582,6 +582,7 @@ def test_reference_compose_bootstrap_dependencies_are_role_specific():
     assert set(services["management"]["depends_on"]) == {"migrate", "mongo"}
     assert set(services["supervisor"]["depends_on"]) == {"migrate", "rabbitmq"}
     assert set(services["relay"]["depends_on"]) == {"migrate", "rabbitmq"}
+    assert set(services["control"]["depends_on"]) == {"migrate"}
     assert services["gateway"]["network_mode"] == "service:control"
     overlay = yaml.safe_load((root / "compose.ml.acceptance.yaml").read_text())
     assert overlay["services"]["acceptance"]["depends_on"]["mlflow"] == {
