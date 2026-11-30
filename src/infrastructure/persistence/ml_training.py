@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, cast
 from uuid import uuid4
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, or_, select, update
 from sqlalchemy.engine import Connection
 
 from src.domain.ml import Actor, CapacityExceeded, Conflict, digest, IdempotencyConflict, NotFound, canonical_json
@@ -17,6 +19,9 @@ from src.domain.training.models import Attempt, Claim, Job, JobState, TERMINAL, 
 from src.infrastructure.persistence.ml_database import attempts, audit, Database, evaluations, jobs, keys, models, outbox, tenants
 
 from src.infrastructure.persistence.tracking_operations import enqueue_completion
+
+logger = logging.getLogger(__name__)
+LOCAL_TRAINING_ADMISSION_LOCK = 1679032363
 
 
 def job_from_row(row: Mapping[str, Any]) -> Job:
@@ -49,12 +54,13 @@ def lock_tenant(c: Connection, tenant: str) -> None:
 class SQLTrainingRepository:
     def __init__(self, database: Database, *, retention: int = 86400,
                  max_pending: int = 100, queue_timeout: int = 600,
-                 training_timeout: int = 300) -> None:
+                 training_timeout: int = 300, local_slot: bool = False) -> None:
         self.db = database
         self.retention = retention
         self.max_pending = max_pending
         self.queue_timeout = queue_timeout
         self.training_timeout = training_timeout
+        self.local_slot = local_slot
 
     def find_submission(self, actor: Actor, key: str, fingerprint: str) -> Job | None:
         scope = digest([actor.tenant_id, actor.actor_id, "training.submit.v1", key])
@@ -178,6 +184,7 @@ class SQLTrainingRepository:
                 row["current_attempt_id"], row["spec_digest"], row["id"]
             ) != (command.attempt_id, command.spec_digest, intent["job_id"]) or (
                 intent["attempt_id"] != command.attempt_id
+                or intent["spec_digest"] != command.spec_digest
             ):
                 raise Conflict("Command does not match durable intent")
             if row["state"] in TERMINAL:
@@ -190,10 +197,30 @@ class SQLTrainingRepository:
                 c.execute(update(attempts).where(attempts.c.id == command.attempt_id,
                           attempts.c.state == "PENDING").values(state="FAILED"))
                 return Claim(job_from_row(self._job(c, row["id"])), "", already_complete=True)
+            if c.scalar(select(attempts.c.state).where(
+                attempts.c.id == command.attempt_id
+            )) != "PENDING":
+                raise Conflict("Attempt already owned; reconcile before replay")
+            if self.local_slot:
+                if c.dialect.name == "postgresql" and not c.scalar(
+                    select(func.pg_try_advisory_xact_lock(LOCAL_TRAINING_ADMISSION_LOCK))
+                ):
+                    raise CapacityExceeded("Local training slot admission is busy")
+                occupied = c.scalar(select(attempts.c.id).where(
+                    attempts.c.state.in_(["STARTING", "RUNNING", "LOST"]),
+                    attempts.c.physical_stopped.is_(False),
+                ).limit(1))
+                if occupied is not None:
+                    raise CapacityExceeded("Local physical training slot remains occupied")
             owner = str(uuid4())
-            result = c.execute(update(attempts).where(attempts.c.id == command.attempt_id,
-                                                      attempts.c.state == "PENDING").values(state="STARTING", owner_token=owner,
-                                                                                            heartbeat_at=time.time(), phase="STARTING", revision=attempts.c.revision+1))
+            result = c.execute(
+                update(attempts).where(
+                    attempts.c.id == command.attempt_id, attempts.c.state == "PENDING",
+                ).values(
+                    state="STARTING", owner_token=owner, heartbeat_at=time.time(),
+                    launch_intent=False, phase="STARTING", revision=attempts.c.revision + 1,
+                )
+            )
             if result.rowcount != 1:
                 raise Conflict("Attempt already owned; reconcile before replay")
             c.execute(update(jobs).where(jobs.c.id == row["id"]).values(
@@ -228,7 +255,7 @@ class SQLTrainingRepository:
         with self.db.transaction() as c:
             row = self._owned(c, claim)
             c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
-                state="RUNNING", phase="FIT", execution_ref=execution_ref,
+                state="RUNNING", phase="FIT", execution_ref=execution_ref, launch_intent=True,
                 heartbeat_at=time.time(), revision=attempts.c.revision+1))
             c.execute(update(jobs).where(jobs.c.id == claim.job.job_id)
                       .values(state="CANCEL_REQUESTED" if row["cancel_requested"] else "RUNNING",
@@ -238,8 +265,22 @@ class SQLTrainingRepository:
         with self.db.transaction() as c:
             self._owned(c, claim)
             c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
-                execution_ref=execution_ref, heartbeat_at=time.time(), phase="STARTING",
+                execution_ref=execution_ref, launch_intent=True,
+                heartbeat_at=time.time(), phase="STARTING",
                 revision=attempts.c.revision+1))
+
+    @contextmanager
+    def launch_guard(self, claim: Claim) -> Iterator[None]:
+        """Serialize the local spawn side effect with SQL ownership transfer."""
+        with self.db.transaction() as c:
+            self._owned(c, claim)
+            if not c.scalar(select(attempts.c.launch_intent).where(
+                attempts.c.id == claim.job.attempt_id,
+                attempts.c.execution_ref.is_not(None),
+                attempts.c.physical_stopped.is_(False),
+            )):
+                raise Conflict("Training launch intent is not eligible")
+            yield
 
     def checkpoint_phase(self, claim: Claim, phase: str, evidence_json: str | None = None) -> None:
         if phase not in {"REGISTER", "EVALUATE"}:
@@ -261,40 +302,119 @@ class SQLTrainingRepository:
             c.execute(update(attempts).where(attempts.c.id ==
                       claim.job.attempt_id).values(**values))
 
-    def recoverable(self, stale_after: int) -> tuple[tuple[Claim, str], ...]:
+    def recoverable(self, stale_after: int, limit: int = 10) -> tuple[tuple[Claim, str], ...]:
+        claims, _, _ = self.recovery_batch(stale_after, limit)
+        return claims
+
+    def recovery_batch(
+        self, stale_after: int, limit: int = 10
+    ) -> tuple[tuple[tuple[Claim, str], ...], int, bool]:
+        if limit <= 0:
+            return (), 0, False
         result = []
+        missing = []
+        closed = 0
+        now = time.time()
+        before = now - stale_after
+        live = ("STARTING", "RUNNING", "LOST")
         with self.db.transaction() as c:
-            candidates = select(attempts.c.job_id).where(
-                attempts.c.state.in_(["STARTING", "RUNNING", "LOST"]),
-                attempts.c.heartbeat_at < time.time()-stale_after,
-                attempts.c.reconciliation_count < 5)
-            rows = c.execute(select(jobs).where(jobs.c.id.in_(candidates),
-                                                jobs.c.state.not_in([s.value for s in TERMINAL])).limit(10)
-                             .with_for_update(skip_locked=True)).mappings().all()
+            rows = c.execute(
+                select(jobs)
+                .join(attempts, jobs.c.current_attempt_id == attempts.c.id)
+                .where(
+                    jobs.c.state.not_in(TERMINAL),
+                    attempts.c.state.in_(live),
+                    or_(attempts.c.heartbeat_at.is_(None), attempts.c.heartbeat_at < before),
+                    attempts.c.recovery_after <= now,
+                )
+                .order_by(attempts.c.heartbeat_at, jobs.c.id)
+                .limit(limit)
+                .with_for_update(of=jobs, skip_locked=True)
+            ).mappings().all()
             for row in rows:
                 attempt = c.execute(select(attempts).where(
                     attempts.c.id == row["current_attempt_id"]).with_for_update()).mappings().one()
-                if attempt["heartbeat_at"] is not None and attempt["heartbeat_at"] >= time.time()-stale_after:
+                if (
+                    attempt["state"] not in live
+                    or (attempt["heartbeat_at"] is not None and attempt["heartbeat_at"] >= before)
+                    or attempt["recovery_after"] > now
+                ):
                     continue
-                if row["state"] in TERMINAL:
-                    continue
+                key = attempts.c.id == attempt["id"]
                 owner = str(uuid4())
-                c.execute(update(attempts).where(attempts.c.id == attempt["id"],
-                                                 attempts.c.revision == attempt["revision"]).values(
-                    owner_token=owner, state="LOST", heartbeat_at=time.time(),
-                    reconciliation_count=attempts.c.reconciliation_count+1,
-                    revision=attempts.c.revision+1))
+                reference = attempt["execution_ref"]
+                count = attempt["reconciliation_count"]
+                if (
+                    not reference
+                    and attempt["launch_intent"] is False
+                    and attempt["state"] == "STARTING"
+                ):
+                    # The row lock fences the original owner before it can commit launch intent.
+                    terminal = "CANCELLED" if row["cancel_requested"] else "FAILED"
+                    c.execute(update(attempts).where(key).values(
+                        state=terminal, physical_stopped=True, owner_token=owner,
+                        revision=attempts.c.revision + 1,
+                    ))
+                    c.execute(update(jobs).where(jobs.c.id == row["id"]).values(
+                        state=terminal, error_code="EXECUTION_NOT_DISPATCHED",
+                        revision=jobs.c.revision + 1,
+                    ))
+                    closed += 1
+                    continue
+                count = min(2_147_483_647, count + int(bool(reference)))
+                delay = min(300, max(0, stale_after) * 2**min(max(count - 4, 0), 8))
+                if not reference:
+                    delay = max(delay, min(300, 2 * stale_after))
+                c.execute(update(attempts).where(key).values(
+                    owner_token=owner, state="LOST", heartbeat_at=now, recovery_after=now + delay,
+                    reconciliation_count=count, revision=attempts.c.revision + 1,
+                ))
+                reason = (
+                    "EXECUTION_IDENTITY_MISSING" if not reference else
+                    "RECONCILIATION_BUDGET_EXHAUSTED" if count >= 5 else None
+                )
                 c.execute(update(jobs).where(jobs.c.id == row["id"]).values(
-                    state="NEEDS_RECONCILIATION", revision=jobs.c.revision+1,
-                    error_code="RECONCILIATION_BUDGET_EXHAUSTED" if attempt["reconciliation_count"] >= 4 else None))
-                if attempt["execution_ref"]:
-                    result.append((Claim(job_from_row(self._job(c, row["id"])), owner),
-                                   attempt["execution_ref"]))
+                    state="NEEDS_RECONCILIATION", error_code=reason, revision=jobs.c.revision + 1,
+                ))
+                if reference:
+                    result.append((
+                        Claim(job_from_row(self._job(c, row["id"])), owner,
+                              physical_stopped=attempt["physical_stopped"]),
+                        reference,
+                    ))
                 else:
-                    # No launch intent was ever committed: do not guess about death.
-                    c.execute(update(jobs).where(jobs.c.id == row["id"])
-                              .values(error_code="EXECUTION_IDENTITY_MISSING"))
-        return tuple(result)
+                    missing.append((row["id"], attempt["id"]))
+        for job_id, attempt_id in missing:
+            logger.warning("Training execution evidence remains missing", extra={
+                "event": "training.recovery.blocked",
+                "job_id": job_id, "attempt_id": attempt_id,
+                "error_code": "EXECUTION_IDENTITY_MISSING",
+            })
+        return tuple(result), closed + len(missing), bool(missing)
+
+    def release_recovery(self, claim: Claim, reason: str | None = None) -> None:
+        with self.db.transaction() as c:
+            self._owned(c, claim)
+            c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
+                owner_token=None, revision=attempts.c.revision + 1,
+            ))
+            if reason is not None:
+                c.execute(update(jobs).where(jobs.c.id == claim.job.job_id).values(
+                    state="NEEDS_RECONCILIATION", error_code=reason,
+                    revision=jobs.c.revision + 1,
+                ))
+
+    def execution_stopped(self, claim: Claim) -> None:
+        """Record successful physical fit completion before external finalization."""
+        with self.db.transaction() as c:
+            self._owned(c, claim)
+            outcome = c.execute(update(attempts).where(
+                attempts.c.id == claim.job.attempt_id,
+                attempts.c.launch_intent.is_not(False),
+                attempts.c.execution_ref.is_not(None),
+            ).values(physical_stopped=True, revision=attempts.c.revision + 1))
+            if outcome.rowcount != 1:
+                raise Conflict("Physical stop checkpoint lacks durable launch identity")
 
     def expire_queued(self, limit: int = 100) -> int:
         """Deadline enforcement is independent of whether RabbitMQ is reachable."""
@@ -346,6 +466,8 @@ class SQLTrainingRepository:
             state = ("CANCELLED" if row["cancel_requested"]
                      else "FAILED") if confirmed else "NEEDS_RECONCILIATION"
             c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
-                state=state if confirmed else "LOST", revision=attempts.c.revision+1))
+                state=state if confirmed else "LOST",
+                physical_stopped=True if confirmed else attempts.c.physical_stopped,
+                revision=attempts.c.revision+1))
             c.execute(update(jobs).where(jobs.c.id == row["id"]).values(
                 state=state, error_code=code, revision=jobs.c.revision+1))

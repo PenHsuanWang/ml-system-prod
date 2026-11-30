@@ -85,9 +85,9 @@ def observer(native):
     )
 
 
-def handle(native, deadline=None):
+def handle(native, deadline=None, *, attempt_id="attempt"):
     return native.prepare(
-        json.dumps({"deadline": deadline or time.time() + 20}), "attempt", "owner"
+        json.dumps({"deadline": deadline or time.time() + 20}), attempt_id, "owner"
     )
 
 
@@ -244,13 +244,11 @@ def test_real_pod_adapter_trains_once_and_terminal_redelivery_never_refits(
     assert read(directory / "stopped.json")["confirmed"]
 
 
-def test_control_keeps_one_fenced_claim_across_unknown_observations(
-    components, actor, intent, native
-):
+def test_control_paces_unknown_observations_with_durable_fencing(components, actor, intent, native):
     job = components.services.training.submit(actor, "unknown-control", intent)
     command = SQLOutboxRepository(components.database).lease(1)[0].command
     old = components.training.claim(command)
-    execution = handle(native)
+    execution = handle(native, attempt_id=job.attempt_id)
     components.training.prepare_execution(old, json.dumps(asdict(execution)))
     with components.database.transaction() as connection:
         connection.execute(
@@ -261,7 +259,15 @@ def test_control_keeps_one_fenced_claim_across_unknown_observations(
     control = TrainingReconciler(components.training, service, 4)
     for _ in range(7):
         control.tick()
-    assert len(control.claims) == 1
+    assert control.claims == {}
+    with components.database.transaction() as connection:
+        row = (
+            connection.execute(attempts.select().where(attempts.c.id == job.attempt_id))
+            .mappings()
+            .one()
+        )
+        assert row["owner_token"] is None and row["reconciliation_count"] == 1
+        assert row["recovery_after"] > row["heartbeat_at"]
     assert components.training.get(job.job_id).state == "NEEDS_RECONCILIATION"
     assert components.training.get(job.job_id).error_code == "EXECUTION_UNCERTAIN"
     with pytest.raises(Conflict):

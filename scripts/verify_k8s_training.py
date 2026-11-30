@@ -294,11 +294,59 @@ def main():
         )
         technical = operator("submit", "mlp")
         report["jobs"].append(terminal(technical, "SUCCEEDED"))
-        wait_for(lambda: transport()["unacked"] == 1)
+
+        def redis_deferral():
+            delivery = status(technical)
+            observed = transport()
+            if not (
+                delivery["state"] == "SUCCEEDED"
+                and delivery["delivery_scheduled"]
+                and not delivery["delivery_settled"]
+                and observed["snapshots"] is None
+                and observed["ready"] == observed["unacked"] == 0
+            ):
+                return None
+            lines = run(
+                "logs",
+                "pod/" + worker_pod()["metadata"]["name"],
+                "-c",
+                "supervisor",
+                "--tail=300",
+            ).splitlines()
+            for line in lines:
+                if not line.startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if (
+                    event.get("event") == "training.delivery.deferred"
+                    and event.get("job_id") == technical["job_id"]
+                    and event.get("outbox_event_id") == delivery["command_id"]
+                ):
+                    return delivery
+            return None
+
+        deferred = wait_for(redis_deferral)
         run("scale", "deployment/redis", "--replicas=1")
         run("rollout", "status", "deployment/redis", "--timeout=120s")
-        wait_for(lambda: acked(technical))
-        report["checks"].append("redis_outage_preserves_terminal_sql_and_unacked_delivery")
+        restored = wait_for(lambda: acked(technical))
+        assert any(
+            snapshot["command_id"] == deferred["command_id"]
+            and snapshot["job_id"] == technical["job_id"]
+            for snapshot in restored["snapshots"]
+        )
+        wait_for(lambda: status(technical)["delivery_settled"])
+        report["redis_outage"] = {
+            "job_id": technical["job_id"],
+            "command_id": deferred["command_id"],
+            "state": deferred["state"],
+            "deferred": True,
+            "snapshot_during_outage": False,
+            "settled_after_restore": True,
+        }
+        report["checks"].append("redis_outage_preserves_terminal_sql_and_deferred_delivery")
         drained = paused_job()
         old = worker_pod()
         run(

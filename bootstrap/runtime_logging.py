@@ -19,12 +19,12 @@ class LoopHealth:
         if not math.isfinite(self.interval) or self.interval < 1:
             raise ValueError("Log health interval must be finite and at least one second")
 
-    def completed(self, processed: int = 0, *, failed: bool = False) -> None:
+    def completed(self, processed: int = 0, *, failed: bool = False, report: bool = False) -> None:
         self.iterations += 1
         self.processed += processed
         self.failures += int(failed)
         now = monotonic()
-        if now - self.last >= self.interval:
+        if report or now - self.last >= self.interval:
             logger.info(
                 "Runtime loop progress",
                 extra={

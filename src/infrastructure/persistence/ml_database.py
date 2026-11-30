@@ -6,8 +6,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import sqlite3
 
-from sqlalchemy import Boolean, Column, create_engine, event, Float, ForeignKey, Index, Integer, MetaData, String, Table, Text, UniqueConstraint
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy import (
+    Boolean, Column, Float, ForeignKey, Index, Integer, MetaData, String,
+    Table, Text, UniqueConstraint, create_engine, event, false,
+)
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError, TimeoutError
 
 from src.domain.ml import TransientDependency, Unavailable
@@ -63,6 +66,9 @@ attempts = Table("training_attempts", metadata, identity(),
                  Column("run_id", String(128)),
                  Column("reconciliation_count", Integer, nullable=False, default=0),
                  Column("result_json", Text),
+                 Column("launch_intent", Boolean),
+                 Column("physical_stopped", Boolean, nullable=False, server_default=false()),
+                 Column("recovery_after", Float, nullable=False, server_default="0"),
                  UniqueConstraint("job_id", "number"))
 Index("uq_attempt_live_owner", attempts.c.job_id, unique=True,
       postgresql_where=attempts.c.state.in_(["STARTING", "RUNNING", "LOST"]),
@@ -98,8 +104,11 @@ outbox = Table("outbox_events", metadata, identity(),
                Column("lease_token", String(64)),
                Column("lease_until", Float, nullable=False, default=0),
                Column("tries", Integer, nullable=False, default=0),
-               Column("next_retry_at", Float, nullable=False, default=0))
+               Column("next_retry_at", Float, nullable=False, default=0),
+               Column("delivery_due", Float),
+               Column("delivery_settled", Boolean, nullable=False, server_default=false()))
 Index("ix_outbox_retry", outbox.c.state, outbox.c.next_retry_at)
+Index("ix_outbox_delivery_due", outbox.c.delivery_due)
 models = Table("model_version_bindings", metadata, identity(),
                Column("tenant_id", String(128), nullable=False),
                Column("attempt_id", ForeignKey("training_attempts.id"), nullable=False, unique=True),
@@ -166,7 +175,7 @@ def _transient_database_error(error: SQLAlchemyError) -> bool:
     state = getattr(error.orig, "sqlstate", None)
     if error.connection_invalidated or state in {
         "08000", "08001", "08003", "08006", "08007",
-        "40001", "40P01", "55P03", "57P01", "57P02", "57P03",
+        "40001", "40P01", "55P03", "57014", "57P01", "57P02", "57P03",
     }:
         return True
     code = getattr(error.orig, "sqlite_errorcode", None)
@@ -174,10 +183,23 @@ def _transient_database_error(error: SQLAlchemyError) -> bool:
 
 
 class Database:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, runtime_bounds: bool = False) -> None:
         options: dict[str, object] = {"pool_pre_ping": True}
         if url.startswith("sqlite"):
             options["connect_args"] = {"check_same_thread": False, "timeout": 30}
+        elif runtime_bounds:
+            options["pool_timeout"] = 5
+            configured = make_url(url).query.get("options", "")
+            if not isinstance(configured, str):
+                raise ValueError("PostgreSQL client options must be a single value")
+            options["connect_args"] = {
+                "connect_timeout": 5,
+                "tcp_user_timeout": 15000,
+                "keepalives_idle": 10,
+                "keepalives_interval": 5,
+                "keepalives_count": 3,
+                "options": f"{configured} -c lock_timeout=5000 -c statement_timeout=15000".strip(),
+            }
         self.engine: Engine = create_engine(url, **options)
         if self.engine.dialect.name == "sqlite":
             event.listen(self.engine, "connect", self._sqlite_pragmas)

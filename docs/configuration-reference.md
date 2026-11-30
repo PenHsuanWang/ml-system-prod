@@ -64,7 +64,7 @@ K8s 使用受限 operator／既有驗收 helper，不能裸跑 CLI 當作等價�
 | `ML_SERVING_BACKEND` | `local` | local／kubernetes；切換時依 Serving 手冊重新核准部署 |
 | `ML_SERVING_NAMESPACE` | 空字串 | kubernetes backend 必須明確指定合規 namespace |
 | `ML_SERVING_IMAGE_REPOSITORY` | 空字串 | kubernetes backend 必須指定 repository，runtime digest 來自凍結 DeploymentSpec |
-| `ML_TRAINING_BACKEND` | `local` | local／pod；Pod profile 中只有 Worker dispatch、只有 Control stale takeover |
+| `ML_TRAINING_BACKEND` | `local` | local／pod；兩種 backend 皆由 Worker dispatch、Control stale takeover |
 | `ML_TRAINING_NAMESPACE` | 空字串 | pod backend 的 supervisor／control 必填 |
 | `ML_TRAINING_POD_NAME` | 空字串 | 同上，由 Downward API 提供 |
 | `ML_TRAINING_POD_UID` | 空字串 | 同上，固定 Pod incarnation，不以 Pod name 取代 |
@@ -74,6 +74,9 @@ Queue 與 compute／finalization deadline、broker ACK timeout、Taskiq drain �
 `terminationGracePeriodSeconds` 各自生效。Admission 凍結總 deadline 為建立時間加
 queue 與 training budget；調大 broker ACK 不會延長 fit。更動 budgets 時必須同時
 檢查 broker／Taskiq／guardian／Pod 的界線；不可把單一設定當成全域 timeout。
+PostgreSQL runtime engine 目前固定使用 pool timeout 5 秒、connect timeout 5 秒、
+lock timeout 5 秒及 statement timeout 15 秒（`src/infrastructure/persistence/ml_database.py`）；
+這些是程式設定，不是新增環境變數或整體交易／shutdown 的時間保證。SQLite 使用既有交易序列化契約。
 
 ## 其他 ML／Serving／Identity 設定
 

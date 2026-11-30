@@ -278,18 +278,18 @@ def test_tracking_sync_fences_distinct_leases_and_retains_exhausted_intent(
     sync = SQLTrackingSync(components.database, "e" * 64)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = tuple(pool.map(lambda _: sync.claim(), range(2)))
-    (first,) = [result for result in results if result is not None]
+    (first,) = [claim for claim, blocked in results if claim is not None and not blocked]
     with components.database.transaction() as connection:
         connection.execute(
             update(tracking_operations)
             .where(predicate(claim.job.attempt_id, "FINISH"))
             .values(lease_until=0, tries=MAX_TRIES - 1)
         )
-    last = sync.claim()
-    assert last is not None and last.token != first.token
+    last, blocked = sync.claim()
+    assert not blocked and last is not None and last.token != first.token
     assert sync.complete(first) is None
     assert sync.complete(last, "DEPENDENCY_TIMEOUT", retryable=True) == "BLOCKED"
-    assert sync.claim() is None
+    assert sync.claim() == (None, False)
     with components.database.transaction() as connection:
         operation = row(connection, claim.job.attempt_id, "FINISH")
         assert operation["state"] == "BLOCKED" and operation["remote_id"] == binding.run_id
@@ -765,7 +765,7 @@ def test_sync_logs_only_committed_outcome(
 
     monkeypatch.setattr(finalization.tracker, "terminate", terminate)
     with caplog.at_level("INFO"):
-        finalization.reconcile()
+        assert finalization.reconcile() == (1, expected != "DONE")
     (record,) = [
         r for r in caplog.records if getattr(r, "event", "").startswith("training.tracking.sync_")
     ]
@@ -781,6 +781,8 @@ def test_sync_logs_only_committed_outcome(
             "REJECTED": "completion_rejected",
         }[expected]
     )
+    if case != "stale":
+        assert finalization.reconcile() == (0, False)
     assert "PRIVATE_MESSAGE" not in caplog.text
 
 

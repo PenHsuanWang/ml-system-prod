@@ -83,10 +83,10 @@ class MLflowFinalization:
         )
         self.sync.enroll_historical(evidence)
 
-    def reconcile(self) -> None:
-        claim = self.sync.claim()
+    def reconcile(self) -> tuple[int, bool]:
+        claim, blocked = self.sync.claim()
         if claim is None:
-            return
+            return int(blocked), blocked
         with diagnostic_context(job_id=claim.job_id, attempt_id=claim.attempt_id):
             code: str | None = None
             try:
@@ -122,3 +122,4 @@ class MLflowFinalization:
                     "error_code": code if state is not None else "TRACKING_LEASE_LOST",
                 },
             )
+            return 1, state != "DONE"

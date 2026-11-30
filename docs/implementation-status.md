@@ -5,7 +5,7 @@
 | Identity and discovery | Session-backed identity, tenant and owner-scoped access, permission checks and scoped self-service discovery. [API standard](standards/api-design-standard.md) |
 | Sources and acquisition | Immutable source versions, File Batch and Databricks SQL Warehouse, governed metadata discovery, durable ingestion and immutable raw snapshots. [Source management](runtime-source-management.md) |
 | Datasets | Version discovery, verified build receipts and lineage; explicit durable build and separate worker or authorized operator CLI. [Ingress and builds](data-ingress-implementation.md) |
-| Training | Scoped idempotency, pinned specs, SQL jobs/attempts/outbox, isolated approved CPU workloads and execution reconciliation. [Training contracts](pytorch-ml-system-lld.md#training-admission-and-idempotency) |
+| Training | Scoped idempotency, pinned specs, SQL jobs/attempts/outbox, isolated approved CPU workloads, durable delivery deferral and paced execution reconciliation. [Training contracts](pytorch-ml-system-lld.md#training-admission-and-idempotency) |
 | Model governance | Fixed model version, exact-bundle evaluation, explicit approval and fixed-generation rollout, rollback or ACTIVE runtime repair. [Architecture](architecture.md) |
 | Prediction | Authorized endpoint discovery and forwarding, bounded inference, response provenance and final SQL route check. [Prediction contract](prediction-contract.md) |
 | Dependency recovery | Journaled MLflow mutations and durable FINISH intent, safe local Serving replacement, structured correlation. [Dependency recovery](dependency-recovery.md), [Serving recovery](serving-runtime-recovery.md) |
@@ -15,7 +15,7 @@
 
 - Acquisition and dataset builds are explicit. Streaming and ingestion-triggered dataset builds are unsupported.
 - Approved workloads use trusted CPU code. Arbitrary submitted code, GPU execution, distributed training, autoscaling and general remote execution are unsupported.
-- Recovery depends on durable ownership and physical or remote evidence. The stale-training acquisition limit can leave unresolved attempts requiring operator review. Ambiguous MLflow or Serving ownership stays blocked.
+- Recovery depends on durable ownership and physical or remote evidence. Stale-training acquisition escalation retains paced recovery eligibility; ambiguous physical identity continues to reserve capacity and can require operator review. Ambiguous MLflow or Serving ownership stays blocked.
 - Site-specific quality, storage semantics, availability, capacity, backup/restore, identity, TLS and external integrations require qualification for the actual source, image and deployment. Synthetic engineering runs establish only the scenario executed.
 
 ## 驗證入口

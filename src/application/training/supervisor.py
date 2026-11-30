@@ -5,8 +5,9 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import asdict
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from src.application.model_registry.ports import (
@@ -17,7 +18,7 @@ from src.application.model_registry.ports import (
 from src.application.training.ports import TrainingExecutor, TrainingRepository
 from src.domain.ml import Conflict, Unavailable, canonical_json, digest
 from src.domain.model_registry.models import Evaluation, ModelBinding
-from src.domain.training.execution import ExecutionHandle, TrainingOutput
+from src.domain.training.execution import ExecutionHandle, ExecutionObservation, TrainingOutput
 from src.domain.training.models import Claim, TrainingCommand
 from src.domain.training.workloads import workload_for_spec
 from src.shared_models.context import bind_job_context
@@ -120,7 +121,8 @@ class TrainingSupervisor:
                 # The stable launch key is durable BEFORE spawning, including the crash window.
                 self.repository.prepare_execution(claim, canonical_json(asdict(handle)))
                 try:
-                    self.executor.launch(handle)
+                    with self.repository.launch_guard(claim):
+                        self.executor.launch(handle)
                     logger.info(
                         "Execution launch returned",
                         extra={
@@ -222,10 +224,10 @@ class TrainingSupervisor:
                         raise Unavailable("Execution requires reconciliation")
                     time.sleep(0.05)
                 job = self.repository.heartbeat(claim)
-                if self.draining() or observation.reason == "DEADLINE":
+                if observation.reason == "DEADLINE":
                     self.repository.stop(
                         claim,
-                        "SUPERVISOR_DRAIN" if self.draining() else "TRAINING_DEADLINE",
+                        "TRAINING_DEADLINE",
                         confirmed=True,
                     )
                     logger.warning(
@@ -261,8 +263,11 @@ class TrainingSupervisor:
                         },
                     )
                     return
-                result = self.executor.result(handle)
-                if observation.exit_code != 0 or result is None:
+                result = None
+                if observation.exit_code == 0:
+                    self.repository.execution_stopped(claim)
+                    result = self.executor.result(handle)
+                if result is None:
                     self.repository.stop(claim, "TRAINING_FAILED", confirmed=True)
                     logger.warning(
                         "Training stop outcome recorded",
@@ -273,6 +278,8 @@ class TrainingSupervisor:
                         },
                     )
                     return
+                if self.draining():
+                    raise Unavailable("Completed fit is pending finalization after drain")
                 self.finalize(claim, result)
             except Exception:
                 logger.warning(
@@ -282,10 +289,16 @@ class TrainingSupervisor:
                 )
                 raise
 
-    def reconcile_once(self, claim: Claim, handle: ExecutionHandle) -> bool:
+    def reconcile_once(
+        self, claim: Claim, handle: ExecutionHandle
+    ) -> Literal["DONE", "RUNNING", "UNKNOWN"]:
         """One Control observation; never launch or hold the Serving loop for a fit."""
         job = self.repository.heartbeat(claim)
-        observation = self.executor.inspect(handle)
+        observation = (
+            ExecutionObservation("STOPPED", exit_code=0)
+            if claim.physical_stopped
+            else self.executor.inspect(handle)
+        )
         logger.debug(
             "Training recovery observed execution",
             extra={
@@ -309,7 +322,7 @@ class TrainingSupervisor:
                         "stop_confirmed": confirmed,
                     },
                 )
-            return confirmed
+            return "DONE" if confirmed else "UNKNOWN"
         if observation.state == "UNKNOWN":
             if job.state != "NEEDS_RECONCILIATION" or job.error_code != "EXECUTION_UNCERTAIN":
                 self.repository.stop(claim, "EXECUTION_UNCERTAIN", confirmed=False)
@@ -321,13 +334,17 @@ class TrainingSupervisor:
                         "stop_confirmed": False,
                     },
                 )
-            return False
+            return "UNKNOWN"
         if observation.state == "RUNNING":
             if job.phase == "STARTING":
                 self.repository.execution_started(claim, canonical_json(asdict(handle)))
-            return False
-        result = self.executor.result(handle)
-        if observation.exit_code != 0 or result is None:
+            return "RUNNING"
+        result = None
+        if observation.exit_code == 0:
+            if not claim.physical_stopped:
+                self.repository.execution_stopped(claim)
+            result = self.executor.result(handle)
+        if result is None:
             self.repository.stop(claim, "TRAINING_FAILED", confirmed=True)
             logger.warning(
                 "Training stop outcome recorded",
@@ -339,7 +356,7 @@ class TrainingSupervisor:
             )
         else:
             self.finalize(claim, result)
-        return True
+        return "DONE"
 
     def finalize(self, claim: Claim, result: TrainingOutput) -> None:
         # Tracking/artifact I/O and evaluation may exceed one ownership lease.
@@ -363,25 +380,26 @@ class TrainingSupervisor:
                     except Conflict:
                         return
                     except Exception:
-                        import logging
-
-                        logging.getLogger(__name__).warning(
-                            "Finalization heartbeat pending job=%s", claim.job.job_id
+                        logger.warning(
+                            "Finalization heartbeat pending",
+                            extra={"event": "training.finalize.heartbeat_failed"},
                         )
 
+            context = copy_context()
             renewal = threading.Thread(
-                target=renew, name="training-finalization-lease", daemon=True
+                target=context.run, args=(renew,), name="training-finalization-lease", daemon=False
             )
             renewal.start()
             try:
                 self._finalize(claim, result)
             finally:
                 finished.set()
-                renewal.join(timeout=1)
+                # A blocked SQL call still owns its resources. The process grace
+                # period, rather than a timed join, is the hard shutdown boundary.
+                renewal.join()
 
-    def reconcile_tracking(self) -> None:
-        if self.tracking is not None:
-            self.tracking.reconcile()
+    def reconcile_tracking(self) -> tuple[int, bool]:
+        return self.tracking.reconcile() if self.tracking is not None else (0, False)
 
     def _finalize(self, claim: Claim, result: TrainingOutput) -> None:
         try:
@@ -516,19 +534,19 @@ class TrainingSupervisor:
             },
         )
         current = self.repository.heartbeat(claim)
-        if self.draining() or time.time() > current.deadline:
+        if self.draining():
+            raise Unavailable("Completed fit is pending finalization after drain")
+        if time.time() > current.deadline:
             self.repository.stop(
                 claim,
-                "SUPERVISOR_DRAIN" if self.draining() else "FINALIZATION_DEADLINE",
+                "FINALIZATION_DEADLINE",
                 confirmed=True,
             )
             logger.warning(
                 "Training stop outcome recorded",
                 extra={
                     "event": "training.execution.stop_observed",
-                    "error_code": "SUPERVISOR_DRAIN"
-                    if self.draining()
-                    else "FINALIZATION_DEADLINE",
+                    "error_code": "FINALIZATION_DEADLINE",
                     "stop_confirmed": True,
                 },
             )

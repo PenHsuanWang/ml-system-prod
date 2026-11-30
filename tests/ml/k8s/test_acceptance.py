@@ -25,14 +25,23 @@ def complete_report():
             "checks": list(TRAINING_CHECKS),
             "source_revision": source,
             "runtime_image_digest": image,
+            "redis_outage": {
+                "job_id": "5",
+                "command_id": "command-5",
+                "state": "SUCCEEDED",
+                "deferred": True,
+                "snapshot_during_outage": False,
+                "settled_after_restore": True,
+            },
             "transport": {
                 "ready": 0,
                 "unacked": 0,
-                "snapshots": [{"job_id": str(i)} for i in range(7)],
+                "snapshots": [{"job_id": str(i), "command_id": f"command-{i}"} for i in range(7)],
             },
             "jobs": [
                 {
                     "job_id": str(i),
+                    "command_id": f"command-{i}",
                     "code_revision": source,
                     "image_digest": image,
                     "attempt_count": 1,
@@ -99,6 +108,20 @@ def test_partial_mixed_or_unconfirmed_evidence_cannot_pass(fault):
     else:
         report["jobs"][1]["job_id"] = report["jobs"][0]["job_id"]
     with pytest.raises(ValueError):
+        validate(report)
+
+
+@pytest.mark.parametrize("failure", ["premature_ack", "wrong_command", "no_durable_deferral"])
+def test_redis_outage_evidence_requires_the_exact_deferred_command(failure):
+    report = complete_report()
+    outage = report["training_faults"]["redis_outage"]
+    if failure == "premature_ack":
+        outage["snapshot_during_outage"] = True
+    elif failure == "wrong_command":
+        outage["command_id"] = "unrelated"
+    else:
+        outage["deferred"] = False
+    with pytest.raises(ValueError, match="Exact deferred Redis outage command"):
         validate(report)
 
 

@@ -151,18 +151,29 @@ def test_retry_records_origin_and_checks_access(components, actor, intent):
 
 
 def test_reconciliation_budget_never_falsely_confirms_stop(components, actor, intent):
+    from src.infrastructure.persistence.ml_training import SQLTrainingRepository
+
     job = components.services.training.submit(actor, "lost", intent)
     command = SQLOutboxRepository(components.database).lease(1)[0].command
-    claim = components.training.claim(command)
-    components.training.prepare_execution(claim, '{}')
-    for _ in range(5):
+    old_claim = components.training.claim(command)
+    components.training.prepare_execution(old_claim, "{}")
+    for _ in range(8):
         with components.database.transaction() as c:
-            c.execute(update(attempts).where(attempts.c.id ==
-                      job.attempt_id).values(heartbeat_at=0))
-        assert len(components.training.recoverable(4)) == 1
-    assert components.training.recoverable(4) == ()
-    assert components.training.get(job.job_id).state == "NEEDS_RECONCILIATION"
-    assert components.training.get(job.job_id).error_code == "RECONCILIATION_BUDGET_EXHAUSTED"
+            c.execute(update(attempts).where(attempts.c.id == job.attempt_id).values(
+                heartbeat_at=0, recovery_after=0,
+            ))
+        restarted = SQLTrainingRepository(components.database)
+        [(claim, reference)] = restarted.recoverable(4)
+        assert reference == "{}" and claim.owner_token != old_claim.owner_token
+        assert restarted.recoverable(4) == ()
+        old_claim = claim
+    current = components.training.get(job.job_id)
+    assert current.state == "NEEDS_RECONCILIATION"
+    assert current.error_code == "RECONCILIATION_BUDGET_EXHAUSTED"
+    with components.database.transaction() as c:
+        row = c.execute(select(attempts).where(attempts.c.id == job.attempt_id)).mappings().one()
+        assert row["reconciliation_count"] == 8 and not row["physical_stopped"]
+        assert row["recovery_after"] - row["heartbeat_at"] == 64
 
 
 def test_queue_deadline_does_not_depend_on_a_broker_delivery(components, actor, intent):

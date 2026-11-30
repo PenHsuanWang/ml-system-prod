@@ -10,9 +10,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from src.domain.ml import canonical_json
+from src.domain.ml import SchemaMismatch, canonical_json
 from src.domain.training.execution import (
     ExecutionHandle,
     ExecutionObservation,
@@ -27,6 +27,7 @@ def process_identity(pid: int) -> dict[str, object] | None:
         tail = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
         return {"pid": pid, "start_ticks": tail[19], "state": tail[0],
                 "host": socket.gethostname(),
+                "pid_namespace": os.readlink(f"/proc/{pid}/ns/pid"),
                 "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
     except (FileNotFoundError, ProcessLookupError):
         return None
@@ -87,66 +88,129 @@ class LocalProcessExecutor:
             )
         self._children[handle.execution_id] = process
 
-    def inspect(self, handle: ExecutionHandle) -> ExecutionObservation:
-        process = self._children.get(handle.execution_id)
-        if process is not None and process.poll() is not None:
-            return ExecutionObservation("STOPPED", process.returncode)
+    def _directory(self, handle: ExecutionHandle) -> Path:
         directory = Path(handle.directory)
-        marker = directory/"process.json"
-        if not marker.exists():
-            # Parent death does not prove that a child between fork/exec and its
-            # identity write never existed. Preserve uncertainty, never relaunch.
+        try:
+            if str(UUID(handle.execution_id)) != handle.execution_id or (
+                directory != self.root / handle.execution_id or directory.is_symlink()
+            ):
+                raise ValueError("invalid execution directory")
+            launch = directory / "launch.json"
+            if launch.is_symlink() or (
+                json.loads(launch.read_text()) != json.loads(handle.identity_json)
+            ):
+                raise ValueError("inconsistent launch identity")
+        except (OSError, ValueError, RecursionError):
+            raise SchemaMismatch("Training execution identity is invalid") from None
+        return directory
+
+    def _local_marker(self, directory: Path) -> dict[str, object] | None:
+        marker = directory / "process.json"
+        try:
+            if marker.is_symlink():
+                return None
+            saved = json.loads(marker.read_text())
+            local = process_identity(os.getpid())
+            if not isinstance(saved, dict) or local is None or any(
+                saved.get(key) != local[key] for key in ("host", "boot_id", "pid_namespace")
+            ):
+                return None
+            if type(saved.get("pid")) is not int or saved["pid"] < 1 or not isinstance(
+                saved.get("start_ticks"), str
+            ):
+                return None
+            return saved
+        except (OSError, ValueError, RecursionError):
+            return None
+
+    def inspect(self, handle: ExecutionHandle) -> ExecutionObservation:
+        directory = self._directory(handle)
+        process = self._children.get(handle.execution_id)
+        if process is not None and (code := process.poll()) is not None:
+            self._children.pop(handle.execution_id)
+            return ExecutionObservation("STOPPED", code)
+        saved = self._local_marker(directory)
+        if saved is None:
+            # No cross-namespace PID absence or unreadable file proves a physical stop.
             return ExecutionObservation("UNKNOWN")
-        saved = json.loads(marker.read_text())
-        if saved.get("host") != socket.gethostname():
+        try:
+            actual = process_identity(int(str(saved["pid"])))
+        except OSError:
             return ExecutionObservation("UNKNOWN")
-        actual = process_identity(saved["pid"])
-        if actual is None or actual["boot_id"] != saved["boot_id"] or (
-            actual["start_ticks"] != saved["start_ticks"] or actual["state"] == "Z"
+        if (
+            actual is not None
+            and actual["start_ticks"] == saved["start_ticks"]
+            and actual["state"] != "Z"
         ):
-            exit_path = directory/"exit.json"
-            return ExecutionObservation("STOPPED", json.loads(exit_path.read_text())["code"]
-                                        if exit_path.exists() else -1)
-        return ExecutionObservation("RUNNING")
+            return ExecutionObservation("RUNNING")
+        try:
+            code = json.loads((directory / "exit.json").read_text())["code"]
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            code = -1
+        return ExecutionObservation("STOPPED", code if type(code) is int else -1)
 
     def stop(self, handle: ExecutionHandle) -> bool:
-        marker = Path(handle.directory)/"process.json"
-        process = self._children.get(handle.execution_id)
-        if not marker.exists() and process is not None:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=self.grace)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=self.grace)
-            return True
+        directory = self._directory(handle)
         if self.inspect(handle).state == "STOPPED":
             return True
-        if not marker.exists() or self.inspect(handle).state != "RUNNING":
+        process = self._children.get(handle.execution_id)
+        saved = self._local_marker(directory) if process is None else None
+        if process is None and saved is None:
             return False
-        saved = json.loads(marker.read_text())
-        for action in (signal.SIGTERM, signal.SIGKILL):
-            if self.inspect(handle).state != "RUNNING":
-                return self.inspect(handle).state == "STOPPED"
-            try:
-                os.killpg(saved["pid"], action)
-            except ProcessLookupError:
-                return True
-            deadline = time.monotonic()+self.grace
-            while time.monotonic() < deadline:
-                if self.inspect(handle).state == "STOPPED":
+        if process is not None:
+            pid = process.pid
+        elif saved is not None:
+            pid = int(str(saved["pid"]))
+        else:
+            return False
+        try:
+            descriptor = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return self.inspect(handle).state == "STOPPED"
+        except OSError:
+            return False
+        try:
+            # pidfd pins the task before re-checking the owner record.
+            if process is not None:
+                if process.poll() is not None:
                     return True
-                time.sleep(0.05)
-        return self.inspect(handle).state == "STOPPED"
+            else:
+                observed = self.inspect(handle).state
+                if observed != "RUNNING":
+                    return observed == "STOPPED"
+            for action in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    signal.pidfd_send_signal(descriptor, action)
+                except ProcessLookupError:
+                    return self.inspect(handle).state == "STOPPED"
+                deadline = time.monotonic() + self.grace
+                while time.monotonic() < deadline:
+                    if self.inspect(handle).state == "STOPPED":
+                        return True
+                    time.sleep(0.05)
+            return self.inspect(handle).state == "STOPPED"
+        except OSError:
+            return False
+        finally:
+            os.close(descriptor)
 
     def result(self, handle: ExecutionHandle) -> TrainingOutput | None:
-        path = Path(handle.directory)/"result.json"
-        if not path.exists():
+        path = self._directory(handle) / "result.json"
+        try:
+            if path.is_symlink():
+                raise ValueError("unexpected training result path")
+            value = json.loads(path.read_text())
+            metrics = tuple(
+                MetricSnapshot(item["step"], tuple(
+                    (key, float(number)) for key, number in item.items() if key != "step"
+                ))
+                for item in value["metrics"]
+            )
+            return TrainingOutput(
+                str(path.parent / "bundle"), value["manifest_digest"],
+                metrics, value["dataset_digest"],
+            )
+        except FileNotFoundError:
             return None
-        value = json.loads(path.read_text())
-        metrics = tuple(MetricSnapshot(item["step"], tuple(
-            (key, float(number)) for key, number in item.items() if key != "step"))
-            for item in value["metrics"])
-        return TrainingOutput(str(Path(handle.directory)/"bundle"), value["manifest_digest"],
-                              metrics, value["dataset_digest"])
+        except (OSError, AttributeError, ValueError, TypeError, KeyError, RecursionError):
+            raise SchemaMismatch("Training result evidence is invalid") from None

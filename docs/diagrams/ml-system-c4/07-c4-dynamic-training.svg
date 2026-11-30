@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="866" viewBox="0 0 1160 866" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1039" viewBox="0 0 1160 1039" role="img" aria-labelledby="title description">
 <title id="title">Training lifecycle</title>
 <desc id="description">Dynamic view  |  Read bands top to bottom. Each band names its transaction or process boundary. Sources: src/application/training/{service,supervisor,delivery}.py; src/infrastructure/persistence/ml_training.py.</desc>
 <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#526a72"/></marker></defs>
@@ -29,13 +29,13 @@
 <path d="M751 192 H771" class="arrow" marker-end="url(#tip)"/>
 <rect x="776" y="147" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="788" y="171" class="name">Relay to RabbitMQ</text>
-<text x="788" y="194" class="body">Publish confirmed exact command</text>
+<text x="788" y="194" class="body">Publish or replay confirmed exact command</text>
 <rect x="34" y="282" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="305" class="group">02  Owned execution</text>
 <rect x="48" y="320" width="336" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
 <text x="60" y="344" class="name">Worker claim</text>
-<text x="60" y="367" class="body">Acquire attempt ownership; persist execution</text>
-<text x="60" y="386" class="body">reference</text>
+<text x="60" y="367" class="body">Check capacity; fence owner and launch</text>
+<text x="60" y="386" class="body">intent / execution reference</text>
 <path d="M387 365 H407" class="arrow" marker-end="url(#tip)"/>
 <rect x="412" y="320" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="424" y="344" class="name">Approved isolated fit</text>
@@ -43,9 +43,9 @@
 <text x="424" y="386" class="body">output</text>
 <path d="M751 365 H771" class="arrow" marker-end="url(#tip)"/>
 <rect x="776" y="320" width="336" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
-<text x="788" y="344" class="name">Durable result checkpoint</text>
-<text x="788" y="367" class="body">Persist completed fit evidence before external</text>
-<text x="788" y="386" class="body">mutations</text>
+<text x="788" y="344" class="name">Physical stop and result checkpoint</text>
+<text x="788" y="367" class="body">Persist confirmed stop before result read;</text>
+<text x="788" y="386" class="body">preserve output before external mutations</text>
 <rect x="34" y="455" width="1092" height="195" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="478" class="group">03  Finalization and transport acknowledgement</text>
 <rect x="48" y="493" width="245" height="128" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
@@ -67,9 +67,9 @@
 <text x="606" y="559" class="body">terminal SQL validation</text>
 <path d="M842 557 H862" class="arrow" marker-end="url(#tip)"/>
 <rect x="867" y="493" width="245" height="128" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
-<text x="879" y="517" class="name">RabbitMQ ACK</text>
+<text x="879" y="517" class="name">RabbitMQ ACK / settle</text>
 <text x="879" y="540" class="body">Manual positive ACK after</text>
-<text x="879" y="559" class="body">snapshot</text>
+<text x="879" y="559" class="body">snapshot; then SQL settlement</text>
 <rect x="34" y="666" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="689" class="group">Recovery and synchronization duties</text>
 <rect x="48" y="704" width="525" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
@@ -79,5 +79,20 @@
 <rect x="587" y="704" width="525" height="90" rx="5" fill="#ede8ef" stroke="#bac5c8"/>
 <text x="599" y="728" class="name">MLflow FINISH synchronization</text>
 <text x="599" y="751" class="body">Reconcile the durable obligation separately from transport ACK</text>
-<text x="34" y="846" class="source">Sources: src/application/training/{service,supervisor,delivery}.py; src/infrastructure/persistence/ml_training.py</text>
+<rect x="34" y="839" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="862" class="group">Alternative delivery path (unresolved or snapshot unavailable)</text>
+<rect x="48" y="877" width="336" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="60" y="901" class="name">SQL durable deferral</text>
+<text x="60" y="924" class="body">Commit paced schedule for original command</text>
+<path d="M387 922 H407" class="arrow" marker-end="url(#tip)"/>
+<rect x="412" y="877" width="336" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
+<text x="424" y="901" class="name">Negative disposition</text>
+<text x="424" y="924" class="body">Reject without requeue; never positive ACK</text>
+<text x="424" y="943" class="body">Drain on uncertain transport outcome</text>
+<path d="M751 922 H771" class="arrow" marker-end="url(#tip)"/>
+<rect x="776" y="877" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="788" y="901" class="name">SQL relay replay</text>
+<text x="788" y="924" class="body">Same command; revalidate admission</text>
+<text x="788" y="943" class="body">or terminal ACK eligibility</text>
+<text x="34" y="1019" class="source">Sources: src/application/training/{service,supervisor,delivery}.py; src/infrastructure/persistence/ml_training.py</text>
 </svg>

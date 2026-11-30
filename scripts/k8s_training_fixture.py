@@ -121,13 +121,27 @@ def main():
                 print(json.dumps({"cancel_requested": True}))
         return
     if mode == "status":
+        from sqlalchemy import select
+
         from src.infrastructure.execution.training_records import read
+        from src.infrastructure.persistence.ml_database import outbox
 
         database = Database(settings.database_url)
         try:
             repository = SQLTrainingRepository(database)
             job = repository.get(sys.argv[2])
             attempt = repository.attempts(job.job_id)[0]
+            with database.transaction() as connection:
+                delivery = (
+                    connection.execute(
+                        select(outbox.c.id, outbox.c.delivery_due, outbox.c.delivery_settled).where(
+                            outbox.c.job_id == job.job_id,
+                            outbox.c.attempt_id == job.attempt_id,
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
             execution = json.loads(attempt.execution_ref) if attempt.execution_ref else None
             identity = json.loads(execution["identity_json"]) if execution else None
             receipt = None
@@ -147,6 +161,9 @@ def main():
                         "binding_id": job.model_binding_id,
                         "attempt_id": job.attempt_id,
                         "attempt_count": len(repository.attempts(job.job_id)),
+                        "command_id": delivery["id"],
+                        "delivery_scheduled": delivery["delivery_due"] is not None,
+                        "delivery_settled": delivery["delivery_settled"],
                         "execution_id": execution["execution_id"] if execution else None,
                         "directory": execution["directory"] if execution else None,
                         "pod_uid": identity["pod_uid"] if identity else None,

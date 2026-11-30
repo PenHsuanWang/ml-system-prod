@@ -19,12 +19,12 @@
 <text x="48" y="132" class="group">Isolated compute</text>
 <rect x="48" y="147" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="60" y="171" class="name">Taskiq consumer</text>
-<text x="60" y="194" class="body">Receives the exact TrainingCommand</text>
+<text x="60" y="194" class="body">Exact command; ACK or SQL deferral</text>
 <path d="M387 192 H407" class="arrow" marker-end="url(#tip)"/>
 <rect x="412" y="147" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="424" y="171" class="name">TrainingSupervisor</text>
-<text x="424" y="194" class="body">Claims a SQL attempt and persists its</text>
-<text x="424" y="213" class="body">execution reference</text>
+<text x="424" y="194" class="body">Fenced admission and durable launch</text>
+<text x="424" y="213" class="body">intent / execution reference</text>
 <path d="M751 192 H771" class="arrow" marker-end="url(#tip)"/>
 <rect x="776" y="147" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="788" y="171" class="name">TrainingExecutor</text>
@@ -33,7 +33,7 @@
 <text x="48" y="305" class="group">Configured execution adapters</text>
 <rect x="48" y="320" width="345" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="60" y="344" class="name">LocalProcessExecutor</text>
-<text x="60" y="367" class="body">Launches a trusted training runner locally</text>
+<text x="60" y="367" class="body">Local runner; SQL physical-slot guard</text>
 <rect x="407" y="320" width="345" height="90" rx="5" fill="#ede8ef" stroke="#bac5c8"/>
 <text x="419" y="344" class="name">PodProcessExecutor</text>
 <text x="419" y="367" class="body">Uses Supervisor Pod identity and a guardian</text>
@@ -46,8 +46,8 @@
 <text x="48" y="478" class="group">Finalization of a valid completed fit</text>
 <rect x="48" y="493" width="245" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
 <text x="60" y="517" class="name">SQLTrainingRepository</text>
-<text x="60" y="540" class="body">Persists completed training</text>
-<text x="60" y="559" class="body">evidence under the claim</text>
+<text x="60" y="540" class="body">Persists confirmed stop;</text>
+<text x="60" y="559" class="body">then result evidence</text>
 <path d="M296 538 H316" class="arrow" marker-end="url(#tip)"/>
 <rect x="321" y="493" width="245" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
 <text x="333" y="517" class="name">Experiment tracker</text>
@@ -66,7 +66,7 @@
 <rect x="34" y="628" width="1092" height="138" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="651" class="group">Recovery ownership</text>
 <rect x="48" y="666" width="1064" height="71" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
-<text x="60" y="690" class="name">Control / local Worker</text>
-<text x="60" y="713" class="body">Observe stale execution using the SQL claim and existing execution reference. Pod stale recovery uses TrainingReconciler.</text>
+<text x="60" y="690" class="name">Control Training lane</text>
+<text x="60" y="713" class="body">TrainingReconciler owns stale recovery for both backends. Observe the same execution; pace retries and preserve unknown capacity.</text>
 <text x="34" y="789" class="source">Sources: bootstrap/ml_worker.py, ml_training_wiring.py, ml_training_runner.py, ml_training_guardian.py; supervisor.py</text>
 </svg>

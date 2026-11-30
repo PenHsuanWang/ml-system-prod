@@ -43,9 +43,8 @@ Current local/VM and MLflow recovery contracts; Kubernetes uses its own runtime 
 - The SQL completion transaction verifies the existing attempt claim,
   cancellation and result evidence, then records FINISH with the exact run,
   binding and evaluation before committing SUCCEEDED. ACK still depends on
-  terminal SQL state and its Redis snapshot. Control processes at most one
-  eligible synchronization obligation after deployment reconciliation in a
-  cycle. A fenced 60-second lease, increasing retry delay, maximum 12 tries
+  terminal SQL state and its Redis snapshot. Control's independent Tracking lane processes at most one eligible
+  synchronization obligation per iteration, without waiting for Deployment or Training. A fenced 60-second lease, increasing retry delay, maximum 12 tries
   and retained BLOCKED state preserve the outcome and failed attempts.
 - The reconciler reads and verifies run identity and current status before
   calling termination and verifies FINISHED afterward. Observing FINISHED
@@ -59,9 +58,10 @@ Current local/VM and MLflow recovery contracts; Kubernetes uses its own runtime 
 
 ## Operator procedure and migration
 
-1. Deploy Alembic head `0010_mlflow_tracking` using the approved migration
-   role before starting the updated runtime roles. It adds one table and
-   one index. Existing training, evaluation, approval, deployment and
+1. Deploy the current Alembic head `0011_training_liveness` using the approved
+   migration role after quiescing old roles; see the [Day-1 runbook](deployment/day1-deployment-runbook.md).
+   Revision `0010_mlflow_tracking` adds the tracking table and index; 0011 adds
+   delivery and physical recovery evidence. Existing training, evaluation, approval, deployment and
    artifact records are kept intact. The readiness check includes the
    ledger. Downgrade is supported on an unused ledger and intentionally
    refuses to discard retained mutation or synchronization evidence.
@@ -97,9 +97,10 @@ python -m bootstrap.mlflow_recovery --job-id "$approved_job" \
 Keep result and mutation evidence when a run or version remains ambiguous.
 The HTTP APIs cannot prove absence after a lost response. A retried lookup
 can reconcile delayed visibility, and an unresolved operation stays blocked
-from another create. Existing training recovery still has its own deadline
-and reconciliation limit. Pending model registration and remote artifact
-operations can consume that budget. An unresolved attempt can exhaust automatic stale-ownership recovery. Preserve its evidence and investigate the blocked operation under the current claim and operator procedures.
+from another create. Training recovery retains immutable deadlines and escalates
+at five acquisitions while allowing paced re-observation. This does not reset
+MLflow mutation authorization or FINISH retry limits. Preserve evidence and
+investigate blocked operations under current claim and operator procedures.
 
 ### Operator procedure for unresolved RUN or VERSION operations
 

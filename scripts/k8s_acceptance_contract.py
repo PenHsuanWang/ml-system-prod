@@ -22,7 +22,7 @@ TRAINING_CHECKS = (
     "cancel_confirms_compute_group_stop_before_ack",
     "guardian_wall_deadline_terminates_paused_compute",
     "worker_crash_control_recovers_same_fit_and_redelivery_ack",
-    "redis_outage_preserves_terminal_sql_and_unacked_delivery",
+    "redis_outage_preserves_terminal_sql_and_deferred_delivery",
     "normal_supervisor_pod_drain_confirms_stop_and_new_pod_identity",
 )
 
@@ -90,6 +90,22 @@ def validate(report):
             or (index == 6 and job.get("error_code") != "SUPERVISOR_DRAIN")
         ):
             raise ValueError("Unconfirmed or mixed-source Training fault execution")
+    outage = training.get("redis_outage", {})
+    if (
+        outage.get("job_id") != fault_jobs[5]["job_id"]
+        or outage.get("command_id") != fault_jobs[5].get("command_id")
+        or not outage.get("command_id")
+        or outage.get("state") != "SUCCEEDED"
+        or outage.get("deferred") is not True
+        or outage.get("snapshot_during_outage") is not False
+        or outage.get("settled_after_restore") is not True
+        or not any(
+            snapshot.get("job_id") == outage["job_id"]
+            and snapshot.get("command_id") == outage["command_id"]
+            for snapshot in transport.get("snapshots", [])
+        )
+    ):
+        raise ValueError("Exact deferred Redis outage command and restored snapshot are required")
     snapshot_jobs = {snapshot["job_id"] for snapshot in transport.get("snapshots", [])}
     if not {job["job_id"] for job in fault_jobs} <= snapshot_jobs:
         raise ValueError("Each fault job requires its actual technical snapshot")

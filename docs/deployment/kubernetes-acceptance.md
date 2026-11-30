@@ -70,6 +70,11 @@ retirement and rollback as a new generation; reference workload lineage/inferenc
 two-Serving-reservation limit. Existing Training's seven real cases then execute
 in this same namespace while both approved endpoints remain active.
 
+The Redis interruption case requires terminal SQL evidence, a committed redelivery
+schedule for the original command and matching Worker negative disposition.
+After Redis restoration it requires that command's Redis snapshot and post-ACK
+SQL settlement. A returned negative disposition does not prove DLQ persistence.
+
 The reader-auth fault changes only the source Secret copied by a newly created
 candidate Pod. Its original value is restored in a finally block as soon as init
 has made the private copy. Existing ACTIVE Pods retain their original private

@@ -88,10 +88,13 @@ class Components:
 
 def build_components(settings: MLSettings) -> Components:
     settings.validate()
-    database = Database(settings.database_url)
+    database = Database(
+        settings.database_url, runtime_bounds=settings.role in {"control", "supervisor", "relay"}
+    )
     training = SQLTrainingRepository(database, retention=settings.retention_seconds,
                                      max_pending=settings.max_pending, queue_timeout=settings.queue_timeout,
-                                     training_timeout=settings.training_timeout)
+                                     training_timeout=settings.training_timeout,
+                                     local_slot=settings.training_backend == "local")
     registry = SQLRegistryRepository(database)
     deployments = SQLDeploymentRepository(database, serving_image=settings.image_digest,
                                            serving_code=settings.code_revision)

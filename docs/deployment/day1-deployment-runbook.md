@@ -168,6 +168,10 @@ MLflow 或 Databricks，不證明 image 簽章、來源真實性、服務權限�
 DB owner 依核准的變更窗口完成 App DB 與相關 recovery set 備份，記錄 backup ID、
 時間、restore 驗證與決策人。已有環境先停用新提交／對外流量，暫停需受影響的
 Relay／Supervisor／Controller；確認舊 execution 的實體狀態與 schema 相容性。
+升級至 `0011_training_liveness` 前，停止舊版 admission／publication／recovery roles，
+不可混用新舊 Supervisor。完成 migration 後協調啟動新版角色。歷史未確認 ACK
+依 [delivery recovery](../ml-runbook.md#unresolved-delivery-settlement-after-upgrading-from-0010)
+逐筆驗證，不批次重送所有 terminal jobs。
 
 ```sh
 if ml_release_compose run --rm --no-deps migrate > "$day1_evidence/migrate.log" 2>&1; then
@@ -264,7 +268,7 @@ Runtime acceptance 至少核對：
 | `management` | running、readiness `200`，DB／Identity 正常 |
 | `relay` | running，Outbox 沒有持續增長／DEAD backlog |
 | `supervisor` | running，連接正確 broker／queue，沒有重啟或 ownership 異常 |
-| `control` | running，能對帳 execution／deployment，沒有持續 reconciliation 錯誤 |
+| `control` | running；Training、Deployment、Tracking（MLflow 啟用時）、Deadlines 各自有進度；依 lane 診斷阻塞，不以其他 lane 的成功推定全部健康 |
 | `gateway` | running、readiness `200`，對應 Controller network namespace |
 | `ingestion-worker` | running、worker health 正常，能依 SQL Job 執行受控擷取 |
 
@@ -417,7 +421,7 @@ queue backlog 與重送狀態。App DB 的 `SUCCEEDED` 是業務結果，不單�
 
 以具 `ml.operate` 的核准帳號讀取 Management `/metrics`，驗證 scrape／alerts
 與 request／job／attempt／run／deployment correlation。觀察 failed/retrying jobs、
-Outbox age／DEAD、ownership／reconciliation budget、broker redelivery、Ingestion oldest
+Outbox age／DEAD、delivery_due／delivery_settled、ownership／recovery backoff、各 Control lane progress、broker redelivery／DLQ backlog、Ingestion oldest
 pending age、Serving readiness／latency／capacity；指標名稱與低基數規則見
 [runtime runbook](../ml-runbook.md) 及 [Ingestion runbook](../databricks-ingestion-runbook.md)。
 
@@ -451,6 +455,10 @@ ml_release_compose stop ingestion-worker relay supervisor control gateway manage
 ```
 
 先確認 in-flight 工作、Serving drain 與實體停止證據，再執行受控 rollback／restore。
+Control SIGTERM 停止排程並等待已啟動的工作（含 finalization heartbeat）結束後才
+釋放 SQL 資源；既有 termination grace 為外部硬終止界線。保留 SQL 與 execution
+store；未知實體狀態不得釋放容量。降版前依正常交付程序完成尚未結清的 delivery
+obligations，並停止新版角色；0011 拒絕丟棄未結清的排程證據。
 Production 不使用 `down --volumes`，不刪除未確定的 publication／execution，也不
 手改資料庫來宣告成功。更完整的 Day-2 recovery／backup 操作見
 [ML runtime runbook](../ml-runbook.md)。

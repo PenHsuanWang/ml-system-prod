@@ -26,8 +26,8 @@ no positive receipt. The guardian continues after a Taskiq child-process crash.
 
 The shared runtime PVC retains a physical training-slot intent. A short POSIX
 flock protects slot admission, while the durable intent survives guardian death.
-Only an exact confirmed stop receipt permits the next fit. Worker redelivery waits
-unacknowledged for that capacity; a SQL lease, Pod deletion, container restart or
+Only an exact confirmed stop receipt permits the next fit. A delivery awaiting
+capacity can commit SQL deferral before negative disposition; a SQL lease, Pod deletion, container restart or
 mutex release cannot free it. This protects against a second fit while an old
 compute group is uncertain. Real CSI/multi-node lock semantics still require site
 qualification; single-node Minikube is not storage or node-fencing certification.
@@ -43,11 +43,11 @@ commit business transitions. Control retains that claim across bounded observati
 instead of repeatedly consuming the recovery budget. It may observe/finalize the
 same fit, request cancellation or enforce its deadline; it cannot relaunch it.
 
-Control reconciliation is incremental, so a remote fit does not hold the Serving
-loop for its whole training duration. External postprocessing errors retain the
+The Control Training lane is independent of Deployment, Tracking and Deadlines;
+a remote fit or finalization does not serialize unrelated Serving reconciliation. External postprocessing errors retain the
 same execution/evidence for recovery. Missing identity, unavailable remote API, missing
-receipt or an exhausted recovery budget remains reconciliation work, never an
-implicit success, confirmed failure or automatic refit.
+receipt or recovery-budget escalation remains reconciliation work with paced
+re-observation, never an implicit success, confirmed failure or automatic refit.
 
 ## Cancellation, deadline and drain
 
@@ -60,8 +60,10 @@ In the Pod profile, the Worker wraps Taskiq's installed SIGINT/SIGTERM handlers:
 Taskiq stops admission while a thread-safe drain flag requests compute stop. A
 confirmed drained fit is FAILED with SUPERVISOR_DRAIN (or CANCELLED if cancellation
 won). There is no implicit retry; the existing explicit retry creates its own job.
-An uncertain or technically unacknowledgeable delivery stays unacked and is
-redelivered after channel closure. The overlay declares task-drain/shutdown budgets
+A completed fit interrupted during drain retains its result for Control.
+An unresolved or technically unacknowledgeable delivery can be negatively
+disposed only after SQL deferral commits; uncertain channel disposition drains
+that consumer. No non-terminal positive ACK is permitted. The overlay declares task-drain/shutdown budgets
 inside the existing Pod termination grace. Local/Compose execution remains available.
 
 ## Manual acknowledgement
@@ -71,7 +73,8 @@ Outbox intent and require a terminal Job. Persist a bounded Redis technical
 snapshot containing command, job, attempt, spec digest, terminal state and revision;
 only then call transport ACK. Redis errors/negative writes do not authorize ACK.
 Redis is not business truth. A terminal redelivery reconstructs its snapshot and
-ACK without fitting again. No generic Taskiq error/result path may ACK this task.
+ACK without fitting again. A returned positive ACK precedes SQL settlement.
+No generic Taskiq error/result path may ACK this task. See the [delivery runbook](../ml-runbook.md#broker-and-tracking-failures).
 
 ## Permissions and limits
 

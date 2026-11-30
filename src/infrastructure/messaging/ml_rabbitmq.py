@@ -5,8 +5,8 @@ from dataclasses import asdict
 
 from src.domain.ml import Unavailable
 from src.domain.training.models import TrainingCommand
-from src.infrastructure.messaging.ml_topology import build_training_broker
 from src.infrastructure.ml_tracing import operation, capture_context
+
 
 TASK_NAME = "ml.training.execute.v1"
 
@@ -19,6 +19,8 @@ class RabbitMQCommandPublisher:
         self.exchange = None
 
     async def start(self) -> None:
+        from src.infrastructure.messaging.ml_topology import build_training_broker
+
         self.topology = build_training_broker(self.url, self.queue_name, self.ack_timeout_ms)
         await self.topology.startup()
         self.connection = self.topology.write_conn

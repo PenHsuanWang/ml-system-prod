@@ -49,7 +49,7 @@ Outbox publication and command settlement do not rewrite the original intent.
 
 ## Training execution and state
 
-[`OutboxRelay`](../src/application/training/outbox.py) leases pending rows;
+[`OutboxRelay`](../src/application/training/outbox.py) leases initial publications and due replay obligations;
 [`RabbitMQCommandPublisher`](../src/infrastructure/messaging/ml_rabbitmq.py)
 publishes a stable command with mandatory routing and publisher confirms.
 Publication success can advance ACCEPTED to QUEUED. A valid delivery can also
@@ -63,10 +63,13 @@ execution reference before dispatch. The selected
 [`LocalProcessExecutor`](../src/infrastructure/execution/local_process.py) or
 [`PodProcessExecutor`](../src/infrastructure/execution/pod_process.py) supplies
 process or guardian evidence. The [runner](../bootstrap/ml_training_runner.py)
-dispatches the exact approved workload. Control recovery and local Worker
-recovery monitor an existing execution and reuse completed output. Unknown
-termination retains uncertainty. Stop confirmation and current ownership
-fence terminal updates.
+dispatches the exact approved workload. Only Control takes stale ownership for
+both backends; it observes existing execution and reuses completed output.
+The launch intent and reference commit before fenced spawn. Local SQL admission
+serializes the physical slot; Pod retains its guardian slot. Confirmed physical
+stop is persisted before result retrieval/finalization, permitting another fit
+only when capacity is safe. Unknown termination retains capacity. Stop evidence
+and current ownership fence terminal updates.
 
 The [Domain transition map](../src/domain/training/models.py) is the complete
 policy map. It is distinct from the concrete database paths, which operate
@@ -85,8 +88,10 @@ under transaction and ownership checks.
 The SQL cancel path atomically cancels an unstarted PENDING attempt and its job.
 Started work records cancellation intent and resolves physical stop before
 terminal cancellation. Queue deadline expiry can fail unstarted work without
-broker delivery. A stale owner cannot finalize. The recovery acquisition budget
-bounds ordinary stale acquisition. RETRY_WAIT in the policy map does not imply
+broker delivery. A stale owner cannot finalize. At five recovery acquisitions the existing escalation reason is recorded;
+re-observation remains eligible under capped exponential pacing (up to 300 s).
+Missing or corrupt identity is not physical stop proof; only a fenced,
+conclusively never-launched attempt can close without stop evidence. RETRY_WAIT in the policy map does not imply
 a general automatic re-fit scheduler. Attempt state, job state and phases such
 as FIT, REGISTER and EVALUATE are separate fields.
 
@@ -105,16 +110,19 @@ record scoped run/version mutations and recoverable FINISH. The Supervisor
 uses [`MLflowFinalization`](../src/infrastructure/mlflow/finalization.py), and
 the bounded [transport](../src/infrastructure/mlflow/transport.py) preserves
 ambiguity when a remote action may have been sent. SQL success and its pending
-FINISH obligation commit together. Control later verifies and synchronizes
-the remote run. The [recovery guide](dependency-recovery.md) covers
+FINISH obligation commit together. Control's independent Tracking lane later verifies and synchronizes
+the remote run, separately from Training, Deployment and queue deadlines. The [recovery guide](dependency-recovery.md) covers
 authorization and historical qualification. The local tracker uses local
 artifact storage and does not use this remote ledger.
 
 [`acknowledge_terminal`](../src/application/training/delivery.py) validates
 the exact command against SQL and requires a terminal state. Redis persists
 the matching technical snapshot before Taskiq issues the manual RabbitMQ
-ACK. The [Worker](../bootstrap/ml_worker.py) polls when terminal acknowledgement
-is pending. A Redis snapshot alone cannot prove broker acknowledgement.
+ACK, then records SQL delivery settlement. The [Worker](../bootstrap/ml_worker.py)
+commits paced SQL deferral for unresolved deliveries before negative disposition;
+relay replays the same command, and uncertain channel outcomes drain the consumer.
+A Redis snapshot alone cannot prove broker acknowledgement. See the
+[delivery runbook](ml-runbook.md#broker-and-tracking-failures) for historical recovery.
 
 ## Deployment and prediction
 

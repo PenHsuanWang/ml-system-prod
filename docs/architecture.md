@@ -11,9 +11,9 @@ fixed-version prediction. Developers start here, then use the
 | Role | Entry point | Authority and dependencies |
 | --- | --- | --- |
 | Management | [`bootstrap.ml_api:create_app`](../bootstrap/ml_api.py) | Identity and authorized lifecycle APIs. Composes SQL-backed ML services. Optional ingestion, source-management and metadata-discovery routers are wired here. Training and physical Serving execute outside the HTTP process. |
-| Outbox Relay | [`bootstrap.ml_cli relay`](../bootstrap/ml_cli.py) | Reads the SQL outbox and publishes confirmed, mandatory RabbitMQ training commands. |
-| Training Supervisor | [`bootstrap.ml_worker:broker`](../bootstrap/ml_worker.py) | Taskiq consumer, SQL attempt claim, isolated compute, registration, exact-bundle evaluation and terminal ACK. Redis stores the technical receipt. Local storage or MLflow backs registration. |
-| Control | [`bootstrap.ml_cli control`](../bootstrap/ml_cli.py) | Expires queued work, reconciles stale training, reconciles deployments and synchronizes pending MLflow run termination. The loop processes these phases in sequence. |
+| Outbox Relay | [`bootstrap.ml_cli relay`](../bootstrap/ml_cli.py) | Reads the SQL outbox and publishes initial and paced replay commands with confirms and mandatory routing. |
+| Training Supervisor | [`bootstrap.ml_worker:broker`](../bootstrap/ml_worker.py) | Taskiq consumer, fenced SQL admission, isolated compute, registration, exact-bundle evaluation, terminal ACK or durable SQL deferral before negative disposition. Redis stores the technical receipt. Local storage or MLflow backs registration. |
+| Control | [`bootstrap.ml_cli control`](../bootstrap/ml_cli.py) | Expires queued work, reconciles stale training, reconciles deployments and synchronizes pending MLflow run termination. Independent managed Training, Deployment, Tracking (when MLflow is enabled) and Deadlines lanes share SQL authority, not execution scheduling. |
 | Prediction Gateway | [`bootstrap.ml_gateway:create_app`](../bootstrap/ml_gateway.py) | Authenticated endpoint discovery and prediction ingress. Reads the SQL route and verifies Serving identity before forwarding and returning results. |
 | Serving | [`bootstrap.ml_serving:create_app`](../bootstrap/ml_serving.py) | Authenticated, bounded inference against one verified deployment and bundle. Model materialization and loading take place at startup. |
 | Ingestion Worker | [`bootstrap.ingestion_cli work`](../bootstrap/ingestion_cli.py) | Resolves pinned source definitions and writes verified raw snapshots. Databricks acquisition uses the configured worker identity. |
@@ -28,7 +28,7 @@ fixed-version prediction. Developers start here, then use the
 | Train | SQL job, attempt, scoped idempotency key and outbox | Relay and RabbitMQ deliver the command to a Supervisor. Compute runs in a local subprocess or the existing Supervisor Pod with a guardian and compute child. |
 | Register and evaluate | SQL binding, evaluation and approval | A local artifact store or MLflow stores the immutable bundle. Evaluation materializes and verifies that exact bundle. Training success, evaluation result and human approval have separate meanings. |
 | Deploy and predict | SQL DeploymentSpec, generation, resource reservation and active route revision | Control prepares and verifies Serving before activation. Gateway forwards to a controller-owned endpoint and rechecks the route before releasing the response. |
-| Reconcile | SQL ownership, execution references and MLflow operation records | Recovery uses the same attempt or ACTIVE deployment when allowed. RabbitMQ transports commands. Redis records terminal ACK evidence. Neither owns business state or proves physical termination. |
+| Reconcile | SQL ownership, execution references and MLflow operation records | Control recovers the same attempt or ACTIVE deployment when allowed. Confirmed physical stop permits safe fit admission independently of finalization. SQL schedules original-command replay; RabbitMQ transports commands and Redis records terminal ACK evidence. Neither owns business state or proves physical termination. |
 
 MongoDB stores Identity users and sessions. Application PostgreSQL holds
 business state, including pinned references. Development verification also

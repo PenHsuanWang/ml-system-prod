@@ -6,10 +6,11 @@ import json
 import logging
 import signal
 import sys
-import time
+import threading
 from pathlib import Path
 
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_control_lanes import run_lanes
 from bootstrap.ml_serving_wiring import serving_executor
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.ml_wiring import build_components
@@ -17,7 +18,6 @@ from bootstrap.runtime_logging import runtime_lifecycle
 from src.application.deployments.service import DeploymentController
 from src.application.training.outbox import OutboxRelay
 from src.domain.ml import Actor, Conflict, Unavailable, canonical_json
-from src.domain.training.execution import ExecutionHandle
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
 from src.infrastructure.messaging.ml_rabbitmq import RabbitMQCommandPublisher
 from src.infrastructure.ml_tracing import operation
@@ -50,7 +50,12 @@ async def relay(settings: MLSettings, once: bool) -> None:
             settings.rabbitmq_url, settings.queue_name, settings.ack_timeout_ms
         )
         await publisher.start()
-        service = OutboxRelay(SQLOutboxRepository(components.database), publisher)
+        service = OutboxRelay(
+            SQLOutboxRepository(
+                components.database, delivery_timeout=settings.ack_timeout_ms / 1000
+            ),
+            publisher,
+        )
         try:
             while True:
                 processed = await service.run_once()
@@ -64,124 +69,88 @@ async def relay(settings: MLSettings, once: bool) -> None:
 
 
 def control(settings: MLSettings, once: bool) -> None:
+    from sqlalchemy import or_, select
+
+    from src.application.training.reconciliation import TrainingReconciler
+
     configure_telemetry("control")
-    with runtime_lifecycle("control") as health:
-        from sqlalchemy import or_, select
-
+    with runtime_lifecycle("control"):
         components = build_components(settings)
-        executor = serving_executor(settings, components.deployments)
-        controller = (
-            DeploymentController(
-                components.deployments, executor, rollout_deadline=executor.rollout_deadline
-            )
-            if isinstance(executor, LocalServingExecutor)
-            else DeploymentController(components.deployments, executor)
-        )
-        supervisor = components.supervisor()
-        from src.application.training.reconciliation import TrainingReconciler
-
-        reconciler = TrainingReconciler(components.training, supervisor, settings.stale_after)
+        stop = threading.Event()
         try:
-            while True:
-                cycle_failed = False
-                training_started = time.monotonic()
-                logging.getLogger("bootstrap.ml_cli").debug(
-                    "Control training reconciliation phase entered",
-                    extra={"event": "control.phase.started", "phase": "training"},
+            executor = serving_executor(settings, components.deployments)
+            controller = (
+                DeploymentController(
+                    components.deployments, executor, rollout_deadline=executor.rollout_deadline
                 )
-                components.training.expire_queued()
-                if settings.training_backend == "pod":
-                    cycle_failed = reconciler.tick()
-                for claim, ref in (
-                    ()
-                    if settings.training_backend == "pod"
-                    else components.training.recoverable(settings.stale_after)
-                ):
-                    try:
-                        supervisor.monitor(claim, ExecutionHandle(**json.loads(ref)))
-                    except Exception:
-                        cycle_failed = True
-                        logging.getLogger("bootstrap.ml_cli").warning(
-                            "Job reconciliation pending job=%s",
-                            claim.job.job_id,
-                            extra={
-                                "event": "training.reconciliation.pending",
-                                "job_id": claim.job.job_id,
-                            },
-                        )
-                logging.getLogger("bootstrap.ml_cli").debug(
-                    "Control training reconciliation phase returned",
-                    extra={
-                        "event": "control.phase.returned",
-                        "phase": "training",
-                        "elapsed_ms": (time.monotonic() - training_started) * 1000,
-                    },
-                )
-                deployment_started = time.monotonic()
+                if isinstance(executor, LocalServingExecutor)
+                else DeploymentController(components.deployments, executor)
+            )
+            supervisor = components.supervisor(draining=stop.is_set)
+            reconciler = TrainingReconciler(components.training, supervisor, settings.stale_after)
+            cursor = ""
+            batch_size = 25
+
+            def training_cycle() -> tuple[int, bool]:
+                return reconciler.tick(stop.is_set)
+
+            def deadlines_cycle() -> tuple[int, bool]:
+                return components.training.expire_queued(), False
+
+            def deployment_cycle() -> tuple[int, bool]:
+                nonlocal cursor
+                failed = False
                 with components.database.transaction() as connection:
-                    rows = (
-                        connection.execute(
-                            select(deployments).where(
-                                deployments.c.state.not_in(["RETIRED"]),
-                                or_(
-                                    deployments.c.state != "FAILED",
-                                    deployments.c.resources_released.is_(False),
-                                ),
-                            )
-                        )
-                        .mappings()
-                        .all()
-                    )
+                    rows = connection.execute(
+                        select(deployments).where(
+                            deployments.c.id > cursor, deployments.c.state != "RETIRED",
+                            or_(deployments.c.state != "FAILED",
+                                deployments.c.resources_released.is_(False)),
+                        ).order_by(deployments.c.id).limit(batch_size)
+                    ).mappings().all()
+                cursor = rows[-1]["id"] if len(rows) == batch_size else ""
+                processed = 0
                 for row in rows:
+                    if stop.is_set():
+                        break
                     deployment = deployment_from_row(row)
+                    processed += 1
                     try:
-                        with operation(
-                            "ml.deployment.reconcile",
-                            attributes={
-                                "ml.deployment_id": deployment.deployment_id,
-                                "ml.generation": deployment.generation,
-                            },
-                        ):
-                            controller.reconcile(deployment)
-                    except Conflict:
-                        cycle_failed = True
-                        if deployment.state != "ACTIVE" and components.deployments.fence(
-                            deployment
-                        ):
-                            if executor.retire(deployment):
-                                components.deployments.release(deployment)
-                    except Unavailable:
-                        cycle_failed = True
-                        logging.getLogger("bootstrap.ml_cli").warning(
-                            "Serving reconciliation pending deployment=%s",
-                            deployment.deployment_id,
-                            extra={
+                        with operation("ml.deployment.reconcile", attributes={
+                            "ml.deployment_id": deployment.deployment_id,
+                            "ml.generation": deployment.generation,
+                        }):
+                            try:
+                                controller.reconcile(deployment)
+                            except Conflict:
+                                failed = True
+                                if deployment.state != "ACTIVE" and components.deployments.fence(
+                                    deployment
+                                ) and executor.retire(deployment):
+                                    components.deployments.release(deployment)
+                    except Unavailable as error:
+                        failed = True
+                        logging.getLogger(__name__).debug(
+                            "Serving reconciliation pending", extra={
                                 "event": "deployment.observation.failed",
-                                "deployment_id": deployment.deployment_id,
+                                "deployment_id": deployment.deployment_id, "error_code": error.code,
                             },
                         )
-                logging.getLogger("bootstrap.ml_cli").debug(
-                    "Control deployment reconciliation phase returned",
-                    extra={
-                        "event": "control.phase.returned",
-                        "phase": "deployment",
-                        "elapsed_ms": (time.monotonic() - deployment_started) * 1000,
-                    },
-                )
-                # Count observations, not successful transitions. Reconcile may return pending.
-                if settings.tracker_backend == "mlflow":
-                    try:
-                        supervisor.reconcile_tracking()
-                    except Unavailable:
-                        cycle_failed = True
-                        logging.getLogger(__name__).warning(
-                            "Training tracking synchronization unavailable",
-                            extra={"event": "training.tracking.sync_unavailable"},
-                        )
-                health.completed(len(rows), failed=cycle_failed)
-                if once:
-                    return
-                time.sleep(1)
+                return processed, failed
+
+            operations = {
+                "training": training_cycle,
+                "deployment": deployment_cycle,
+                "deadlines": deadlines_cycle,
+            }
+            if settings.tracker_backend == "mlflow":
+                tracking = components.supervisor()
+
+                def tracking_cycle() -> tuple[int, bool]:
+                    return tracking.reconcile_tracking()
+
+                operations["tracking"] = tracking_cycle
+            run_lanes(operations, stop, once=once)
         finally:
             components.database.close()
 
