@@ -19,10 +19,10 @@ The following synthetic policy illustrates an approved table scope.
     "tenant_id": "synthetic-tenant",
     "manager_ids": ["source-operator"],
     "actor_ids": ["ingestion-client"],
-    "table_scope": ["manufacturing", "fdc"],
+    "table_scope": ["example_catalog", "example_schema"],
     "template": {
       "connection_ref": "warehouse-main",
-      "table": ["manufacturing", "fdc", "process_trace"],
+      "table": ["example_catalog", "example_schema", "example_table"],
       "delta_version": 128,
       "projection": [{"name": "temperature", "type": "float"}],
       "predicates": [{"column": "temperature", "operator": "ge", "value": 0}]
@@ -67,9 +67,9 @@ curl --fail-with-body -H "Authorization: Bearer $SOURCE_OPERATOR_TOKEN" \
 curl --fail-with-body -X POST \
   -H "Authorization: Bearer $SOURCE_OPERATOR_TOKEN" -H 'Content-Type: application/json' \
   "$BASE_URL/api/v1/ingestion/sources" -d '{
-    "source_id":"fdc-process-trace", "version":"v1",
+    "source_id":"example-source", "version":"v1",
     "connection_ref":"warehouse-main",
-    "table":["manufacturing","fdc","process_trace"], "delta_version":128,
+    "table":["example_catalog","example_schema","example_table"], "delta_version":128,
     "projection":[{"name":"temperature","type":"float"}],
     "predicates":[{"column":"temperature","operator":"ge","value":0}],
     "allowed_actor_ids":["ingestion-client"]
@@ -82,7 +82,7 @@ curl --fail-with-body -X POST \
   -H "Authorization: Bearer $INGESTION_CLIENT_TOKEN" \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: synthetic-extraction-v1' \
   "$BASE_URL/api/v1/ingestion/jobs" \
-  -d '{"source_id":"fdc-process-trace","source_version":"v1","max_records":1000}'
+  -d '{"source_id":"example-source","source_version":"v1","max_records":1000}'
 ~~~
 
 The submission response supplies status_url and result_url. Poll status_url and
@@ -92,10 +92,10 @@ A source registration response always reports external_qualification=not_verifie
 Registration proves structure and policy authorization. Warehouse authentication,
 schema compatibility and Delta history availability require live qualification.
 
-Create v2 with POST /api/v1/ingestion/sources/fdc-process-trace/versions and the same
+Create v2 with POST /api/v1/ingestion/sources/example-source/versions and the same
 body without source_id, using version=v2 and the new fixed Delta version.
 Jobs referencing v1 retain its original configuration. Disable v1 with POST
-/api/v1/ingestion/sources/fdc-process-trace/versions/v1/disable. Published snapshots
+/api/v1/ingestion/sources/example-source/versions/v1/disable. Published snapshots
 retain existing result-read authorization and immutable content.
 
 ## API contract
@@ -170,7 +170,7 @@ and policy into the applicable roles, with worker-only credentials. Live
 Databricks Kubernetes qualification remains separate.
 
 See [ADR-022](adr/022-runtime-data-source-management.md) and the
-[implementation report](reviews/runtime-source-management-report.md).
+[implementation status](implementation-status.md).
 
 ## Synthetic request and response examples
 
@@ -190,13 +190,13 @@ A registration response has the following shape. Digest text is illustrative.
 
 ~~~json
 {
-  "source_id": "fdc-process-trace",
+  "source_id": "example-source",
   "version": "v1",
   "adapter_type": "databricks-sql",
   "configuration_digest": "server-generated-sha256",
   "configuration": {
     "connection_ref": "warehouse-main",
-    "table": ["manufacturing", "fdc", "process_trace"],
+    "table": ["example_catalog", "example_schema", "example_table"],
     "delta_version": 128,
     "projection": [{"name": "temperature", "type": "float"}],
     "predicates": [{"column": "temperature", "operator": "ge", "value": 0}]
@@ -224,15 +224,15 @@ curl --fail-with-body -H "Authorization: Bearer $INGESTION_CLIENT_TOKEN" \
 
 curl --fail-with-body -X POST \
   -H "Authorization: Bearer $SOURCE_OPERATOR_TOKEN" -H 'Content-Type: application/json' \
-  "$BASE_URL/api/v1/ingestion/sources/fdc-process-trace/versions" -d '{
+  "$BASE_URL/api/v1/ingestion/sources/example-source/versions" -d '{
     "version":"v2", "connection_ref":"warehouse-main",
-    "table":["manufacturing","fdc","process_trace"], "delta_version":129,
+    "table":["example_catalog","example_schema","example_table"], "delta_version":129,
     "projection":[{"name":"temperature","type":"float"}],
     "predicates":[{"column":"temperature","operator":"ge","value":0}],
     "allowed_actor_ids":["ingestion-client"]
   }'
 curl --fail-with-body -X POST -H "Authorization: Bearer $SOURCE_OPERATOR_TOKEN" \
-  "$BASE_URL/api/v1/ingestion/sources/fdc-process-trace/versions/v1/disable"
+  "$BASE_URL/api/v1/ingestion/sources/example-source/versions/v1/disable"
 ~~~
 
 ## Governed runtime metadata discovery
@@ -268,8 +268,8 @@ Supply `ML_CATALOG_POLICY_FILE` as a separate read-only file. Example:
     "tenant_id": "synthetic-tenant",
     "actor_ids": ["metadata-browser"],
     "connection_ref": "warehouse-main",
-    "table_scope": ["manufacturing", "fdc"],
-    "columns": ["equipment_id", "temperature"]
+    "table_scope": ["example_catalog", "example_schema"],
+    "columns": ["sample_group", "temperature"]
   }]
 }
 ~~~
@@ -303,11 +303,11 @@ curl --fail-with-body -H "Authorization: Bearer $CATALOG_TOKEN" \
 curl --fail-with-body -H "Authorization: Bearer $CATALOG_TOKEN" \
   "$BASE_URL/api/v1/catalog/warehouse-main/catalogs"
 curl --fail-with-body -H "Authorization: Bearer $CATALOG_TOKEN" \
-  "$BASE_URL/api/v1/catalog/warehouse-main/schemas?catalog=manufacturing"
+  "$BASE_URL/api/v1/catalog/warehouse-main/schemas?catalog=example_catalog"
 curl --fail-with-body -H "Authorization: Bearer $CATALOG_TOKEN" \
-  "$BASE_URL/api/v1/catalog/warehouse-main/tables?catalog=manufacturing&schema=fdc"
+  "$BASE_URL/api/v1/catalog/warehouse-main/tables?catalog=example_catalog&schema=example_schema"
 curl --fail-with-body -H "Authorization: Bearer $CATALOG_TOKEN" \
-  "$BASE_URL/api/v1/catalog/warehouse-main/columns?catalog=manufacturing&schema=fdc&table=process_trace"
+  "$BASE_URL/api/v1/catalog/warehouse-main/columns?catalog=example_catalog&schema=example_schema&table=example_table"
 ~~~
 
 All operations are GET. Responses contain `items`, `limit`, nullable `next_offset`

@@ -1,14 +1,10 @@
 # ADR-019: Kubernetes Serving Runtime
 
-Date: 2026-11-17
-Status: Implemented and merged (PR #9); Minikube qualification is not production approval.
-Baseline: master `3150c041c7ec3f82036cbc9d0d08e7cb09e2d1b1` after PR #8.
-
 ## Decision
 
 Keep DeploymentService, tenant/permission checks, exact Evaluation/Approval binding,
 SQL generation allocation, two reserved runtime slots and compare-and-swap route
-activation. Keep MLP/EBM trainers, features, seeds, quality decisions, artifact
+activation. Keep approved workload trainers, features, seeds, quality decisions, artifact
 formats, Training ownership and Outbox unchanged. No SQL migration is needed.
 
 Add a Kubernetes DeploymentExecutor and an independent endpoint resolver behind
@@ -101,7 +97,7 @@ NetworkPolicy enforcement are not mTLS or production network certification.
 ## Qualification boundary
 
 See the [runbook](../deployment/kubernetes-serving-runtime.md) and executed review
-in `docs/reviews/`. The isolated `ml-k8s-serving-runtime` namespace prevents changes
+in current authorized engineering evidence. The isolated `ml-k8s-serving-runtime` namespace prevents changes
 to Foundation/Storage data. Qualification prepares real governed model fixtures in
 one explicit operator Pod with queue consumers and Control paused; it then runs
 native Serving recovery/update/rollback. That fixture step does not qualify a

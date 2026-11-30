@@ -67,9 +67,8 @@ def main():
     documents = [
         ROOT / name
         for name in sorted(tracked)
-        if name.startswith("docs/")
-        or name == "README.md"
-        or (name.startswith("deploy/") and name.endswith(".md"))
+        if name.endswith((".md", ".svg"))
+        or (name.startswith(("docs/", "deploy/")) and name.endswith(".json"))
     ]
     errors = []
     for path in documents:

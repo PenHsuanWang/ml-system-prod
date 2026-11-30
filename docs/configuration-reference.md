@@ -20,7 +20,7 @@
 `production` image 的 [entrypoint](../bootstrap/deployment_entrypoint.py) 要求
 `ML_RUNTIME_ROLE`、絕對路徑 `ML_RUNTIME_CONFIG_FILE`，並在 exec 前載入每個 role
 允許的私有欄位。Role 可為 migrate、management、relay、supervisor、control、gateway、
-ingestion-worker、operator、serving；ingestion-worker／operator 的 ML 組裝角色為 management。
+ingestion-worker、dataset-build-worker、operator、serving；ingestion-worker／dataset-build-worker／operator 的 ML 組裝角色為 management。
 它不等同下表的 `ML_DEPLOYMENT_ROLE`。Private JSON 必須是該 UID 擁有的 regular file、
 mode `0400` 或 `0600`，最多 64 KiB，路徑不經 symlink、拒絕重複及未允許 keys。
 不要用環境變數預先注入同一組受保護連線／認證欄位來繞過 loader。
@@ -60,11 +60,11 @@ K8s 使用受限 operator／既有驗收 helper，不能裸跑 CLI 當作等價�
 | `ML_ACK_TIMEOUT_MS` | `1800000` | 嚴格大於 `1000 × (training_timeout + cancel_grace + 120)` |
 | `ML_IMAGE_DIGEST` | `unqualified-development` | 非 dev 須真實 sha256 manifest digest；不是 Docker config image ID |
 | `ML_CODE_REVISION` | `development` | 非 dev MLSettings 接受 40-hex SHA 或 sha256 digest；production entrypoint／K8s Serving 僅接受 40-hex SHA |
-| `ML_EBM_QUALITY_POLICY_JSON` | 空字串 | 核准的 EBM policy；空值拒絕品質核准，不會阻止成功 fit；格式見 [EBM 使用說明](ebm-implementation-status.md#品質政策與固定-serving) |
+| `ML_EBM_QUALITY_POLICY_JSON` | 空字串 | 核准的 reference workload policy；空值拒絕品質核准，不會阻止成功 fit；格式見 [workload validation](workload-validation.md) |
 | `ML_SERVING_BACKEND` | `local` | local／kubernetes；切換時依 Serving 手冊重新核准部署 |
 | `ML_SERVING_NAMESPACE` | 空字串 | kubernetes backend 必須明確指定合規 namespace |
 | `ML_SERVING_IMAGE_REPOSITORY` | 空字串 | kubernetes backend 必須指定 repository，runtime digest 來自凍結 DeploymentSpec |
-| `ML_TRAINING_BACKEND` | `local` | local／pod；Pod profile 中只有 Worker dispatch、只有 Control stale takeover |
+| `ML_TRAINING_BACKEND` | `local` | local／pod；兩種 backend 皆由 Worker dispatch、Control stale takeover |
 | `ML_TRAINING_NAMESPACE` | 空字串 | pod backend 的 supervisor／control 必填 |
 | `ML_TRAINING_POD_NAME` | 空字串 | 同上，由 Downward API 提供 |
 | `ML_TRAINING_POD_UID` | 空字串 | 同上，固定 Pod incarnation，不以 Pod name 取代 |
@@ -74,6 +74,9 @@ Queue 與 compute／finalization deadline、broker ACK timeout、Taskiq drain �
 `terminationGracePeriodSeconds` 各自生效。Admission 凍結總 deadline 為建立時間加
 queue 與 training budget；調大 broker ACK 不會延長 fit。更動 budgets 時必須同時
 檢查 broker／Taskiq／guardian／Pod 的界線；不可把單一設定當成全域 timeout。
+PostgreSQL runtime engine 目前固定使用 pool timeout 5 秒、connect timeout 5 秒、
+lock timeout 5 秒及 statement timeout 15 秒（`src/infrastructure/persistence/ml_database.py`）；
+這些是程式設定，不是新增環境變數或整體交易／shutdown 的時間保證。SQLite 使用既有交易序列化契約。
 
 ## 其他 ML／Serving／Identity 設定
 
@@ -134,7 +137,7 @@ idempotency 不套用 Training 的 86400 秒 TTL。
 
 Builder 必須使用相同 tenant／App DB／Raw root／Dataset root 與受信任 operator UID，
 以 snapshot ID／manifest digest 解析已發布資料，輸出 immutable DatasetVersion 與 receipt。
-它不輪詢來源、不啟動訓練、不核准模型；[完整輸入與 CLI](ebm-implementation-status.md#rawsnapshot-datasetbuilder)。
+它不輪詢來源、不啟動訓練、不核准模型；[builder discovery and submission](ml-runbook.md#dataset-build-jobs)。
 
 ## Runtime source management
 
@@ -153,11 +156,11 @@ sources through available-sources. See [configuration, APIs and limits](runtime-
 External Databricks qualification and production approval remain separate.
 
 
-## Dataset lineage schema (WP3)
+## Dataset lineage schema
 
 No new environment variables or secret mounts are required. Existing ML database, dataset root,
 execution root and raw snapshot root retain their meanings. Apply additive migration
-`0008_dataset_lineage` before starting upgraded Management/Builder roles; it follows WP2 0007.
+`0008_dataset_lineage` before starting upgraded Management/Builder roles; it follows 0007.
 New receipts are bounded to 64 KiB and stored in the existing App DB. Existing dataset records
 remain unchanged and missing SQL provenance stays incomplete. See
-[upgrade, rollback and permissions](ml-runbook.md#dataset-discovery-and-lineage-wp3).
+[upgrade, rollback and permissions](ml-runbook.md#dataset-discovery-and-lineage).

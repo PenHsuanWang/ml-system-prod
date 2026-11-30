@@ -1,14 +1,8 @@
 # Governed Kubernetes engineering acceptance
 
-This is work package 5, following Foundation, Storage, Serving and Training
-Runtime. ADR-021 defines the scope. All application roles run together in the
-new `ml-k8s-acceptance` namespace. Earlier qualification namespaces and PVCs
-are retained. This is a synthetic-data engineering gate, not production approval. See the
-[executed review and immutable evidence](../reviews/k8s-acceptance-2026-11-18.md).
-
-For the combined C4 topology, role-to-Pod mapping, Services, PVCs, networking and
-the dated local cluster snapshot, start with the [Kubernetes architecture guide](kubernetes-architecture.md).
-That local snapshot is distinct from the fresh CI qualification below.
+Use an isolated `ml-k8s-acceptance` namespace to exercise the governed
+lifecycle with synthetic data. Review [Kubernetes placement](kubernetes-architecture.md)
+and [ADR-021](../adr/021-kubernetes-acceptance.md) before startup.
 
 ## Build and prepare
 
@@ -50,19 +44,19 @@ placeholder overlay directly. Private rendered resources, credentials, CA keys,
 fixture identities and raw synthetic data stay below ignored `var/`. Upload only
 the explicitly allowlisted result files, never the full private directory.
 
-The opt-in Acceptance overlay alone sets a named engineering EBM policy and
+The opt-in Acceptance overlay alone sets a named engineering reference workload policy and
 60-second Training/10-second queue/one-second stop-grace budgets for bounded
 faults. Strict production entrypoint, verified MLflow TLS and the production
 model-environment value remain in use. Reviewer approvals target that isolated
 test namespace's environment and never authorize a real production installation.
 No shared base, workload, loss, seed, feature, schema or approval rule is changed.
 
-## Executed operations and faults
+## Operations and faults under test
 
 The tools operator has no API token, retains non-root/read-only runtime security,
 and stops after two hours. It creates scoped reviewer/viewer/foreign-tenant test
 accounts and synthetic inputs. Existing ingestion and DatasetBuilder adapters
-publish and verify the EBM input lineage; these are fixture preparation, not
+publish and verify the reference workload input lineage; these are fixture preparation, not
 evidence of a live external Warehouse. MLP includes a deliberately inverted
 test-label dataset to verify real quality rejection.
 
@@ -72,9 +66,14 @@ The harness exercises idempotency, tenant isolation, permission denial and missi
 approval; explicit HTTP approval, native activation and Gateway inference;
 Serving Pod deletion, ACTIVE Deployment reconstruction and Control/Gateway
 restart; policy rejection; a real candidate reader-auth failure; approved update,
-retirement and rollback as a new generation; EBM lineage/inference; and the global
+retirement and rollback as a new generation; reference workload lineage/inference; and the global
 two-Serving-reservation limit. Existing Training's seven real cases then execute
 in this same namespace while both approved endpoints remain active.
+
+The Redis interruption case requires terminal SQL evidence, a committed redelivery
+schedule for the original command and matching Worker negative disposition.
+After Redis restoration it requires that command's Redis snapshot and post-ACK
+SQL settlement. A returned negative disposition does not prove DLQ persistence.
 
 The reader-auth fault changes only the source Secret copied by a newly created
 candidate Pod. Its original value is restored in a finally block as soon as init
@@ -104,7 +103,7 @@ image pins, Foundation smoke and bounded Pod status. No private manifests or
 configuration are uploaded. Failure/partial receipts remain incomplete.
 
 `ML contracts and CPU lifecycle` continues to run the entire existing isolated
-real-service Compose Backend acceptance, including EBM, with zero required-suite
+real-service Compose Backend acceptance, including reference workload, with zero required-suite
 skips. Keep this independent gate; do not repoint Compose tests at Kubernetes or
 replace the existing local adapter. Foundation/profile and fail-closed evidence
 tests run in both relevant CI paths. Live Databricks remains a separate approved
@@ -113,14 +112,4 @@ external qualification.
 Minikube acceptance leaves production CSI/flock across nodes, node partitions,
 force deletion, CNI enforcement, enterprise identity/MLflow authorization,
 production SLO/capacity, backup/restore and deployment operations unqualified.
-The final Production Operations work package must qualify the actual company
-environment. `production_accepted` remains false.
-
-### Redis interruption and deferred Training delivery
-
-The native Training qualification verifies terminal SQL evidence while Redis
-is unavailable. It requires the original command's committed redelivery
-schedule and matches the Worker negative disposition to that command. After
-restoring Redis, it requires the original command's Redis snapshot and the
-post-ACK settlement. Historical evidence for the previous unacknowledged
-callback behavior remains recorded under its original source revision.
+The actual site requires independent qualification. The synthetic gate does not set `production_accepted`.

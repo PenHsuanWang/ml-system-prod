@@ -113,8 +113,7 @@ state. Correlate native resource creation, Serving readiness and SQL route ident
 Relay, Control, Ingestion and Dataset Build emit bounded health summaries after
 work returns. Control reports `control.training.health.summary`,
 `control.deployment.health.summary`, `control.tracking.health.summary` and
-`control.deadlines.health.summary` independently. Deployment processed counts
-represent scanned rows, including pending results. A lane's failure count is the
+`control.deadlines.health.summary` independently. Processed counts represent observed work, not necessarily successful business transitions: Training includes recovery observations/decisions, Deployment scans rows (including pending results), Tracking counts synchronization observations/decisions, and Deadlines counts expired jobs. A lane's failure count is the
 number of iterations containing an observed failure. An ordinary RUNNING
 observation is progress in observation. It carries no success claim about the
 job. A long invocation emits `control.lane.in_flight` with its phase and age.
@@ -170,7 +169,7 @@ verified observation of an ACTIVE physical instance by that Control process.
 Use the deployment ID, generation, SQL route revision where present, and
 physical runtime ID to correlate events. Control may observe an existing healthy
 instance after restarting. See the lifecycle and operator checklist.
-[Serving runtime recovery](reviews/serving-runtime-recovery.md#operator-procedure)
+[Serving runtime recovery](serving-runtime-recovery.md#operator-procedure)
 
 Replace the uppercase placeholders using approved operator metadata and verify
 context/namespace before retrieval. Paths above use the reference execution root;
@@ -183,7 +182,7 @@ change grants no new permissions. Supervisor `kubectl logs` shows its main proce
 output, not all compute/guardian file records. Local/Compose child file records
 are likewise not automatically copied into container logs or a central backend. Central collection, retention, TLS/exporter
 qualification, log access control, dashboards and alert policy remain deployment
-responsibilities. [The implementation report](reviews/runtime-observability-report.md)
+responsibilities. [Runtime recovery decisions](adr/026-runtime-recovery.md)
 separates local process evidence, blocked Compose/Kubernetes checks and enterprise
 qualification. Production acceptance remains false.
 
@@ -216,7 +215,7 @@ an independent thread. Recovery binds that job, attempt and execution without
 an inherited request, command or trace carrier. Unparseable persisted identity
 is reported as `training.recovery.blocked`. A handoff event records a committed
 SQL schedule. A later delivery disposition event records the AMQP write.
-Positive ACK has its own event after Redis and the AMQP ACK return.
+Positive ACK has its own event after Redis and the AMQP ACK return. `training.recovery.handoff_committed` records SQL deferral; `training.delivery.deferred` records the returned negative disposition, not durable DLQ storage; `training.delivery.disposition_failed` records uncertainty.
 
 The readiness of an existing local
 instance can remain unconfirmed because the request timed out, the request

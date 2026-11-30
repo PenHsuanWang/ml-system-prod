@@ -17,16 +17,16 @@ Applies to new or explicitly revised APIs. Existing wire contracts are preserved
 | Lifecycle | Distinguish accepted, ready, active, failed, cancelled and immutable published states. Specify transition authority and revocation behavior. SQL active route and observed runtime readiness have separate timestamps and meaning. |
 | Version compatibility | Keep resource identity, registered version, schema version and deployment generation distinct. Additive fields require compatible clients. Breaking field/shape/preprocessing/output semantics require a migration and versioned rollout. Define legacy incomplete metadata behavior. |
 | Sensitive information | Apply tenant/ownership/RBAC on list and detail as well as writes. Allowlist public metadata. Exclude artifact URIs, internal addresses, credential paths, stack traces and raw enterprise data. Limit responses and sanitize errors. |
-| Contract evidence | Extract OpenAPI from the actual factory, exercise authentication, negative paths and proxy root_path, validate actual MLP/EBM responses, and assert operation IDs. Include direct Response bypass regression and failure/retry tests. Boundaries and repository CI scopes remain mandatory. |
+| Contract evidence | Extract OpenAPI from the actual factory, exercise authentication, negative paths and proxy root_path, validate actual approved workload responses, and assert operation IDs. Include direct Response bypass regression and failure/retry tests. Boundaries and repository CI scopes remain mandatory. |
 
 ## Prediction-specific established behavior
 
 Gateway domain failures include 401, 403, 404, 503. JSON Serving errors can propagate 429 and 504.
 The Gateway HTTP transport timeout maps to 503. Malformed upstream successful bodies map to 503 after
-the WP1 response check. Error bodies preserve existing pass-through behavior.
+the response contract check. Error bodies preserve existing pass-through behavior.
 413 uses the correlation header. The shared 422 handler generates its own body ID, so the header is
 the correlation authority for validation failures. Harmonizing the shared handler requires a
 separate review.
 
-Live prediction documentation describes current MLP and EBM contracts. Endpoint catalog
-operations are described in the [WP2 design](../plans/prediction-endpoint-discovery.md).
+Live prediction documentation describes current approved workload contracts. Endpoint catalog
+operations are described in the [prediction discovery contract](../prediction-contract.md).

@@ -1,12 +1,8 @@
 # Kubernetes deployment profiles
 
-Foundation, Storage Contracts, Serving Runtime, Training Runtime and governed
-Acceptance are implemented. Start with [implementation and qualification status](../../docs/implementation-status.md)
-for the executed source/image evidence and the remaining Production Operations work.
-
-For the C4 container/deployment views, Pod and Service inventory, storage, network,
-RBAC and the dated local Minikube snapshot, read the
-[Kubernetes architecture guide](../../docs/deployment/kubernetes-architecture.md).
+[Kubernetes architecture](../../docs/deployment/kubernetes-architecture.md)
+describes actual workloads, network, storage, and RBAC. The
+[capability index](../../docs/implementation-status.md) links current qualification entry points.
 
 | Declaration | Runtime / purpose | Procedure |
 | --- | --- | --- |
@@ -36,7 +32,7 @@ services, capacity/SLO and backup/restore qualification outstanding.
 ## Dataset Build Worker
 
 Add `deploy/k8s/dataset-build` to the site's private overlay. Pin its runtime
-image alongside the other roles. Apply migration 0009 before rollout. Provide
+image alongside the other roles. Apply the current schema migration head before rollout; Dataset Build requires at least 0009. Provide
 a role-specific `ml-runtime-dataset-build-worker` Secret with `runtime.json`
 containing `ML_DATABASE_URL` and `APP_MONGO_URI`. Use the dedicated
 [Mongo Identity lookup grant](../../docs/ml-runbook.md#worker-recovery-and-rollout).

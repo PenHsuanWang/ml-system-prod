@@ -1,109 +1,98 @@
-# ML System 架構導讀
+# ML System architecture
 
-本專案以既有 Python Backend substrate 承載受治理的 CPU MLP／EBM 生命週期。
-程式碼與 [實作狀態](implementation-status.md) 描述已存在能力；
-[HLD](pytorch-ml-system-hld.md)、[LLD](pytorch-ml-system-lld.md) 保留設計契約，
-後續 K8s 決策由 [ADR-017～021](adr/README.md) 補充。
+The platform runs governed CPU machine learning from approved data sources to
+fixed-version prediction. Developers start here, then use the
+[HLD](pytorch-ml-system-hld.md) for design decisions, the
+[LLD](pytorch-ml-system-lld.md) for implementation contracts, and the
+[capability index](implementation-status.md) for supported profiles and verification.
 
-## 角色與流程
+## Runtime responsibilities
 
-```mermaid
-flowchart LR
-  Client --> Management
-  Management --> SQL[(SQL: Job / Outbox / Governance)]
-  SQL --> Relay --> MQ[RabbitMQ]
-  MQ --> Supervisor[Worker / Supervisor]
-  Supervisor --> Compute[Training child / Pod guardian]
-  Compute --> Bundle[Immutable bundle]
-  Supervisor --> MLflow[MLflow / artifact store]
-  Supervisor --> SQL
-  Supervisor --> Redis[Technical snapshot before ACK]
-  SQL --> Control
-  Control --> Serving[Approved fixed-version Serving]
-  Client --> Gateway --> Serving
-```
+| Role | Entry point | Authority and dependencies |
+| --- | --- | --- |
+| Management | [`bootstrap.ml_api:create_app`](../bootstrap/ml_api.py) | Identity and authorized lifecycle APIs. Composes SQL-backed ML services. Optional ingestion, source-management and metadata-discovery routers are wired here. Training and physical Serving execute outside the HTTP process. |
+| Outbox Relay | [`bootstrap.ml_cli relay`](../bootstrap/ml_cli.py) | Reads the SQL outbox and publishes initial and paced replay commands with confirms and mandatory routing. |
+| Training Supervisor | [`bootstrap.ml_worker:broker`](../bootstrap/ml_worker.py) | Taskiq consumer, fenced SQL admission, isolated compute, registration, exact-bundle evaluation, terminal ACK or durable SQL deferral before negative disposition. Redis stores the technical receipt. Local storage or MLflow backs registration. |
+| Control | [`bootstrap.ml_cli control`](../bootstrap/ml_cli.py) | Expires queued work, reconciles stale training, reconciles deployments and synchronizes pending MLflow run termination. Independent managed Training, Deployment, Tracking (when MLflow is enabled) and Deadlines lanes share SQL authority, not execution scheduling. |
+| Prediction Gateway | [`bootstrap.ml_gateway:create_app`](../bootstrap/ml_gateway.py) | Authenticated endpoint discovery and prediction ingress. Reads the SQL route and verifies Serving identity before forwarding and returning results. |
+| Serving | [`bootstrap.ml_serving:create_app`](../bootstrap/ml_serving.py) | Authenticated, bounded inference against one verified deployment and bundle. Model materialization and loading take place at startup. |
+| Ingestion Worker | [`bootstrap.ingestion_cli work`](../bootstrap/ingestion_cli.py) | Resolves pinned source definitions and writes verified raw snapshots. Databricks acquisition uses the configured worker identity. |
+| Dataset Build Worker | [`bootstrap.dataset_build_worker`](../bootstrap/dataset_build_worker.py) | Optional SQL-claimed work from explicit build requests. Reads approved snapshots, runs an approved builder and publishes immutable data and provenance under a live claim. |
 
-Management 負責身份、意圖、授權與治理 API，不能執行 fit。Worker／Supervisor
-擁有新訓練 dispatch；Control 接管 stale ownership、對帳同一個 fit 並協調部署。
-Control／Gateway 共用 Pod／network，使用各自的 role 設定；K8s Serving 是獨立、
-固定 source／image／spec 的 runtime。預測不逐次向 MLflow 下載模型。
+## Lifecycle and data ownership
 
-## 資料與權威
+| Stage | Durable authority | Byte storage and execution |
+| --- | --- | --- |
+| Source and ingest | SQL source version and configuration digest, ingestion job and published snapshot metadata | Bounded File Batch or Databricks acquisition writes a raw snapshot and manifest. Deployed policy and credentials govern access. Optional metadata discovery has a separate identity. |
+| Dataset | SQL dataset version and verified lineage receipt | An explicit build job or authorized operator build produces immutable dataset files. Training consumes a pinned version. |
+| Train | SQL job, attempt, scoped idempotency key and outbox | Relay and RabbitMQ deliver the command to a Supervisor. Compute runs in a local subprocess or the existing Supervisor Pod with a guardian and compute child. |
+| Register and evaluate | SQL binding, evaluation and approval | A local artifact store or MLflow stores the immutable bundle. Evaluation materializes and verifies that exact bundle. Training success, evaluation result and human approval have separate meanings. |
+| Deploy and predict | SQL DeploymentSpec, generation, resource reservation and active route revision | Control prepares and verifies Serving before activation. Gateway forwards to a controller-owned endpoint and rechecks the route before releasing the response. |
+| Reconcile | SQL ownership, execution references and MLflow operation records | Control recovers the same attempt or ACTIVE deployment when allowed. Confirmed physical stop permits safe fit admission independently of finalization. SQL schedules original-command replay; RabbitMQ transports commands and Redis records terminal ACK evidence. Neither owns business state or proves physical termination. |
 
-| 資料 | Owner／完成條件 |
+MongoDB stores Identity users and sessions. Application PostgreSQL holds
+business state, including pinned references. Development verification also
+uses SQLite. Raw snapshots, datasets, execution artifacts and local
+bundle/cache data reside in the configured filesystem. Bundled Compose MLflow
+has its own database and MinIO artifact storage. External MLflow storage
+depends on the configured service.
+
+## Dependency and trust boundaries
+
+Domain owns immutable identities and policies. Application owns use cases
+and consumer-side Protocols. Transport adapters bind authenticated inputs to
+use cases. Infrastructure implements persistence, remote access and execution.
+Bootstrap constructs the concrete role graph. Plugins implement trusted
+computation selected through explicit registration. The
+[static layer matrix](module-spec.md) governs imports. Runtime calls through
+injected ports, network links between processes and data movement have their
+own views in the [diagram index](#diagram-index).
+
+Tenant, owner and permission checks govern admission and visibility.
+Discovery and acquisition use separate Databricks identities when both are
+configured. Model qualification binds source/image identity, manifest,
+evaluation and approval. A missing PID, elapsed lease or unreachable runtime
+does not establish physical exit. Local process isolation and Pod restrictions
+bound trusted workloads. Arbitrary user-supplied code execution is outside
+the supported contract.
+
+## Deployment placement
+
+- Local development uses explicit CLI roles and local execution adapters.
+- [Bundled Compose](../compose.ml.yaml) separates Management, Relay, Supervisor,
+  Control and Gateway into services. Gateway shares Control's network
+  namespace. Control launches loopback Serving children. Port 8001 exposes
+  Gateway. Ingestion, Databricks, catalog and Dataset Build are opt-in.
+- [External-service Compose](../compose.ml.external-mlflow.yaml) uses approved
+  release images and role-specific configuration. It already includes an
+  ingestion worker and an optional operator profile. See the
+  [deployment guide](deployment/day1-deployment-runbook.md).
+- [Kubernetes](deployment/kubernetes-architecture.md) places Control and Gateway
+  in separate containers of the same Pod. Native Serving and Pod-aware
+  Training are overlay choices. The optional Dataset Build Deployment is
+  separate. Site credentials, model quality and production readiness require
+  independent qualification.
+
+## Diagram index
+
+Arrows describe the relationship named in each diagram. Source references
+below identify the implementation seams for review.
+
+| Diagram | Implementation |
 | --- | --- |
-| Source／Raw Snapshot | Ingestion；固定來源 revision、驗證 bytes／manifest 並完整發布 |
-| DatasetVersion | Dataset Catalog／明確 DatasetBuilder；不可變 snapshot、split 與 digest |
-| Training Job／Attempt／Outbox | SQL；原子 admission／idempotency、owner fencing、可對帳 execution |
-| Model／Evaluation／Approval | 固定 Bundle 與精確評估；明確核准綁定同一組 digest |
-| Deployment／Route | SQL generation 與 route revision；runtime readiness 不自行授權切流 |
-| Redis snapshot／RabbitMQ delivery | 技術證據與傳輸；不能替代 SQL 業務結果 |
-
-訓練成功不等於品質通過。Serving 必須取得匹配的 Approval；rollback 建立新 generation。
-兩個全域 Serving reservations 包括 ACTIVE、pending 與未確認退役的資源。
-SQL lease 失效、缺少 Pod 或 PID 不明不能釋放實體 slot 或啟動第二個 fit。
-
-## 程式邊界與擴充
-
-- `src/domain`／`src/application`：純 DTO、政策與窄 Protocol；不依賴 SDK／Torch／K8s。
-- `src/plugins`：核准的 feature／model／trainer／evaluation 計算實作。
-- `src/infrastructure`：SQL、來源、broker、MLflow、執行器與 Serving adapters。
-- `src/api`：驗證與 transport adaptation；`bootstrap` 明確組裝各角色。
-- `src/services`、`src/config`、`src/shared_models`、`src/utils`：沿用 substrate 支援能力。
-
-[模組規範](module-spec.md) 與 [boundary checker](../scripts/check_boundaries.py)
-約束 import；[Workload Contract](workload-extension-contract.md) 約束 Recipe／handler
-靜態註冊。通用 `ModuleCatalog`、kernel plugin 與 ML workload registry 是不同契約。
-DatasetBuilder、取得來源、模型計算、執行位置與 Serving 不互相承接對方治理生命週期。
-
-### WP3 metadata discovery and lineage
-
-Management exposes bounded, tenant-scoped ingestion job/snapshot and dataset family/version
-collections through existing application services. SQL remains the metadata authority; HTTP
-does not read raw payloads or filesystem receipts. New EBM builds verify the existing receipt
-and atomically bind it to DatasetVersion in SQL. Complete lineage also enforces input job
-owner/operate visibility. Legacy missing evidence and restricted inputs are explicit states.
-
-```mermaid
-flowchart LR
-  R[Authenticated reader] --> M[Management API]
-  M --> S[Existing ingestion / DatasetService]
-  S --> SQL[(Existing SQL catalogs)]
-  B[Existing EBM DatasetBuilder] --> P[Verified immutable files and receipt]
-  P --> T[Atomic dataset + provenance registration]
-  T --> SQL
-  SQL --> L[Authorized source / snapshot / builder lineage]
-```
-
-No Gateway registry or new service is introduced. Training continues resolving the same immutable
-dataset identity. See [ADR-024](adr/024-dataset-discovery-lineage.md) and the
-[operator workflow](ml-runbook.md#dataset-discovery-and-lineage-wp3).
-
-## 部署與驗收
-
-local／Compose／外部服務 VM profile 保留既有執行方式。K8s profile 注入原生 Serving
-及 Pod-aware Training，保留同一套 SQL、品質與路由治理。各 profile 的啟動與故障
-驗收以 [部署索引](README.md#部署回歸與維運) 為準。
-
-K8s 的 C4 Container／Deployment 視圖、Pods／Services／Volumes／NetworkPolicy
-與有日期的 Minikube 運行快照見 [Kubernetes 架構導覽](deployment/kubernetes-architecture.md)。
-
-底層 Backend 的通用契約另見 [substrate 設計](software-design.md)、
-[通用擴充教學](developer-guide.md) 與 [術語](glossary.md)。原始範本設計不再用來
-宣稱 ML／K8s 尚未實作；企業環境、模型品質與 production 核准仍須獨立證據。
-
-## Runtime source management
-
-Databricks initialization supports connection-only setup. Authorized operators
-register immutable, policy-governed source versions through the Management API.
-Workers resolve exact SQL catalog definitions at execution. Legacy templates
-and worker-only credentials retain their existing contracts.
-See [runtime source management](adr/022-runtime-data-source-management.md) for permissions,
-lifecycle behavior and separate external qualification requirements.
-
-## Governed metadata discovery
-
-Opt-in Management discovery uses a dedicated Databricks identity and independent
-ml:catalog:read grants. Ingestion clients can browse currently eligible registered
-sources through available-sources. See [configuration, APIs and limits](runtime-source-management.md#governed-runtime-metadata-discovery).
-External Databricks qualification and production approval remain separate.
+| [01 System context](diagrams/ml-system-c4/01-c4-l1-system-context.svg) | [Management](../bootstrap/ml_api.py), [Gateway](../bootstrap/ml_gateway.py), [ingress](../bootstrap/ingestion_wiring.py), [catalog](../bootstrap/catalog_wiring.py) |
+| [02 Runtime roles](diagrams/ml-system-c4/02-c4-l2-containers.svg) | [Role composition](../bootstrap/ml_wiring.py), [Compose](../compose.ml.yaml), [worker](../bootstrap/ml_worker.py), [Control](../bootstrap/ml_cli.py) |
+| [03 Management components](diagrams/ml-system-c4/03-c4-l3-control-plane.svg) | [API](../bootstrap/ml_api.py), [ML services](../bootstrap/ml_wiring.py), [ingress services](../bootstrap/ingestion_wiring.py), [catalog](../bootstrap/catalog_wiring.py) |
+| [04 Training components](diagrams/ml-system-c4/04-c4-l3-training-runtime.svg) | [Supervisor](../src/application/training/supervisor.py), [executor wiring](../bootstrap/ml_training_wiring.py), [runner](../bootstrap/ml_training_runner.py), [guardian](../bootstrap/ml_training_guardian.py) |
+| [05 Serving components](diagrams/ml-system-c4/05-c4-l3-serving-runtime.svg) | [Serving factory](../bootstrap/ml_serving.py), [materialization](../src/infrastructure/serving/materializer.py), [prediction services](../src/application/prediction/service.py) |
+| [06 Code ports](diagrams/ml-system-c4/06-c4-l4-code-ports.svg) | [Training ports](../src/application/training/ports.py), [Serving ports](../src/application/prediction/ports.py), [deployment ports](../src/application/deployments/ports.py) |
+| [07 Training lifecycle](diagrams/ml-system-c4/07-c4-dynamic-training.svg) | [Training service](../src/application/training/service.py), [SQL](../src/infrastructure/persistence/ml_training.py), [supervisor](../src/application/training/supervisor.py), [ACK](../src/application/training/delivery.py) |
+| [08 Model lifecycle](diagrams/ml-system-c4/08-c4-dynamic-model-lifecycle.svg) | [Registry](../src/application/model_registry/service.py), [deployments](../src/application/deployments/service.py), [contract publication](../bootstrap/prediction_contract_cli.py) |
+| [09 Prediction sequence](diagrams/ml-system-c4/09-c4-dynamic-serving.svg) | [Gateway](../bootstrap/ml_gateway.py), [Serving](../bootstrap/ml_serving.py), [endpoint resolvers](../src/infrastructure/deployment/endpoints.py) |
+| [10 Kubernetes deployment](diagrams/ml-system-c4/10-c4-deployment-production.svg) | [Base workloads](../deploy/k8s/base/workloads.yaml), [overlays](../deploy/k8s/overlays/), [optional Dataset Build](../deploy/k8s/dataset-build/) |
+| [11 Data ownership and lineage](diagrams/ml-system-c4/11-c4-data-ownership-lineage.svg) | [SQL schema](../src/infrastructure/persistence/ml_database.py), [lineage](../src/infrastructure/persistence/dataset_lineage_schema.py), [migrations](../migrations/versions/) |
+| [12 Durable job states](diagrams/ml-system-c4/12-sdd-durable-job-state.svg) | [Domain states](../src/domain/training/models.py), [transaction paths](../src/infrastructure/persistence/ml_training.py) |
+| [13 Trust boundaries](diagrams/ml-system-c4/13-c4-trust-boundaries.svg) | [Identity](../src/infrastructure/ml_identity.py), [source approval](../src/infrastructure/ingestion/adapters/source_approval.py), [approved workloads](../src/domain/training/workloads.py), [Serving](../bootstrap/ml_serving.py) |
+| [14 Compose deployment](diagrams/ml-system-c4/14-c4-deployment-local.svg) | [Bundled topology](../compose.ml.yaml), [optional ingestion](../compose.ml.ingestion.yaml), [optional build](../compose.ml.dataset-build.yaml), [external profile](../compose.ml.external-mlflow.yaml) |
+| [15 Rollout, rollback and recovery](diagrams/ml-system-c4/15-c4-dynamic-rollback.svg) | [Controller](../src/application/deployments/service.py), [route transactions](../src/infrastructure/persistence/ml_deployments.py), [lifetime ownership](../src/infrastructure/deployment/local_serving.py) |
+| [Backend substrate](diagrams/backend-platform.svg) | [Base factory](../server.py), [module definitions](../bootstrap/components.py), [worker entry](../worker.py), [substrate design](software-design.md) |

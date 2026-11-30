@@ -1,6 +1,5 @@
 # Storage Contracts — Qualification Runbook
 
-This is work package 2 of [ADR-017](../adr/017-kubernetes-runtime-boundaries.md).
 Read [ADR-018](../adr/018-kubernetes-storage-contracts.md) for the mount map,
 publication/sync requirements and qualification limits.
 
@@ -78,12 +77,11 @@ successful completion. The namespace, PVC and completed reader remain for review
 The runner has no automatic cleanup. Cleanup of this synthetic test volume must
 be deliberate; never apply that cleanup to application/production PVCs.
 
-## Company CSI handoff
+## Target CSI qualification
 
 Repeat the **same** suite with the approved pinned image, context and StorageClass.
 The runner always uses the isolated qualification namespace, even when another
-context is explicitly selected. No company cluster is contacted by the local
-Minikube run. Example values below require operator review and replacement:
+context is explicitly selected. The local Minikube run accesses only its configured context. Example values below require operator review and replacement:
 
 ```sh
 python scripts/verify_k8s_storage.py run --context APPROVED_STAGING_CONTEXT \
@@ -101,16 +99,16 @@ that fails them; review a different backend or a separate storage-adapter design
 The final reader tests sequential remount/recovery. It does not test overlapping
 publishers on different nodes, device persistence after power loss, controller
 failover, snapshots, backup/restore or HA. Those need site-specific fault
-injection and evidence in Production Operations. All reports retain explicit
+injection and evidence from the target site. All reports retain explicit
 `power_loss_qualified: false` and `production_qualified: false`.
 
 ## Application storage rollout
 
-The base now mounts `/app/var/artifacts` as a per-Pod 1 GiB cache and declares
+The base mounts `/app/var/artifacts` as a per-Pod 1 GiB cache and declares
 ephemeral-storage resources. Existing persistent paths and the `ml-runtime` claim
 are unchanged. Old cached files on the PVC are hidden, not migrated or deleted.
 Keep the existing release/Secret/CA configuration and production MLflow profile.
 Before updating an existing application environment, inspect accepted/in-flight
-work and coordinate its stop/recovery under the runtime work packages. This
+work and coordinate its stop/recovery using the runtime contracts. This
 qualification runner does not upgrade the Foundation namespace or certify
 ACTIVE-serving/training recovery during a rollout.

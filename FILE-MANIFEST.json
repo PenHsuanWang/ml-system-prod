@@ -24,8 +24,8 @@
     },
     {
       "path": ".github/workflows/documentation.yml",
-      "bytes": 717,
-      "sha256": "53925065deefdaf2ae8021de3dc8e08b8af68382e758d88f98b2641a16e741ba"
+      "bytes": 752,
+      "sha256": "d6641387f9d69735fef0e6736128e4279fb09748b1748171ff1e9a1a31586fdb"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -53,6 +53,11 @@
       "sha256": "ffec47ce2556b3200ab15ee16137c6258fa72a1425d9b6292e5cea977487e454"
     },
     {
+      "path": "AGENTS.md",
+      "bytes": 2241,
+      "sha256": "e800a06712565e942b4d8de610e7c889d56b01a7fd6f5edc0e107990a82ba726"
+    },
+    {
       "path": "Dockerfile",
       "bytes": 1208,
       "sha256": "3f2a38f40e5c319c9db7d916ab7c16426d410ce51de0945a36dbe6610c9ffde9"
@@ -74,18 +79,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 17139,
-      "sha256": "232001ccb8c8959f29d34a3a054eeb5e28a984bf0df4f638bfa676b85eaedaeb"
-    },
-    {
-      "path": "REVIEW-P1-P2-REMEDIATION.md",
-      "bytes": 3201,
-      "sha256": "d4b5a8fae3514fe0e3529aa265fd79ac2ecaa11ff07ad1b617abc02fd8d3dc4d"
-    },
-    {
-      "path": "REVIEW-REPORT.md",
-      "bytes": 6314,
-      "sha256": "721c98ecdf5b75d6cddfd54d169065cf6be12970157494afa64f601afcbb4dc3"
+      "bytes": 14616,
+      "sha256": "ac227804b7e281dd398dd992b0ebf4c9cf3d1392a4a1c49e78f70b6953cef8a2"
     },
     {
       "path": "alembic.ini",
@@ -339,8 +334,8 @@
     },
     {
       "path": "deploy/k8s/README.md",
-      "bytes": 4172,
-      "sha256": "072e4c9b97360fcbf49c5af15447ae3ce082f1eddf80faf8400c148d98f6128e"
+      "bytes": 3961,
+      "sha256": "41bdfd77c254863f907b3cc55a7b36a175cc4d25cc9e9276a9c59bbdab3fa9dd"
     },
     {
       "path": "deploy/k8s/base/configmap.yaml",
@@ -518,884 +513,314 @@
       "sha256": "5df2bed7509847222f7e8489cfe9062af1fea68253acd31fcfab934801de9cf4"
     },
     {
-      "path": "docs/EBM_PoC_ML_System_Fit_Gap_2026-10-29.md",
-      "bytes": 31399,
-      "sha256": "b193cc3e75887eac514b4d5bd3a7dacc529487962f1f0c7b395620c8506a5003"
-    },
-    {
       "path": "docs/README.md",
-      "bytes": 5597,
-      "sha256": "a8cdbc37336c9cf6324d4f5451e04860f5ed3552783344271e16b6b21011a92e"
+      "bytes": 2938,
+      "sha256": "2308f86e8eb8f6a4c4fa9ce343b68c7acb03bdcfa0264d33282f15bf4d8e3d93"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
-      "bytes": 3242,
-      "sha256": "f6e0d7fde9ae0bc61c501f64bf0015b7f05e7636decf2eef25d2e4aa58b06b50"
+      "bytes": 2884,
+      "sha256": "99ab3d15e0c068b58c19d1b154c379dd9f6daa9e8040a7999c1ddd8d444ecdb4"
     },
     {
       "path": "docs/adr/016-databricks-batch-ingestion.md",
-      "bytes": 9505,
-      "sha256": "4d3362a83962bce9fb34471cda108b1f744252b8b3ce258d616ad294eec5562a"
+      "bytes": 8337,
+      "sha256": "3c0c2963931296fddee16d79815b562944af669084373f09a604ab41208c8544"
     },
     {
       "path": "docs/adr/017-kubernetes-runtime-boundaries.md",
-      "bytes": 7450,
-      "sha256": "d426e719c99100e3d89d2282842ef2fb2a7b0c55a5f1cb4b55fa7c68fa8dfc84"
+      "bytes": 5686,
+      "sha256": "aeafd8f8cfa0a1e4c004d29c37cc4c1f2212745067e69d99f47b5fd144e0e845"
     },
     {
       "path": "docs/adr/018-kubernetes-storage-contracts.md",
-      "bytes": 6989,
-      "sha256": "c851c832d1d60850205a5c0e4caaae13c7aa5f6a89ba2a9220f6a70ab00c7e07"
+      "bytes": 6726,
+      "sha256": "d9ff782edde38853cbb1d29841f91242d562b08dafebdcab156bd5d0cc3483a0"
     },
     {
       "path": "docs/adr/019-kubernetes-serving-runtime.md",
-      "bytes": 6697,
-      "sha256": "cd1cb070b885a2d9c1dee3c6bbe924d649860f673defc7381ac956dda52fec9d"
+      "bytes": 6549,
+      "sha256": "7c9400c8e6cc6140996b2e2a984f445634db7a4429b8f37ca1341bde4404fa70"
     },
     {
       "path": "docs/adr/020-pod-training-runtime.md",
-      "bytes": 5758,
-      "sha256": "28e0f8dc12c4e4dd87ba10f04bce93ab05eda454dcd8c36e116cba4bec66a7e9"
+      "bytes": 5875,
+      "sha256": "ea5208df6077a5b46c3a5012e14dcf1b4c5c48d4b262cc80765a096227413f37"
     },
     {
       "path": "docs/adr/021-kubernetes-acceptance.md",
-      "bytes": 3303,
-      "sha256": "937859534dcbf5830827c364c2d8511c836697f2eb9729c72c50db58c274e7b4"
+      "bytes": 3184,
+      "sha256": "309ed879221a0fdacf36f7a96f14055af3b2f1e26b190351f165aa4024e9b57b"
     },
     {
       "path": "docs/adr/022-runtime-data-source-management.md",
-      "bytes": 5486,
-      "sha256": "f60a04fc5dda17884bf6ab69824c704aca2696602cc952d090bdd05c41ec387b"
+      "bytes": 4965,
+      "sha256": "c9b19fa4da5b8e22d68d2bdf39b82d6ba145e4df1156ad51c6f8e1e467d00ff4"
     },
     {
       "path": "docs/adr/023-governed-metadata-discovery.md",
-      "bytes": 2181,
-      "sha256": "88d0b5d7c5dcf4b95a028ca553027c3bb480c0e0e6afb9f9d1fbf371775873af"
+      "bytes": 2165,
+      "sha256": "84febc56f9f406f6941ced2c54544041957bc34bb25e915e23acdf5496b4f8e4"
     },
     {
       "path": "docs/adr/024-dataset-discovery-lineage.md",
-      "bytes": 3319,
-      "sha256": "b06136bf496dae168290f854bd2981465dd838f4b0a48d5719b54762c1046636"
+      "bytes": 2957,
+      "sha256": "142d7f052fc0771a9dacdd8a868ae0b2e9fe39166197522953f6e1934a5a9c94"
+    },
+    {
+      "path": "docs/adr/025-self-service-and-dataset-build.md",
+      "bytes": 2350,
+      "sha256": "c6cd55836976ab7aad7ca33b0729ff0c5d97c8d096f4b05b08529b5e22d74817"
+    },
+    {
+      "path": "docs/adr/026-runtime-recovery.md",
+      "bytes": 2619,
+      "sha256": "35d2bd57a3cd842d41aa15f30386786a4f6b7832a7e12eb9ee2d5a47ae1917b3"
     },
     {
       "path": "docs/adr/README.md",
-      "bytes": 14815,
-      "sha256": "3cc9617d526f96ffb7dc0321c2cb013d495e72cc16dfb11bdbc35b9bb11e1f1b"
+      "bytes": 2981,
+      "sha256": "89d868974fffef259108655c36879c82f5a5559e5bd83d2b789d188b85dbde75"
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 5892,
-      "sha256": "69f19e646615c25832467bd6ea637d27f8e16b6d1e38f8874b77b36d98e4d7b0"
+      "bytes": 11066,
+      "sha256": "1dc66686f7bcd96fe43e57e59ff1774fea2e3f9f949aef490b8ca67d2457413c"
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 12912,
-      "sha256": "1b3a0492a06bf94c28e2a9b3f7243c5a06f8b7b9b8c7d122190e5913b226a2a4"
+      "bytes": 13240,
+      "sha256": "9158560da70cfd93e92bd542a2fe2a112d1195a098890920c79f1cd47cba4d1f"
     },
     {
       "path": "docs/data-ingress-implementation.md",
-      "bytes": 25656,
-      "sha256": "743527e3e4fc1de2255f59014e0371d4a07edb92cea510695aaa5a6bbdee1c2a"
+      "bytes": 21622,
+      "sha256": "808da2060868fdaafde6f820644edbe1c95ca6c70f9438a2b845518d3a4c76bf"
     },
     {
       "path": "docs/databricks-ingestion-runbook.md",
-      "bytes": 16152,
-      "sha256": "9c1cea79b7a8f8ce83c279c10b2c6ce01d1f84177c11ba08c5c72b3aef93215b"
+      "bytes": 16188,
+      "sha256": "f41e03fe7207138258fa2ac5b38f186b45755ac5e49bf8a704c31ecad5491978"
+    },
+    {
+      "path": "docs/dependency-recovery.md",
+      "bytes": 8775,
+      "sha256": "ecf12356172bf2eb7eb1034c707ae205b56c3cc4365a5f4c16f0820b8b60ea27"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 29938,
-      "sha256": "faf842cd6c3aa1826cfd6d5ad5c87597e5cf4e2dbb78090d862935535a627528"
+      "bytes": 28640,
+      "sha256": "b92155e3faf6f384265bf8199e2ffc12bdd92c65f43bcd6bb7e733b036edd38a"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
-      "bytes": 11352,
-      "sha256": "7a2f745a11f3745d026a008bd5438ce785ab0d97fa1e506c2f62791a3bdf0ea0"
+      "bytes": 11367,
+      "sha256": "4e23a7f86b727337eb37185a32c5c6defb41e20e70e7b6c7c32e99bfe20de03f"
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 7581,
-      "sha256": "b4bb7b497f3be7edb59e908d6742077dd837a806d5661821fef175a3adf520d5"
+      "bytes": 7001,
+      "sha256": "0297ac3f3500f13ba768e9517d209fe7980c744d5b9d0254cfbb61d7a7c3dc76"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
-      "bytes": 25101,
-      "sha256": "fdae18558c54eb2f6120e8791ccd3e994d922bf8f5497ecf282ef5ab48ab1ae9"
+      "bytes": 3412,
+      "sha256": "9f27c690c6e88dcbc31ba070a653320e8fe997200a6535fbd6ce2d5dc33b7df2"
     },
     {
       "path": "docs/deployment/kubernetes-serving-runtime.md",
-      "bytes": 6924,
-      "sha256": "749185868f6eb9cebe31b3f0327fec80f6e1986ab3ef9bcb2b6866b008e4c7d2"
+      "bytes": 6937,
+      "sha256": "e63e3b4378daba60be070fe162ec2c44bca51a2769a12a2b03621ccb886623cc"
     },
     {
       "path": "docs/deployment/kubernetes-staging-runbook.md",
-      "bytes": 9121,
-      "sha256": "6a4f68b93bb5516755e7a0154dbe8871eaf2ae67a17e34f9c32f1a8a49e3cc5b"
+      "bytes": 7990,
+      "sha256": "d7c6376c964e92ea3683f3ebc12229cff1063da0da82fcc790ec0db88be12cac"
     },
     {
       "path": "docs/deployment/kubernetes-storage-contracts.md",
-      "bytes": 6111,
-      "sha256": "aff74a0d0c2fdd5abe7c003e9062a2054e59556672367995f1b2fd3bf8cc9031"
+      "bytes": 6024,
+      "sha256": "78cbaa9d28c53961a9ea501f62609df0041a3342e482b0512234c4c14b86e15e"
     },
     {
       "path": "docs/deployment/kubernetes-training-runtime.md",
-      "bytes": 6561,
-      "sha256": "ea2c26e924b7ffc913a7e12f46a92ee1671bbfc9501329ecc4f038e880ab569f"
+      "bytes": 6726,
+      "sha256": "d2fefedd6549777aba2cfde19df1d5a8ea746cbd46efae3a7af723c3efe32187"
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 60145,
-      "sha256": "6e5028ffb573d6527f2864ecc6216c2fbcaa8052bce958753bbc76a53534b660"
+      "bytes": 59565,
+      "sha256": "49606d9713d85de12458b282a8d94b1544cf7ff9c7f10029a294f22c31528c7f"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
-      "bytes": 10972,
-      "sha256": "18e905bd00e63d4e16149e44b00b214df4b7a746434b1250324c78733b139c69"
+      "bytes": 4602,
+      "sha256": "b883d6d54a98b2c7bf7e9c5cb345e9621af435c04aeceba308e4ab6a54be795e"
     },
     {
       "path": "docs/diagrams/ml-system-c4/01-c4-l1-system-context.svg",
-      "bytes": 9961,
-      "sha256": "265d39c5b65659d83643bb45d1eb283eb2f14ac40d718aaf0a13d783505a4054"
+      "bytes": 5977,
+      "sha256": "aee9f07c6eae18cce138cde01f1962c8ab98a4fd41003ff6f957fb0755744f06"
     },
     {
       "path": "docs/diagrams/ml-system-c4/02-c4-l2-containers.svg",
-      "bytes": 19319,
-      "sha256": "4aa8ec6d8a1d5772666c0feac31bd46ccf759939082e9e90dcfec9995a6d99cb"
+      "bytes": 6668,
+      "sha256": "b30174ff39fe2ca9f40bf0b43c1e60a649635c7554a9126188635c5f17b7b724"
     },
     {
       "path": "docs/diagrams/ml-system-c4/03-c4-l3-control-plane.svg",
-      "bytes": 14636,
-      "sha256": "07743e41a3fe4d047162f84e14c746db76f3e1e589d1083b099d1a675a620829"
+      "bytes": 5146,
+      "sha256": "575115d98f5629cc982a6c109fac2ffc74db56b96deb58ecd7c51dff8a509308"
     },
     {
       "path": "docs/diagrams/ml-system-c4/04-c4-l3-training-runtime.svg",
-      "bytes": 10470,
-      "sha256": "05e5ef8d5c04965ecb8bd0b0f51e56407eb38a2ba4011ae8302025736cf90486"
+      "bytes": 5380,
+      "sha256": "cf8c42bbb4f3581880a4fbe75bef331b747c468f7ea44f40e514e0dea1152126"
     },
     {
       "path": "docs/diagrams/ml-system-c4/05-c4-l3-serving-runtime.svg",
-      "bytes": 11183,
-      "sha256": "e3a32287bab7b202eb75fe248813b9d540db0d8a8f6262c2dd0ec2ee1e8dc530"
+      "bytes": 5566,
+      "sha256": "8375d0dc2e4af6d0a834a0db8b176fa09f2f81d2e980ec90644ffc2002147ec5"
     },
     {
       "path": "docs/diagrams/ml-system-c4/06-c4-l4-code-ports.svg",
-      "bytes": 12776,
-      "sha256": "e4daad16667f61811345be8b75b3492f8464253d8a7155ee663620ee12b1ceca"
+      "bytes": 5748,
+      "sha256": "427b26748886a7f03735e6068e39db45241bc06cd716ff81c794c9dd8e63c8b6"
     },
     {
       "path": "docs/diagrams/ml-system-c4/07-c4-dynamic-training.svg",
-      "bytes": 12943,
-      "sha256": "e6ff7abc92d1234a4fa5cba1aafc5850d9373bdde374487c233f5c4eac77c6b5"
+      "bytes": 7318,
+      "sha256": "3e9005b0900ba79cebb9701eb806c85b235ea8c49e1a23373eba04ea7abbd383"
     },
     {
       "path": "docs/diagrams/ml-system-c4/08-c4-dynamic-model-lifecycle.svg",
-      "bytes": 13027,
-      "sha256": "30945aafc28185afb863dccda17ba594aa46912c104c16adacb18eb8e6f76146"
+      "bytes": 4862,
+      "sha256": "e1cb9dbd6793c20cceded5f267b19710d073174e5a1af6d6f9324c939d073735"
     },
     {
       "path": "docs/diagrams/ml-system-c4/09-c4-dynamic-serving.svg",
-      "bytes": 10683,
-      "sha256": "7e1ac308ce0629d4d9f03a913f946960141f2271eff341508ab16a0bd6b152f2"
+      "bytes": 5226,
+      "sha256": "ab03ae0272ccc72ae0965988cff992fe840ce4eb02d6a48346e09aa9094be674"
     },
     {
       "path": "docs/diagrams/ml-system-c4/10-c4-deployment-production.svg",
-      "bytes": 12940,
-      "sha256": "dccafcba6760ffe555ee6ed36bee6f4b64e303ade0182f74e12cf240b375a28d"
+      "bytes": 5760,
+      "sha256": "502eaf847f89f54b4fc5aa4a71e70fcb30064f848a9888f0a0ad8a98690677c0"
     },
     {
       "path": "docs/diagrams/ml-system-c4/11-c4-data-ownership-lineage.svg",
-      "bytes": 12467,
-      "sha256": "05e357ecc9ee4ed14c7bd82fcc3678b2284e522838dcf91e02d2568c2999ea5e"
+      "bytes": 6317,
+      "sha256": "5719132894a1d82aeafa0e48570ee5ba6f699306e683c1f53772f78bed10ea1c"
     },
     {
       "path": "docs/diagrams/ml-system-c4/12-sdd-durable-job-state.svg",
-      "bytes": 14873,
-      "sha256": "f3066e52e7e89bea06457c59abe02cc297debb77fd8aec5555611b52c7ad0f8b"
+      "bytes": 6143,
+      "sha256": "5dc1232cf8f54c33c29593dc291b92961d659442baa5e60cd331b77eddc770ee"
     },
     {
       "path": "docs/diagrams/ml-system-c4/13-c4-trust-boundaries.svg",
-      "bytes": 10220,
-      "sha256": "e3a3aea8599a05af183088fdd8332295bb8f3f5de0d671b6c8ac915f8c2e34ed"
+      "bytes": 4575,
+      "sha256": "6590ec409c45b87f6ae710a5a4f4e0d811033b758713c1d667f55f63c34d2978"
     },
     {
       "path": "docs/diagrams/ml-system-c4/14-c4-deployment-local.svg",
-      "bytes": 11670,
-      "sha256": "c1f4a6e6e7e9b3c631cc450182097541e7e45d4b5b2149f8d5e0f8369a46b2b9"
+      "bytes": 5798,
+      "sha256": "f7e70f0ee88a2938da00903455db5ac5cb355d33d18ea5ef5ad72ae37c5c07af"
     },
     {
       "path": "docs/diagrams/ml-system-c4/15-c4-dynamic-rollback.svg",
-      "bytes": 11157,
-      "sha256": "807c97ee6458a1e3513e8f7feda2b9e4e87fae1ab1812578c2a98df6a628eccf"
+      "bytes": 6180,
+      "sha256": "2397f126386c4b4adff042188394b2486143c9ffd5b105bc128530bb5be75fd0"
     },
     {
       "path": "docs/docker-validation.md",
-      "bytes": 8806,
-      "sha256": "dbb92b337d40e4459526c452ad80019e4fa24a263b77cc06ba3065ee6d429990"
-    },
-    {
-      "path": "docs/ebm-e2e-verification.md",
-      "bytes": 5101,
-      "sha256": "1a3bd39cb1b9f169eca4201a1ae4c0125a172743c354558e2c008a862313a4d7"
-    },
-    {
-      "path": "docs/ebm-implementation-status.md",
-      "bytes": 11905,
-      "sha256": "16031133694c8f89b9f78bf65ffd5818a27a7d324cc6566dab7cc5ce746fa0e2"
-    },
-    {
-      "path": "docs/ebm-integration-plan.md",
-      "bytes": 5253,
-      "sha256": "8dd9eb42f69842c8e0f33cbf35b564397f001f898cfe6731aebaa1db57f92f18"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/README.md",
-      "bytes": 1731,
-      "sha256": "822c8c5b45b5518bff51663214b7d9ad6789657944f56974b3f698d2f85206e1"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/SHA256SUMS",
-      "bytes": 2034,
-      "sha256": "3dc5867c72bd012b0dfb6319e231aab8ce7fac889320cb70193c3c856c8dfaaa"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-boundaries.log",
-      "bytes": 30,
-      "sha256": "696f9a58b43691031967c73d000d780b3a8af9ba63ab8a495f2654864112c156"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-documented-tests.log",
-      "bytes": 98,
-      "sha256": "285a0fcb19d88aef8d3a8bf03456688755f33b03ab786144fe993e1bc0fc4738"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-format.log",
-      "bytes": 28,
-      "sha256": "c7a0bcb17dd5241a1dbb2b254c0354df368df4aaa0047285c2c961a709803a57"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-materialize.log",
-      "bytes": 1602,
-      "sha256": "7d26d19ea51fafb36c93e97d7d5e4fa66a6682c039dbd77fc6ea91f5f8c8280d"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-mypy.log",
-      "bytes": 45,
-      "sha256": "0cd98cfd5b35e0e85b86d75459966f02562f9c10fe59fb3d86271d1b9fa33e5c"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-review-tests.log",
-      "bytes": 99,
-      "sha256": "dca494ad5ea7a502fc4f1aaa6b1ec2ba688cab969d437edf46d0e3bc6e02cb18"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/background-ruff.log",
-      "bytes": 19,
-      "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/compose-summary.json",
-      "bytes": 527,
-      "sha256": "7c57d1e87dc0b114b81d71ba5fc9edd2f46b153886d31a45928a8e89833013b2"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/delivered-document.json",
-      "bytes": 2067,
-      "sha256": "ebf71fa49194d17b765e169d80960d69c2149e8fd681712b49cb19bbdd341c9a"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/final-background-mapping.json",
-      "bytes": 1500,
-      "sha256": "7ec71dfa456d41448cab1c8d67b86f1f3e980fe5045eaa079d1a216cf330f47a"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/final-sync-mapping.json",
-      "bytes": 1019,
-      "sha256": "5d62f62488ea991c67b08c04a4f0719b0b118eb57072c5f81731efb4c6ebbfe1"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/kernel-contract.json",
-      "bytes": 293,
-      "sha256": "86b866da27e379f5fc52b91b9d18069f0867fbd25b82bb1fa6ae59e14f2fe36b"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/summary.json",
-      "bytes": 4113,
-      "sha256": "13f8602d691ec95a6dd81448f49574309249d9824a0d499f1f588c6468ac4588"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-boundaries.log",
-      "bytes": 30,
-      "sha256": "696f9a58b43691031967c73d000d780b3a8af9ba63ab8a495f2654864112c156"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-documented-tests.log",
-      "bytes": 98,
-      "sha256": "fd18a4da724fec169567e0bb4f48b9b6b70de87b21fe3e66c44b6d74cdeab98c"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-format.log",
-      "bytes": 28,
-      "sha256": "2db62cbf405a23e5ee25cc14249179fe9c17f40a1b3b99d839d497ad879c7384"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-materialize.log",
-      "bytes": 1115,
-      "sha256": "28a552997eba17d44fabd23cafcfc11e156252add754485fab54bb7f52c365c7"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-mypy.log",
-      "bytes": 45,
-      "sha256": "749c760efef02805f6b5a0336f3a75504bd2c15fdd98962720faca6c94956f55"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-review-tests.log",
-      "bytes": 99,
-      "sha256": "f374d45aa1a832cf5c888b78fa022f02ac39cdea4b2c0a2fd154f44805163a71"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/sync-ruff.log",
-      "bytes": 19,
-      "sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/test_items_background_contract.py.txt",
-      "bytes": 8412,
-      "sha256": "292dd159b4d8871a7712bf16bddc29ab29ff5b1eed786a22366294bf81fae3f5"
-    },
-    {
-      "path": "docs/evidence/developer-guide-2026-10-24/test_items_contract.py.txt",
-      "bytes": 7249,
-      "sha256": "06cc99c8bc3a5a724338703a19bf6c1c74c7d57311de0fcb5ba94aa2d0e46161"
-    },
-    {
-      "path": "docs/evidence/ebm-e2e-2026-11-13/report.json",
-      "bytes": 12056,
-      "sha256": "632bbaf40927c270d54bdea40f15e1f3d46c9193f8879a4291f2428fad2a1128"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/boundaries-final-head.txt",
-      "bytes": 30,
-      "sha256": "696f9a58b43691031967c73d000d780b3a8af9ba63ab8a495f2654864112c156"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/boundaries.txt",
-      "bytes": 30,
-      "sha256": "696f9a58b43691031967c73d000d780b3a8af9ba63ab8a495f2654864112c156"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/final-focused.txt",
-      "bytes": 99,
-      "sha256": "1776bafe76955d7f48dcfe76940c09301ef7a1070ec83a1f45187ca2ccd46025"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/init-compose.txt",
-      "bytes": 316,
-      "sha256": "e4c4f7b7760e3e2e2c4eada538574775d79cd3b83e0a630db53fa9999099d063"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/postgres-final-head.txt",
-      "bytes": 99,
-      "sha256": "1a5f7f1582fad378348b60f4e2396c18eabc9f5a8f10d4b18db2ae3bbc8d45b7"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/postgres-final.txt",
-      "bytes": 99,
-      "sha256": "da6d1d5547ae93561777c7649f0b9460b6120a5fbecfc79427c242489466d44e"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/qualification.json",
-      "bytes": 5321,
-      "sha256": "3b61a3dff789ea68dd3af0b9e9a3ea1e30cce0290a5bc85bc8a4b967aaddbb56"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/quality-final-head.txt",
-      "bytes": 90,
-      "sha256": "59fea3f50b658d4b7a5110c613b6c07e2a85076ea95a5d4307e739b4c83a9257"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/quality.txt",
-      "bytes": 90,
-      "sha256": "59fea3f50b658d4b7a5110c613b6c07e2a85076ea95a5d4307e739b4c83a9257"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/regression-final-head.txt",
-      "bytes": 2075,
-      "sha256": "88178ed4686eae294ec6a30a01b0b75d0d5adef4e67449c178b8f7e33941d703"
-    },
-    {
-      "path": "docs/evidence/governed-discovery-20261126/regression.txt",
-      "bytes": 2057,
-      "sha256": "27fedb252c6a0e958685c587d96e7c0a533ca56fb92adedcfaa1895080ccd08e"
-    },
-    {
-      "path": "docs/evidence/k8s-acceptance-2026-11-18/compose.json",
-      "bytes": 2007,
-      "sha256": "1a69a4b90f793b9f88f8f6d7349e6872461b4174b20c06d8f16f32ac7f5c84b6"
-    },
-    {
-      "path": "docs/evidence/k8s-acceptance-2026-11-18/kubernetes.json",
-      "bytes": 26161,
-      "sha256": "93f770f921278eaba7027606e95bcefa05c37dd5e62660fd8d0b5036b29d750e"
-    },
-    {
-      "path": "docs/evidence/k8s-acceptance-2026-11-18/qualification.json",
-      "bytes": 1484,
-      "sha256": "247187cb6404111de908500f0db6f612dcbde5c4ec5654b77822084ff1510f42"
-    },
-    {
-      "path": "docs/evidence/k8s-foundation-2026-11-17/result.json",
-      "bytes": 2522,
-      "sha256": "f5662c7369100c6023d2a928e615e54620866e8564ecb051a574c97eaaa24142"
-    },
-    {
-      "path": "docs/evidence/k8s-serving-runtime-2026-11-17/result.json",
-      "bytes": 8858,
-      "sha256": "c3f71e1bef298e4e022957bfc3b1f1c3fc5f6e9ad49844324496488b22c7eb30"
-    },
-    {
-      "path": "docs/evidence/k8s-storage-contracts-2026-11-17/result.json",
-      "bytes": 1754,
-      "sha256": "8ca0811537e002662b85743ad451a5696e1c6d87fdaffaec00f4cff4c4ef2a5b"
-    },
-    {
-      "path": "docs/evidence/k8s-training-runtime-2026-11-18/result.json",
-      "bytes": 17218,
-      "sha256": "18c5c8af8551d38ab6b8fc0d0db6b1ac2c523ad831d3ffad1fd1bd885f6ecb0f"
-    },
-    {
-      "path": "docs/evidence/ml-cpu-2026-10-29/README.md",
-      "bytes": 2193,
-      "sha256": "ddd226782decb605fa8d9317b7c6900b8a18cdfe58970c74644b2b4d9ae537c9"
-    },
-    {
-      "path": "docs/evidence/ml-cpu-2026-10-29/host_selector_plugin.py",
-      "bytes": 532,
-      "sha256": "604931f7a74758ee5565c696f415c5cecbe7d6fa4fcc8e150bba8841f657694b"
-    },
-    {
-      "path": "docs/evidence/ml-cpu-2026-10-29/junit.xml",
-      "bytes": 28733,
-      "sha256": "e97a63b7ff0a0e6fb26db70449702fe97b64b23913fd854e857c4a4c9642497a"
-    },
-    {
-      "path": "docs/evidence/ml-cpu-2026-10-29/result.json",
-      "bytes": 1976,
-      "sha256": "150909eb87dbae7189724c09310bfffe464a19b6f1844ddea66464cefffa96d1"
-    },
-    {
-      "path": "docs/evidence/mlflow-dependency-recovery/postgresql-closure-gateway.json",
-      "bytes": 1395,
-      "sha256": "cf40589af49248e1a4edf9aad7e73da7299ab938888de0d721f317a7f1b5ae2e"
-    },
-    {
-      "path": "docs/evidence/mlflow-dependency-recovery/postgresql-recovery.json",
-      "bytes": 883,
-      "sha256": "60884b0d08c72733745fdb28e111f97a3072ee936bc8485b07cc4ab9d685a2e8"
-    },
-    {
-      "path": "docs/evidence/prediction-endpoints-20261126/ml-regression.txt",
-      "bytes": 2698,
-      "sha256": "6b1e67ac58db29f85c1d92116f2ee26f4e2d05c690f0abad6ed0937ce50b3612"
-    },
-    {
-      "path": "docs/evidence/prediction-endpoints-20261126/postgres-focused.txt",
-      "bytes": 772,
-      "sha256": "4b04ee3743e316b1d072e71e68a1ccd4aeadb2dd750e6c56af166afe0df3bc11"
-    },
-    {
-      "path": "docs/evidence/prediction-endpoints-20261126/postgres-migration.txt",
-      "bytes": 87,
-      "sha256": "7c388da820f7bd3dcfde3c62f9d973dff319236f4113308f5fe7e39cd0bed090"
-    },
-    {
-      "path": "docs/evidence/prediction-endpoints-20261126/qualification.json",
-      "bytes": 2199,
-      "sha256": "3a30122e6c1ccb327087ba2218e44e87043af94f80aacf05c4216d5c71220849"
-    },
-    {
-      "path": "docs/evidence/reconciliation-liveness/final-review-postgresql.json",
-      "bytes": 1836,
-      "sha256": "6e8a4f5bac03ed2f4296f22577d864cd9db8c38b5c8d6789490dcfa310096eda"
-    },
-    {
-      "path": "docs/evidence/reconciliation-liveness/postgresql-delivery.json",
-      "bytes": 1444,
-      "sha256": "b5ea566c6e52a3a1443599e31c84c3b917e650f1cbfd0fd3524103b1777ef962"
-    },
-    {
-      "path": "docs/evidence/reconciliation-liveness/postgresql-serving-isolation.json",
-      "bytes": 1206,
-      "sha256": "f2cec8339d7bf0fb73a56bd717a3960ff0eb1a8df1d80031055ff4aeacd27eac"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/SHA256SUMS.txt",
-      "bytes": 420,
-      "sha256": "cd46324515d00f42e493d4b18fbde3b200aa3f1b2a86c5ad5ecce9f09d081e9e"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/commands.json",
-      "bytes": 6413,
-      "sha256": "6d70708d29aff02aafce5901ea2c0c1ccf801a7dd294900ec0ba4ea9e8a44d71"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/gate-results.log",
-      "bytes": 613,
-      "sha256": "eaba65710b3bb9c3203e0f7180654b701cbbdc36440da095bd72af243e295c7a"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/log_probe.py",
-      "bytes": 538,
-      "sha256": "2e19938948f0edd263716a84541e8efbd6446219aaf19e2608a2d7a7b7ab73c8"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/representative-events.jsonl",
-      "bytes": 25448,
-      "sha256": "a8f04773ec947c526a2db3fb6e02ba96816b7f3555d011c60863246439fe27f9"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-20261130/verification.json",
-      "bytes": 7898,
-      "sha256": "93728db982b5f6965b3f3294309cc8ae0823043a93cfa4d2f33ca504e52d6817"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr-a-final.json",
-      "bytes": 9653,
-      "sha256": "08d9807711a17de6a1f71fd1bb760e15cf2c39e6c1e5ba31eaf213af1039ea29"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr-a/SHA256SUMS.txt",
-      "bytes": 266,
-      "sha256": "f3dd7cdf0bb89d2ea6e0532463877199d69136c7280181d1c266962b8f3f6c90"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr-a/representative-events.jsonl",
-      "bytes": 38143,
-      "sha256": "6ee59eab7cb17a6910134543298e484d457972bbb446ec4598563b2c4a954558"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr-a/review-description.md",
-      "bytes": 1590,
-      "sha256": "63ef9b154604f67af0837e047793afd858c4822286e735c6800e4265b8bf1bcf"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr-a/verification.json",
-      "bytes": 7861,
-      "sha256": "7cac866f0e579ad6622c289ea73ee745bf21bd325202725385640ff55253bf0a"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr26-20261130/SHA256SUMS.txt",
-      "bytes": 351,
-      "sha256": "19f778abb6f17f546d32593b2ce9225b2e97fd8ce388cbdadb99c81ddc077ccc"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr26-20261130/commands.json",
-      "bytes": 5503,
-      "sha256": "43edc3ab8e8e66b7b5e8d510df3a8fd685de9ff409b276921817485851f74a81"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr26-20261130/logger-callsite-audit.json",
-      "bytes": 28980,
-      "sha256": "8761b5281e3d18f17a115d2f7cb636f30cb27ed5799eec64d663e60ad20fae08"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr26-20261130/representative-events.jsonl",
-      "bytes": 15033,
-      "sha256": "afe151f3d0974d6e4377faed06ffea2772834e591526bc7893deee1f9b15d987"
-    },
-    {
-      "path": "docs/evidence/runtime-observability-pr26-20261130/verification.json",
-      "bytes": 10428,
-      "sha256": "cab5f3a95b6cb715a28d81d552774f09b4b12cb7f35b8c4742bb92d73a613c51"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/checks.json",
-      "bytes": 4158,
-      "sha256": "ca3e826cb695ac0fa95829499f29158d0ec5879a38fb1a3c4005f480dbc35765"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/closure-checks.json",
-      "bytes": 3330,
-      "sha256": "3f16714bfe4b60a8cab6bf786050bcd10b6db7ade3af1ec787aa10d8fb6294bd"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/compose-result.json",
-      "bytes": 2009,
-      "sha256": "232d81272afcaae9b309d5ab5e1df2e5b7b6e829a84402794515b8740eb70345"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/ebm-e2e.json",
-      "bytes": 9589,
-      "sha256": "6a0cb83b49d2cebaa8b3e64b3df4f95285551a7a6d3e353a39a23f1bf055aedb"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/qualification.json",
-      "bytes": 2348,
-      "sha256": "5bb10202faaadf5813a4387f450d8ec72fa1bcffda71501ce2b367e0b6cabee7"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/review2-checks.json",
-      "bytes": 2804,
-      "sha256": "9423e3e2a17a345cdbc7c71d0a28924f58ebe199e9f60fd540359336fce6f6c8"
-    },
-    {
-      "path": "docs/evidence/runtime-sources-20261125/review2-postgres-processes.json",
-      "bytes": 5917,
-      "sha256": "c71aaf7ba1588c6065a27f4ac97a32f2204e6b7ae20567bbc53c06b58fa0310d"
-    },
-    {
-      "path": "docs/evidence/serving-runtime-recovery/README.md",
-      "bytes": 3718,
-      "sha256": "fd514c203f04056478e53db658d2ba9ba4ff8441eab6df8f4711dbfd401bafb7"
-    },
-    {
-      "path": "docs/evidence/serving-runtime-recovery/compose-result.json",
-      "bytes": 3873,
-      "sha256": "151ab6b5085d627659e4327a66fa018f305c4b5e06073bdb8b7e416bc03568a6"
-    },
-    {
-      "path": "docs/evidence/serving-runtime-recovery/compose.yaml",
-      "bytes": 1750,
-      "sha256": "6b7e49fe11dc2d6507fb11278dfd187731edc31cb0d873150c2167f9ecd8b996"
-    },
-    {
-      "path": "docs/evidence/wp2-review-closure-20261127/qualification.json",
-      "bytes": 10819,
-      "sha256": "3dfb49d6dfe9c65982fac6acf11926f42c01ca761707f05c34f92f7361d49e23"
-    },
-    {
-      "path": "docs/evidence/wp3-dataset-discovery-20261127/qualification.json",
-      "bytes": 10919,
-      "sha256": "1dd0628b86fcae805711a28d941e573475228475c72183071f86db2c1aa8bc19"
+      "bytes": 8799,
+      "sha256": "65e03251685a265c661151fa1c05d41e411a7ae3b787c94ae7f2735862dc357b"
     },
     {
       "path": "docs/glossary.md",
-      "bytes": 4561,
-      "sha256": "a5920df302522122b9cc2a0927aae288cad0847e66823db773333dbe6a09eef3"
+      "bytes": 1747,
+      "sha256": "2b256bf554135e97444c9b0d4b92829226d62841591815edb35486b693c90c60"
     },
     {
       "path": "docs/implementation-status.md",
-      "bytes": 8291,
-      "sha256": "923631f65ed236809e1b77d19f78893912c655c0172fe638d57b1c822a850ce2"
+      "bytes": 3375,
+      "sha256": "6e685b3d5ae4fe335ff6cca4689aee37ce8709269f2d68fbf0c8cb034ad366b4"
     },
     {
       "path": "docs/microservice-contracts.md",
-      "bytes": 30795,
-      "sha256": "8714afc8beb0a2a32b3643e43808c0cee9b20e5717b66bc11b1374c8d6f863ad"
+      "bytes": 2554,
+      "sha256": "212484fb3114ca3532ad3d1f888636fbb3cff220788ef3db4afb437fc85f6d8c"
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 49917,
-      "sha256": "78ad7b7cdbe442b329d38e4a7cd304ffd6e924519a1aa3fe7c4b6510faa4cfd2"
+      "bytes": 50147,
+      "sha256": "e7360a26f6046553cf3ced43dccc33b1ef1a86a3d03907a6e895391b5756f6cf"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
-      "bytes": 1789,
-      "sha256": "fc1af7390cd5a71bef569c3bc488d8efe9bffc5c9ddf82aacd5bf3da86d6097b"
+      "bytes": 1626,
+      "sha256": "dbf61c73c302402d8d72ef8b54f55c38304a1162d2f2302440f87dd2152dd0bb"
     },
     {
       "path": "docs/module-spec.md",
-      "bytes": 27047,
-      "sha256": "f59bad0c243161147eee9d6c4c01918cb1d0301d3ce70117f7075f10f7adcf31"
+      "bytes": 2463,
+      "sha256": "6767d07844cd04726090993082fb4c8c329e5f17691313ade0b40b6a1c6e6ce1"
     },
     {
-      "path": "docs/plans/dataset-discovery-lineage.md",
-      "bytes": 3986,
-      "sha256": "d084c810c4050bca37bfe95d1e919907fa7a76a870a3a602514c10bdc59954c6"
-    },
-    {
-      "path": "docs/plans/governed-discovery.md",
-      "bytes": 4160,
-      "sha256": "2a9de449f9ad533ce20954312d499ec3f130a53935070db7e8d330d273dc336f"
-    },
-    {
-      "path": "docs/plans/prediction-endpoint-discovery.md",
-      "bytes": 24501,
-      "sha256": "42bee0477a7dc602ebb63a114f1765a4cd8d4328cb47e82b2899b4f3b1bc457f"
-    },
-    {
-      "path": "docs/plans/self-service-api-inventory.md",
-      "bytes": 19204,
-      "sha256": "7cacd80101bd39caa4914bfaf94fa663debad84dc1cb792eaa3bf4fb1a8793d5"
+      "path": "docs/prediction-contract.md",
+      "bytes": 9327,
+      "sha256": "d41dd93d3d4ac0c8394cd9ee57ebfb273772a2c1f6ab7a373ce2d0597c42e213"
     },
     {
       "path": "docs/pytorch-ml-system-hld.md",
-      "bytes": 37418,
-      "sha256": "a3c70c39fc00902a847e5110d3a1b9065c6ec46a9e6885a9af2a9e25ece01c7b"
+      "bytes": 4058,
+      "sha256": "8c5cb19d1258af4698985ba44c2b711306dee0eb28fa2486baa91dcce66481d2"
     },
     {
       "path": "docs/pytorch-ml-system-lld.md",
-      "bytes": 103481,
-      "sha256": "30f975f28ffcade098218a628617a4e30ae93c6a86bf8d4f152fe4532a690883"
-    },
-    {
-      "path": "docs/references/README.md",
-      "bytes": 1292,
-      "sha256": "16c42b6b029914a291f2f17d045dc2e66726836209aa50fa8b8aa1ab7c7cf950"
-    },
-    {
-      "path": "docs/references/pdm-solution-kernel-original.md",
-      "bytes": 34405,
-      "sha256": "4a300386e0d18561a797027def0694d75bdcad656034fe9c8212c87435a25593"
-    },
-    {
-      "path": "docs/references/pdm-solution-kernel-original.svg",
-      "bytes": 32763,
-      "sha256": "aeb74970cff7a5c4b1b3b558b46ba0b6315a864bc160f43f38451279c8b2017a"
-    },
-    {
-      "path": "docs/reviews/databricks-ebm-staging-evidence.md",
-      "bytes": 5479,
-      "sha256": "02497a7f43c5853393a2794680ff283810848ed503690db47ea6bb518c4a2eb4"
-    },
-    {
-      "path": "docs/reviews/day1-deployment-2026-11-10.md",
-      "bytes": 8116,
-      "sha256": "38ba8fa2c80f38fb10b3d50e7e1223f3772e2baf054e778a1242a7ec68e490e7"
-    },
-    {
-      "path": "docs/reviews/discovery-contract-hardening-report.md",
-      "bytes": 17943,
-      "sha256": "ab615f1c22a262b486ee1bc35c24011d7c846a50081a33c2402e3ca879db9512"
-    },
-    {
-      "path": "docs/reviews/documentation-code-audit-2026-11-19.md",
-      "bytes": 8134,
-      "sha256": "041a8a93868affa2a2122187c3051b7b84378828b951861b1d4c68d7fb631dff"
-    },
-    {
-      "path": "docs/reviews/governed-discovery-report.md",
-      "bytes": 14705,
-      "sha256": "ee1caa2ae6a28dcd49ae4bec8f92f6fada5ce7f0340b7ef0c03213205af121ff"
-    },
-    {
-      "path": "docs/reviews/k8s-acceptance-2026-11-18.md",
-      "bytes": 8122,
-      "sha256": "8b19028cccbe7537600314e0390c30262cc757fd61970c25a354008675d0d7f8"
-    },
-    {
-      "path": "docs/reviews/k8s-foundation-2026-11-17.md",
-      "bytes": 5119,
-      "sha256": "24c84aff94623a81e941861dc70be9c3ee3377a26549e1723eaba89f297e5fd2"
-    },
-    {
-      "path": "docs/reviews/k8s-serving-runtime-2026-11-17.md",
-      "bytes": 6014,
-      "sha256": "7b4f5cc7c1823c64d08c32e1516f971ecff68e3557fabdef47ea29ed892713d7"
-    },
-    {
-      "path": "docs/reviews/k8s-storage-contracts-2026-11-17.md",
-      "bytes": 3895,
-      "sha256": "edde58cb651c00a02e68e122f781d7efbd8a518bf26816981f6ad6fcded1bfcc"
-    },
-    {
-      "path": "docs/reviews/k8s-training-runtime-2026-11-18.md",
-      "bytes": 7155,
-      "sha256": "04fc76e8046da4663614d9f9b032a9fb95d83e809c490d9e82dd8622ee5696a7"
-    },
-    {
-      "path": "docs/reviews/mlflow-dependency-recovery.md",
-      "bytes": 35265,
-      "sha256": "9ba481e30b7833970cf65c602d6855d7e5aca9b32c6a92d5aef379e1e25b024a"
-    },
-    {
-      "path": "docs/reviews/production-profile-check.json",
-      "bytes": 1312,
-      "sha256": "09b59cc73b5431a499bd5d291a6cf6e27a3120cbd62256f5f3364745dfaf82c1"
-    },
-    {
-      "path": "docs/reviews/reconciliation-liveness.md",
-      "bytes": 31499,
-      "sha256": "71dfbc7118228765cdfb7f2345484ea288b035c4e51aa09e4ada72c360cd824c"
-    },
-    {
-      "path": "docs/reviews/runtime-observability-hardening.md",
-      "bytes": 17577,
-      "sha256": "94fe5c3b161844968184b855db028c17b4c5e7dc4ea81f8d61ba9054ea03c21d"
-    },
-    {
-      "path": "docs/reviews/runtime-observability-report.md",
-      "bytes": 39495,
-      "sha256": "7fed245e9e815bde333b485857252a68d36bc70291c2a971814e1cc6da54f8b0"
-    },
-    {
-      "path": "docs/reviews/runtime-source-management-plan.md",
-      "bytes": 2448,
-      "sha256": "ec4f3e5af8b86972e6c37da9381214cc92607d543ec789643ffb561eabf56840"
-    },
-    {
-      "path": "docs/reviews/runtime-source-management-report.md",
-      "bytes": 31220,
-      "sha256": "b2ccd51f1c162545ea5699188c002d07110607cae9d8721188b79acf4a3c5a71"
-    },
-    {
-      "path": "docs/reviews/serving-runtime-recovery.md",
-      "bytes": 36224,
-      "sha256": "009fb78651fa132ccedafa73549c01aff02da1c038805cf75401c58cb83cb269"
-    },
-    {
-      "path": "docs/reviews/wp1-api-foundation-report.md",
-      "bytes": 10744,
-      "sha256": "85754a90ee2df96d4fc0d4f518e7358fa0e2b4db0a60ea057206194f7e137039"
-    },
-    {
-      "path": "docs/reviews/wp2-prediction-endpoints-report.md",
-      "bytes": 15533,
-      "sha256": "960887b9bbc6cec9bbacd01f59374e50663efa6afeb24017a2efe07050dbdba5"
-    },
-    {
-      "path": "docs/reviews/wp3-dataset-discovery-report.md",
-      "bytes": 13543,
-      "sha256": "64781f46b44f6bc446a0c40ba0af8d427269d47985000364feea37abdfd77718"
-    },
-    {
-      "path": "docs/reviews/wp4-training-discovery-report.md",
-      "bytes": 5193,
-      "sha256": "402ee247ae4db3e59952d930372024d492897dcd93ce616b72193cdede619e98"
-    },
-    {
-      "path": "docs/reviews/wp5-governance-discovery-report.md",
-      "bytes": 8125,
-      "sha256": "1abbc19050aa10379c8bc52f427f88905d732c2249c8fbbfcce571c7ed764664"
-    },
-    {
-      "path": "docs/reviews/wp6-dataset-build-report.md",
-      "bytes": 9445,
-      "sha256": "466ef9e23e0d32f78253fe8d151d483f71ecc25bb408e821bb30747506b81646"
-    },
-    {
-      "path": "docs/reviews/wp7-platform-usability-report.md",
-      "bytes": 13276,
-      "sha256": "47b40e91337868fcc9b79052f01553b76a49fb7180c13c65e1c918f62789e2fa"
+      "bytes": 10179,
+      "sha256": "8cb9e739f95d170aeae90e4c5c15aaecbfc7ab57297aa3839f798fac7e43a938"
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 18163,
-      "sha256": "ed45a89c3fecfd0817cdc5aa67b3d595cabee86e490bc45201e41e83995fd02b"
+      "bytes": 18566,
+      "sha256": "532706d357f2bc348cf9a604cd179891594528b28a6156ce16b0bfebd6b8f38f"
     },
     {
       "path": "docs/runtime-source-management.md",
-      "bytes": 18757,
-      "sha256": "76ffe56326041796c57aad5a26e4674e0ebb511ce98f7b9664cd0c4cb26f3a3f"
+      "bytes": 18823,
+      "sha256": "fe956e68e9bb6a79603d804b9193d03a5b1cd2a5a662726f784e8e1df81e5919"
+    },
+    {
+      "path": "docs/serving-runtime-recovery.md",
+      "bytes": 12232,
+      "sha256": "3b5d06ae65e70f99719683463dde31759a9d91509ae9da35e4711b54b08a0557"
     },
     {
       "path": "docs/software-design.md",
-      "bytes": 34444,
-      "sha256": "d1322ec14f24d522250a492f1a8e80337a67b45b38396bd026ef528f2a853364"
+      "bytes": 1943,
+      "sha256": "f0af9cd0d9225f4ed9206427a13575a94a393f4d0bcee2ba61727745a418e369"
     },
     {
       "path": "docs/standards/api-design-standard.md",
-      "bytes": 4652,
-      "sha256": "95b6e127770c217d9017a28122d2e25e9f192a43fe843cfad7faeab674d6451f"
+      "bytes": 4676,
+      "sha256": "fe21b58d757459a0be9afd1d00674c9154fe51b1776f3e119d6788418876b83b"
     },
     {
-      "path": "docs/template-baseline.txt",
-      "bytes": 372,
-      "sha256": "686aeacc61149db179fb2c3452a3ed88331484225a7837dd7dd83b009a1e9d20"
+      "path": "docs/standards/documentation-standard.md",
+      "bytes": 2091,
+      "sha256": "31499c9277577acc449020c6cb80a87d98080ffd9c9a8e4d7a1679de473321db"
     },
     {
       "path": "docs/workload-extension-contract.md",
-      "bytes": 3124,
-      "sha256": "e1e8045fa6be49d26ddfb5fdddab63882a3069903034f3606f09ad83cef011b3"
+      "bytes": 3572,
+      "sha256": "730f8c81d85e1d6227581ed20a3c0e370f7a1127fb7b8ce96ad04b87720ec663"
+    },
+    {
+      "path": "docs/workload-validation.md",
+      "bytes": 2233,
+      "sha256": "f21ef356f4e4c603285f51da60ee94a1d010f91074369677c748232ee1c87b99"
     },
     {
       "path": "frontend/auth-client.ts",
@@ -1483,16 +908,6 @@
       "sha256": "f5e8f2c9b9ae60ff758b5acbffa85d65e7625d6e00fe58b52ecf5662bcbce67d"
     },
     {
-      "path": "pytorch-ml-system-hld.md",
-      "bytes": 32190,
-      "sha256": "8f7a89f4369b76732c5d89b8a5de1e8a158dcbcea00ca890402b211736764691"
-    },
-    {
-      "path": "pytorch-ml-system-lld.md",
-      "bytes": 82775,
-      "sha256": "2440bc3f857fd592621e176f9e14b92611451437bb72cdea0c399628f4f3b590"
-    },
-    {
       "path": "requirements-build.in",
       "bytes": 128,
       "sha256": "409a1a9daffc2317539a2280cf5af91472d29b030878c83c3ddd02d1f0c9c256"
@@ -1539,8 +954,8 @@
     },
     {
       "path": "scripts/check_docs.py",
-      "bytes": 3225,
-      "sha256": "254b4bb9c9de9dfb2bd7a6eb524d2df0eb9e1cc7ec7750860b5042081c88cd18"
+      "bytes": 3213,
+      "sha256": "9e3cb7fd16f7c02ff9f283d594b59277c6b601e4be3947111359b51d5b299911"
     },
     {
       "path": "scripts/check_ebm_typing.py",
@@ -1583,6 +998,31 @@
       "sha256": "263ab772322c19fafb66bcddda0709da5c5600ba2eae5f9a4af9b757649c90d1"
     },
     {
+      "path": "scripts/fixtures/developer-guide/test_items_background_contract.py.txt",
+      "bytes": 8412,
+      "sha256": "292dd159b4d8871a7712bf16bddc29ab29ff5b1eed786a22366294bf81fae3f5"
+    },
+    {
+      "path": "scripts/fixtures/developer-guide/test_items_contract.py.txt",
+      "bytes": 7249,
+      "sha256": "06cc99c8bc3a5a724338703a19bf6c1c74c7d57311de0fcb5ba94aa2d0e46161"
+    },
+    {
+      "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
+      "bytes": 532,
+      "sha256": "604931f7a74758ee5565c696f415c5cecbe7d6fa4fcc8e150bba8841f657694b"
+    },
+    {
+      "path": "scripts/fixtures/serving-recovery/README.md",
+      "bytes": 3569,
+      "sha256": "2ea8f0d6c913892b2c21bd9cd16e659af90cd39932cfe8078c49474a5a3689cc"
+    },
+    {
+      "path": "scripts/fixtures/serving-recovery/compose.yaml",
+      "bytes": 1750,
+      "sha256": "6b7e49fe11dc2d6507fb11278dfd187731edc31cb0d873150c2167f9ecd8b996"
+    },
+    {
       "path": "scripts/k8s_acceptance_contract.py",
       "bytes": 5872,
       "sha256": "b9b7b972617df54adc8637470c800e72d114fb5aa2f66169397864262c65a3ff"
@@ -1619,8 +1059,8 @@
     },
     {
       "path": "scripts/qualify_serving_compose.py",
-      "bytes": 15450,
-      "sha256": "e7a1af183c6bd39ee1d73e1b27e06168b870085866bfe90227748e6d05257503"
+      "bytes": 15445,
+      "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
     },
     {
       "path": "scripts/storage_contracts.py",
@@ -1649,8 +1089,8 @@
     },
     {
       "path": "scripts/verify_guide.py",
-      "bytes": 7840,
-      "sha256": "733d0d2cb31cce74c2586c2c400b889b232a9e5f6c0e790b58a11743ab002efe"
+      "bytes": 7832,
+      "sha256": "676c1d55d6cce5db61bf3393d8de7597b78be3d940f6d058239a60e5bb3ac5ab"
     },
     {
       "path": "scripts/verify_init_compose.py",
@@ -1679,8 +1119,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 10080,
-      "sha256": "7053bc85616db31c3c7d479d2a83806a50cae611878ab515bf0a553faa4ccc1c"
+      "bytes": 10079,
+      "sha256": "0d3d11247f055cbd161ab31fcea691860ade51e42a1aaf91a562bed85a5c522b"
     },
     {
       "path": "scripts/verify_package.py",
@@ -1693,34 +1133,19 @@
       "sha256": "d75be02743ea71d3366c0bb6a630b95c5ec17e23bb47bd334fdef8b8d488b503"
     },
     {
-      "path": "specs/001-durable-training-jobs/checklists/requirements.md",
-      "bytes": 1705,
-      "sha256": "bb9b8fe0b1ca7636d885cd6126399f27f39af334fc79972add904712b76ae9aa"
-    },
-    {
-      "path": "specs/001-durable-training-jobs/plan.md",
-      "bytes": 1991,
-      "sha256": "4b554a8dce22111f13eb436a7fa9ca8749c34fac37a6cae6414090aa2555aaef"
-    },
-    {
-      "path": "specs/001-durable-training-jobs/spec.md",
-      "bytes": 21440,
-      "sha256": "8beefe94334986d3740833e78ef211010033d0ff6b44728d64aee6abfd40d36f"
-    },
-    {
       "path": "specs/README.md",
-      "bytes": 6967,
-      "sha256": "c27dfc2e1e9bceb8ceb098bbc348f900c5b7975cb93a2c5ed88a111509352763"
+      "bytes": 464,
+      "sha256": "0391a856f648c075f70e351f90b898554298378bbb063fb092c7a839e32bc99e"
     },
     {
       "path": "specs/constitution.md",
-      "bytes": 3887,
-      "sha256": "1b55bfd777eb3eef4fc8856c6156bd3e26487d844de9be37fdd294230f5aa8c4"
+      "bytes": 3782,
+      "sha256": "7222071986e33ee7534a710ddeeaf8daaeabce0bdea8e96e8eed87e43b38ef0b"
     },
     {
       "path": "specs/templates/feature-spec-template.md",
-      "bytes": 3405,
-      "sha256": "bf90fcdfafdcc2775e4dce94e8b62bbacbb68c20710a2db2a66c8ec11be9ec86"
+      "bytes": 557,
+      "sha256": "29eb3a4a180403df6fc4fce8170fa96d1ea912f05a4e7790dce8399a7998b2bb"
     },
     {
       "path": "src/__init__.py",

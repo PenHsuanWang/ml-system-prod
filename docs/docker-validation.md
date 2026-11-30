@@ -1,6 +1,6 @@
 # 通用 Backend Docker／RabbitMQ 驗證
 
-本手冊提供可重現的驗證程序與結果判讀方式。每次執行結果寫入獨立 report；目前 ML 系統的工程證據集中於 [實作狀態](implementation-status.md)，不得把此選用程序當作已執行的證明。
+本手冊提供可重現的驗證程序與結果判讀方式。每次執行結果寫入獨立 report；ML 系統適用的檢查入口見 [實作狀態](implementation-status.md)，不得把此選用程序當作已執行的證明。
 
 > 這是底層 Backend 共通功能的選用檢查。ML 系統完整回歸以
 > [Compose 驗收](ml-runbook.md#完整-compose-回歸) 和

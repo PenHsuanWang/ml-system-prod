@@ -10,12 +10,8 @@ Controller 的 network namespace。多主機、Kubernetes、NFS 與自動 Raw-to
 `compose.ml.yaml` 合併**。它不建立內建 MLflow、MinIO 或基礎設施服務。根目錄
 README 的 `create_ml_env.py` 與 `up --build` 則是參考開發環境的操作。
 
-本文件提供可重複執行的程序，不代表外部環境已通過驗收。最新參考 Backend／K8s
-source、測試數與證據集中於 [實作狀態](../implementation-status.md)；真實 Databricks、
-這次 release 的外部 MLflow、production 容量與回復能力仍須取得自己的執行證據。
-新部署 profile 的實作、隔離驗證與仍待完成的現場資格見
-[2026-11-10 部署交付紀錄](../reviews/day1-deployment-2026-11-10.md)；參考環境的既有
-CI 結果不能替代新 profile 或本次 production release 的驗收。
+本文件提供可重複執行的部署程序。[實作狀態](../implementation-status.md) 提供驗證入口。
+目標環境須獨立驗證 Databricks、MLflow、容量與回復能力。
 
 ## 1. 接收版本化 release 與核准前提
 
@@ -172,6 +168,10 @@ MLflow 或 Databricks，不證明 image 簽章、來源真實性、服務權限�
 DB owner 依核准的變更窗口完成 App DB 與相關 recovery set 備份，記錄 backup ID、
 時間、restore 驗證與決策人。已有環境先停用新提交／對外流量，暫停需受影響的
 Relay／Supervisor／Controller；確認舊 execution 的實體狀態與 schema 相容性。
+升級至 `0011_training_liveness` 前，停止舊版 admission／publication／recovery roles，
+不可混用新舊 Supervisor。完成 migration 後協調啟動新版角色。歷史未確認 ACK
+依 [delivery recovery](../ml-runbook.md#unresolved-delivery-settlement-after-upgrading-from-0010)
+逐筆驗證，不批次重送所有 terminal jobs。
 
 ```sh
 if ml_release_compose run --rm --no-deps migrate > "$day1_evidence/migrate.log" 2>&1; then
@@ -268,7 +268,7 @@ Runtime acceptance 至少核對：
 | `management` | running、readiness `200`，DB／Identity 正常 |
 | `relay` | running，Outbox 沒有持續增長／DEAD backlog |
 | `supervisor` | running，連接正確 broker／queue，沒有重啟或 ownership 異常 |
-| `control` | running，能對帳 execution／deployment，沒有持續 reconciliation 錯誤 |
+| `control` | running；Training、Deployment、Tracking（MLflow 啟用時）、Deadlines 各自有進度；依 lane 診斷阻塞，不以其他 lane 的成功推定全部健康 |
 | `gateway` | running、readiness `200`，對應 Controller network namespace |
 | `ingestion-worker` | running、worker health 正常，能依 SQL Job 執行受控擷取 |
 
@@ -300,7 +300,7 @@ ml_release_compose up -d --no-deps --force-recreate gateway
 已加入 Serving lifetime lock 協定的 ACTIVE deployment，可由 Control 在確認
 舊程序已停止、SQL 路由仍授權且原 artifact 可驗證後復原。遇到舊版或遺失的
 ownership 記錄時，先保留執行目錄與日誌並完成維運資格核對。
-[Serving 復原與維運核對程序](../reviews/serving-runtime-recovery.md#operator-procedure)
+[Serving 復原與維運核對程序](../serving-runtime-recovery.md#operator-procedure)
 
 ## 8. 首筆真實 Databricks ingestion 與 digest 驗證
 
@@ -382,25 +382,7 @@ PY
 tenant／recipe／schema 相符的 DatasetVersion；缺少它時是 No-Go，不能把新取回的
 Raw Snapshot ID 填進 Training API。
 
-若本次使用已發布的 EBM RawSnapshots，先依
-[DatasetBuilder 契約與完整 CLI](../ebm-implementation-status.md#rawsnapshot-datasetbuilder)
-執行明確建置，再由 reviewer 核對 DatasetVersion 與 Builder receipt／lineage。
-在本節既有 `compose` shell function 下，使用相同 App DB、tenant、Raw／Dataset roots
-及 runtime UID 的 operator，經原有 secret-loading entrypoint 執行：
-
-```sh
-compose --profile ops run --rm --no-deps operator \
-  python -m bootstrap.dataset_builder_cli \
-  --tenant-id '<tenant>' --dataset-id '<dataset>' --version '<version>' \
-  --recipe-id '<raw-recipe-id>' --segment-id 1 --split-seed 43 \
-  --fdc-snapshot-id '<fdc-id>' --fdc-manifest-digest '<fdc-sha256>' \
-  --wafer-snapshot-id '<wafer-id>' --wafer-manifest-digest '<wafer-sha256>'
-```
-
-所有 placeholder、recipe／segment／split 與兩個 digest 都須換成核准值。保存輸出的
-content／receipt digest；Builder 不啟動訓練或人工核准。MLP／既有 EBM 外部資料匯入
-使用 [README](../../README.md#real-local-training)／EBM 手冊的明確 import CLI，
-同樣須經該 operator entrypoint，不能使用 dev demo 作為 production 資料建置。
+若使用已發布的 RawSnapshots，先依 [Dataset build jobs](../ml-runbook.md#dataset-build-jobs) 選取核准 builder 與輸入，提交明確建置，再核對 DatasetVersion、content digest、receipt 與 lineage。既有 operator CLI 仍可使用，但必須核對當前版本的 CLI help、核准 workload schema 及 private role；不能使用 dev demo 代替 production 資料建置。
 
 以 scientist 帳號提交 `POST /api/v1/training/jobs`，帶唯一、已記錄的 Idempotency-Key：
 
@@ -429,7 +411,7 @@ content／receipt digest；Builder 不啟動訓練或人工核准。MLP／既有
 6. 執行已核准的 rollback drill；POST `/api/v1/deployments/{deployment_id}/rollback`
    會建立新的 generation。核對路由、預測與授權；不要以 SQL 改寫 ACTIVE／成功狀態。
 
-Quality rejection、未核定 EBM policy 或 golden mismatch 都不能跳過 approval。
+Quality rejection、未核定必要品質政策 或 golden mismatch 都不能跳過 approval。
 不要在正式租戶隨意執行 synthetic demo、測試 suite 或自動將 model alias 指向 latest。
 另由 Broker／Redis owner 核對此 correlation 的 publication／delivery／ACK evidence、
 queue backlog 與重送狀態。App DB 的 `SUCCEEDED` 是業務結果，不單獨證明 broker ACK
@@ -439,7 +421,7 @@ queue backlog 與重送狀態。App DB 的 `SUCCEEDED` 是業務結果，不單�
 
 以具 `ml.operate` 的核准帳號讀取 Management `/metrics`，驗證 scrape／alerts
 與 request／job／attempt／run／deployment correlation。觀察 failed/retrying jobs、
-Outbox age／DEAD、ownership／reconciliation budget、broker redelivery、Ingestion oldest
+Outbox age／DEAD、delivery_due／delivery_settled、ownership／recovery backoff、各 Control lane progress、broker redelivery／DLQ backlog、Ingestion oldest
 pending age、Serving readiness／latency／capacity；指標名稱與低基數規則見
 [runtime runbook](../ml-runbook.md) 及 [Ingestion runbook](../databricks-ingestion-runbook.md)。
 
@@ -473,6 +455,10 @@ ml_release_compose stop ingestion-worker relay supervisor control gateway manage
 ```
 
 先確認 in-flight 工作、Serving drain 與實體停止證據，再執行受控 rollback／restore。
+Control SIGTERM 停止排程並等待已啟動的工作（含 finalization heartbeat）結束後才
+釋放 SQL 資源；既有 termination grace 為外部硬終止界線。保留 SQL 與 execution
+store；未知實體狀態不得釋放容量。降版前依正常交付程序完成尚未結清的 delivery
+obligations，並停止新版角色；0011 拒絕丟棄未結清的排程證據。
 Production 不使用 `down --volumes`，不刪除未確定的 publication／execution，也不
 手改資料庫來宣告成功。更完整的 Day-2 recovery／backup 操作見
 [ML runtime runbook](../ml-runbook.md)。
@@ -485,20 +471,3 @@ Workers resolve exact SQL catalog definitions at execution. Legacy templates
 and worker-only credentials retain their existing contracts.
 See [runtime source management](../runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
-
-### Training delivery during a PR-D rollout
-
-Quiesce the old Supervisor and relay, apply schema `0011_training_liveness`,
-then start the upgraded roles together. Control uses independently supervised
-Training, Deployment, Tracking and queue-deadline work. A blocked Training lane
-can coexist with a healthy Deployment lane. Confirm the separate summaries and
-inspect the SQL delivery schedule for prolonged non-terminal or Redis outages.
-
-Control stops scheduling on SIGTERM and joins in-flight operations before SQL
-disposal. The deployment's existing termination grace is the external hard
-boundary. Preserve the execution store and PostgreSQL when replacing role
-containers so the next process can observe the same evidence. Downgrade
-requires clearing all outstanding obligations via normal delivery and stopping
-the upgraded roles before returning to earlier admission behavior. See
-[delivery recovery](../ml-runbook.md#ownership-and-recovery) and the
-[PR-D report](../reviews/reconciliation-liveness.md).
