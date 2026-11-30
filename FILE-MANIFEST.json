@@ -134,8 +134,8 @@
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
-      "bytes": 12516,
-      "sha256": "940c1c627b2ef474fb69f75c347b340205e0fedc7fb196cb4ef710f7877afdb4"
+      "bytes": 13106,
+      "sha256": "4f9711f732020c8fb77b1a62a173618286bda1bc95ebce93e2c907f2e2f75f95"
     },
     {
       "path": "bootstrap/ebm_cli.py",
@@ -339,8 +339,8 @@
     },
     {
       "path": "deploy/k8s/base/configmap.yaml",
-      "bytes": 1556,
-      "sha256": "bc8ce0d81a30dea4b0ee17224f0bf5db323fd91126ba1e70ff2142e45d7e2bf1"
+      "bytes": 1496,
+      "sha256": "4f809ce870960928b30c793bf7f5708a9629aec3af2755cf066115be872fc5ab"
     },
     {
       "path": "deploy/k8s/base/files/prepare_runtime.py",
@@ -589,8 +589,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 20975,
-      "sha256": "23dffbdbf93bf877ad9e873d9d6317d5391403de6a31f39679b11809cf84e971"
+      "bytes": 21651,
+      "sha256": "616e0645c07df96feada6b701206b217c2a9bbf1014acd344d6c45eda40239a4"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -1079,8 +1079,8 @@
     },
     {
       "path": "scripts/verify_deployment_image.py",
-      "bytes": 6821,
-      "sha256": "9e041d7a1127d5b4925757c2e99356e1ca962e11c371df0aff624fe9209e0caf"
+      "bytes": 9400,
+      "sha256": "514f55fe452e07a982a72f8367545d21a6f343fadda974f2a3506d082ff11ddf"
     },
     {
       "path": "scripts/verify_docker.py",
@@ -2329,8 +2329,8 @@
     },
     {
       "path": "src/infrastructure/serving/materializer.py",
-      "bytes": 2944,
-      "sha256": "1088e84c9e86f9431e031476ed1bce05d885974eea2ca75df6043f0c02513aff"
+      "bytes": 3206,
+      "sha256": "e0f20b9d29e4df8c098e84e5113954be867f943c59f712bb0c794ff4b6b39ce2"
     },
     {
       "path": "src/infrastructure/serving/pytorch_runtime.py",
@@ -2339,8 +2339,8 @@
     },
     {
       "path": "src/infrastructure/storage_errors.py",
-      "bytes": 828,
-      "sha256": "0781ef4c73dadba5de433df59e79b9dff1540cdf53c5b522a10a6acb7222b280"
+      "bytes": 1530,
+      "sha256": "97e9db37a86e86057d5b8d070d31453147d5df213fb5fee8b03d9ab80f340af3"
     },
     {
       "path": "src/plugins/__init__.py",
@@ -2849,8 +2849,8 @@
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
-      "bytes": 24222,
-      "sha256": "d73e1ba55fc127b5e29b70bfddaea7a67467f598ea3815d06cb89a1f8aec18a9"
+      "bytes": 27394,
+      "sha256": "5eebc97693da183d51600c7236b73443054c88935634b4ff0cfb6b96c074ea8c"
     },
     {
       "path": "tests/ml/k8s/__init__.py",
@@ -2864,8 +2864,8 @@
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
-      "bytes": 10095,
-      "sha256": "ec36c1fd61d17b59b1b6d8630750dcb77ca06063392615283e05a3c9f15b691d"
+      "bytes": 10576,
+      "sha256": "ccf0b814ad267b0819d3c69bef14aeae6aa2faa78f6c6396d5e207db3a649d5d"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
@@ -2934,13 +2934,13 @@
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
-      "bytes": 8907,
-      "sha256": "f1760cee0d07caa0720b5cb610b1a43fbaf3cb9f1c6184b7d328dc96a3b97d29"
+      "bytes": 12650,
+      "sha256": "adc2aa83a43c8e980f2e226a8d9a5e5a778b78fcdf90c4d03230f985baa966e6"
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",
-      "bytes": 35866,
-      "sha256": "b505e8bdac89155221c55f0df4734e665fbb41b59e7c441662445d9b3b3a15dd"
+      "bytes": 36074,
+      "sha256": "f96ea98715a2031b5e199c65c0dbfa83ee9864c17128478e2d040bd47af4c283"
     },
     {
       "path": "tests/ml/test_model_governance.py",

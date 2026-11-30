@@ -2,17 +2,21 @@
 
 import base64
 import http.client
+import json
 import os
 import select
 import socket
 import socketserver
 import ssl
-from contextlib import contextmanager
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import certifi
 import pytest
@@ -21,9 +25,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from bootstrap.deployment_cli import reader_environment
+from bootstrap.deployment_cli import qualify_mlflow, quiet_sdk
+from bootstrap.ml_wiring import build_components
 from src.infrastructure.mlflow.environment import AUTH_KEYS, NETWORK_KEYS
 from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
+from tests.ml.serving_fixture import disposable_mongo_uri
+from tests.ml.test_mlflow_recovery import predict_with_tracking_outage
 
 HOST = "mlflow.fixture.invalid"
 
@@ -84,74 +92,97 @@ def running(server):
             thread.join()
 
 
-def test_sdk_and_reader_use_proxy_and_verify_ca(tmp_path, monkeypatch):
+def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_path, monkeypatch):
     backend = os.getenv("ML_TEST_TRACKING_RECOVERY_URI")
-    if not backend:
-        if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
-            pytest.fail("The required disposable MLflow fixture is unavailable")
-        pytest.skip("Requires disposable MLflow")
-    backend_uri = urlsplit(backend)
+    required = os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1"
+    backend_uri = urlsplit(backend or "")
     if backend_uri.scheme != "http":
-        if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
-            pytest.fail("Use the disposable HTTP MLflow fixture behind the test TLS ingress")
-        pytest.skip("The proxy fixture requires a disposable HTTP MLflow endpoint")
-
-    # Seed with the real backend before introducing the external ingress.
-    direct = MLflowTransport(backend)
-    seed = tmp_path / "bundle"
-    seed.mkdir()
-    (seed / "fixture.txt").write_text("synthetic bundle bytes")
-    experiment = direct.call("experiment.lookup", "Default")["id"]
-    run_id = direct.call("run.create", experiment, {"purpose": "runtime-config-fixture"})["run_id"]
-    direct.call("upload", run_id, str(seed))
+        if required:
+            pytest.fail("The proxy fixture needs a disposable HTTP MLflow backend")
+        pytest.skip("Requires disposable HTTP MLflow")
+    disposable_mongo_uri(required=required)
 
     connections = []
-    scopes = []
+    non_tracking_loopback = []
+    non_tracking_external = []
+    operations = []
+    reads = []
     tls, ca = load_test_ca(tmp_path)
     reader_auth = "Basic " + base64.b64encode(b"reader:fixture").decode()
+    writer_auth = "Bearer fixture-writer"
 
     class Ingress(BaseHTTPRequestHandler):
         def do_GET(self):
+            self.forward()
+
+        do_POST = do_PATCH = do_PUT = do_GET
+
+        def forward(self):
+            path = urlsplit(self.path).path
+            artifact = "mlflow-artifacts" in path
+            operation = "artifact" if artifact else path.partition("/mlflow/")[2]
             credential = self.headers.get("Authorization")
-            scopes.append(
-                "reader"
-                if credential == reader_auth
-                else "writer"
-                if credential == "Bearer fixture-writer"
-                else "unexpected"
-            )
-            client = http.client.HTTPConnection(backend_uri.hostname, backend_uri.port, timeout=3)
+            if credential == reader_auth:
+                principal = "reader"
+            elif credential == writer_auth:
+                principal = "writer"
+            else:
+                principal = "unexpected"
+            operations.append((principal, self.command, operation))
+            reader_mutation = self.command != "GET" and operation != "logged-models/search"
+            if principal == "unexpected" or (principal == "reader" and reader_mutation):
+                payload = b'{"error_code":"PERMISSION_DENIED","message":"Read-only fixture"}'
+                self.respond(403, "application/json", payload)
+                return
+            if principal == "reader" and artifact:
+                reads.append("artifact")
+            client = http.client.HTTPConnection(backend_uri.hostname, backend_uri.port, timeout=5)
             try:
-                client.request("GET", self.path)
+                length = int(self.headers.get("Content-Length", "0"))
+                headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
+                client.request(self.command, self.path, self.rfile.read(length), headers)
                 response = client.getresponse()
-                payload = response.read()
-                self.send_response(response.status)
-                self.send_header("Content-Type", response.headers.get("Content-Type", ""))
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self.respond(
+                    response.status, response.headers.get("Content-Type", ""), response.read()
+                )
             finally:
                 client.close()
+
+        def respond(self, status, content_type, payload):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
         def log_message(self, *_):
             pass
 
-    ingress = ThreadingHTTPServer(("127.0.0.1", 0), Ingress)
-    ingress.socket = tls.wrap_socket(ingress.socket, server_side=True)
-    with running(ingress) as ingress_port:
+    with ExitStack() as stack:
+        ingress = ThreadingHTTPServer(("127.0.0.1", 0), Ingress)
+        ingress.socket = tls.wrap_socket(ingress.socket, server_side=True)
+        ingress_port = stack.enter_context(running(ingress))
 
         class Connect(socketserver.StreamRequestHandler):
             def handle(self):
                 request = self.rfile.readline(1024)
                 if not request.startswith(f"CONNECT {HOST}:{ingress_port} ".encode()):
+                    fields = request.decode("ascii", errors="replace").split()
+                    if len(fields) > 1:
+                        target = fields[1]
+                        target = "//" + target if fields[0] == "CONNECT" else target
+                        if urlsplit(target).hostname in {"localhost", "127.0.0.1", "::1"}:
+                            non_tracking_loopback.append(True)
+                        else:
+                            non_tracking_external.append(True)
                     return
                 while self.rfile.readline(1024).strip():
                     pass
                 connections.append(True)
                 self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                with socket.create_connection(("127.0.0.1", ingress_port), timeout=3) as target:
+                with socket.create_connection(("127.0.0.1", ingress_port), timeout=5) as target:
                     sockets = [self.connection, target]
-                    while readable := select.select(sockets, [], [], 5)[0]:
+                    while readable := select.select(sockets, [], [], 6)[0]:
                         for source in readable:
                             try:
                                 data = source.recv(8192)
@@ -164,46 +195,101 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(tmp_path, monkeypatch):
                             except ConnectionResetError:
                                 return
 
-        with running(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Connect)) as proxy_port:
-            for key in (*NETWORK_KEYS, *AUTH_KEYS):
-                monkeypatch.delenv(key, raising=False)
-            uri = f"https://{HOST}:{ingress_port}"
-            monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy_port}")
-            monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "fixture-writer")
-            monkeypatch.setenv("MLFLOW_TRACKING_AUTH", "unexpected-plugin")
-            monkeypatch.setenv("MLFLOW_TRACKING_INSECURE_TLS", "true")
-            monkeypatch.setenv("MLFLOW_TRACKING_SERVER_CERT_PATH", certifi.where())
-            transport = MLflowTransport(uri)
-            with pytest.raises(RemoteFailure):
-                transport.call("experiment.lookup", "Default")
-            assert scopes == []
-            monkeypatch.setenv("MLFLOW_TRACKING_SERVER_CERT_PATH", str(ca))
-            assert transport.call("experiment.lookup", "Default")["name"] == "Default"
-            reader = reader_environment(
-                {
-                    **os.environ,
-                    "ML_TRACKING_URI": uri,
-                    "MLFLOW_TRACKING_INSECURE_TLS": "false",
-                    "ML_SERVING_MLFLOW_USERNAME": "reader",
-                    "ML_SERVING_MLFLOW_PASSWORD": "fixture",
-                },
+        proxy_port = stack.enter_context(
+            running(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Connect))
+        )
+        for key in (*NETWORK_KEYS, *AUTH_KEYS, "MLFLOW_TRACKING_AUTH"):
+            monkeypatch.delenv(key, raising=False)
+        uri = f"https://{HOST}:{ingress_port}"
+        proxy = f"http://127.0.0.1:{proxy_port}"
+        for key, value in {
+            "HTTP_PROXY": proxy,
+            "HTTPS_PROXY": proxy,
+            "NO_PROXY": "",
+            "MLFLOW_DISABLE_TELEMETRY": "1",
+            "ML_TRACKING_URI": uri,
+            "MLFLOW_TRACKING_URI": uri,
+            "MLFLOW_REGISTRY_URI": uri,
+            "MLFLOW_TRACKING_TOKEN": "fixture-writer",
+            "ML_SERVING_MLFLOW_USERNAME": "reader",
+            "ML_SERVING_MLFLOW_PASSWORD": "fixture",
+            "MLFLOW_TRACKING_INSECURE_TLS": "false",
+            "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
+            "MLFLOW_TRACKING_SERVER_CERT_PATH": certifi.where(),
+        }.items():
+            monkeypatch.setenv(key, value)
+        with pytest.raises(RemoteFailure):
+            MLflowTransport(uri).call("experiment.lookup", "Default")
+        assert connections and not operations
+        monkeypatch.setenv("MLFLOW_TRACKING_SERVER_CERT_PATH", str(ca))
+
+        with monkeypatch.context() as pinned, quiet_sdk():
+            pinned.setenv("ML_CODE_REVISION", "b" * 40)
+            pinned.setenv("ML_IMAGE_DIGEST", "sha256:" + "a" * 64)
+            qualification = qualify_mlflow("Default", "proxy-" + uuid4().hex)
+        assert (qualification["status"], qualification["stage"]) == (
+            "MLFLOW_DEPENDENCY_QUALIFIED",
+            "complete",
+        ), qualification.get("serving_error_code")
+        assert ("writer", "POST", "runs/create") in operations
+        assert ("writer", "POST", "model-versions/create") in operations
+        assert ("writer", "PUT", "artifact") in operations
+        assert ("reader", "GET", "artifact") in operations
+        assert ("reader", "POST", "runs/log-metric") in operations
+        assert ("reader", "POST", "model-versions/set-tag") in operations
+
+        runtime = build_components(
+            replace(components.settings, tracker_backend="mlflow", tracking_uri=uri)
+        )
+        try:
+            job = runtime.services.training.submit(actor, "proxied-fit", intent)
+            command = SQLOutboxRepository(runtime.database).lease(1)[0].command
+            runtime.supervisor().execute(command)
+            completed = runtime.training.get(job.job_id)
+            assert completed.state == "SUCCEEDED"
+            binding = runtime.registry.get_model(actor, completed.model_binding_id)
+            (evaluation,) = runtime.registry.list_evaluations(binding.binding_id)
+            before_serving = len(operations)
+            reads.clear()
+
+            @contextmanager
+            def tracking():
+                yield uri, reads
+                stack.close()
+
+            outage = predict_with_tracking_outage(
+                runtime,
+                actor,
+                binding,
+                evaluation,
+                monkeypatch,
                 tmp_path,
+                tracking_context=tracking(),
             )
-            for key in AUTH_KEYS:
-                monkeypatch.delenv(key, raising=False)
-            for key, value in reader.items():
-                monkeypatch.setenv(key, value)
-            assert transport.call("experiment.lookup", "Default")["name"] == "Default"
-            assert len(connections) == 3
-            assert scopes == ["writer", "reader"]
-            monkeypatch.setenv("ML_MODEL_ENVIRONMENT", "prod")
-            output = tmp_path / "download"
-            output.mkdir()
-            bundle = Path(transport.call("artifact.download", run_id, str(output)))
-            assert (bundle / "fixture.txt").read_text() == "synthetic bundle bytes"
-    assert len(connections) > 3
-    assert scopes[0] == "writer" and set(scopes[1:]) == {"reader"}
+            serving_operations = operations[before_serving:]
+            assert ("reader", "GET", "artifact") in serving_operations
+            assert all(principal == "reader" for principal, _, _ in serving_operations)
+            assert outage["gateway_http_before_and_after_outage"] == [200, 200]
+            assert outage["cached_offline_startup_http"] == 200
+        finally:
+            runtime.database.close()
+    assert not non_tracking_loopback
+    assert all(principal in {"writer", "reader"} for principal, _, _ in operations)
     print(
-        f"MLflow TLS fixture: proxy CONNECTs={len(connections)}, "
-        f"writer requests=1, reader requests={len(scopes) - 1}, untrusted CA rejected"
+        json.dumps(
+            {
+                "proxy_tunnels": len(connections),
+                "internal_proxy_requests": len(non_tracking_loopback),
+                "other_proxy_requests_blocked": len(non_tracking_external),
+                "operations": dict(Counter(" ".join(event) for event in operations)),
+                "local_serving_artifact_requests": serving_operations.count(
+                    ("reader", "GET", "artifact")
+                ),
+                "gateway_http_before_and_after_outage": outage[
+                    "gateway_http_before_and_after_outage"
+                ],
+                "cached_offline_startup_http": outage["cached_offline_startup_http"],
+            },
+            sort_keys=True,
+        )
     )

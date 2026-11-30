@@ -268,13 +268,21 @@ MLflowTransport.call = call
                 env=env, stdout=log, stderr=subprocess.STDOUT,
             )
 
-    def stop_worker(process):
+    worker_drains = []
+
+    def stop_worker(process, *, verify_drain=False):
+        started = time.monotonic()
         process.terminate()
         try:
-            process.wait(timeout=10)
+            # The broker can take one idle iterator interval to notice SIGTERM.
+            # Stay within the existing 40-second Compose grace in this qualification.
+            process.wait(timeout=35 if verify_drain else 10)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+        if verify_drain:
+            assert process.returncode == 0
+            worker_drains.append(time.monotonic() - started)
 
     publisher = RabbitMQCommandPublisher(broker_url, queue, settings.ack_timeout_ms)
     await publisher.start()
@@ -351,8 +359,65 @@ MLflowTransport.call = call
                 await copy.ack()
 
 
+        # Kill a separate Control process while it owns the unresolved VERSION.
+        # Keep the committed remote reply and local stop proof intact.
+        on_lookup = tmp_path / "recovery-lookup"
+        control_probe = tmp_path / "liveness_control.py"
+        control_probe.write_text(
+            """
+import os
+import time
+from pathlib import Path
+from bootstrap.ml_cli import main
+from src.infrastructure.mlflow.transport import MLflowTransport
+
+original = MLflowTransport.call
+def call(self, phase, *args, **identity):
+    if phase == "model_version.lookup" and identity.get("attempt_id") == os.environ["TEST_ATTEMPT"]:
+        Path(os.environ["TEST_RECOVERY_LOOKUP"]).touch()
+        time.sleep(30)
+    return original(self, phase, *args, **identity)
+
+MLflowTransport.call = call
+main()
+"""
+        )
+        recovery = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "liveness_control", "control",
+            env={**configuration, "ML_DEPLOYMENT_ROLE": "control",
+                 "TEST_RECOVERY_LOOKUP": str(on_lookup)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            async def observing():
+                assert recovery.returncode is None
+                return on_lookup.exists()
+
+            await until(observing, seconds=25)
+            with components.database.transaction() as connection:
+                current = connection.execute(select(attempts).where(
+                    attempts.c.id == a.attempt_id
+                )).mappings().one()
+                claimed_owner = current["owner_token"]
+                assert claimed_owner and claimed_owner != physical["owner_token"]
+                assert current["physical_stopped"] and current["result_json"] == stopped_output
+                assert row(connection, a.attempt_id, "VERSION")["state"] == "DISPATCH_POSSIBLE"
+        finally:
+            if recovery.returncode is None:
+                recovery.kill()
+                await asyncio.wait_for(recovery.wait(), 8)
+        assert recovery.returncode == -9
+        with components.database.transaction() as connection:
+            current = connection.execute(select(attempts).where(
+                attempts.c.id == a.attempt_id
+            )).mappings().one()
+            assert current["owner_token"] == claimed_owner and current["physical_stopped"]
+            assert current["result_json"] == stopped_output
+            assert row(connection, a.attempt_id, "VERSION")["state"] == "DISPATCH_POSSIBLE"
+        assert await snapshots.get("ml:ack:" + commands[a.job_id]) is None
+
         # Restart the consumer with a genuinely refused Redis endpoint.
-        stop_worker(worker)
+        stop_worker(worker, verify_drain=True)
         worker = start_worker({**configuration, "ML_REDIS_URL": "redis://127.0.0.1:1/0"})
         fault.unlink()
         deadline = time.monotonic() + 35
@@ -383,7 +448,7 @@ MLflowTransport.call = call
 
         assert await until(redeliver_after_redis_error, seconds=20)
         assert await snapshots.get("ml:ack:" + commands[a.job_id]) is None
-        stop_worker(worker)
+        stop_worker(worker, verify_drain=True)
         worker = start_worker(configuration)
 
         async def a_acked():
@@ -419,6 +484,8 @@ MLflowTransport.call = call
                 "job_a": a.job_id, "job_b": b.job_id,
                 "original_run_id": remote_run, "model_version": binding.version,
                 "a_state_during_b_success": pending.state, "b_state": "SUCCEEDED",
+                "control_sigkill_during_finalization": True, "worker_sigterm_exit": 0,
+                "worker_sigterm_seconds": worker_drains,
                 "a_physical_stop_committed": True, "a_ack_before_terminal": False,
                 "a_ack_during_redis_outage": False, "a_ack_after_redis_restored": True,
                 "a_relay_due_epoch": first_due, "a_terminal_after_restart": True,

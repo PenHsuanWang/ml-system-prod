@@ -18,6 +18,7 @@ from src.infrastructure.mlflow.environment import (
     http_timeout,
     validate_production_network,
 )
+from src.infrastructure.storage_errors import check_directory_path
 
 SOURCE_REVISION_FILE = Path("/etc/ml-system-source-revision")
 SDK_SETTINGS = frozenset(NETWORK_KEYS) | {
@@ -286,7 +287,7 @@ def main() -> int:
             raise ValueError("A runtime command is required")
         environment = load_runtime_environment(os.environ)
         verify_release_revision(environment)
-        MLSettings.from_env(environment)
+        settings = MLSettings.from_env(environment)
         role = environment["ML_RUNTIME_ROLE"]
         if role in {"relay", "supervisor", "control", "ingestion-worker", "dataset-build-worker"}:
             positive_seconds(environment, "ML_LOG_HEALTH_INTERVAL_SECONDS", "60", minimum=1)
@@ -299,6 +300,18 @@ def main() -> int:
                 '{"error":"STORAGE_ACCESS_DENIED","setting":"ML_EXECUTION_ROOT"}', file=sys.stderr
             )
             return 2
+        if role in {"supervisor", "dataset-build-worker"}:
+            access = os.R_OK | os.X_OK
+            if role == "dataset-build-worker":
+                access |= os.W_OK
+            try:
+                check_directory_path(settings.dataset_root.absolute(), access=access)
+            except (OSError, ValueError):
+                print(
+                    '{"error":"STORAGE_ACCESS_DENIED","setting":"ML_DATASET_ROOT"}',
+                    file=sys.stderr,
+                )
+                return 2
         os.execvpe(sys.argv[1], sys.argv[1:], environment)
     except ReleaseIdentityError:
         print('{"error":"RELEASE_REVISION_MISMATCH","setting":"ML_CODE_REVISION"}', file=sys.stderr)

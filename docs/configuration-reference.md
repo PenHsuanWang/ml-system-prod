@@ -192,6 +192,16 @@ workload probes observe their own readiness. Reference Compose acceptance starts
 bundled MLflow explicitly and waits for health. Ordinary Management, Gateway,
 Supervisor, Relay and Control startup does not wait for a tracking health gate.
 
+The production Supervisor checks the dataset path for read and traversal
+access. Dataset Build also requires a writable directory. If a dataset root
+has not been published yet, bootstrap checks its nearest existing ancestor
+and leaves creation to the publisher. Linked and non-directory paths fail
+closed. Gateway and Relay have no dataset or artifact checks. Control resolves
+dataset and artifact access when reconciling work so storage faults do not
+become process-wide startup prerequisites. Serving checks its artifact root
+when materializing a model. A verified cache hit uses read access. A cache
+miss requires writable staging before requesting remote artifact bytes.
+
 ## External MLflow network contract
 
 MLflow consumers validate their endpoint and local HTTP timeout without contacting

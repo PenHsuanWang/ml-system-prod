@@ -150,6 +150,81 @@ def main() -> None:
             inaccessible, {"error": "STORAGE_ACCESS_DENIED", "setting": "ML_EXECUTION_ROOT"}
         )
 
+        # Run the storage scenarios in one actual non-root container.
+        storage = docker(
+            *command,
+            "--entrypoint",
+            "python",
+            args.image,
+            "-c",
+            """
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from src.infrastructure.serving.materializer import BundleMaterializer
+
+base = Path("/app/var")
+dataset = base / "datasets"
+dataset.mkdir()
+readonly = base / "read-only-datasets"
+readonly.mkdir(mode=0o500)
+alias = base / "linked-datasets"
+alias.symlink_to(dataset, target_is_directory=True)
+private = {
+    "ML_DATABASE_URL": "postgresql+psycopg://fixture@not-connected.invalid/fixture",
+    "APP_MONGO_URI": "mongodb://not-connected.invalid/fixture",
+}
+config = base / "storage-probe.json"
+config.touch(mode=0o600)
+
+def trial(role, root, keys):
+    config.write_text(json.dumps(keys))
+    return subprocess.run(
+        [sys.executable, "-m", "bootstrap.deployment_entrypoint",
+         sys.executable, "-c", "pass"],
+        env={**os.environ, "ML_RUNTIME_CONFIG_FILE": str(config),
+             "ML_RUNTIME_ROLE": role, "ML_DATASET_ROOT": str(root),
+             "ML_ARTIFACT_ROOT": str(alias)},
+        capture_output=True, text=True, check=False,
+    )
+
+assert os.geteuid() != 0
+assert trial("dataset-build-worker", dataset, private).returncode == 0
+for invalid in (readonly, alias):
+    failure = trial("dataset-build-worker", invalid, private)
+    assert failure.returncode == 2
+    assert json.loads(failure.stderr) == {
+        "error": "STORAGE_ACCESS_DENIED", "setting": "ML_DATASET_ROOT"
+    }
+gateway = {**private, "APP_JWT_SECRET": "x" * 32}
+assert trial("gateway", alias, gateway).returncode == 0
+relay = {
+    "ML_DATABASE_URL": private["ML_DATABASE_URL"],
+    "ML_RABBITMQ_URL": "amqp://not-connected.invalid/",
+}
+assert trial("relay", alias, relay).returncode == 0
+supervisor = {
+    "ML_DATABASE_URL": private["ML_DATABASE_URL"],
+    "ML_REDIS_URL": "redis://not-connected.invalid/0",
+    "ML_RABBITMQ_URL": "amqp://not-connected.invalid/",
+    "MLFLOW_TRACKING_TOKEN": "synthetic-placeholder",
+}
+assert trial("supervisor", readonly, supervisor).returncode == 0
+for invalid in (readonly, alias):
+    try:
+        BundleMaterializer(invalid, "http://127.0.0.1:1").materialize(
+            "runs:/" + "a" * 32 + "/bundle", "b" * 64
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Unsafe artifact directory was accepted")
+print("NON_ROOT_ROLE_STORAGE_PASSED")
+""",
+        )
+
     report = {
         "status": "UNIFIED_IMAGE_SMOKE_PASSED",
         "packages": packages,
@@ -157,6 +232,7 @@ def main() -> None:
         "revision_mismatch_rejected": True,
         "unsafe_private_mode_rejected": True,
         "unwritable_execution_root_rejected": True,
+        "role_specific_storage": storage,
         "runtime_image_digest_fixture": "synthetic-format-only",
         "image_config_id": inspection["Id"],
         "code_revision": args.code_revision,
