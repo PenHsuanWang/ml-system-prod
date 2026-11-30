@@ -87,7 +87,6 @@ _UPDATE_USER_EXAMPLES = {
             "Invalid tenant/username/password, inactive account, or exceeded login-attempt "
             "limit. Includes WWW-Authenticate: Bearer."
         ),
-        payload_too_large=True,
         validation="Invalid or unknown credential fields.",
     ),
 )
@@ -179,7 +178,6 @@ async def logout(
             "by the caller."
         ),
         conflict="Username already exists in the caller's tenant.",
-        payload_too_large=True,
         validation="Invalid or unknown fields in the registration request body.",
     ),
 )
@@ -249,8 +247,13 @@ async def list_users(
         "(403).\n\n"
         "Deactivating an account (`active=false`) immediately blocks subsequent session "
         "authentication. Updating `permissions` replaces the user's permission set for "
-        "subsequent requests. Safe to repeat with the same desired state while the caller still "
-        "holds all target permissions."
+        "subsequent requests.\n\n"
+        "**Retry semantics:** Repeating the same update may produce the same state in the "
+        "absence of concurrent changes, but this operation has no idempotency-key or "
+        "conditional-revision contract; replaying an ambiguous request can overwrite an "
+        "intervening update by another authorized administrator. Re-read the current user "
+        "state before retrying after an ambiguous outcome. Authorization is re-enforced on "
+        "every request."
     ),
     responses=identity_responses(
         authenticated=True,
@@ -260,7 +263,6 @@ async def list_users(
             "attempted to grant permissions they do not hold."
         ),
         not_found="User does not exist in the caller's tenant.",
-        payload_too_large=True,
         validation="Invalid user_id path format or invalid/unknown request body fields.",
     ),
 )

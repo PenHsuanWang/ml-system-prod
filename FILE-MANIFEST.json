@@ -804,8 +804,8 @@
     },
     {
       "path": "docs/standards/api-design-standard.md",
-      "bytes": 7080,
-      "sha256": "cab8c6e4b955fdf0b432d92027be7947ed0bd325547a8ddeef652a2a7baaee75"
+      "bytes": 7136,
+      "sha256": "f4818cdf931f27add6546b89c7e05842622ea8a290812f99aab3d0217946983d"
     },
     {
       "path": "docs/standards/documentation-standard.md",
@@ -1289,8 +1289,8 @@
     },
     {
       "path": "src/api/identity/routers.py",
-      "bytes": 11537,
-      "sha256": "1d49e928c5e8e0371550ede20f0efb6b85f52a491e761e3e597944afdb3c7c1c"
+      "bytes": 11817,
+      "sha256": "cea91dc3dad611db18e61b2f061172cf33f5e5aa0b36812474a50976ff310f89"
     },
     {
       "path": "src/api/identity/schemas.py",
@@ -1364,13 +1364,13 @@
     },
     {
       "path": "src/api/ml_error_schemas.py",
-      "bytes": 7832,
-      "sha256": "63c1075a01d32b93a5e983c635c7ee367ddeeb55bcb2922824ba1af6b291d8d7"
+      "bytes": 7844,
+      "sha256": "31d1223184eeba168af599af92bd13ee5fd67bfb0f5414255e028adfa542ed4f"
     },
     {
       "path": "src/api/ml_http.py",
-      "bytes": 33382,
-      "sha256": "e2d18631ad9f221348b9af2be709835117d76184cdbad1714ca6ea97e9656f42"
+      "bytes": 33326,
+      "sha256": "4be275575a7926a7c8a43461c5a1fdb30fed7bfa90981b944cdd443f6ad6f333"
     },
     {
       "path": "src/api/ml_platform.py",
@@ -2949,8 +2949,8 @@
     },
     {
       "path": "tests/ml/test_openapi_contract.py",
-      "bytes": 38294,
-      "sha256": "eef55252714693367abdf42cffa6f56b6cadecf78f189fec9fa411d5590de059"
+      "bytes": 44936,
+      "sha256": "961d9abdbd1cfbafe94bdb58b94d83b279b0d8043d906a6e7e4660ef04715aca"
     },
     {
       "path": "tests/ml/test_platform_portal.py",

@@ -61,7 +61,6 @@ def management_responses(
     forbidden: str | None = None,
     not_found: str | None = None,
     conflict: str | None = None,
-    payload_too_large: bool = False,
     validation: str | None = None,
     capacity_exceeded: str | None = None,
 ) -> dict[int | str, dict[str, Any]]:
@@ -71,7 +70,6 @@ def management_responses(
     :param forbidden: Description when HTTP 403 permission denial can occur.
     :param not_found: Description when HTTP 404 missing/invisible errors can occur.
     :param conflict: Description when HTTP 409 state or idempotency conflicts can occur.
-    :param payload_too_large: Whether the route accepts a JSON body subject to the 64 KiB limit.
     :param validation: Description when HTTP 422 ``SCHEMA_MISMATCH`` responses can occur.
     :param capacity_exceeded: Description when HTTP 429 ``CAPACITY_EXCEEDED`` can occur.
     :return: FastAPI ``responses`` mapping documenting only supported error statuses.
@@ -84,6 +82,14 @@ def management_responses(
                 "factories may return CollectionAuthenticationError or CollectionError."
             ),
             "model": MANAGEMENT_AUTH_ERROR,
+        },
+        413: {
+            "description": (
+                "Request body exceeds the application-wide 64 KiB BodyLimitMiddleware limit "
+                "(applies to all ML Management routes, including routes without declared JSON "
+                "request bodies). Reduce the payload; correlate via the X-Request-ID header."
+            ),
+            "model": PayloadTooLargeError,
         },
         503: {
             "description": (
@@ -100,14 +106,6 @@ def management_responses(
         responses[404] = {"description": not_found, "model": CollectionError}
     if conflict is not None:
         responses[409] = {"description": conflict, "model": CollectionError}
-    if payload_too_large:
-        responses[413] = {
-            "description": (
-                "Request body exceeds the 64 KiB Management limit. Reduce the payload; "
-                "use the X-Request-ID response header for correlation."
-            ),
-            "model": PayloadTooLargeError,
-        }
     if validation is not None:
         responses[422] = {"description": validation, "model": CollectionError}
     if capacity_exceeded is not None:
@@ -123,7 +121,6 @@ def identity_responses(
     forbidden: str | None = None,
     not_found: str | None = None,
     conflict: str | None = None,
-    payload_too_large: bool = False,
     validation: str | None = None,
 ) -> dict[int | str, dict[str, Any]]:
     """Build an accurate OpenAPI error-response map for an Identity route.
@@ -134,11 +131,19 @@ def identity_responses(
     :param forbidden: Description when HTTP 403 permission/policy denial can occur.
     :param not_found: Description when HTTP 404 user-not-found errors can occur.
     :param conflict: Description when HTTP 409 conflict errors can occur.
-    :param payload_too_large: Whether ML Management's 64 KiB body limit applies.
     :param validation: Description when HTTP 422 schema/parameter validation errors can occur.
     :return: FastAPI ``responses`` mapping matching runtime exception handlers.
     """
     responses: dict[int | str, dict[str, Any]] = {
+        413: {
+            "description": (
+                "When mounted on ML Management, requests exceeding the application-wide 64 KiB "
+                "BodyLimitMiddleware limit (including routes without declared request bodies) "
+                "return PayloadTooLargeError and correlate via X-Request-ID. Standalone template "
+                "wiring (server:create_app) does not install BodyLimitMiddleware."
+            ),
+            "model": PayloadTooLargeError,
+        },
         503: {
             "description": (
                 "Identity storage or module services are unavailable. Retry with backoff."
@@ -163,14 +168,6 @@ def identity_responses(
         responses[404] = {"description": not_found, "model": IDENTITY_HTTP_ERROR}
     if conflict is not None:
         responses[409] = {"description": conflict, "model": IDENTITY_HTTP_ERROR}
-    if payload_too_large:
-        responses[413] = {
-            "description": (
-                "Request body exceeds the 64 KiB limit when mounted on ML Management. "
-                "Use the X-Request-ID response header for correlation."
-            ),
-            "model": PayloadTooLargeError,
-        }
     if validation is not None:
         responses[422] = {
             "description": (

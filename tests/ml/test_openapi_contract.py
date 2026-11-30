@@ -24,7 +24,8 @@ from src.application.identity.service import IdentityService
 from src.config.settings import Settings
 from src.domain.ml import Actor, canonical_json
 from src.domain.model_registry.models import Evaluation
-from src.infrastructure.persistence.ml_database import attempts, datasets, jobs
+from src.domain.training.models import JobState
+from src.infrastructure.persistence.ml_database import attempts, datasets, deployments, jobs
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 from src.infrastructure.security import JwtTokenCodec
 from src.services.resource_manager import open_resources as real_open_resources
@@ -205,7 +206,16 @@ async def test_openapi_preserves_operation_ids_and_hardens_schemas(components):
             assert "security" not in op
         else:
             assert op.get("security") == [{"HTTPBearer": []}]
-        assert "401" in responses and "503" in responses
+        assert "401" in responses and "413" in responses and "503" in responses
+
+    # Finding 2: unapproved recipe documented under 400 (not 404).
+    submit_responses = spec["paths"]["/api/v1/training/jobs"]["post"]["responses"]
+    assert "unapproved" in submit_responses["400"]["description"].lower()
+    assert "recipe" not in submit_responses["404"]["description"].lower()
+
+    # Finding 4: PATCH /users/{user_id} documents lack of idempotency/conditional-revision contract.
+    patch_desc = spec["paths"]["/api/v1/identity/users/{user_id}"]["patch"]["description"].lower()
+    assert "no idempotency-key" in patch_desc and "re-read" in patch_desc
 
     # Success response schemas are explicit typed DTOs (extensible for legacy dataset lookup).
     job_schema = _resolve_schema(
@@ -284,7 +294,9 @@ async def test_core_management_and_identity_production_http_contracts(components
             transport=httpx.ASGITransport(app=app), base_url="http://management"
         ) as client,
     ):
-        # Unauthenticated ML request returns PlatformErrorEnvelope under production wiring.
+        # Production Management mounts application routers with router-level current_principal
+        # (src/api/routers.py), which intercepts both missing and invalid credentials with
+        # HTTPException(401, "Invalid credentials") before endpoint-level get_actor runs.
         unauth = await client.get(
             "/api/v1/model_registry/models", headers={"X-Request-ID": "req-unauth-1"}
         )
@@ -294,6 +306,39 @@ async def test_core_management_and_identity_production_http_contracts(components
         assert unauth.json() == {
             "error": {"code": "http_error", "message": "Invalid credentials"},
             "request_id": "req-unauth-1",
+        }
+        invalid_tok = await client.get(
+            "/api/v1/model_registry/models",
+            headers={"Authorization": "Bearer invalid-token", "X-Request-ID": "req-badtok-1"},
+        )
+        assert invalid_tok.status_code == 401
+        assert invalid_tok.headers.get("www-authenticate") == "Bearer"
+        assert invalid_tok.json() == {
+            "error": {"code": "http_error", "message": "Invalid credentials"},
+            "request_id": "req-badtok-1",
+        }
+
+        # Routes mounted directly on the production app with ActorDependency (get_actor)
+        # distinguish missing credentials ("Authentication required", code http_error) from
+        # invalid Bearer tokens ("Invalid credentials", code authentication_failed).
+        cap_missing = await client.get(
+            "/api/v1/platform/capabilities", headers={"X-Request-ID": "req-cap-noauth"}
+        )
+        assert cap_missing.status_code == 401
+        assert cap_missing.headers.get("www-authenticate") == "Bearer"
+        assert cap_missing.json() == {
+            "error": {"code": "http_error", "message": "Authentication required"},
+            "request_id": "req-cap-noauth",
+        }
+        cap_invalid = await client.get(
+            "/api/v1/platform/capabilities",
+            headers={"Authorization": "Bearer invalid-token", "X-Request-ID": "req-cap-badtok"},
+        )
+        assert cap_invalid.status_code == 401
+        assert cap_invalid.headers.get("www-authenticate") == "Bearer"
+        assert cap_invalid.json() == {
+            "error": {"code": "authentication_failed", "message": "Invalid credentials"},
+            "request_id": "req-cap-badtok",
         }
 
         # Login validation error (422) uses SCHEMA_MISMATCH and never echoes password.
@@ -427,7 +472,7 @@ async def test_core_management_and_identity_production_http_contracts(components
             )
         ).status_code == 404
 
-        # Training submit, idempotency conflict, bad key, status, attempts, cancel, retry.
+        # Training submit: bad key (400), DTO-valid unapproved recipe (400), missing dataset (404).
         spec_dict = json.loads(intent)
         bad_key = await client.post(
             "/api/v1/training/jobs",
@@ -435,6 +480,26 @@ async def test_core_management_and_identity_production_http_contracts(components
             headers={**admin_auth, "Idempotency-Key": "invalid key"},
         )
         assert bad_key.status_code == 400 and bad_key.json()["code"] == "INVALID_REQUEST"
+
+        unapproved_recipe = json.loads(intent)
+        unapproved_recipe["recipe"] = {"id": "unapproved_recipe", "version": "1.0.0"}
+        bad_recipe = await client.post(
+            "/api/v1/training/jobs",
+            json={"spec": unapproved_recipe},
+            headers={**admin_auth, "Idempotency-Key": "contract-bad-recipe"},
+        )
+        assert bad_recipe.status_code == 400
+        assert bad_recipe.json()["code"] == "INVALID_REQUEST"
+        assert bad_recipe.json()["message"] == "Recipe is not approved"
+
+        missing_ds = json.loads(intent)
+        missing_ds["dataset"] = {"id": "missing-dataset", "version": "v1"}
+        no_ds = await client.post(
+            "/api/v1/training/jobs",
+            json={"spec": missing_ds},
+            headers={**admin_auth, "Idempotency-Key": "contract-missing-ds"},
+        )
+        assert no_ds.status_code == 404 and no_ds.json()["code"] == "NOT_FOUND"
 
         submitted = await client.post(
             "/api/v1/training/jobs",
@@ -512,6 +577,33 @@ async def test_core_management_and_identity_production_http_contracts(components
         )
         assert retried.status_code == 202
         assert retried.json()["retry_of_job_id"] == job["job_id"]
+
+        # Application-wide 413 also applies to routes without declared JSON bodies (cancel/logout).
+        oversized_cancel = await client.post(
+            f"/api/v1/training/jobs/{job['job_id']}/cancel",
+            content=b"x" * 65537,
+            headers={**admin_auth, "X-Request-ID": "req-413-cancel"},
+        )
+        assert oversized_cancel.status_code == 413
+        assert oversized_cancel.headers.get("x-request-id") == "req-413-cancel"
+        assert oversized_cancel.json() == {
+            "code": "PAYLOAD_TOO_LARGE",
+            "message": "Request body is too large",
+            "retryable": False,
+        }
+
+        oversized_logout = await client.post(
+            "/api/v1/identity/logout",
+            content=b"x" * 65537,
+            headers={**admin_auth, "X-Request-ID": "req-413-logout"},
+        )
+        assert oversized_logout.status_code == 413
+        assert oversized_logout.headers.get("x-request-id") == "req-413-logout"
+        assert oversized_logout.json() == {
+            "code": "PAYLOAD_TOO_LARGE",
+            "message": "Request body is too large",
+            "retryable": False,
+        }
 
         # Logout returns 204 with empty body and revokes session immediately.
         logout = await client.post("/api/v1/identity/logout", headers=admin_auth)
@@ -911,3 +1003,57 @@ async def test_identity_standalone_validation_envelope_and_owner_job_authorizati
         assert (
             await client.post(f"/api/v1/training/jobs/{job_id}/cancel", headers=reader_hdr)
         ).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_all_supported_job_and_deployment_enum_states_serialize_over_http(
+    components, actor, intent
+):
+    binding, _, approval = evidence(components, actor, intent)
+    job = components.services.training.submit(actor, "enum-states-key", intent)
+    deployment = components.services.deployments.create(
+        actor, "enum-endpoint", binding.binding_id, approval.approval_id
+    )
+
+    class SingleIdentity:
+        async def resolve(self, _token: str) -> Actor:
+            return actor
+
+    app = create_management(services=components.services, identity=SingleIdentity())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://management",
+        headers={"Authorization": "Bearer owner"},
+    ) as client:
+        for state in JobState:
+            with components.database.transaction() as c:
+                c.execute(update(jobs).where(jobs.c.id == job.job_id).values(state=state.value))
+            resp = await client.get(f"/api/v1/training/jobs/{job.job_id}")
+            assert resp.status_code == 200 and resp.json()["state"] == state.value
+
+        deployment_states = (
+            "REQUESTED",
+            "VALIDATING",
+            "STARTING",
+            "WARMING",
+            "READY",
+            "ACTIVATING",
+            "RECONCILING",
+            "ACTIVE",
+            "RETIRING",
+            "RETIRED",
+            "FAILED",
+        )
+        for dep_state in deployment_states:
+            with components.database.transaction() as c:
+                c.execute(
+                    update(deployments)
+                    .where(deployments.c.id == deployment.deployment_id)
+                    .values(state=dep_state)
+                )
+            resp = await client.get(f"/api/v1/deployments/{deployment.deployment_id}")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["state"] == dep_state
+            assert body["observed_state"] == dep_state
+            assert body["desired_state"] == "ACTIVE"

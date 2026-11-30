@@ -150,16 +150,17 @@ def public_job(job: Job, request: Request) -> TrainingJobResponse:
     ),
     responses=management_responses(
         bad_request=(
-            "Invalid Idempotency-Key characters (must be 1–128 visible ASCII) or invalid "
-            "recipe/canonical training input."
+            "INVALID_REQUEST — invalid Idempotency-Key characters (must be 1–128 visible ASCII), "
+            "unapproved or unsupported recipe, or invalid canonical training input."
         ),
         forbidden="The authenticated account lacks ml:train.",
-        not_found="Referenced dataset version, approved recipe, or retry_of_job_id is not visible.",
+        not_found=(
+            "Referenced dataset version or retry_of_job_id does not exist or is not visible."
+        ),
         conflict=(
             "IDEMPOTENCY_CONFLICT (key reused with different normalized intent within retention) "
             "or STALE_REVISION (retry_of_job_id is not in a terminal state)."
         ),
-        payload_too_large=True,
         validation=(
             "SCHEMA_MISMATCH — invalid schema, unknown fields, missing Idempotency-Key, or "
             "out-of-range values. Raw inputs are never echoed."
@@ -426,7 +427,6 @@ def model_evaluations(
             "Evaluation does not match the model binding/manifest or decision is not "
             "APPROVED_BY_POLICY."
         ),
-        payload_too_large=True,
         validation="SCHEMA_MISMATCH — invalid request body or path parameter.",
     ),
 )
@@ -464,7 +464,6 @@ def approve(
             "Evaluation does not match the model binding/manifest or decision is not "
             "APPROVED_BY_POLICY."
         ),
-        payload_too_large=True,
         validation="SCHEMA_MISMATCH — invalid request body or path parameters.",
     ),
 )
@@ -513,7 +512,6 @@ def approve_version(
             "Endpoint already has a pending rollout/retirement, or the approval/evaluation/"
             "environment/digest does not authorize this deployment."
         ),
-        payload_too_large=True,
         validation="SCHEMA_MISMATCH — invalid request body.",
         capacity_exceeded=(
             "CAPACITY_EXCEEDED — reference CPU profile has no free rollout capacity. "
