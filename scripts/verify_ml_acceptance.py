@@ -83,7 +83,7 @@ def main() -> int:
             environment.pop(key, None)
     pytest = pytest_command(output, require_stack=args.require_stack)
     if args.host_selector_workaround:
-        plugin = ROOT/"docs/evidence/ml-cpu-2026-10-29"
+        plugin = ROOT/"scripts/fixtures/ml-acceptance"
         environment["PYTHONPATH"] = os.pathsep.join(filter(None,
                                                            [str(plugin), str(ROOT), environment.get("PYTHONPATH")]))
         pytest.extend(["-p", "host_selector_plugin"])

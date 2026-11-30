@@ -1,6 +1,6 @@
 # Databricks Batch Ingestion 操作手冊
 
-更新：2026-11-19。Batch adapter 已合併；真實 Warehouse 資格仍待執行。
+Live SQL Warehouse qualification requires an approved isolated environment.
 設計決策見 [ADR-016](adr/016-databricks-batch-ingestion.md)，目前工程驗收見
 [實作狀態](implementation-status.md)。
 
@@ -14,7 +14,7 @@ profile、private role 設定及 operator container。本文保留來源契約�
 `databricks-sql@1` 使用官方 SQL Connector 4.2.6 ，支援 SDK OAuth M2M 及 access token。
 它只讀取核准 Unity Catalog Delta table 的固定版本，產出 private staging／
 immutable JSONL Raw Snapshot；不建立 ML DatasetVersion、不呼叫 Trainer、
-不進行 Spectrogram／Normalizer／split／MLflow 操作。
+不進行 feature transformation／normalization／split／MLflow 操作。
 
 API 只提交 durable Job；另一個 SQL polling worker 取得資料。Application 的
 `BatchSourceAdapter.acquire()`、Registry 與 Supervisor 保持來源無關，沒有
@@ -279,7 +279,7 @@ CI 有獨立的 ingestion-container PostgreSQL gate；live gate 透過手動 dis
 Backend stack 驗收明確分開這個外部 Warehouse gate；其成功不代表 Databricks
 已完成 qualification。Backend report 會列出獨立驗收範圍與原因。
 Kafka、incremental extraction、Parquet publisher、remote Spark Jobs、Dataset Builder
-及 Raw-to-Feature／Training orchestration 均不在本次 MVP 範圍。
+及 Raw-to-Feature／Training orchestration 均不在目前 SQL Warehouse Batch Adapter 的支援範圍。
 
 ## Runtime source management
 

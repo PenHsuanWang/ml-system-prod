@@ -10,12 +10,8 @@ Controller 的 network namespace。多主機、Kubernetes、NFS 與自動 Raw-to
 `compose.ml.yaml` 合併**。它不建立內建 MLflow、MinIO 或基礎設施服務。根目錄
 README 的 `create_ml_env.py` 與 `up --build` 則是參考開發環境的操作。
 
-本文件提供可重複執行的程序，不代表外部環境已通過驗收。最新參考 Backend／K8s
-source、測試數與證據集中於 [實作狀態](../implementation-status.md)；真實 Databricks、
-這次 release 的外部 MLflow、production 容量與回復能力仍須取得自己的執行證據。
-新部署 profile 的實作、隔離驗證與仍待完成的現場資格見
-[2026-11-10 部署交付紀錄](../reviews/day1-deployment-2026-11-10.md)；參考環境的既有
-CI 結果不能替代新 profile 或本次 production release 的驗收。
+本文件提供可重複執行的部署程序。[實作狀態](../implementation-status.md) 提供驗證入口。
+目標環境須獨立驗證 Databricks、MLflow、容量與回復能力。
 
 ## 1. 接收版本化 release 與核准前提
 
@@ -300,7 +296,7 @@ ml_release_compose up -d --no-deps --force-recreate gateway
 已加入 Serving lifetime lock 協定的 ACTIVE deployment，可由 Control 在確認
 舊程序已停止、SQL 路由仍授權且原 artifact 可驗證後復原。遇到舊版或遺失的
 ownership 記錄時，先保留執行目錄與日誌並完成維運資格核對。
-[Serving 復原與維運核對程序](../reviews/serving-runtime-recovery.md#operator-procedure)
+[Serving 復原與維運核對程序](../serving-runtime-recovery.md#operator-procedure)
 
 ## 8. 首筆真實 Databricks ingestion 與 digest 驗證
 
@@ -382,25 +378,7 @@ PY
 tenant／recipe／schema 相符的 DatasetVersion；缺少它時是 No-Go，不能把新取回的
 Raw Snapshot ID 填進 Training API。
 
-若本次使用已發布的 EBM RawSnapshots，先依
-[DatasetBuilder 契約與完整 CLI](../ebm-implementation-status.md#rawsnapshot-datasetbuilder)
-執行明確建置，再由 reviewer 核對 DatasetVersion 與 Builder receipt／lineage。
-在本節既有 `compose` shell function 下，使用相同 App DB、tenant、Raw／Dataset roots
-及 runtime UID 的 operator，經原有 secret-loading entrypoint 執行：
-
-```sh
-compose --profile ops run --rm --no-deps operator \
-  python -m bootstrap.dataset_builder_cli \
-  --tenant-id '<tenant>' --dataset-id '<dataset>' --version '<version>' \
-  --recipe-id '<raw-recipe-id>' --segment-id 1 --split-seed 43 \
-  --fdc-snapshot-id '<fdc-id>' --fdc-manifest-digest '<fdc-sha256>' \
-  --wafer-snapshot-id '<wafer-id>' --wafer-manifest-digest '<wafer-sha256>'
-```
-
-所有 placeholder、recipe／segment／split 與兩個 digest 都須換成核准值。保存輸出的
-content／receipt digest；Builder 不啟動訓練或人工核准。MLP／既有 EBM 外部資料匯入
-使用 [README](../../README.md#real-local-training)／EBM 手冊的明確 import CLI，
-同樣須經該 operator entrypoint，不能使用 dev demo 作為 production 資料建置。
+若使用已發布的 RawSnapshots，先依 [Dataset build jobs](../ml-runbook.md#dataset-build-jobs) 選取核准 builder 與輸入，提交明確建置，再核對 DatasetVersion、content digest、receipt 與 lineage。既有 operator CLI 仍可使用，但必須核對當前版本的 CLI help、核准 workload schema 及 private role；不能使用 dev demo 代替 production 資料建置。
 
 以 scientist 帳號提交 `POST /api/v1/training/jobs`，帶唯一、已記錄的 Idempotency-Key：
 
@@ -429,7 +407,7 @@ content／receipt digest；Builder 不啟動訓練或人工核准。MLP／既有
 6. 執行已核准的 rollback drill；POST `/api/v1/deployments/{deployment_id}/rollback`
    會建立新的 generation。核對路由、預測與授權；不要以 SQL 改寫 ACTIVE／成功狀態。
 
-Quality rejection、未核定 EBM policy 或 golden mismatch 都不能跳過 approval。
+Quality rejection、未核定必要品質政策 或 golden mismatch 都不能跳過 approval。
 不要在正式租戶隨意執行 synthetic demo、測試 suite 或自動將 model alias 指向 latest。
 另由 Broker／Redis owner 核對此 correlation 的 publication／delivery／ACK evidence、
 queue backlog 與重送狀態。App DB 的 `SUCCEEDED` 是業務結果，不單獨證明 broker ACK

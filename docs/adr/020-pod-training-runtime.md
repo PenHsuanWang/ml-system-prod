@@ -1,17 +1,12 @@
 # ADR-020: Pod-aware Training Runtime
 
-Date: 2026-11-18
-Status: Implemented and merged (PR #10); local runtime qualification is not production approval.
-Baseline: master `a5c3847f06deba4c4822556e98b8151b82453dff`, after PR #9.
-
 ## Decision and preserved contracts
 
-Keep the approved MLP/EBM handlers, trainers, features, losses, Dataset rules,
+Keep approved workload handlers, trainers, features, losses, Dataset rules,
 checkpoint/bundle formats, Evaluation, Approval, Outbox and SQL owner-token fencing.
-No SQL migration, dependency or new workload is required. Keep the local adapter
-as default. The opt-in `minikube-training` overlay extends native Serving with a
-Pod-aware child-process adapter; this PR does not introduce a Kubernetes Job per
-training command, HPA or arbitrary model code.
+The local adapter is the default. The opt-in `minikube-training` overlay
+extends native Serving with a Pod-aware child-process adapter. Each fit runs
+inside the Supervisor Pod without spawning a Kubernetes Job.
 
 ## Physical identity and capacity
 

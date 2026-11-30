@@ -1,8 +1,9 @@
 # Pod Training Runtime
 
-This is Kubernetes work package 4, after Serving Runtime. ADR-020 defines the
-ownership, physical-stop and manual-ACK contracts. The local adapter remains the
-default. No Kubernetes Job per training command is introduced.
+[ADR-020](../adr/020-pod-training-runtime.md) defines the Pod-aware
+ownership, physical-stop and manual ACK contracts. The base profile uses the
+local adapter. The Pod-aware adapter runs guardian and compute in the existing
+Supervisor Pod.
 
 ## Isolated Minikube setup
 
@@ -36,17 +37,17 @@ Private files and credentials remain below ignored var/ and never enter Git.
 The configure step is restricted to this isolated namespace. It sets a 60-second
 training timeout, 10-second queue budget and one-second cancellation grace for
 bounded engineering fault tests; it does not alter the reusable production
-configuration or EBM quality policy. EBM training/evaluation is verified without
+configuration or reference workload quality policy. reference workload training/evaluation is verified without
 granting Model Approval or claiming product-quality acceptance.
 
-## Executed qualification
+## Runtime qualification procedure
 
 The operator provisions a scoped synthetic account and immutable dataset inputs.
 It has no Kubernetes API token and a two-hour deadline. All training requests then
 use Management HTTP, the real SQL Outbox/Relay, RabbitMQ and Taskiq Worker. The
 operator never calls a trainer directly or edits SQL job/ownership/terminal states.
 
-The runner exercises MLP and EBM training, technical snapshots and manual ACK;
+The runner exercises approved workloads training, technical snapshots and manual ACK;
 pauses a compute group in its original Supervisor PID namespace to test cancel
 and independent guardian deadline; kills the Taskiq child while its guardian and
 same fit remain alive, waits for Control's fenced takeover and resumes that same
@@ -104,6 +105,5 @@ required; no skips or quality checks are disabled to accept this runtime.
 Single-node Minikube cannot qualify node partition/force deletion, cross-node
 storage/locks, production CSI, enterprise MLflow authorization, HA, arbitrary
 workloads, production capacity/SLO/restore or network-policy enforcement. The [governed K8s Acceptance gate](kubernetes-acceptance.md) combines these
-contracts with the complete ML lifecycle/fault coverage; Production Operations
-then qualifies the actual company environment. Serving's approvals, platform
+contracts with the complete ML lifecycle/fault coverage; The actual deployment site requires its own qualification. Serving's approvals, platform
 Generation, route fencing and two global Serving reservations remain unchanged.

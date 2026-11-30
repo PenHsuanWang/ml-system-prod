@@ -1,22 +1,9 @@
 # ADR-017: Kubernetes Foundation and Runtime Boundaries
 
-Date: 2026-11-17
-
-Status: Implemented and merged (PR #7); subsequent engineering qualification is recorded in ADR-018–021. Production acceptance pending.
-
-## Context
-
-The baseline is master `ce81327fd8bf2908dc0d3dec2c0efb67e04b1612`.
-Containerization and SQL contracts already exist. Local serving addresses,
-ACTIVE-runtime recovery and host/PID-based training observations still prevent
-claiming Kubernetes production readiness. Minikube is available for local tests.
-
 ## Decision
 
-Use Git-managed Kustomize declarations under `deploy/k8s`, reviewed feature
-branches and atomic documentation, implementation and validation commits.
-Each subsequent work package starts from the latest merged master. Open a Draft
-PR for human review; do not merge or enable automatic merging.
+Use reviewed Kustomize declarations for the common role and storage contract.
+Use disposable overlays to qualify specific storage and native runtime capabilities.
 
 The reusable application base requires operator-provided private role JSON, CA
 and immutable release images. A separate **local-only** Minikube overlay adds
@@ -30,7 +17,7 @@ PVC, old execution or publication, and is not an upgrade/rollback controller.
 Management, relay, supervisor and ingestion each have one Pod. Control and
 Gateway share one Pod/network and `/app/var`, preserving loopback serving.
 They do not share a PID namespace. Training remains a child of the separate
-supervisor; the controller's cross-Pod recovery limitation remains explicit.
+supervisor; Pod-aware recovery in the Training overlay observes the guardian and durable runtime identity.
 Singleton Deployments use `Recreate`, with no HPA. These settings do not prove
 that an unreachable old process is dead or provide exactly-once physical work.
 The two global serving reservations remain unchanged; an active model must leave
@@ -48,9 +35,7 @@ mounts the projected role Secret. It runs the existing production configuration
 validation. The production entrypoint and its no-symlink, ownership, role
 allowlist, HTTPS and release checks remain unchanged.
 
-ServiceAccounts have token automount disabled and receive **no API permissions**.
-Control/Gateway share the control ServiceAccount but mount separate role files.
-Future Kubernetes adapters must introduce narrowly scoped RBAC in their own PR.
+Base ServiceAccounts disable token automount. Native Serving and Pod Training overlays grant narrow resource access and project API credentials only where used. Control and Gateway in one Pod mount separate role configuration.
 A namespace NetworkPolicy allows namespace-local traffic and cluster DNS only;
 its enforcement requires a supporting CNI and is not certified by Minikube kindnet.
 All Services are ClusterIP. Access for smoke checks uses explicit port-forward
@@ -85,31 +70,17 @@ path; local infrastructure has individual PVCs. This topology targets one-node
 Minikube, not a multi-node storage design. Do not treat successful hostpath tests
 as CSI/RWX qualification. RawSnapshot rename-no-replace, DatasetBuilder hard
 links, file/directory fsync and interruption tests belong to Storage Contracts.
-Artifact caches may later use disposable volumes when backed by verified MLflow
-artifacts. PostgreSQL application and MLflow metadata use different databases,
+Verified MLflow artifact caches use disposable volumes in the relevant profiles. PostgreSQL application and MLflow metadata use different databases,
 avoiding migration-version-table collisions. Stateful single-replica development
 Deployments are not an HA or backup design.
 
-## Six-PR acceptance boundaries
+## Qualification boundary
 
-| Work package | Required outcome |
-| --- | --- |
-| Foundation (this PR) | Declarative local installation, private-file/CA compatibility, successful migration and idle-role startup. |
-| Storage Contracts | Atomic publication, hard links, fsync, collisions and interrupted publication; repeat against the real CSI in Production Operations. |
-| Serving Runtime | ACTIVE physical recovery, resolver injection, identity/digest readiness, update/rollback without bypassing SQL route/approval fencing. |
-| Training Runtime | Pod-aware identity, explicit Worker/Control ownership, confirmed stop versus UNKNOWN, cancellation/deadline/drain/manual ACK behavior. |
-| K8s Acceptance | Complete governed ML lifecycle and fault tests; preserve Compose regressions. |
-| Production Operations | Company cluster, CSI, multi-node recovery, least privilege, TLS/MLflow qualification, backup/restore, capacity and alerting evidence. |
-
-Preserve trainers, feature/loss/evaluation logic, Dataset transformation rules,
-Workload Contract Registry, artifact formats, Outbox, idempotency, approval,
-ownership fencing and route revisions. Runtime recovery may need small
-Application coordination changes; Kubernetes SDKs remain Infrastructure-only.
-Pod recreation is not a new approved model deployment generation.
-
-Databricks is disabled in the local overlay. Live qualification applies when that
-source is part of the deployed workload. HPA, dynamic cluster admission and
-one-Job-per-training execution are deferred unless independently justified.
+Preserve application-owned SQL, outbox, artifact identity, approval and route
+fences across adapters. Native Kubernetes resources do not create implicit new
+model generations. Site qualification requires the actual CSI, node and
+network failure envelope, credentials, MLflow TLS, backup/restore and capacity.
+See [deployment profiles](../../deploy/k8s/README.md).
 
 ## References
 

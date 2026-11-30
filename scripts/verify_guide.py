@@ -91,7 +91,7 @@ def materialize(project: Path, blocks: list[str], mode: str) -> None:
             if signature not in body:
                 raise ValueError(f"Guide block {index} no longer matches {relative}")
             write_module(project, relative, body)
-    evidence = ROOT / "docs/evidence/developer-guide-2026-10-24"
+    evidence = ROOT / "scripts/fixtures/developer-guide"
     for filename in (
         "test_items_contract.py",
         *(("test_items_background_contract.py",) if mode == "background" else ()),

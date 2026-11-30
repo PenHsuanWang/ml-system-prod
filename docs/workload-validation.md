@@ -1,0 +1,11 @@
+# Workload validation and extension boundaries
+
+The platform supports explicitly approved versioned workloads. Business-specific model specifications, proprietary schemas, source notebooks, real data and quality thresholds belong in approved application-owned storage, not this general platform documentation.
+
+- Resolve exact registered Recipe and workload contracts; inspect the actual registry, builder input/output schemas and approved resource profile. Do not invent identifiers or accept caller-provided code. See [extension contract](workload-extension-contract.md).
+- Preserve raw snapshot identity, immutable publication receipts, dataset version and digests. The builder verifies input provenance and fixed disjoint splits. Fit normalization only on training; grouped samples must not leak across splits. Never silently reinterpret an existing dataset schema or model output.
+- Train, freeze and verify the exact bundle (preprocessing, model, output contract, golden I/O, trusted digests); evaluate that bundle and obtain independent approval before fixed-version Serving. Synthetic fixtures validate integration, not representative quality.
+- Reproduce model parity only with an approved fixed reference, dataset, configuration, code/image, device and explicit tolerances. Changes in feature extraction, output semantics, sampling or policy require new versioned contracts; do not reuse incompatible approval. Replay scores are not evidence of prospective prediction quality; temporal evaluation must respect event and availability times.
+- Verify real execution from approved source snapshots through dataset, training, exact-bundle evaluation, approval, deployment and prediction, including negative and recovery paths. Record source/image and input/model/receipt digests and actual test scope in authorized evidence storage. Synthetic success cannot assert real-data or production acceptance.
+
+Current scope and limitations: [implementation status](implementation-status.md). Use the [ML runtime guide](ml-runbook.md) and existing executable test suites. The code and authenticated discovery expose current workload-specific schemas to authorized users; do not reproduce internal data fields in platform documentation.

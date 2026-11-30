@@ -1,8 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1900" height="1210" viewBox="0 0 1900 1210" role="img" aria-labelledby="mainTitle mainDesc">
-<title id="mainTitle">Rolling Deployment + Rollback</title><desc id="mainDesc">Generation fencing ensures failed rollouts never silently replace known-good serving.</desc>
-<defs>
-
-<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#647782" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></marker>
-</defs>
-<style>text{font-family:'Noto Sans CJK TC','Noto Sans CJK','PingFang TC','Microsoft JhengHei','Arial',sans-serif;paint-order:stroke;stroke:none;}</style>
-<rect x="0" y="0" width="1900" height="1210" rx="0" fill="#FBFAF8" stroke="none" stroke-width="1" /><rect x="55" y="48" width="6" height="68" rx="3" fill="#7899AD" stroke="none" stroke-width="1" /><text x="78" y="55" font-size="15" font-weight="700" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="2.2">C4 / DYNAMIC</text><text x="78" y="96" font-size="34" font-weight="750" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Rolling Deployment + Rollback</text><text x="80" y="137" font-size="19" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Generation fencing ensures failed rollouts never silently replace known-good serving.</text><rect x="75" y="192" width="1750" height="880" rx="18" fill="#F3F1F7" stroke="#A39BB8" stroke-width="1.7" /><rect x="95" y="216" width="5" height="31" rx="2" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="113" y="233" font-size="22" font-weight="650" fill="#34434E" text-anchor="start" dominant-baseline="middle" >IMMUTABLE DEPLOYMENT / GENERATION CAS</text><text x="1800" y="233" font-size="14" font-weight="400" fill="#6F7D86" text-anchor="end" dominant-baseline="middle" >Failure-safe rollout and reconciliation</text><line x1="95" y1="267" x2="1805" y2="267" stroke="#A39BB8" stroke-opacity=".29" /><polyline points="600,373 710,373" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 7" marker-end="url(#arrow)"/><polyline points="1185,373 1295,373" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1532,453 1532,505 945,505 945,554" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1185,630 1295,630" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="945,706 945,795 363,795 363,555" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 7" marker-end="url(#arrow)"/><polyline points="1532,706 1532,853" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1185,925 1295,925" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><rect x="126" y="302" width="475" height="155" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="125" y="298" width="475" height="155" rx="14" fill="#FFFFFF" stroke="#A39BB8" stroke-width="1.6" /><rect x="126" y="299" width="8" height="153" rx="5" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="149" y="324" font-size="12" font-weight="650" fill="#7B7193" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">LIVE DEPLOYMENT</text><text x="149" y="358" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Generation N</text><text x="149" y="414" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Currently serving traffic</text><rect x="711" y="302" width="475" height="155" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="710" y="298" width="475" height="155" rx="14" fill="#FFFFFF" stroke="#7899AD" stroke-width="1.6" /><rect x="711" y="299" width="8" height="153" rx="5" fill="#7899AD" stroke="none" stroke-width="1" /><text x="734" y="324" font-size="12" font-weight="650" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">DESIRED DEPLOYMENT</text><text x="734" y="358" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Generation N+1</text><text x="734" y="414" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Proposed fixed version</text><rect x="1296" y="302" width="475" height="155" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="1295" y="298" width="475" height="155" rx="14" fill="#FFFFFF" stroke="#C3AA87" stroke-width="1.6" /><rect x="1296" y="299" width="8" height="153" rx="5" fill="#C3AA87" stroke="none" stroke-width="1" /><text x="1319" y="324" font-size="12" font-weight="650" fill="#9E805B" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">CANDIDATE RUNTIME</text><text x="1319" y="358" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >New Serving Runtime</text><text x="1319" y="414" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Verify artifact · load · warm-up</text><rect x="125" y="555" width="495" height="152" rx="13" fill="#F8F1F0" stroke="#C39D9A" stroke-width="1.1" /><text x="145" y="585" font-size="19" font-weight="650" fill="#34434E" text-anchor="start" dominant-baseline="middle" >FAILURE PATH</text><text x="145" y="613" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Artifact invalid / warm-up failed:</text><text x="145" y="637" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >mark N+1 FAILED; generation N stays live.</text><rect x="706" y="558" width="480" height="152" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="705" y="554" width="480" height="152" rx="14" fill="#FFFFFF" stroke="#90AA98" stroke-width="1.6" /><rect x="706" y="555" width="8" height="150" rx="5" fill="#90AA98" stroke="none" stroke-width="1" /><text x="729" y="580" font-size="12" font-weight="650" fill="#668574" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">EVIDENCE</text><text x="729" y="614" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Readiness Observation</text><text x="729" y="667" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Loaded model + spec digest + version</text><rect x="1296" y="558" width="475" height="152" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="1295" y="554" width="475" height="152" rx="14" fill="#FFFFFF" stroke="#7899AD" stroke-width="1.6" /><rect x="1296" y="555" width="8" height="150" rx="5" fill="#7899AD" stroke="none" stroke-width="1" /><text x="1319" y="580" font-size="12" font-weight="650" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">COMPONENT</text><text x="1319" y="614" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Routing Controller</text><text x="1319" y="667" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Expected generation CAS</text><rect x="706" y="857" width="480" height="145" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="705" y="853" width="480" height="145" rx="14" fill="#FFFFFF" stroke="#90AA98" stroke-width="1.6" /><rect x="706" y="854" width="8" height="143" rx="5" fill="#90AA98" stroke="none" stroke-width="1" /><text x="729" y="879" font-size="12" font-weight="650" fill="#668574" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">RECONCILER</text><text x="729" y="913" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Observe Actual Routing</text><text x="729" y="959" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Compare runtime / DB revision</text><rect x="1296" y="857" width="475" height="145" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="1295" y="853" width="475" height="145" rx="14" fill="#FFFFFF" stroke="#A39BB8" stroke-width="1.6" /><rect x="1296" y="854" width="8" height="143" rx="5" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="1319" y="879" font-size="12" font-weight="650" fill="#7B7193" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">FINAL DECISION</text><text x="1319" y="913" font-size="23" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >ACTIVE N+1 or RETAIN N</text><text x="1319" y="959" font-size="16" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Drain old only after observation</text><rect x="599.0" y="326" width="112" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="655" y="340" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >Keep live</text><rect x="1204.0" y="326" width="72" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="1240" y="340" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >Start</text><rect x="1144.0" y="464" width="72" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="1180" y="478" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >Ready</text><rect x="1212.0" y="587" width="56" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="1240" y="601" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >CAS</text><rect x="516.0" y="750" width="132" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="582" y="764" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >If rejected</text><rect x="1189.0" y="880" width="102" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="1240" y="894" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >Evidence</text><line x1="60" y1="1155" x2="1840" y2="1155" stroke="#E0E5E5"/><text x="70" y="1181" font-size="13" font-weight="500" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" letter-spacing="1">PYTORCH ML SYSTEM  •  DESIGN PROPOSAL  •  EDITABLE SVG</text><text x="1830" y="1181" font-size="13" font-weight="600" fill="#6F7D86" text-anchor="end" dominant-baseline="middle" >15-C4-DYNAMIC-ROLLBACK</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="866" viewBox="0 0 1160 866" role="img" aria-labelledby="title description">
+<title id="title">Rollout, rollback and ACTIVE recovery</title>
+<desc id="description">Dynamic view  |  Each band is a separate operation with its own authorization and physical evidence. Sources: src/application/deployments/service.py; src/infrastructure/{persistence/ml_deployments,deployment/local_serving}.py.</desc>
+<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#526a72"/></marker></defs>
+<style>
+    text { font-family: 'DejaVu Sans', sans-serif; fill: #26383f; }
+    .title { font-size: 30px; font-weight: 700; }
+    .subtitle { font-size: 14px; }
+    .group { font-size: 14px; font-weight: 700; }
+    .name { font-size: 14px; font-weight: 700; }
+    .body { font-size: 13px; }
+    .source { font-size: 11px; fill: #4c6168; }
+    .arrow { fill: none; stroke: #526a72; stroke-width: 1.6; }
+    </style>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="34" y="48" class="title">Rollout, rollback and ACTIVE recovery</text>
+<text x="34" y="76" class="subtitle">Dynamic view  |  Each band is a separate operation with its own authorization and physical evidence.</text>
+<rect x="34" y="109" width="1092" height="195" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="132" class="group">A  Initial and replacement rollout</text>
+<rect x="48" y="147" width="245" height="128" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="60" y="171" class="name">Authorize candidate</text>
+<text x="60" y="194" class="body">Pin binding, approval, generation</text>
+<text x="60" y="213" class="body">and original deadline</text>
+<path d="M296 211 H316" class="arrow" marker-end="url(#tip)"/>
+<rect x="321" y="147" width="245" height="128" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="333" y="171" class="name">Prepare and check</text>
+<text x="333" y="190" class="name">readiness</text>
+<text x="333" y="213" class="body">Use configured executor; Local</text>
+<text x="333" y="232" class="body">preserves the original rollout</text>
+<text x="333" y="251" class="body">deadline</text>
+<path d="M569 211 H589" class="arrow" marker-end="url(#tip)"/>
+<rect x="594" y="147" width="245" height="128" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="606" y="171" class="name">Activate via SQL</text>
+<text x="606" y="190" class="name">compare-and-swap</text>
+<text x="606" y="213" class="body">Recheck candidate and route</text>
+<text x="606" y="232" class="body">authority before revision</text>
+<text x="606" y="251" class="body">changes</text>
+<path d="M842 211 H862" class="arrow" marker-end="url(#tip)"/>
+<rect x="867" y="147" width="245" height="128" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="879" y="171" class="name">Retire prior runtime</text>
+<text x="879" y="194" class="body">Release reservations after</text>
+<text x="879" y="213" class="body">physical stop proof</text>
+<rect x="34" y="320" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="343" class="group">B  Rollback</text>
+<rect x="48" y="358" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="60" y="382" class="name">Authorized rollback</text>
+<text x="60" y="405" class="body">Choose eligible prior approved binding</text>
+<path d="M387 403 H407" class="arrow" marker-end="url(#tip)"/>
+<rect x="412" y="358" width="336" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="424" y="382" class="name">New deployment generation</text>
+<text x="424" y="405" class="body">Verify readiness and activate through the</text>
+<text x="424" y="424" class="body">same SQL fencing</text>
+<path d="M751 403 H771" class="arrow" marker-end="url(#tip)"/>
+<rect x="776" y="358" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="788" y="382" class="name">Retire superseded runtime</text>
+<text x="788" y="405" class="body">Use physical ownership and stop evidence</text>
+<rect x="34" y="493" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="516" class="group">C  ACTIVE recovery</text>
+<rect x="48" y="531" width="336" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="60" y="555" class="name">Verify existing route ownership</text>
+<text x="60" y="578" class="body">Check active route and generation; Local</text>
+<text x="60" y="597" class="body">launch uses a SQL runtime guard</text>
+<path d="M387 576 H407" class="arrow" marker-end="url(#tip)"/>
+<rect x="412" y="531" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="424" y="555" class="name">Observe and replace safely</text>
+<text x="424" y="578" class="body">Local uses lifetime ownership; Kubernetes uses</text>
+<text x="424" y="597" class="body">resource ownership. Both reuse the fixed spec.</text>
+<path d="M751 576 H771" class="arrow" marker-end="url(#tip)"/>
+<rect x="776" y="531" width="336" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="788" y="555" class="name">Verify replacement readiness</text>
+<text x="788" y="578" class="body">New physical runtime identity; same SQL</text>
+<text x="788" y="597" class="body">generation and route revision</text>
+<rect x="34" y="666" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="689" class="group">Fail-closed boundaries</text>
+<rect x="48" y="704" width="525" height="90" rx="5" fill="#f5eee8" stroke="#bac5c8"/>
+<text x="60" y="728" class="name">Unknown physical state</text>
+<text x="60" y="751" class="body">Lease expiry, missing process metadata or connection failure does not</text>
+<text x="60" y="770" class="body">prove exit</text>
+<rect x="587" y="704" width="525" height="90" rx="5" fill="#f5eee8" stroke="#bac5c8"/>
+<text x="599" y="728" class="name">Expired candidate</text>
+<text x="599" y="751" class="body">Local replacement preserves the original rollout deadline</text>
+<text x="34" y="846" class="source">Sources: src/application/deployments/service.py; src/infrastructure/{persistence/ml_deployments,deployment/local_serving}.py</text>
+</svg>

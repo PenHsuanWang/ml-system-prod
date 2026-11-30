@@ -1,14 +1,7 @@
 # ADR-016: Approved Databricks SQL Warehouse Batch Ingestion
 
-Date: 2026-11-08
-
-Status: Implemented and merged as an engineering baseline; approved external
-Warehouse qualification and production acceptance remain pending.
-Scope: Data Ingress extension; existing Training, Serving and Dataset contracts remain separate.
-
-This ADR records the selected implementation. Its technical integration does not
-mark DBX-09 executed or authorize production use. Current capabilities and
-qualification evidence are maintained in [implementation status](../implementation-status.md).
+Approved external Warehouse and production qualification use the
+[Databricks runbook](../databricks-ingestion-runbook.md).
 
 ## Context
 
@@ -29,23 +22,11 @@ Separate approved connection/template configuration from each ingestion request.
 SDK imports, connection/cursor objects and authentication state remain inside
 Infrastructure. Bootstrap owns construction and registration.
 
-```mermaid
-flowchart LR
-  Request[Source ID + Version] --> Service[Existing IngestionService]
-  Service --> Job[Durable SQL Job]
-  Job --> Registry[Approved Source Registry]
-  Registry --> Adapter[DatabricksSQLBatchAdapter]
-  Adapter --> SQL[Approved SQL Warehouse / Fixed Delta Version]
-  SQL --> Codec[fetchmany / dbx-jsonl-v1]
-  Codec --> Stage[Existing Private Stager]
-  Stage --> Intent[Durable Publication Intent]
-  Intent --> Raw[Immutable Raw Snapshot + SQL Metadata]
-  Raw -. future .-> Builder[Versioned Dataset Builder]
-  Builder -.-> Dataset[Existing Dataset Catalog / Training]
-```
-
-Kafka, Spark/Databricks Jobs orchestration, Parquet publication, remote snapshot
-pointers and model-specific Dataset Builders are outside this decision.
+The worker executes an approved bounded query at the pinned source version and
+publishes an immutable Raw Snapshot through the same staging and intent contract.
+An independently requested dataset build can consume that snapshot. Streaming,
+SQL Jobs orchestration, Parquet and remote snapshot pointers are outside the
+adapter's contract.
 
 ## Approved source identity and version
 
@@ -153,12 +134,7 @@ kinds/boundaries, bounded fetch/overflow, timeout/cancel/lease-loss, handle clea
 error redaction, Registry integration and existing File/ML regression tests.
 Neither a mock client nor an installed connector proves a live integration works.
 
-Before merge, run a real OAuth M2M extraction against an approved fixed Delta
-version and PostgreSQL metadata store. Verify `PUBLISHED`, payload digest/count,
-revision/fingerprint provenance and no ML Dataset registration. Qualify the worker
-container, feature ON/OFF, deployment credentials and production Bootstrap.
-
-If approved Databricks access/test data or the target integration environment is
-missing, record **NOT VERIFIED**, keep the single PR **Draft/Blocked**, and leave
-production sign-off and final acceptance to the Tech Lead. Preserve separate
-atomic implementation/test commits; do not infer acceptance from source completion.
+For environment qualification, run the live procedure in the
+[Databricks runbook](../databricks-ingestion-runbook.md) against an approved
+fixed Delta version. Verify terminal publication, actual digest/count,
+source provenance and no automatic Dataset Version registration.
