@@ -1,11 +1,14 @@
 """Manual acknowledgement follows SQL terminal evidence and a technical snapshot."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from src.domain.training.models import TERMINAL, Job, TrainingCommand
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -40,4 +43,13 @@ async def acknowledge_terminal(
     )
     await store.persist(snapshot)
     await ack()
+    logger.info(
+        "training.message.acked",
+        extra={
+            "event": "training.message.acked",
+            "job_id": command.job_id,
+            "attempt_id": command.attempt_id,
+            "outbox_event_id": command.command_id,
+        },
+    )
     return asdict(snapshot)

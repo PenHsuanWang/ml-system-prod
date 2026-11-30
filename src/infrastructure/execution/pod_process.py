@@ -124,7 +124,14 @@ class PodProcessExecutor(LocalProcessExecutor):
         publish(directory / "dispatch.json", identity, exclusive=True)
         environment = {
             key: os.environ[key]
-            for key in ("PATH", "PYTHONPATH", "LANG", "LD_LIBRARY_PATH")
+            for key in (
+                "PATH",
+                "PYTHONPATH",
+                "LANG",
+                "LD_LIBRARY_PATH",
+                "ML_LOG_LEVEL",
+                "ML_CODE_REVISION",
+            )
             if key in os.environ
         }
         environment.update(

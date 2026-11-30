@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from src.application.datasets.ports import (
@@ -21,6 +22,8 @@ from src.domain.datasets.ebm_builder import (
 )
 from src.domain.ingestion.models import RawSnapshot
 from src.domain.ml import Actor, Conflict, Forbidden, MLError
+
+logger = logging.getLogger(__name__)
 
 
 def approve_build_inputs(
@@ -98,17 +101,28 @@ class EBMDatasetPreparationService:
         actor.require("ml:dataset:manage")
         if not isinstance(config, EBMDatasetBuilderConfig):
             raise MLError("Invalid EBM DatasetBuilder configuration")
+        logger.info("dataset.build.inputs.started", extra={"event": "dataset.build.inputs.started"})
         snapshot_set = self.resolver.resolve(actor, references)
+        logger.info(
+            "dataset.build.inputs.verified", extra={"event": "dataset.build.inputs.verified"}
+        )
         if snapshot_set.tenant_id != actor.tenant_id:
             raise MLError("EBM DatasetBuilder inputs must belong to the actor tenant")
+        logger.info(
+            "dataset.build.transform.started", extra={"event": "dataset.build.transform.started"}
+        )
         metadata, spectrograms = self.transformer.build(snapshot_set, config)
+        logger.info(
+            "dataset.build.transform.completed",
+            extra={"event": "dataset.build.transform.completed"},
+        )
         if authorize_publication is not None:
             current = authorize_publication()
             if (current.tenant_id, current.actor_id) != (actor.tenant_id, actor.actor_id):
                 raise Forbidden("DatasetBuilder principal changed")
             current.require("ml:dataset:manage")
             actor = current
-        return self.publisher.publish(
+        result = self.publisher.publish(
             actor,
             dataset_id,
             version,
@@ -117,3 +131,12 @@ class EBMDatasetPreparationService:
             metadata,
             spectrograms,
         )
+        logger.info(
+            "dataset.build.publication.completed",
+            extra={
+                "event": "dataset.build.publication.completed",
+                "content_digest": result.dataset.content_digest,
+                "receipt_digest": result.receipt_digest,
+            },
+        )
+        return result

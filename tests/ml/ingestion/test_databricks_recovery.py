@@ -105,7 +105,8 @@ def test_provider_overflow_is_durable_and_never_publishes(environment, caplog, b
         assert (attempt["state"], attempt["error_code"]) == ("FAILED", code)
         assert connection.execute(select(raw_snapshots.c.id)).first() is None
     assert not multiprocessing.active_children()
-    record = json.loads(caplog.text)
+    records = [json.loads(line) for line in caplog.text.splitlines()]
+    (record,) = [row for row in records if row["level"] == "WARNING"]
     assert record["job_id"] == job.job_id
     assert code in record["message"]
     assert "parent_received_records=2 parent_received_bytes=24" in record["message"]

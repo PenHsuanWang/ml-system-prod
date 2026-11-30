@@ -1,0 +1,254 @@
+{
+  "source_commit": "703ad5887a4dc3d2dae9c7fa89a742472f517e06",
+  "baseline": "0e05d053e69f06ed69cb53d7727ca294d2923b83",
+  "feature_branch": "fix/runtime-observability-hardening",
+  "environment": {
+    "python": "3.12.14",
+    "architecture": "x86_64",
+    "packages": {
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "torch": "2.6.0+cpu",
+      "mlflow": "3.18.0",
+      "sqlalchemy": "2.0.58",
+      "fastapi": "0.165.0",
+      "opentelemetry-api": "1.45.2"
+    }
+  },
+  "postgres_version": "17.12 (Debian 17.12-1.pgdg13+1)",
+  "source_or_artifact_contract_changes": false,
+  "results": {
+    "sqlite": {
+      "tests": 1587,
+      "passed": 1582,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 5,
+      "duration_seconds": 115.601,
+      "skip_reasons": [
+        {
+          "test": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "test": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "test": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        },
+        {
+          "test": "tests.ml.integration.test_receiver.test_real_receiver_persists_before_ack_and_deduplicates[False]",
+          "reason": "Set ML_TEST_AMQP_URL and ML_TEST_REDIS_URL for real receiver tests"
+        },
+        {
+          "test": "tests.ml.integration.test_receiver.test_real_receiver_persists_before_ack_and_deduplicates[True]",
+          "reason": "Set ML_TEST_AMQP_URL and ML_TEST_REDIS_URL for real receiver tests"
+        }
+      ],
+      "exit_status": 0,
+      "status": "PASS"
+    },
+    "postgres_final_attempt": {
+      "tests": 1587,
+      "passed": 1415,
+      "failed": 0,
+      "errors": 169,
+      "skipped": 3,
+      "duration_seconds": 105.838,
+      "skip_reasons": [
+        {
+          "test": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "test": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "test": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        }
+      ],
+      "exit_status": 1,
+      "status": "BLOCKED",
+      "reason": "Disposable PostgreSQL tmpfs WAL DiskFull; host disk then prevents container restart"
+    },
+    "logging_http_tracing_focus": {
+      "tests": 41,
+      "passed": 41,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_seconds": 1.548,
+      "skip_reasons": [],
+      "exit_status": 0,
+      "status": "PASS"
+    },
+    "sqlite_log_probe": {
+      "tests": 49,
+      "passed": 49,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_seconds": 27.705,
+      "skip_reasons": [],
+      "exit_status": 0,
+      "status": "PASS",
+      "scope": "Real SQL/CPU child/ASGI tests, controlled identities/adapters, not full deployed Stack"
+    },
+    "postgres_log_probe": {
+      "tests": 49,
+      "passed": 18,
+      "failed": 0,
+      "errors": 31,
+      "skipped": 0,
+      "duration_seconds": 3.334,
+      "skip_reasons": [],
+      "exit_status": 1,
+      "status": "BLOCKED",
+      "reason": "Server already unavailable after WAL DiskFull"
+    }
+  },
+  "static_gates": [
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_boundaries.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-0.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "pyflakes",
+        "bootstrap",
+        "src",
+        "tests/ml"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-1.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "mypy",
+        "--follow-imports=skip",
+        "src/domain/ml.py",
+        "src/domain/training",
+        "src/domain/deployments",
+        "src/domain/model_registry",
+        "src/domain/prediction",
+        "src/domain/datasets",
+        "src/application/training",
+        "src/application/deployments",
+        "src/application/model_registry",
+        "src/application/prediction",
+        "src/application/datasets",
+        "src/application/ml_services.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-2.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ingestion.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-3.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_deployment.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-4.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_serving_runtime.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-5.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_k8s_acceptance.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-6.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_training_runtime.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-7.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ebm_typing.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-8.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_init.py"
+      ],
+      "exit_status": 0,
+      "log": "/tmp/obs-gate-9.log"
+    }
+  ],
+  "process_smoke": {
+    "migration_exit_status": 0,
+    "control_once_exit_status": 0,
+    "relay_refusal_expected_exit_status": 1,
+    "control_idle": {
+      "exit_status": 0,
+      "events": [
+        "control.started",
+        "control.health.summary",
+        "control.health.summary",
+        "control.stopped"
+      ],
+      "source_commit": "60f8a095ee830a4144a832cdc2d3af4f8f5ccbd0"
+    }
+  },
+  "blocked": {
+    "compose": "Two container-creation attempts failed ENOSPC before running application",
+    "kubernetes": "minikube command unavailable (exit 127); Docker cannot allocate a new container",
+    "external_databricks_mlflow": "No corporate credentials/endpoints used or qualified",
+    "github_api": "Forbidden; Git HTTPS push works. Draft PR creation/hosted CI not confirmed"
+  },
+  "release": {
+    "implementation_complete": true,
+    "local_runtime_qualified": false,
+    "kubernetes_runtime_qualified": false,
+    "enterprise_observability_qualified": false,
+    "production_accepted": false
+  },
+  "delivery": {
+    "git_push": "PASS",
+    "branch": "fix/runtime-observability-hardening",
+    "draft_pr_creation": "BLOCKED",
+    "attempted_command": "gh pr create --repo PenHsuanWang/ml-system-prod --base master --head fix/runtime-observability-hardening --draft --title TITLE --body-file PR_BODY",
+    "exit_status": 1,
+    "observed_error": "Post \"https://api.github.com/graphql\": Forbidden",
+    "pr_url": null,
+    "hosted_ci": "NOT_VERIFIED: GitHub API unavailable",
+    "master_modified": false,
+    "merged": false
+  }
+}

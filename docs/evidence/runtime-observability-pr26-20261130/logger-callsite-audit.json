@@ -1,0 +1,852 @@
+[
+  {
+    "file": "bootstrap/dataset_build_worker.py",
+    "line": 74,
+    "level": "error",
+    "message": "'Dataset build worker failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.worker.failed'}"
+  },
+  {
+    "file": "bootstrap/dataset_build_worker.py",
+    "line": 59,
+    "level": "warning",
+    "message": "'dataset.build.cycle.failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.cycle.failed'}"
+  },
+  {
+    "file": "bootstrap/ingestion_cli.py",
+    "line": 191,
+    "level": "error",
+    "message": "'Ingestion worker failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.worker.failed'}"
+  },
+  {
+    "file": "bootstrap/ingestion_cli.py",
+    "line": 172,
+    "level": "warning",
+    "message": "'ingestion.cycle.failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.cycle.failed'}"
+  },
+  {
+    "file": "bootstrap/ml_api.py",
+    "line": 192,
+    "level": "info",
+    "message": "'Management initialized'",
+    "arguments": [],
+    "structured_fields": "{'event': 'management.started'}"
+  },
+  {
+    "file": "bootstrap/ml_api.py",
+    "line": 206,
+    "level": "info",
+    "message": "'Management stopped'",
+    "arguments": [],
+    "structured_fields": "{'event': 'management.stopped'}"
+  },
+  {
+    "file": "bootstrap/ml_cli.py",
+    "line": 313,
+    "level": "error",
+    "message": "'ML command failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'runtime.command.failed'}"
+  },
+  {
+    "file": "bootstrap/ml_cli.py",
+    "line": 92,
+    "level": "warning",
+    "message": "'Job reconciliation pending job=%s'",
+    "arguments": [
+      "claim.job.job_id"
+    ],
+    "structured_fields": "{'event': 'training.reconciliation.pending', 'job_id': claim.job.job_id}"
+  },
+  {
+    "file": "bootstrap/ml_cli.py",
+    "line": 134,
+    "level": "warning",
+    "message": "'Serving reconciliation pending deployment=%s'",
+    "arguments": [
+      "deployment.deployment_id"
+    ],
+    "structured_fields": "{'event': 'deployment.observation.failed', 'deployment_id': deployment.deployment_id}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 92,
+    "level": "info",
+    "message": "'Gateway initialized'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.started'}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 190,
+    "level": "warning",
+    "message": "'No active deployment assigned'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.route.inactive', 'phase': 'route_lookup', 'endpoint_id': body.endpoint_id, 'error_code': 'NO_ACTIVE_DEPLOYMENT'}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 96,
+    "level": "info",
+    "message": "'Gateway stopped'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.stopped'}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 178,
+    "level": "warning",
+    "message": "'Active route lookup failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.route.lookup.failed', 'phase': 'route_lookup', 'endpoint_id': body.endpoint_id, 'error_code': 'ROUTE_LOOKUP_FAILED'}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 244,
+    "level": "warning",
+    "message": "'Serving identity or route check failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.route.rejected', 'phase': phase, 'deployment_id': route.deployment_id, 'generation': route.generation, 'error_code': 'SERVING_IDENTITY_OR_ROUTE_UNAVAILABLE'}"
+  },
+  {
+    "file": "bootstrap/ml_gateway.py",
+    "line": 256,
+    "level": "warning",
+    "message": "'Serving request failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'gateway.upstream.failed', 'phase': phase, 'error_code': 'UPSTREAM_TIMEOUT' if isinstance(error, httpx.TimeoutException) else 'UPSTREAM_UNAVAILABLE', 'deployment_id': route.deployment_id, 'generation': route.generation, 'endpoint_id': body.endpoint_id}"
+  },
+  {
+    "file": "bootstrap/ml_serving.py",
+    "line": 51,
+    "level": "info",
+    "message": "'serving.started'",
+    "arguments": [],
+    "structured_fields": "{'event': 'serving.started'}"
+  },
+  {
+    "file": "bootstrap/ml_serving.py",
+    "line": 72,
+    "level": "info",
+    "message": "'serving.bundle.verified'",
+    "arguments": [],
+    "structured_fields": "{'event': 'serving.bundle.verified', 'deployment_id': spec['deployment_id'], 'manifest_digest': spec['manifest_digest']}"
+  },
+  {
+    "file": "bootstrap/ml_serving.py",
+    "line": 125,
+    "level": "info",
+    "message": "'serving.ready'",
+    "arguments": [],
+    "structured_fields": "{'event': 'serving.ready', 'pod_uid': os.environ.get('ML_SERVING_POD_UID', ''), 'deployment_id': spec['deployment_id'], 'generation': spec['generation']}"
+  },
+  {
+    "file": "bootstrap/ml_serving.py",
+    "line": 145,
+    "level": "info",
+    "message": "'serving.stopped'",
+    "arguments": [],
+    "structured_fields": "{'event': 'serving.stopped', 'deployment_id': spec['deployment_id']}"
+  },
+  {
+    "file": "bootstrap/ml_serving.py",
+    "line": 135,
+    "level": "error",
+    "message": "'Serving initialization failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'serving.failed', 'phase': 'initialize'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 48,
+    "level": "info",
+    "message": "'training.dataset.materialized'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.dataset.materialized', 'phase': 'dataset'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 81,
+    "level": "info",
+    "message": "'training.dataset.materialized'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.dataset.materialized', 'phase': 'dataset'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 161,
+    "level": "info",
+    "message": "'Training fit starting'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.fit.started'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 178,
+    "level": "info",
+    "message": "'training.fit.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.fit.completed'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 165,
+    "level": "debug",
+    "message": "'training.checkpoint.saved'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.checkpoint.saved', 'phase': 'progress'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 180,
+    "level": "error",
+    "message": "'Training fit failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.fit.failed'}"
+  },
+  {
+    "file": "bootstrap/ml_training_runner.py",
+    "line": 190,
+    "level": "error",
+    "message": "'Training process failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.process.failed'}"
+  },
+  {
+    "file": "bootstrap/ml_worker.py",
+    "line": 39,
+    "level": "info",
+    "message": "'Training worker starting'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.worker.started'}"
+  },
+  {
+    "file": "bootstrap/ml_worker.py",
+    "line": 72,
+    "level": "info",
+    "message": "'Training worker stopped'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.worker.stopped'}"
+  },
+  {
+    "file": "bootstrap/ml_worker.py",
+    "line": 92,
+    "level": "warning",
+    "message": "'Training requires reconciliation command=%s'",
+    "arguments": [
+      "command.command_id"
+    ],
+    "structured_fields": "{'event': 'training.reconciliation.pending', 'job_id': command.job_id, 'attempt_id': command.attempt_id}"
+  },
+  {
+    "file": "bootstrap/ml_worker.py",
+    "line": 109,
+    "level": "warning",
+    "message": "'Acknowledgement pending command=%s'",
+    "arguments": [
+      "command.command_id"
+    ],
+    "structured_fields": "{'event': 'training.ack.pending', 'job_id': command.job_id, 'attempt_id': command.attempt_id}"
+  },
+  {
+    "file": "bootstrap/ml_worker.py",
+    "line": 134,
+    "level": "warning",
+    "message": "'Reconciliation pending job=%s'",
+    "arguments": [
+      "claim.job.job_id"
+    ],
+    "structured_fields": "{'event': 'training.reconciliation.pending', 'job_id': claim.job.job_id, 'attempt_id': claim.job.attempt_id}"
+  },
+  {
+    "file": "bootstrap/runtime_logging.py",
+    "line": 45,
+    "level": "info",
+    "message": "'Runtime started'",
+    "arguments": [],
+    "structured_fields": "{'event': role + '.started'}"
+  },
+  {
+    "file": "bootstrap/runtime_logging.py",
+    "line": 52,
+    "level": "info",
+    "message": "'Runtime operation returned'",
+    "arguments": [],
+    "structured_fields": "{'event': role + '.completed', 'elapsed_ms': (monotonic() - health.started) * 1000}"
+  },
+  {
+    "file": "bootstrap/runtime_logging.py",
+    "line": 60,
+    "level": "info",
+    "message": "'Runtime stopped'",
+    "arguments": [],
+    "structured_fields": "{'event': role + '.stopped'}"
+  },
+  {
+    "file": "bootstrap/runtime_logging.py",
+    "line": 28,
+    "level": "info",
+    "message": "'Runtime loop progress'",
+    "arguments": [],
+    "structured_fields": "{'event': self.role + '.health.summary', 'iterations': self.iterations, 'processed': self.processed, 'failures': self.failures, 'uptime_seconds': now - self.started}"
+  },
+  {
+    "file": "bootstrap/runtime_logging.py",
+    "line": 49,
+    "level": "error",
+    "message": "'Runtime failed'",
+    "arguments": [],
+    "structured_fields": "{'event': role + '.failed'}"
+  },
+  {
+    "file": "src/application/datasets/build_jobs.py",
+    "line": 129,
+    "level": "info",
+    "message": "'dataset.build.claimed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.claimed', 'job_id': job.job_id}"
+  },
+  {
+    "file": "src/application/datasets/build_jobs.py",
+    "line": 134,
+    "level": "warning",
+    "message": "'Dataset build attempt interrupted attempt=%d error_code=%s reason=%s retry_requested=%s elapsed_ms=%.0f'",
+    "arguments": [
+      "job.attempt_count",
+      "code",
+      "reason",
+      "retry",
+      "(monotonic() - started) * 1000"
+    ],
+    "structured_fields": "{'event': 'dataset.build.interrupted', 'error_code': code, 'phase': 'build', 'job_id': job.job_id, 'elapsed_ms': (monotonic() - started) * 1000}"
+  },
+  {
+    "file": "src/application/datasets/build_jobs.py",
+    "line": 177,
+    "level": "info",
+    "message": "'Dataset build published attempt=%d content_digest=%s receipt_digest=%s elapsed_ms=%.0f'",
+    "arguments": [
+      "job.attempt_count",
+      "result.dataset.content_digest",
+      "result.receipt_digest",
+      "(monotonic() - started) * 1000"
+    ],
+    "structured_fields": "{'event': 'dataset.build.completed', 'job_id': job.job_id, 'elapsed_ms': (monotonic() - started) * 1000}"
+  },
+  {
+    "file": "src/application/datasets/builder.py",
+    "line": 104,
+    "level": "info",
+    "message": "'dataset.build.inputs.started'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.inputs.started'}"
+  },
+  {
+    "file": "src/application/datasets/builder.py",
+    "line": 106,
+    "level": "info",
+    "message": "'dataset.build.inputs.verified'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.inputs.verified'}"
+  },
+  {
+    "file": "src/application/datasets/builder.py",
+    "line": 111,
+    "level": "info",
+    "message": "'dataset.build.transform.started'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.transform.started'}"
+  },
+  {
+    "file": "src/application/datasets/builder.py",
+    "line": 115,
+    "level": "info",
+    "message": "'dataset.build.transform.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.transform.completed'}"
+  },
+  {
+    "file": "src/application/datasets/builder.py",
+    "line": 134,
+    "level": "info",
+    "message": "'dataset.build.publication.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'dataset.build.publication.completed', 'content_digest': result.dataset.content_digest, 'receipt_digest': result.receipt_digest}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 117,
+    "level": "debug",
+    "message": "'deployment.runtime.observation'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.observation'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 122,
+    "level": "info",
+    "message": "'deployment.runtime.ready'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.ready'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 95,
+    "level": "info",
+    "message": "'deployment.state.changed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.state.changed', 'previous_state': 'REQUESTED', 'current_state': 'VALIDATING'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 106,
+    "level": "info",
+    "message": "'deployment.state.changed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.state.changed', 'previous_state': 'VALIDATING', 'current_state': 'STARTING'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 125,
+    "level": "info",
+    "message": "'deployment.state.changed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.state.changed', 'previous_state': 'STARTING', 'current_state': 'WARMING'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 136,
+    "level": "info",
+    "message": "'deployment.state.changed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.state.changed', 'previous_state': 'WARMING', 'current_state': 'READY'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 146,
+    "level": "info",
+    "message": "'Route activation committed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.route.activated', 'route_revision': getattr(route, 'revision', None)}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 77,
+    "level": "info",
+    "message": "'deployment.runtime.stop_confirmed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.stop_confirmed'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 154,
+    "level": "warning",
+    "message": "'deployment.fence.conflict'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.fence.conflict'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 55,
+    "level": "error",
+    "message": "'Deployment reconciliation failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.reconcile.failed'}"
+  },
+  {
+    "file": "src/application/deployments/service.py",
+    "line": 84,
+    "level": "info",
+    "message": "'deployment.state.changed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.state.changed', 'previous_state': 'RETIRING', 'current_state': 'RETIRED'}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 139,
+    "level": "info",
+    "message": "'ingestion.job.claimed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.job.claimed', 'attempt_id': claim.job.attempt_id, 'source_id': claim.job.source_id}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 289,
+    "level": "info",
+    "message": "'ingestion.snapshot.published'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.snapshot.published', 'snapshot_id': snapshot.snapshot_id, 'attempt_id': claim.job.attempt_id, 'manifest_digest': snapshot.manifest_digest}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 158,
+    "level": "info",
+    "message": "'ingestion.source.resolved'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.source.resolved', 'source_id': source.source_id, 'adapter_type': source.adapter_type}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 176,
+    "level": "info",
+    "message": "'ingestion.fetch.started'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.fetch.started'}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 178,
+    "level": "info",
+    "message": "'ingestion.fetch.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.fetch.completed'}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 182,
+    "level": "info",
+    "message": "'ingestion.validation.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'ingestion.validation.completed'}"
+  },
+  {
+    "file": "src/application/ingestion/supervisor.py",
+    "line": 221,
+    "level": "warning",
+    "message": "'Ingestion attempt interrupted attempt_id=%s phase=%s error_code=%s elapsed_ms=%.0f approved_limits=%s parent_received_records=%s parent_received_bytes=%s'",
+    "arguments": [
+      "claim.job.attempt_id",
+      "phase",
+      "code",
+      "(time.monotonic() - started) * 1000",
+      "limits.to_dict() if limits else None",
+      "overflow.parent_received_records if overflow else None",
+      "overflow.parent_received_bytes if overflow else None"
+    ],
+    "structured_fields": "{'event': 'ingestion.attempt.interrupted', 'phase': phase, 'error_code': code, 'attempt_id': claim.job.attempt_id, 'elapsed_ms': (time.monotonic() - started) * 1000}"
+  },
+  {
+    "file": "src/application/training/delivery.py",
+    "line": 46,
+    "level": "info",
+    "message": "'training.message.acked'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.message.acked', 'job_id': command.job_id, 'attempt_id': command.attempt_id, 'outbox_event_id': command.command_id}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 37,
+    "level": "debug",
+    "message": "'Outbox lease acquired'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.outbox.leased', 'processed': len(items)}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 31,
+    "level": "error",
+    "message": "'Outbox lease acquisition failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.lease.failed', 'phase': 'lease'}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 83,
+    "level": "info",
+    "message": "'Broker publication confirmed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.publish.succeeded', 'elapsed_ms': (monotonic() - started) * 1000}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 99,
+    "level": "info",
+    "message": "'Outbox finalization committed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.outbox.marked_published'}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 65,
+    "level": "warning",
+    "message": "'Command publication failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.publish.failed', 'phase': 'broker'}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 79,
+    "level": "warning",
+    "message": "'Outbox retry handling returned'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.retry.completed'}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 93,
+    "level": "error",
+    "message": "'Outbox finalization failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.outbox.finalization.failed', 'phase': 'sql'}"
+  },
+  {
+    "file": "src/application/training/outbox.py",
+    "line": 73,
+    "level": "error",
+    "message": "'Outbox retry handling failed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'relay.retry.failed', 'phase': 'retry'}"
+  },
+  {
+    "file": "src/application/training/service.py",
+    "line": 73,
+    "level": "info",
+    "message": "'Training intent admitted'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.job.admitted', 'job_id': job.job_id, 'attempt_id': job.attempt_id}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 367,
+    "level": "info",
+    "message": "'training.mlflow.run.started'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.mlflow.run.started', 'run_id': run_id}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 397,
+    "level": "info",
+    "message": "'training.model.registered'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.model.registered', 'model_binding_id': binding.binding_id, 'run_id': run_id}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 436,
+    "level": "info",
+    "message": "'training.evaluation.completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.evaluation.completed', 'outcome': evaluation.decision, 'model_binding_id': binding.binding_id}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 463,
+    "level": "info",
+    "message": "'training.attempt.finalized'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.attempt.finalized', 'model_binding_id': binding.binding_id, 'outcome': 'sql_terminal'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 297,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'TRAINING_FAILED', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 451,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'SUPERVISOR_DRAIN' if self.draining() else 'FINALIZATION_DEADLINE', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 75,
+    "level": "info",
+    "message": "'Training attempt claimed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.attempt.claimed'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 269,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': code, 'stop_confirmed': confirmed}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 281,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'EXECUTION_UNCERTAIN', 'stop_confirmed': False}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 71,
+    "level": "debug",
+    "message": "'Completed attempt replayed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.attempt.replayed'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 85,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'RUNTIME_QUALIFICATION_MISMATCH', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 107,
+    "level": "info",
+    "message": "'Execution launch returned'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.launched'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 128,
+    "level": "warning",
+    "message": "'Training operation interrupted'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execute.failed', 'phase': 'execute'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 206,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'SUPERVISOR_DRAIN' if self.draining() else 'TRAINING_DEADLINE', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 219,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'CANCELLED', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 230,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'FINALIZATION_DEADLINE', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 242,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'TRAINING_FAILED', 'stop_confirmed': True}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 253,
+    "level": "warning",
+    "message": "'Training operation interrupted'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.monitor.failed', 'phase': 'monitor'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 340,
+    "level": "warning",
+    "message": "'Training operation interrupted'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.finalize.failed', 'phase': 'finalize'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 113,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'LAUNCH_FAILED', 'stop_confirmed': confirmed}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 189,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'EXECUTION_UNCERTAIN', 'stop_confirmed': False}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 150,
+    "level": "info",
+    "message": "'Execution running state committed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.started'}"
+  },
+  {
+    "file": "src/application/training/supervisor.py",
+    "line": 171,
+    "level": "warning",
+    "message": "'Training stop outcome recorded'",
+    "arguments": [],
+    "structured_fields": "{'event': 'training.execution.stop_observed', 'error_code': 'CANCELLED' if job.cancel_requested else 'SUPERVISOR_DRAIN' if self.draining() else 'TRAINING_DEADLINE', 'stop_confirmed': confirmed}"
+  },
+  {
+    "file": "src/infrastructure/deployment/kubernetes_serving.py",
+    "line": 268,
+    "level": "info",
+    "message": "'Native serving resource created'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.created'}"
+  },
+  {
+    "file": "src/infrastructure/deployment/kubernetes_serving.py",
+    "line": 397,
+    "level": "info",
+    "message": "'Native serving deletion requested'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.stop_requested'}"
+  },
+  {
+    "file": "src/infrastructure/deployment/local_serving.py",
+    "line": 144,
+    "level": "info",
+    "message": "'Serving process created'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.runtime.created', 'deployment_id': deployment.deployment_id, 'generation': deployment.generation, 'current_state': deployment.state}"
+  },
+  {
+    "file": "src/infrastructure/deployment/local_serving.py",
+    "line": 137,
+    "level": "warning",
+    "message": "'Active serving instance recreated'",
+    "arguments": [],
+    "structured_fields": "{'event': 'deployment.recovery.started', 'deployment_id': deployment.deployment_id}"
+  },
+  {
+    "file": "src/infrastructure/ml_tracing.py",
+    "line": 127,
+    "level": "info",
+    "message": "'HTTP request completed'",
+    "arguments": [],
+    "structured_fields": "{'event': 'http.request.completed', 'http_method': scope['method'], 'http_route': getattr(route, 'path', 'unmatched'), 'http_status': status_code, 'elapsed_ms': (perf_counter() - started) * 1000}"
+  },
+  {
+    "file": "src/services/observability.py",
+    "line": 51,
+    "level": "info",
+    "message": "'%s %s status=%s elapsed_ms=%.2f'",
+    "arguments": [
+      "scope['method']",
+      "getattr(scope.get('route'), 'path', 'unmatched')",
+      "status_code",
+      "(perf_counter() - started) * 1000"
+    ],
+    "structured_fields": "{'event': 'http.request.completed', 'http_method': scope['method'], 'http_route': getattr(scope.get('route'), 'path', 'unmatched'), 'http_status': status_code, 'elapsed_ms': (perf_counter() - started) * 1000}"
+  }
+]

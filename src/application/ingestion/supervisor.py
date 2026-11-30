@@ -136,6 +136,14 @@ class IngestionSupervisor:
             return None
         context = job_id_context.set(claim.job.job_id)
         started = time.monotonic()
+        logger.info(
+            "ingestion.job.claimed",
+            extra={
+                "event": "ingestion.job.claimed",
+                "attempt_id": claim.job.attempt_id,
+                "source_id": claim.job.source_id,
+            },
+        )
         phase = "authorization"
         staged = None
         limits = None
@@ -147,6 +155,14 @@ class IngestionSupervisor:
                     return self._publish(claim, intent, lease)
                 # Approval/tenant/grants are checked again at actual execution, not just HTTP.
                 source = self.sources.for_execution(claim.job)
+                logger.info(
+                    "ingestion.source.resolved",
+                    extra={
+                        "event": "ingestion.source.resolved",
+                        "source_id": source.source_id,
+                        "adapter_type": source.adapter_type,
+                    },
+                )
                 self.adapters.validate_source(source)
                 adapter = self.adapters.resolve(
                     source.adapter_type, source.adapter_version, "batch_extract"
@@ -157,8 +173,16 @@ class IngestionSupervisor:
                 control.check()
                 phase = "acquisition"
                 acquisition_started = time.monotonic()
+                logger.info("ingestion.fetch.started", extra={"event": "ingestion.fetch.started"})
                 staged = adapter.acquire(extraction, control)
+                logger.info(
+                    "ingestion.fetch.completed", extra={"event": "ingestion.fetch.completed"}
+                )
                 self._validate_stage(extraction, staged)
+                logger.info(
+                    "ingestion.validation.completed",
+                    extra={"event": "ingestion.validation.completed"},
+                )
                 control.check()
                 claim = self.jobs.stage_complete(claim, staged)
                 logger.info(
@@ -205,6 +229,13 @@ class IngestionSupervisor:
                 limits.to_dict() if limits else None,
                 overflow.parent_received_records if overflow else None,
                 overflow.parent_received_bytes if overflow else None,
+                extra={
+                    "event": "ingestion.attempt.interrupted",
+                    "phase": phase,
+                    "error_code": code,
+                    "attempt_id": claim.job.attempt_id,
+                    "elapsed_ms": (time.monotonic() - started) * 1000,
+                },
             )
             try:
                 if current.publication_intent_json is not None:
@@ -255,6 +286,15 @@ class IngestionSupervisor:
         ):
             raise IngestionError("Published snapshot source lineage does not match the job")
         final = self.jobs.finish(claim, snapshot)
+        logger.info(
+            "ingestion.snapshot.published",
+            extra={
+                "event": "ingestion.snapshot.published",
+                "snapshot_id": snapshot.snapshot_id,
+                "attempt_id": claim.job.attempt_id,
+                "manifest_digest": snapshot.manifest_digest,
+            },
+        )
         logger.info(
             "Ingestion published attempt_id=%s snapshot_id=%s manifest_digest=%s",
             claim.job.attempt_id,

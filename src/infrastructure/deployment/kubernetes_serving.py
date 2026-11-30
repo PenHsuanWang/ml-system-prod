@@ -4,6 +4,7 @@ The SQL route remains authoritative. Kubernetes generation and replica counters
 never allocate a platform generation or authorize an activation.
 """
 
+import logging
 import os
 import re
 import ssl
@@ -15,6 +16,8 @@ from src.domain.deployments.identity import deployment_spec, matches_identity
 from src.domain.deployments.models import Deployment
 from src.domain.ml import Conflict, Unavailable
 from src.infrastructure.deployment.endpoints import KubernetesEndpointResolver, resource_name
+
+logger = logging.getLogger(__name__)
 
 MANAGED = "ml-system/serving-id"
 DIGEST = "ml-system/spec-digest"
@@ -261,6 +264,11 @@ class KubernetesServingExecutor:
         if actual is None:
             try:
                 actual = self.api.request("POST", self.path(plural), body=desired)
+                if actual is not None and plural == "deployments":
+                    logger.info(
+                        "Native serving resource created",
+                        extra={"event": "deployment.runtime.created"},
+                    )
             except Conflict:
                 actual = self.api.request("GET", self.path(plural, name))
         if (
@@ -385,6 +393,11 @@ class KubernetesServingExecutor:
                             "preconditions": {"uid": actual["metadata"]["uid"]},
                         },
                     )
+                    if plural == "deployments":
+                        logger.info(
+                            "Native serving deletion requested",
+                            extra={"event": "deployment.runtime.stop_requested"},
+                        )
             return (
                 self.api.request("GET", self.path("deployments", name)) is None
                 and not self.pods(deployment)

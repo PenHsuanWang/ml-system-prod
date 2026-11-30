@@ -126,6 +126,9 @@ class DatasetBuildWorker:
         heartbeat.start()
         context = job_id_context.set(job.job_id)
         started = monotonic()
+        logger.info(
+            "dataset.build.claimed", extra={"event": "dataset.build.claimed", "job_id": job.job_id}
+        )
 
         def fail(code: str, *, reason: str | None = None, retry: bool = False) -> None:
             logger.warning(
@@ -136,6 +139,13 @@ class DatasetBuildWorker:
                 reason,
                 retry,
                 (monotonic() - started) * 1000,
+                extra={
+                    "event": "dataset.build.interrupted",
+                    "error_code": code,
+                    "phase": "build",
+                    "job_id": job.job_id,
+                    "elapsed_ms": (monotonic() - started) * 1000,
+                },
             )
             self.queue.fail(claim, code, retry=retry)
 
@@ -171,6 +181,11 @@ class DatasetBuildWorker:
                 result.dataset.content_digest,
                 result.receipt_digest,
                 (monotonic() - started) * 1000,
+                extra={
+                    "event": "dataset.build.completed",
+                    "job_id": job.job_id,
+                    "elapsed_ms": (monotonic() - started) * 1000,
+                },
             )
         finally:
             stopped.set()

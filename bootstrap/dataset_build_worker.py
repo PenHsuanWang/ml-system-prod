@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import os
 import signal
 import sys
@@ -11,10 +12,14 @@ from pathlib import Path
 from bootstrap.dataset_build_wiring import build_worker
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_telemetry import configure_telemetry
+from bootstrap.runtime_logging import runtime_lifecycle
 from src.domain.ml import Unavailable
 from src.infrastructure.ml_identity import MongoActiveActorResolver
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
 from src.infrastructure.persistence.ml_database import Database
+
+# Keep application handlers when invoked through python -m (__name__ is __main__).
+logger = logging.getLogger("bootstrap.dataset_build_worker")
 
 
 def _interrupt(_signum: int, _frame: object) -> None:
@@ -42,16 +47,23 @@ def main() -> None:
                     Path(os.environ.get("ML_RAW_SNAPSHOT_ROOT", "var/raw-snapshots")),
                     identity.resolve_active,
                 )
-                while True:
-                    try:
-                        job_id = worker.run_once()
-                        if args.once:
-                            print(json.dumps({"job_id": job_id} if job_id else {"idle": True}))
-                            return
-                    except Unavailable:
-                        if args.once:
-                            raise
-                    time.sleep(1)
+                with runtime_lifecycle("dataset.build.worker") as health:
+                    while True:
+                        try:
+                            job_id = worker.run_once()
+                            health.completed(int(job_id is not None))
+                            if args.once:
+                                print(json.dumps({"job_id": job_id} if job_id else {"idle": True}))
+                                return
+                        except Unavailable:
+                            logger.warning(
+                                "dataset.build.cycle.failed",
+                                extra={"event": "dataset.build.cycle.failed"},
+                            )
+                            health.completed(failed=True)
+                            if args.once:
+                                raise
+                        time.sleep(1)
             finally:
                 identity.close()
         finally:
@@ -59,6 +71,11 @@ def main() -> None:
     except KeyboardInterrupt:
         return
     except Exception:
+        logger.error(
+            "Dataset build worker failed",
+            exc_info=True,
+            extra={"event": "dataset.build.worker.failed"},
+        )
         print('{"error":"DATASET_BUILD_WORKER_FAILED"}', file=sys.stderr)
         raise SystemExit(1) from None
 

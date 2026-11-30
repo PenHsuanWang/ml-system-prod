@@ -2,6 +2,8 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
+  ML_LOG_LEVEL: INFO
+  ML_LOG_HEALTH_INTERVAL_SECONDS: '60'
   name: ml-runtime
 data:
   ML_RUNTIME_CONFIG_FILE: /run/private/config/runtime.json

@@ -219,6 +219,8 @@ The reference pool reserves two serving slots, including ACTIVE, pending and unc
 
 ## Observability
 
+See [runtime logging and execution diagnostics](runtime-observability.md) for application events, log settings, CLI/subprocess output, idle summaries and safe troubleshooting.
+
 Use `X-Request-ID` and W3C `traceparent` for correlation. The SQL Outbox persists only allowlisted trace headers and the validated request ID. Trace spans cover HTTP, publication, worker execution, prediction and rollout reconciliation; payloads, credentials, baggage and exception text are excluded. Configure an OTLP HTTP collector with `OTEL_EXPORTER_OTLP_ENDPOINT` and the observability extra. Collector delivery, trace sampling and alert thresholds need target-environment validation.
 
 Management `/metrics` requires a Bearer actor with `ml:operate`; it returns aggregate

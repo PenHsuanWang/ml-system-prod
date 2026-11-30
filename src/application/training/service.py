@@ -1,6 +1,7 @@
 """Submit, inspect and cancel jobs without framework or storage dependencies."""
 
 import json
+import logging
 import math
 
 from src.application.training.ports import (
@@ -18,6 +19,8 @@ from src.domain.training.workloads import (
     WorkloadContract,
     workload_for_spec,
 )
+
+logger = logging.getLogger(__name__)
 
 MLP_METRICS = frozenset({"loss", "validation_accuracy"})
 EBM_METRICS = frozenset(
@@ -64,9 +67,18 @@ class TrainingService:
 
             raise Conflict("Only terminal jobs may be retried as a new job")
         spec_json = self.recipes.resolve(intent_json, actor)
-        return self.repository.submit(
+        job = self.repository.submit(
             actor, key, fingerprint, spec_json, digest(["training-spec-v1", spec_json])
         )
+        logger.info(
+            "Training intent admitted",
+            extra={
+                "event": "training.job.admitted",
+                "job_id": job.job_id,
+                "attempt_id": job.attempt_id,
+            },
+        )
+        return job
 
     def get(self, actor: Actor, job_id: str) -> Job:
         job = self.repository.get(job_id)

@@ -1,5 +1,6 @@
 """Management factory. ML is explicitly selected without changing server defaults."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -188,6 +189,9 @@ def create_app(
     async def lifespan(current: FastAPI) -> AsyncIterator[None]:
         async with original_lifespan(current):
             configure_telemetry("management")
+            logging.getLogger(__name__).info(
+                "Management initialized", extra={"event": "management.started"}
+            )
             current.state.ml_services = components.services
             current.state.ml_identity = TemplateIdentity()
             if catalog is not None:
@@ -199,10 +203,13 @@ def create_app(
                 yield
             finally:
                 components.database.close()
+                logging.getLogger(__name__).info(
+                    "Management stopped", extra={"event": "management.stopped"}
+                )
 
     app.router.lifespan_context = lifespan
     install_errors(app)
-    app.add_middleware(MLTraceMiddleware)
+    app.add_middleware(MLTraceMiddleware, log_http=False)
 
     async def ready() -> dict[str, bool] | JSONResponse:
         import asyncio

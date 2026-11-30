@@ -13,7 +13,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from src.domain.ml import canonical_json
-from src.domain.training.execution import ExecutionHandle, ExecutionObservation, MetricSnapshot, TrainingOutput
+from src.domain.training.execution import (
+    ExecutionHandle,
+    ExecutionObservation,
+    MetricSnapshot,
+    TrainingOutput,
+)
 
 
 def process_identity(pid: int) -> dict[str, object] | None:
@@ -49,15 +54,37 @@ class LocalProcessExecutor:
     def launch(self, handle: ExecutionHandle) -> None:
         directory = Path(handle.directory)
         # No secrets/DB credentials are inherited by the compute child.
-        environment = {key: os.environ[key] for key in ("PATH", "PYTHONPATH", "LANG", "LD_LIBRARY_PATH")
-                       if key in os.environ}
+        environment = {
+            key: os.environ[key]
+            for key in (
+                "PATH",
+                "PYTHONPATH",
+                "LANG",
+                "LD_LIBRARY_PATH",
+                "ML_LOG_LEVEL",
+                "ML_CODE_REVISION",
+            )
+            if key in os.environ
+        }
         environment.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
         environment["ML_DATASET_ROOT"] = str(self.dataset_root)
-        with (directory/"runner.log").open("wb") as log:
-            process = subprocess.Popen([sys.executable, "-m", "bootstrap.ml_training_runner",
-                                        "--directory", str(directory), "--cpu-seconds", str(self.timeout)],
-                                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                       env=environment, start_new_session=True)
+        with (directory / "runner.log").open("wb") as log:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "bootstrap.ml_training_runner",
+                    "--directory",
+                    str(directory),
+                    "--cpu-seconds",
+                    str(self.timeout),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=environment,
+                start_new_session=True,
+            )
         self._children[handle.execution_id] = process
 
     def inspect(self, handle: ExecutionHandle) -> ExecutionObservation:
