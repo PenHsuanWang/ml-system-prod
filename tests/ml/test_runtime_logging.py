@@ -759,10 +759,10 @@ def test_mlflow_download_and_integrity_failures_are_distinct(output, monkeypatch
     cache = tmp_path / ("b" * 64)
     materializer = BundleMaterializer(tmp_path, "https://example.test")
 
-    def download(*args, **kwargs):
+    def download(self, *args, **kwargs):
         raise subprocess.TimeoutExpired("PRIVATE_ARTIFACT_URL", 1)
 
-    monkeypatch.setattr(subprocess, "run", download)
+    monkeypatch.setattr(subprocess.Popen, "communicate", download)
     with pytest.raises(RemoteFailure) as raised:
         materializer.materialize(f"runs:/{run_id}/bundle", cache.name)
     assert raised.value.code == "DEPENDENCY_TIMEOUT" and not cache.exists()

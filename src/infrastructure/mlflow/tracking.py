@@ -12,7 +12,12 @@ from typing import Any
 from uuid import uuid4
 
 from src.domain.ml import Conflict, MLError, TransientDependency, canonical_json, digest
-from src.infrastructure.mlflow.transport import DEFINITE_REJECTIONS, MLflowTransport, RemoteFailure
+from src.infrastructure.mlflow.transport import (
+    REMOTE_REJECTIONS,
+    MLflowTransport,
+    NotDispatched,
+    RemoteFailure,
+)
 from src.infrastructure.persistence.tracking_operations import TrackingJournal
 
 logger = logging.getLogger(__name__)
@@ -169,12 +174,16 @@ class MLflowAttemptTracker:
         )
 
     def _create(self, kind: str, fingerprint: str, method: str, *args: Any) -> dict[str, Any]:
+        self.adapter.transport.validate_local_configuration()
         if not self.journal.dispatch(kind, fingerprint):
             raise TransientDependency("MLflow mutation outcome remains unknown")
         try:
             result: dict[str, Any] = self._call(method, *args)
+        except NotDispatched:
+            self.journal.record_non_dispatch(kind, fingerprint)
+            raise
         except RemoteFailure as error:
-            if error.code in DEFINITE_REJECTIONS:
+            if error.code in REMOTE_REJECTIONS:
                 self.journal.reject(kind, fingerprint)
             raise
         return result

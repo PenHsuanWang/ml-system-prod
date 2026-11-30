@@ -14,7 +14,7 @@ from src.domain.ml import Conflict
 from src.domain.training.execution import ExecutionHandle
 from src.infrastructure.mlflow.finalization import MLflowFinalization
 from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
-from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+from src.infrastructure.mlflow.transport import MLflowTransport, NotDispatched, RemoteFailure
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 from src.infrastructure.persistence.tracking_operations import row
 from tests.ml.test_model_governance import evidence
@@ -41,7 +41,7 @@ def test_binding_replay_compares_all_origin_fields(components, actor, intent, fi
     assert components.registry.get_model(actor, binding.binding_id) == binding
 
 
-def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
+def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tmp_path):
     from mlflow import MlflowClient
 
     url = os.getenv("ML_TEST_TRACKING_RECOVERY_URI")
@@ -50,7 +50,9 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
             pytest.fail("Required MLflow qualification needs a disposable HTTP server")
         pytest.skip("Set ML_TEST_TRACKING_RECOVERY_URI to a disposable MLflow server")
     from bootstrap.ml_wiring import build_components
+    from tests.ml.serving_fixture import disposable_mongo_uri
 
+    disposable_mongo_uri(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
     settings = replace(components.settings, tracker_backend="mlflow", tracking_uri=url)
     runtime = build_components(settings)
     supervisor = runtime.supervisor()
@@ -61,9 +63,20 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
     transport = MLflowTransport.call
     pending = ["run.create", "upload", "model_version.create", "artifact.download"]
     calls: list[str] = []
+    prelaunch_failure = True
 
     def intercept(self, operation, *args, **kwargs):
+        nonlocal prelaunch_failure
         calls.append(operation)
+        if prelaunch_failure and operation == "run.create":
+            prelaunch_failure = False
+
+            def refuse_exec(*args, **kwargs):
+                raise FileNotFoundError(2, "synthetic exec failure", sys.executable)
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(subprocess, "Popen", refuse_exec)
+                return transport(self, operation, *args, **kwargs)
         if pending and operation == pending[0]:
             pending.pop(0)
             if operation in {"run.create", "upload", "model_version.create"}:
@@ -75,11 +88,13 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
     job = runtime.services.training.submit(actor, "mlflow-recovery", intent)
     command = SQLOutboxRepository(runtime.database).lease(1)[0].command
     try:
-        with pytest.raises(RemoteFailure, match="operation could not be completed"):
+        with pytest.raises(NotDispatched, match="operation could not be completed"):
             supervisor.execute(command)
+        with runtime.database.transaction() as connection:
+            assert row(connection, job.attempt_id, "RUN")["state"] == "NOT_DISPATCHED"
         original = runtime.training.attempt_result(job.job_id, job.attempt_id)
         assert original is not None
-        for _ in range(3):
+        for _ in range(4):
             (claim, execution) = runtime.training.recoverable(-1)[0]
             with pytest.raises(RemoteFailure, match="operation could not be completed"):
                 supervisor.monitor(claim, ExecutionHandle(**json.loads(execution)))
@@ -92,7 +107,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
         (evaluated,) = runtime.registry.list_evaluations(binding.binding_id)
         assert evaluated.decision == "APPROVED_BY_POLICY"
         assert remote.get_run(binding.run_id).info.status == "RUNNING"
-        assert calls.count("run.create") == calls.count("model_version.create") == 1
+        assert calls.count("run.create") == 2 and calls.count("model_version.create") == 1
         assert calls.count("upload") == 2
         with runtime.database.transaction() as connection:
             finish = row(connection, job.attempt_id, "FINISH")
@@ -100,7 +115,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
             assert json.loads(finish["evidence"])["evaluation_id"] == evaluated.evaluation_id
         # A terminal replay never retrains or repeats registration.
         supervisor.execute(command)
-        assert calls.count("run.create") == calls.count("model_version.create") == 1
+        assert calls.count("run.create") == 2 and calls.count("model_version.create") == 1
         assert remote.get_run(binding.run_id).info.status == "RUNNING"
 
         def failed_finish(self, operation, *args, **kwargs):
@@ -135,6 +150,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
         assert remote.get_run(binding.run_id).info.status == "FINISHED"
         with runtime.database.transaction() as connection:
             assert row(connection, job.attempt_id, "FINISH")["state"] == "DONE"
+        restart_sync_seconds = time.monotonic() - started
         runs = remote.search_runs([adapter._experiment], f"tags.attempt_id = '{job.attempt_id}'")
         versions = [
             version
@@ -142,7 +158,9 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
             if version.tags.get("attempt_id") == job.attempt_id
         ]
         assert len(runs) == len(versions) == 1
-        prediction = _predict_with_tracking_outage(runtime, actor, binding, evaluated, monkeypatch)
+        outage = _predict_with_tracking_outage(
+            runtime, actor, binding, evaluated, monkeypatch, tmp_path
+        )
         if path := os.getenv("ML_TEST_TRACKING_RECOVERY_EVIDENCE"):
             from pathlib import Path
 
@@ -163,8 +181,8 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch):
                         "remote_run_count": len(runs),
                         "remote_version_count": len(versions),
                         "training_attempt_count": len(runtime.training.attempts(job.job_id)),
-                        "prediction_during_tracking_outage": prediction,
-                        "restart_sync_seconds": time.monotonic() - started,
+                        **outage,
+                        "restart_sync_seconds": restart_sync_seconds,
                     },
                     indent=2,
                 )
@@ -269,8 +287,8 @@ def test_tracking_sync_fences_distinct_leases_and_retains_exhausted_intent(
         )
     last = sync.claim()
     assert last is not None and last.token != first.token
-    assert not sync.complete(first)
-    assert sync.complete(last, "DEPENDENCY_TIMEOUT", retryable=True)
+    assert sync.complete(first) is None
+    assert sync.complete(last, "DEPENDENCY_TIMEOUT", retryable=True) == "BLOCKED"
     assert sync.claim() is None
     with components.database.transaction() as connection:
         operation = row(connection, claim.job.attempt_id, "FINISH")
@@ -390,118 +408,105 @@ def test_real_sdk_http_failures_are_bounded_and_sanitized(monkeypatch, status, e
             thread.join(timeout=6)
 
 
-def _predict_with_tracking_outage(runtime, actor, binding, evaluation, monkeypatch):
-    """Use a qualified real bundle and Mongo authentication with a refused tracking endpoint."""
-    import secrets
-    from datetime import UTC, datetime, timedelta
-
-    import httpx
-    import jwt
-    from pymongo import MongoClient
-
+def _predict_with_tracking_outage(runtime, actor, binding, evaluation, monkeypatch, tmp_path):
+    """Exercise cold activation, loaded inference across outage, and cached offline startup."""
     from src.application.deployments.service import DeploymentController
+    from src.infrastructure.deployment.endpoints import LocalEndpointResolver
     from src.infrastructure.deployment.local_serving import LocalServingExecutor
+    from src.infrastructure.serving.materializer import BundleMaterializer
+    from tests.ml.serving_fixture import authenticated_gateway, await_condition
+    from tests.ml.tracking_fixture import tracking_proxy
 
-    mongo_uri = os.getenv("ML_TEST_SERVING_MONGO_URI")
-    if not mongo_uri:
-        return None  # Tracking qualification has no Identity prerequisite.
-    identity_db = "tracking-serving-" + uuid4().hex
-    secret = secrets.token_hex(32)
-    mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
+    settings = runtime.settings
+    repo = runtime.deployments
     approval = runtime.services.registry.approve(
         actor, binding.binding_id, evaluation.evaluation_id, "dev"
     )
-    target = runtime.services.deployments.create(
-        actor, "tracking-outage", binding.binding_id, approval.approval_id
-    )
-    root = runtime.settings.execution_root / "serving-tracking"
-    executor = LocalServingExecutor(root, authority=runtime.deployments.runtime_guard)
-    controller = DeploymentController(
-        runtime.deployments, executor, rollout_deadline=executor.rollout_deadline
-    )
-    offline = "http://127.0.0.1:1"
-    try:
-        with pytest.raises(RemoteFailure) as error:
-            MLflowTransport(offline).call("experiment.lookup", "ml-training")
-        assert error.value.code == "CONNECTION_FAILURE"
-        now = datetime.now(UTC)
-        expires = now + timedelta(minutes=3)
-        mongo[identity_db].identity_users.insert_one(
-            {
-                "_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "active": True,
-                "permissions": ["ml:predict"],
-            }
+    root = settings.execution_root / "serving"
+    executor = LocalServingExecutor(root, authority=repo.runtime_guard)
+    controller = DeploymentController(repo, executor, rollout_deadline=executor.rollout_deadline)
+    resolver = LocalEndpointResolver(root)
+
+    def activate(candidate):
+        current = repo.get(actor, candidate.deployment_id)
+        if current.state == "ACTIVE":
+            return current
+        controller.reconcile(current)
+        return None
+
+    def deploy(endpoint):
+        return runtime.services.deployments.create(
+            actor, endpoint, binding.binding_id, approval.approval_id
         )
-        mongo[identity_db].identity_sessions.insert_one(
-            {
-                "_id": "test-session",
-                "user_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "revoked": False,
-                "jti": "synthetic",
-                "expires_at": expires,
-            }
-        )
-        token = jwt.encode(
-            {
-                "sub": actor.actor_id,
-                "tenant": actor.tenant_id,
-                "session": "test-session",
-                "jti": "synthetic",
-                "exp": expires,
-                "iat": now,
-                "iss": "backend",
-                "aud": "backend-api",
+
+    def predict(client, target):
+        response = client.post(
+            "/api/v1/prediction/predict",
+            json={
+                "endpoint_id": target.endpoint_id,
+                "instances": [{"features": {"sensor_a": 1.0, "sensor_b": 1.0}}],
             },
-            secret,
-            algorithm="HS256",
         )
-        with monkeypatch.context() as scoped:
-            environment = {
-                "APP_MONGO_URI": mongo_uri,
-                "APP_MONGO_DATABASE": identity_db,
-                "APP_JWT_SECRET": secret,
-                "ML_TRACKER_BACKEND": "mlflow",
-                "ML_TRACKING_URI": offline,
-                "ML_ARTIFACT_ROOT": str(runtime.settings.artifact_root),
-            }
-            for key, value in environment.items():
-                scoped.setenv(key, value)
-            deadline = time.monotonic() + 25
-            while time.monotonic() < deadline:
-                current = runtime.deployments.get(actor, target.deployment_id)
-                if current.state == "ACTIVE":
-                    break
-                controller.reconcile(current)
-                time.sleep(0.1)
-            assert runtime.deployments.get(actor, target.deployment_id).state == "ACTIVE"
-            with httpx.Client(trust_env=False, timeout=3) as client:
-                response = client.post(
-                    executor.address(target.deployment_id) + "/api/v1/prediction/predict",
-                    headers={"Authorization": f"Bearer {token}"},
-                    json={
-                        "endpoint_id": target.endpoint_id,
-                        "instances": [
-                            {"features": {"sensor_a": 1.0, "sensor_b": 1.0}},
-                        ],
-                    },
+        assert response.status_code == 200 and response.json()["predictions"]
+        assert response.json()["provenance"]["model_version"] == binding.version
+        return response
+
+    try:
+        with (
+            authenticated_gateway(settings, actor, monkeypatch, tmp_path, required=True) as client,
+            monkeypatch.context() as scoped,
+        ):
+            cold = tmp_path / "cold-serving-cache"
+            with tracking_proxy(settings.tracking_uri) as (tracking_uri, reads):
+                scoped.setenv("ML_TRACKER_BACKEND", "mlflow")
+                scoped.setenv("ML_TRACKING_URI", tracking_uri)
+                scoped.setenv("ML_ARTIFACT_ROOT", str(cold))
+                requested = deploy("tracking-outage")
+                active = await_condition(lambda: activate(requested))
+                route = repo.route(actor.tenant_id, active.endpoint_id)
+                instance = resolver.instance(active)
+                process = executor._processes[active.deployment_id]
+                before = predict(client, active)
+                assert "artifact" in reads
+                assert (cold / binding.manifest_digest / "manifest.json").is_file()
+            # The exact endpoint used by the loaded Serving child is now closed.
+            with pytest.raises(RemoteFailure) as failure:
+                MLflowTransport(tracking_uri).call("experiment.lookup", "ml-training")
+            assert failure.value.code == "CONNECTION_FAILURE"
+            after = predict(client, active)
+            assert after.json()["provenance"] == before.json()["provenance"]
+            assert repo.route(actor.tenant_id, active.endpoint_id) == route
+            assert resolver.instance(active) == instance
+            assert executor._processes[active.deployment_id] is process and process.poll() is None
+
+            uncached = tmp_path / "unavailable-cache"
+            with pytest.raises(RemoteFailure) as unavailable:
+                BundleMaterializer(uncached, tracking_uri).materialize(
+                    binding.artifact_ref, binding.manifest_digest
                 )
-            assert response.status_code == 200 and response.json()["predictions"]
-            assert response.json()["provenance"]["model_version"] == binding.version
-            return response.status_code
+            assert unavailable.value.code == "CONNECTION_FAILURE"
+            assert not (uncached / binding.manifest_digest).exists()
+
+            # A separate authorized generation can use the verified cache offline.
+            cached = deploy("tracking-cached-offline")
+            loaded = await_condition(lambda: activate(cached))
+            cached_response = predict(client, loaded)
+            return {
+                "gateway_http_before_and_after_outage": [before.status_code, after.status_code],
+                "route_revision": route.revision,
+                "deployment_id": active.deployment_id,
+                "approved_model_binding_id": binding.binding_id,
+                "identical_model_provenance": True,
+                "unchanged_runtime_id": instance.runtime_id,
+                "unchanged_runtime_pid": process.pid,
+                "uncached_artifact_failed_closed": True,
+                "cached_offline_startup_http": cached_response.status_code,
+            }
     finally:
         for child in executor._processes.values():
             if child.poll() is None:
-                child.terminate()
-            try:
-                child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
                 child.kill()
-                child.wait(timeout=5)
-        mongo.drop_database(identity_db)
-        mongo.close()
+            child.wait(timeout=5)
 
 
 def test_process_exit_immediately_after_success_leaves_pending_obligation(
@@ -601,3 +606,210 @@ def test_lost_termination_reply_is_verified_without_overwrite(monkeypatch):
     with pytest.raises(Conflict, match="conflicting terminal state"):
         adapter.terminate(actual["run_id"], tags, time.time() + 30)
     assert writes == [(actual["run_id"], "FINISHED")]
+
+
+@pytest.mark.parametrize("kind", ["RUN", "VERSION"])
+def test_invalid_local_configuration_does_not_consume_dispatch(
+    components, actor, intent, monkeypatch, kind
+):
+    job = components.services.training.submit(actor, "configuration", intent)
+    claim = components.training.claim(SQLOutboxRepository(components.database).lease(1)[0].command)
+    adapter = MLflowExperimentTracker("http://127.0.0.1:1")
+    tracker = MLflowFinalization(adapter, components.training).begin(claim)
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "invalid")
+    with pytest.raises(NotDispatched) as error:
+        tracker._create(kind, "a" * 64, "run.create")
+    assert error.value.code == "LOCAL_CONFIGURATION_INVALID"
+    with components.database.transaction() as connection:
+        assert row(connection, job.attempt_id, kind) is None
+
+
+@pytest.mark.parametrize("guard", ["expired", "stale", "identity"])
+def test_non_dispatch_reauthorization_still_requires_current_identity(
+    components, actor, intent, guard
+):
+    from sqlalchemy import update
+
+    from src.infrastructure.persistence.ml_database import jobs
+    from src.infrastructure.persistence.tracking_operations import TrackingJournal
+
+    job = components.services.training.submit(actor, "non-dispatch", intent)
+    claim = components.training.claim(SQLOutboxRepository(components.database).lease(1)[0].command)
+    journal = TrackingJournal(components.training, claim, "a" * 64)
+    journal.begin()
+    assert journal.dispatch("VERSION", "b" * 64)
+    journal.record_non_dispatch("VERSION", "b" * 64)
+    journal.check_new_version("b" * 64)
+    fingerprint = "b" * 64
+    if guard == "expired":
+        with components.database.transaction() as connection:
+            connection.execute(
+                update(jobs).where(jobs.c.id == job.job_id).values(deadline=time.time() - 1)
+            )
+    elif guard == "stale":
+        components.training.prepare_execution(claim, "{}")
+        [(replacement, _)] = components.training.recoverable(-1)
+        assert replacement.owner_token != claim.owner_token
+    else:
+        fingerprint = "c" * 64
+    with pytest.raises(Conflict):
+        journal.dispatch("VERSION", fingerprint)
+    with components.database.transaction() as connection:
+        assert row(connection, job.attempt_id, "VERSION")["state"] == "NOT_DISPATCHED"
+
+
+@pytest.mark.parametrize(
+    ("http_status", "sdk_status", "expected"),
+    [
+        (503, "PERMISSION_DENIED", "DEPENDENCY_UNAVAILABLE"),
+        (429, "INVALID_PARAMETER_VALUE", "RATE_LIMITED"),
+        (401, "TEMPORARILY_UNAVAILABLE", "AUTHENTICATION_FAILURE"),
+        (403, "UNAUTHENTICATED", "AUTHORIZATION_FAILURE"),
+        (503, "TEMPORARILY_UNAVAILABLE", "DEPENDENCY_UNAVAILABLE"),
+        (400, "RESOURCE_ALREADY_EXISTS", "REMOTE_ALREADY_EXISTS"),
+        (None, "RESOURCE_DOES_NOT_EXIST", "REMOTE_NOT_FOUND"),
+    ],
+)
+def test_structured_http_precedes_contradictory_sdk(http_status, sdk_status, expected):
+    from mlflow.exceptions import RestException
+
+    from src.infrastructure.mlflow.diagnostics import error_code
+
+    sdk = RestException({"error_code": sdk_status, "message": "PRIVATE_MESSAGE"})
+    if http_status is not None:
+        sdk.mlflow_http_status = http_status
+    assert error_code(sdk) == expected
+
+
+def test_structured_wrapped_transport_failure():
+    from mlflow.exceptions import RestException
+    from requests.exceptions import ReadTimeout
+
+    from src.infrastructure.mlflow.diagnostics import error_code
+
+    try:
+        raise ReadTimeout("PRIVATE_SERVER")
+    except ReadTimeout as timeout:
+        wrapped = RestException({"error_code": "INTERNAL_ERROR", "message": "PRIVATE_MESSAGE"})
+        wrapped.__cause__ = timeout
+    assert error_code(wrapped) == "DEPENDENCY_TIMEOUT"
+
+
+def test_completed_transport_log_has_safe_timing_and_identity(caplog, monkeypatch):
+    import logging
+
+    transport = MLflowTransport("http://127.0.0.1:1")
+    monkeypatch.setattr(transport, "_invoke", lambda *args: {"value": "PRIVATE_PAYLOAD"})
+    with caplog.at_level(logging.DEBUG, logger="src.infrastructure.mlflow.transport"):
+        assert transport.call("run.get", "PRIVATE_ARGUMENT", run_id="synthetic")
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "mlflow.operation.completed"
+    ]
+    assert record.phase == "run.get" and record.run_id == "synthetic" and record.elapsed_ms >= 0
+    assert "PRIVATE_" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("transient", "PENDING"),
+        ("permanent", "BLOCKED"),
+        ("exhausted", "BLOCKED"),
+        ("done", "DONE"),
+        ("stale", "REJECTED"),
+        ("expired_last_lease", "BLOCKED"),
+    ],
+)
+def test_sync_logs_only_committed_outcome(
+    components, actor, intent, monkeypatch, caplog, case, expected
+):
+    from mlflow.exceptions import RestException
+    from sqlalchemy import update
+
+    from src.infrastructure.mlflow.diagnostics import error_code
+    from src.infrastructure.persistence.ml_database import tracking_operations
+    from src.infrastructure.persistence.tracking_operations import MAX_TRIES, SQLTrackingSync
+
+    claim, binding, evaluation = _sql_result(components, actor, intent)
+    components.training.finish(claim, binding.binding_id, evaluation.evaluation_id)
+    finalization = MLflowFinalization(
+        MLflowExperimentTracker("http://127.0.0.1:1"), components.training
+    )
+    finalization.sync = SQLTrackingSync(components.database, "e" * 64)
+
+    def change(**values):
+        with components.database.transaction() as connection:
+            connection.execute(
+                update(tracking_operations)
+                .where(
+                    tracking_operations.c.attempt_id == claim.job.attempt_id,
+                    tracking_operations.c.kind == "FINISH",
+                )
+                .values(**values)
+            )
+
+    if case in {"exhausted", "expired_last_lease"}:
+        change(tries=MAX_TRIES if case == "expired_last_lease" else MAX_TRIES - 1)
+
+    def terminate(*args):
+        if case == "stale":
+            change(lease_until=0)
+        elif case in {"transient", "exhausted"}:
+            sdk = RestException({"error_code": "PERMISSION_DENIED", "message": "PRIVATE_MESSAGE"})
+            sdk.mlflow_http_status = 503
+            raise RemoteFailure(error_code(sdk))
+        elif case == "permanent":
+            raise RemoteFailure("AUTHORIZATION_FAILURE")
+        elif case == "expired_last_lease":
+            pytest.fail("Exhausted obligation reached remote tracking")
+
+    monkeypatch.setattr(finalization.tracker, "terminate", terminate)
+    with caplog.at_level("INFO"):
+        finalization.reconcile()
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", "").startswith("training.tracking.sync_")
+    ]
+    with components.database.transaction() as connection:
+        stored = row(connection, claim.job.attempt_id, "FINISH")["state"]
+    assert stored == ("PENDING" if expected == "REJECTED" else expected)
+    assert record.outcome == expected and record.run_id == binding.run_id
+    assert record.event.endswith(
+        {
+            "PENDING": "pending",
+            "BLOCKED": "blocked",
+            "DONE": "completed",
+            "REJECTED": "completion_rejected",
+        }[expected]
+    )
+    assert "PRIVATE_MESSAGE" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("code", "state"),
+    [
+        ("DEPENDENCY_TIMEOUT", "DISPATCH_POSSIBLE"),
+        ("UNEXPECTED_ERROR", "DISPATCH_POSSIBLE"),
+        ("AUTHORIZATION_FAILURE", "REJECTED"),
+    ],
+)
+def test_remote_result_never_reopens_dispatch(components, actor, intent, monkeypatch, code, state):
+    from src.domain.ml import TransientDependency
+
+    job = components.services.training.submit(actor, "remote-uncertainty", intent)
+    claim = components.training.claim(SQLOutboxRepository(components.database).lease(1)[0].command)
+    adapter = MLflowExperimentTracker("http://127.0.0.1:1")
+    tracker = MLflowFinalization(adapter, components.training).begin(claim)
+    calls = []
+
+    def fail(operation, *args, **kwargs):
+        calls.append(operation)
+        raise RemoteFailure(code)
+
+    monkeypatch.setattr(adapter.transport, "call", fail)
+    with pytest.raises(RemoteFailure):
+        tracker._create("RUN", "a" * 64, "run.create")
+    with pytest.raises(TransientDependency):
+        tracker._create("RUN", "a" * 64, "run.create")
+    assert calls == ["run.create"]
+    with components.database.transaction() as connection:
+        assert row(connection, job.attempt_id, "RUN")["state"] == state

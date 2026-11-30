@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,8 @@ from src.infrastructure.persistence.ml_database import (
 from src.infrastructure.persistence.ml_database import (
     tracking_operations as ledger,
 )
+
+logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 60
 MAX_TRIES = 12
@@ -79,7 +82,12 @@ class TrackingJournal:
             previous = row(connection, attempt, kind)
             if previous is not None:
                 self._compare(previous, identity)
-                return False
+                if previous["state"] != "NOT_DISPATCHED":
+                    return False
+                connection.execute(
+                    update(ledger).where(operation(attempt, kind)).values(state="DISPATCH_POSSIBLE")
+                )
+                return True
             if row(connection, attempt, "ATTEMPT")["state"] == "LEGACY":
                 return False
             connection.execute(
@@ -100,7 +108,7 @@ class TrackingJournal:
             previous = row(connection, attempt, "VERSION")
             if previous is not None:
                 self._compare(previous, identity)
-                allowed = False
+                allowed = previous["state"] == "NOT_DISPATCHED"
             else:
                 allowed = row(connection, attempt, "ATTEMPT")["state"] == "MANAGED"
             if not allowed:
@@ -146,7 +154,13 @@ class TrackingJournal:
                     update(attempts).where(attempts.c.id == attempt).values(run_id=remote_id)
                 )
 
+    def record_non_dispatch(self, kind: str, identity: str) -> None:
+        self._record_dispatch_result(kind, identity, "NOT_DISPATCHED")
+
     def reject(self, kind: str, identity: str) -> None:
+        self._record_dispatch_result(kind, identity, "REJECTED")
+
+    def _record_dispatch_result(self, kind: str, identity: str, state: str) -> None:
         with self.repository.db.transaction() as connection:
             self._current(connection)
             attempt = self.claim.job.attempt_id
@@ -154,7 +168,7 @@ class TrackingJournal:
             self._compare(previous, identity)
             if previous["state"] == "DISPATCH_POSSIBLE":
                 connection.execute(
-                    update(ledger).where(operation(attempt, kind)).values(state="REJECTED")
+                    update(ledger).where(operation(attempt, kind)).values(state=state)
                 )
 
 
@@ -276,43 +290,55 @@ class SQLTrackingSync:
                 )
             ).scalar_one_or_none()
             if result is None or pending["tries"] >= MAX_TRIES:
+                error = "TRACKING_EVIDENCE_CONFLICT" if result is None else "RETRY_LIMIT"
                 connection.execute(
                     update(ledger)
                     .where(operation(attempt, "FINISH"))
                     .values(
                         state="BLOCKED",
-                        last_error="TRACKING_EVIDENCE_CONFLICT"
-                        if result is None
-                        else "RETRY_LIMIT",
+                        last_error=error,
                     )
                 )
-                return None
-            token = uuid4().hex
-            lease = now + LEASE_SECONDS
-            tries = pending["tries"] + 1
-            connection.execute(
-                update(ledger)
-                .where(operation(attempt, "FINISH"))
-                .values(
-                    lease_token=token,
-                    lease_until=lease,
-                    tries=tries,
+            else:
+                token = uuid4().hex
+                lease = now + LEASE_SECONDS
+                tries = pending["tries"] + 1
+                connection.execute(
+                    update(ledger)
+                    .where(operation(attempt, "FINISH"))
+                    .values(
+                        lease_token=token,
+                        lease_until=lease,
+                        tries=tries,
+                    )
                 )
-            )
-            return SyncClaim(
-                attempt,
-                evidence["job_id"],
-                result,
-                evidence["binding_id"],
-                pending["remote_id"],
-                token,
-                lease,
-                tries,
-            )
+                return SyncClaim(
+                    attempt,
+                    evidence["job_id"],
+                    result,
+                    evidence["binding_id"],
+                    pending["remote_id"],
+                    token,
+                    lease,
+                    tries,
+                )
+        logger.warning(
+            "Tracking synchronization blocked",
+            extra={
+                "event": "training.tracking.sync_blocked",
+                "outcome": "BLOCKED",
+                "job_id": evidence["job_id"],
+                "attempt_id": attempt,
+                "model_binding_id": evidence["binding_id"],
+                "run_id": pending["remote_id"],
+                "error_code": error,
+            },
+        )
+        return None
 
     def complete(
         self, claim: SyncClaim, error: str | None = None, *, retryable: bool = False
-    ) -> bool:
+    ) -> str | None:
         now = time.time()
         state = (
             "DONE"
@@ -339,7 +365,7 @@ class SQLTrackingSync:
                     next_at=now + min(300, 2 ** min(claim.tries, 9)),
                 )
             )
-            return result.rowcount == 1
+            return state if result.rowcount == 1 else None
 
     @staticmethod
     def _historical(

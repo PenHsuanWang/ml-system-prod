@@ -28,6 +28,7 @@ _HTTP_CODES = {
     403: "AUTHORIZATION_FAILURE",
     404: "REMOTE_NOT_FOUND",
     408: "DEPENDENCY_TIMEOUT",
+    409: "REQUEST_REJECTED",
     429: "RATE_LIMITED",
     500: "DEPENDENCY_UNAVAILABLE",
     502: "DEPENDENCY_UNAVAILABLE",
@@ -57,36 +58,41 @@ def error_code(error: Exception) -> str:
 
     pending: list[BaseException] = [error]
     seen: set[int] = set()
-    fallback = "UNEXPECTED_ERROR"
+    if isinstance(error, Conflict):
+        return "REGISTRATION_CONFLICT"
+    transport_code = None
+    sdk_code = None
     while pending and len(seen) < 16:
         current = pending.pop()
         if id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, Conflict):
-            return "REGISTRATION_CONFLICT"
-        if isinstance(current, NewConnectionError):
-            return "CONNECTION_FAILURE"
-        if isinstance(
-            current, (TimeoutError, RequestsTimeout, ConnectTimeoutError, ReadTimeoutError)
-        ):
-            return "DEPENDENCY_TIMEOUT"
         response = getattr(current, "response", None)
         http_status = getattr(current, "mlflow_http_status", getattr(response, "status_code", None))
-        status = _HTTP_CODES.get(http_status)
-        if isinstance(current, MlflowException):
-            if code := _SDK_CODES.get(current.error_code):
-                return code
-        if status:
+        current_sdk_code = (
+            _SDK_CODES.get(current.error_code) if isinstance(current, MlflowException) else None
+        )
+        if status := _HTTP_CODES.get(http_status):
+            # Some MLflow releases encode a named uniqueness collision as 400.
+            # Only this exact application code refines a generic 400/409.
+            if http_status in {400, 409} and current_sdk_code == "REMOTE_ALREADY_EXISTS":
+                return current_sdk_code
             return status
-        if isinstance(current, (ConnectionError, RequestsConnectionError)):
-            fallback = "CONNECTION_FAILURE"
+        sdk_code = sdk_code or current_sdk_code
+        if isinstance(current, NewConnectionError):
+            transport_code = "CONNECTION_FAILURE"
+        elif isinstance(
+            current, (TimeoutError, RequestsTimeout, ConnectTimeoutError, ReadTimeoutError)
+        ):
+            transport_code = "DEPENDENCY_TIMEOUT"
+        elif isinstance(current, (ConnectionError, RequestsConnectionError)) and not transport_code:
+            transport_code = "CONNECTION_FAILURE"
         if isinstance(current, MaxRetryError) and isinstance(current.reason, BaseException):
             pending.append(current.reason)
         for cause in (current.__context__, current.__cause__):
             if cause is not None:
                 pending.append(cause)
-    return fallback
+    return transport_code or sdk_code or "UNEXPECTED_ERROR"
 
 
 @contextmanager

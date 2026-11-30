@@ -19,7 +19,7 @@ from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
 
 logger = logging.getLogger(__name__)
 
-DEFINITE_REJECTIONS = frozenset(
+REMOTE_REJECTIONS = frozenset(
     {
         "AUTHENTICATION_FAILURE",
         "AUTHORIZATION_FAILURE",
@@ -33,6 +33,10 @@ class RemoteFailure(Unavailable):
         self.code = code
         self.retryable = code in TRANSIENT_CODES
         super().__init__("MLflow operation could not be completed")
+
+
+class NotDispatched(RemoteFailure):
+    """The local helper could not have issued a request."""
 
 
 def tracking_endpoint(uri: str) -> str:
@@ -57,69 +61,105 @@ class MLflowTransport:
     def __init__(self, uri: str) -> None:
         self.uri = tracking_endpoint(uri)
 
+    @staticmethod
+    def validate_local_configuration() -> int:
+        try:
+            timeout = min(5, int(os.environ.get("MLFLOW_HTTP_REQUEST_TIMEOUT", "5")))
+        except ValueError:
+            raise NotDispatched("LOCAL_CONFIGURATION_INVALID") from None
+        if timeout < 1:
+            raise NotDispatched("LOCAL_CONFIGURATION_INVALID")
+        return timeout
+
     def call(
         self, operation: str, *args: Any, deadline: float | None = None, **identity: str
     ) -> Any:
         started = time.monotonic()
-        budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
-        remaining = min(budget, deadline - time.time()) if deadline is not None else budget
-        transport_timeout = min(5, int(os.environ.get("MLFLOW_HTTP_REQUEST_TIMEOUT", "5")))
-        if transport_timeout < 1:
-            raise ValueError("MLflow HTTP timeout must be positive")
-        code = "UNEXPECTED_ERROR"
-        with tempfile.TemporaryDirectory(prefix="mlflow-call-") as directory:
-            output = Path(directory) / "result.json"
-            if remaining > 0:
-                try:
-                    subprocess.run(
-                        [sys.executable, "-m", "src.infrastructure.mlflow.transport", str(output)],
-                        input=json.dumps([self.uri, operation, args]),
-                        text=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=remaining,
-                        env={
-                            **os.environ,
-                            # Older SDK artifact repositories resolve the
-                            # explicit client URI through child-local settings.
-                            "MLFLOW_TRACKING_URI": self.uri,
-                            "MLFLOW_REGISTRY_URI": self.uri,
-                            "MLFLOW_HTTP_REQUEST_TIMEOUT": str(transport_timeout),
-                            "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
-                            "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
-                            "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
-                            "MLFLOW_ARTIFACT_UPLOAD_DOWNLOAD_TIMEOUT": str(transport_timeout),
-                            "MLFLOW_ENABLE_MULTIPART_UPLOAD": "false",
-                            "MLFLOW_ENABLE_MULTIPART_DOWNLOAD": "false",
-                            "AWS_MAX_ATTEMPTS": "1",
-                        },
-                        check=True,
-                    )
-                    with output.open("rb") as stream:
-                        response = json.loads(stream.read(1 << 20))
-                    if "value" in response:
-                        return response["value"]
-                    code = response["error"]
-                except subprocess.TimeoutExpired:
-                    # subprocess.run kills and waits for the local helper.
-                    # The remote service may still commit any dispatched request.
-                    code = "DEPENDENCY_TIMEOUT"
-                except (OSError, ValueError, subprocess.CalledProcessError):
-                    pass
-            else:
-                code = "DEPENDENCY_TIMEOUT"
-        logger.warning(
-            "MLflow operation failed",
+        fields = {**identity, "phase": operation, "dependency": "mlflow"}
+        try:
+            result = self._invoke(operation, args, deadline)
+        except RemoteFailure as error:
+            logger.warning(
+                "MLflow operation failed",
+                extra={
+                    **fields,
+                    "event": "mlflow.operation.failed",
+                    "error_code": error.code,
+                    "elapsed_ms": (time.monotonic() - started) * 1000,
+                },
+            )
+            raise
+        logger.debug(
+            "MLflow operation returned",
             extra={
-                **identity,
-                "event": "mlflow.operation.failed",
-                "phase": operation,
-                "dependency": "mlflow",
-                "error_code": code,
+                **fields,
+                "event": "mlflow.operation.completed",
                 "elapsed_ms": (time.monotonic() - started) * 1000,
             },
         )
-        raise RemoteFailure(code)
+        return result
+
+    def _invoke(self, operation: str, args: tuple[Any, ...], deadline: float | None) -> Any:
+        timeout = self.validate_local_configuration()
+        try:
+            payload = json.dumps([self.uri, operation, args])
+            temporary = tempfile.TemporaryDirectory(prefix="mlflow-call-")
+        except (OSError, TypeError, ValueError):
+            raise NotDispatched("LOCAL_PREFLIGHT_FAILED") from None
+        with temporary as directory:
+            output = Path(directory) / "result.json"
+            budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
+            remaining = min(budget, deadline - time.time()) if deadline is not None else budget
+            if remaining <= 0:
+                raise NotDispatched("DEPENDENCY_TIMEOUT")
+            try:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "src.infrastructure.mlflow.transport", str(output)],
+                    stdin=subprocess.PIPE,
+                    text=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env={
+                        **os.environ,
+                        # Older SDK artifact repositories read the child-local settings.
+                        "MLFLOW_TRACKING_URI": self.uri,
+                        "MLFLOW_REGISTRY_URI": self.uri,
+                        "MLFLOW_HTTP_REQUEST_TIMEOUT": str(timeout),
+                        "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
+                        "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
+                        "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
+                        "MLFLOW_ARTIFACT_UPLOAD_DOWNLOAD_TIMEOUT": str(timeout),
+                        "MLFLOW_ENABLE_MULTIPART_UPLOAD": "false",
+                        "MLFLOW_ENABLE_MULTIPART_DOWNLOAD": "false",
+                        "AWS_MAX_ATTEMPTS": "1",
+                    },
+                )
+            except (FileNotFoundError, PermissionError) as error:
+                # POSIX reports failure to exec the exact interpreter here.
+                if error.filename == sys.executable:
+                    raise NotDispatched("LOCAL_EXEC_FAILED") from None
+                raise RemoteFailure("UNEXPECTED_ERROR") from None
+            except (OSError, ValueError):
+                raise RemoteFailure("UNEXPECTED_ERROR") from None
+            try:
+                with process:
+                    try:
+                        process.communicate(payload, timeout=remaining)
+                    except BaseException:
+                        # Reap the helper. A remote service may still commit.
+                        process.kill()
+                        raise
+                if process.returncode != 0:
+                    raise RemoteFailure("UNEXPECTED_ERROR")
+                with output.open("rb") as stream:
+                    response = json.loads(stream.read(1 << 20))
+            except subprocess.TimeoutExpired:
+                raise RemoteFailure("DEPENDENCY_TIMEOUT") from None
+            except (OSError, ValueError):
+                raise RemoteFailure("UNEXPECTED_ERROR") from None
+            if "value" in response:
+                return response["value"]
+            raise RemoteFailure(response["error"])
 
 
 def _run(value: Any) -> dict[str, Any]:

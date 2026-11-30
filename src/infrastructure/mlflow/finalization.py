@@ -99,23 +99,26 @@ class MLflowFinalization:
                     claim.lease_until - 5,
                 )
             except (Unavailable, Conflict) as error:
-                self.sync.complete(claim, error.code, retryable=error.retryable)
-                logger.warning(
-                    "Tracking synchronization deferred",
-                    extra={
-                        "event": "training.tracking.sync_pending",
-                        "run_id": claim.run_id,
-                        "model_binding_id": claim.binding_id,
-                        "error_code": error.code,
-                    },
-                )
+                code = error.code
+                state = self.sync.complete(claim, code, retryable=error.retryable)
             else:
-                if self.sync.complete(claim):
-                    logger.info(
-                        "Tracking synchronization confirmed",
-                        extra={
-                            "event": "training.tracking.sync_completed",
-                            "run_id": claim.run_id,
-                            "model_binding_id": claim.binding_id,
-                        },
-                    )
+                code = None
+                state = self.sync.complete(claim)
+            outcome = state or "REJECTED"
+            event = {
+                "PENDING": "sync_pending",
+                "BLOCKED": "sync_blocked",
+                "DONE": "sync_completed",
+                "REJECTED": "sync_completion_rejected",
+            }[outcome]
+            log = logger.info if outcome == "DONE" else logger.warning
+            log(
+                "Tracking synchronization outcome",
+                extra={
+                    "event": f"training.tracking.{event}",
+                    "outcome": outcome,
+                    "run_id": claim.run_id,
+                    "model_binding_id": claim.binding_id,
+                    "error_code": code if state is not None else "TRACKING_LEASE_LOST",
+                },
+            )
