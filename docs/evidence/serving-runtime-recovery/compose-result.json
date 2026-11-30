@@ -1,0 +1,105 @@
+{
+  "source_commit": "f243517c6668590c92c967aa9ecf242f58812141",
+  "topology": "Docker Compose with read-only development mounts",
+  "serving": "actual PyTorch trained and evaluated model; local artifact backend",
+  "initial": {
+    "deployment": {
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "generation": 1,
+      "model_binding_id": "3ebdc9b4-88ec-4c87-ad87-170315b9be6d",
+      "approval_id": "19e574ef-d486-4953-9ff2-1e09a52d3974",
+      "state": "ACTIVE",
+      "expected_route_revision": 0,
+      "spec_digest": "2d35d088dd707a7f261990955884c32f4eff2e8f49487c57f66844885493088a",
+      "resources_released": false
+    },
+    "route": {
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "revision": 1,
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "generation": 1
+    },
+    "runtime_id": "86c71daff774495cbf440ccf8a4dbc77",
+    "pid_namespace": "pid:[4026532850]",
+    "process_pid": 8,
+    "runtime_created_at": 1796033555.9881477
+  },
+  "after_child_death": {
+    "deployment": {
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "generation": 1,
+      "model_binding_id": "3ebdc9b4-88ec-4c87-ad87-170315b9be6d",
+      "approval_id": "19e574ef-d486-4953-9ff2-1e09a52d3974",
+      "state": "ACTIVE",
+      "expected_route_revision": 0,
+      "spec_digest": "2d35d088dd707a7f261990955884c32f4eff2e8f49487c57f66844885493088a",
+      "resources_released": false
+    },
+    "route": {
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "revision": 1,
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "generation": 1
+    },
+    "runtime_id": "0a57cb8721314205aa3516c5af8af863",
+    "pid_namespace": "pid:[4026532850]",
+    "process_pid": 21,
+    "runtime_created_at": 1796033561.285252
+  },
+  "after_container_recreation": {
+    "deployment": {
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "generation": 1,
+      "model_binding_id": "3ebdc9b4-88ec-4c87-ad87-170315b9be6d",
+      "approval_id": "19e574ef-d486-4953-9ff2-1e09a52d3974",
+      "state": "ACTIVE",
+      "expected_route_revision": 0,
+      "spec_digest": "2d35d088dd707a7f261990955884c32f4eff2e8f49487c57f66844885493088a",
+      "resources_released": false
+    },
+    "route": {
+      "tenant_id": "synthetic-serving",
+      "endpoint_id": "compose-recovery",
+      "revision": 1,
+      "deployment_id": "990e9b4e-246e-4274-9437-b531d46b8344",
+      "generation": 1
+    },
+    "runtime_id": "28b816a95a6847ed8a81316b5666d76b",
+    "pid_namespace": "pid:[4026532850]",
+    "process_pid": 9,
+    "runtime_created_at": 1796033566.649538
+  },
+  "container_ids_before": {
+    "control": "c0b8adf1ba05d4b89da007a892f85c135b67fd5c0e605b6d5d020af8b21de714",
+    "gateway": "55bb880331366406184cb19425522616a884e64b13d6482c7244408764f0a412"
+  },
+  "container_ids_after": {
+    "control": "c7f059cdeecd15363321060f9e58fdc08fb0eef92958119ea184d62d4ca73b0a",
+    "gateway": "070a4a2823fa0f691951accf80d5b740be7a663853e873f3b9818ce6794b5db4"
+  },
+  "http_statuses": [
+    200,
+    503,
+    200,
+    200
+  ],
+  "failure_detected_at": 1796033557.8001025,
+  "first_success_after_crash_at": 1796033562.612862,
+  "after_crash_seconds": 4.812759637832642,
+  "recreate_started_at": 1796033562.6162744,
+  "first_success_after_recreate_at": 1796033567.9200892,
+  "after_recreate_seconds": 5.303814888000488,
+  "physical_process_count_before_rollback": 1,
+  "old_runtime_logs_retained": 3,
+  "old_released_after_rollback": true,
+  "same_postgresql_postmaster": true,
+  "same_execution_lock_inode": true
+}

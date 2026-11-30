@@ -145,12 +145,21 @@ external initialization and synchronous Control cycle limitations.
    against the persisted copy. Under the release maintainer's review, enroll
    only that deployment on the stable private lock inode from the Control
    mount, using the launch record contract above. Preserve the old launch
-   record as `legacy-launch.json`, preserve the immutable spec and bring up
-   Control before Gateway. Do not replace an existing enrolled lock inode.
-   If the previous host/namespace cannot
-   be accounted for, retain the reservation and escalate. There is no
-   general force option. The normal post-upgrade path retains the same
-   enrollment across recoveries and does not require manual intervention.
+   record as `legacy-launch.json`, preserve the immutable spec and keep the
+   existing inode when present. The new flock only applies after verified
+   offline enrollment. Neither a changed hostname, a missing PID nor an
+   initially available lock establishes that the legacy process exited.
+5. For an `ACTIVE` deployment, verify its authorized route and bring up
+   Control before Gateway. Control restores the same generation and approval.
+   For `RETIRING` or `FAILED`, first verify SQL no longer assigns the old
+   deployment to the endpoint. Resume normal Control reconciliation on the
+   enrolled inode. Control confirms an unowned lock and releases the
+   reservation through the SQL retirement guard. A `RETIRING` deployment
+   transitions to `RETIRED`, and a `FAILED` deployment retains its failure
+   state. Use the normal reconciliation path for release.
+6. If the previous host or namespace cannot be accounted for, retain the
+   reservation and escalate. Usual managed recoveries reuse the existing
+   enrollment without manual intervention.
 
 ## Code inventory
 
@@ -367,3 +376,85 @@ python scripts/check_docs.py
 python scripts/update_manifest.py --check
 git diff --check origin/master
 ```
+
+## Final review closure
+
+The remote branch was verified at `cae1c67e125372e630821834bb4d1c9bc81365b9`
+and remote master at `c674880bb8d149716ed15324bd62bf9d1d9796f9` before
+implementation. The tested closure revision is
+`f243517c6668590c92c967aa9ecf242f58812141`.
+
+| Finding | Source and result |
+| --- | --- |
+| Original rollout deadline | `LocalServingExecutor.prepare()` checks the original enrollment time before returning for a busy lock. `ready()` checks it before and after the probe. Local Control supplies the same deadline to SQL activation, which rolls back uncommitted route and deployment changes if the deadline has elapsed. |
+| Runtime and capacity safety | A real inherited lock stays owned by a late replacement child. Tests cover expiration before the probe, during the probe, and while the SQL transaction holds uncommitted updates. No late route activates, no third child spawns, and the reservation remains until the child exits and the lock becomes free. The authenticated TCP test recovers an ACTIVE generation after its historical rollout deadline. |
+| CI coverage | The existing PostgreSQL contracts lane provisions disposable MongoDB 7 and sets `ML_REQUIRE_SERVING_RECOVERY=1`. The real TCP test succeeds with the fixture and fails when the required URI is absent. The SQLite CI lane retains its optional fixture behavior. Hosted job execution could not be verified through the GitHub API from this environment. |
+| Legacy compatibility | Offline stop qualification remains required for ambiguous owners. The operator procedure covers ACTIVE recovery, RETIRING completion and FAILED reservation release. SQL tests verify that the terminal states retain capacity before qualification and release after verified enrollment. |
+| Reproducible Compose qualification | The checked-in harness reproduced HTTP 200 → 503 → 200 after actual child termination, with first success at 4.81 s. After recreating Control and Gateway, first success took 5.30 s. Container and runtime identities changed, the PostgreSQL postmaster and execution lock inode matched, and one Serving child remained. SQL deployment and route identity stayed equal. Authorized rollback retired the recovered instance and released its capacity. [Procedure and result](../evidence/serving-runtime-recovery/README.md) |
+
+The original two regression cases reproduced late activation at the reviewed
+revision with exit 1, zero passes and two failures. The final tests add
+coverage for expiration inside the SQL transaction. A required-mode test with
+the Mongo URI unset exited 1 with one failure and zero skips, as intended.
+
+### Qualification boundaries
+
+- The Compose harness used development source and Python dependencies mounted
+  read-only, synthetic PostgreSQL and MongoDB, and actual container recreation.
+  The complete release-image Backend Stack job was **NOT RUN** locally. The
+  VFS Docker host had approximately 2.5 GiB free, below the footprint of its
+  required runtime and database images.
+- Hosted PostgreSQL contracts and Backend Stack execution remain **BLOCKED for
+  verification**. The managed network rejected `api.github.com` with HTTP
+  403 and the supplied GitHub CLI token failed authentication. The local
+  required-mode PostgreSQL test executed and passed.
+- Native Kubernetes and enterprise qualification remain separate. The
+  Kubernetes workflows are unchanged. Production acceptance remains false.
+
+### Closure commands
+
+Commands ran from the feature checkout with the repository's Python 3.12
+virtual environment. The PostgreSQL and SQLite comparisons used isolated
+fixture endpoints and required the real Serving recovery test in both local
+runs. Raw logs, status JSON and JUnit XML are under
+`/workspace/pr-b-closure-evidence`.
+
+```sh
+# Reviewed source plus the two initial regression cases
+python -m pytest tests/ml/test_local_serving_recovery.py -k late_replacement -q -p no:cacheprovider --basetemp=/tmp/pr-b-close-before
+
+# Expected configuration failure on the closure revision
+env -u ML_TEST_SERVING_MONGO_URI ML_REQUIRE_SERVING_RECOVERY=1 python -m pytest tests/ml/test_local_serving_recovery.py -k real_serving_and_gateway -q -p no:cacheprovider --basetemp=/tmp/pr-b-missing-mongo
+
+python -m pytest tests/ml/test_local_serving_recovery.py tests/ml/test_acceptance_failures.py tests/ml/test_serving_runtime.py tests/ml/test_runtime_logging.py tests/ml/test_model_governance.py -q -p no:cacheprovider --basetemp=/tmp/pr-b-closure-focus-postgres --junitxml=/workspace/pr-b-closure-evidence/focus-postgres.xml
+
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-b-closure-full-sqlite --junitxml=/workspace/pr-b-closure-evidence/full-sqlite.xml
+python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/pr-b-closure-full-postgres --junitxml=/workspace/pr-b-closure-evidence/full-postgres.xml
+
+python -m scripts.qualify_serving_compose
+python -m scripts.verify_init_compose
+python scripts/check_boundaries.py
+python -m pyflakes bootstrap src tests/ml
+python -m ruff check scripts/qualify_serving_compose.py tests/ml/test_local_serving_recovery.py
+python scripts/check_serving_runtime.py
+python scripts/check_docs.py
+python scripts/update_manifest.py --check
+git diff --check cae1c67
+```
+
+| Closure check | Exit | Passed | Failed | Skipped |
+| --- | --- | --- | --- | --- |
+| SQLite full (`full-sqlite.xml`) | 0 | 1,623 | 0 | 3 |
+| PostgreSQL full (`full-postgres.xml`) | 0 | 1,623 | 0 | 3 |
+| PostgreSQL focused (`focus-postgres.xml`) | 0 | 117 | 0 | 0 |
+| Kubernetes Foundation fixtures (`k8s-static.xml`) | 0 | 81 | 0 | 0 |
+| Architecture, serving runtime, Ruff, typing, documentation and manifest | 0 | N/A | 0 | N/A |
+| Init Compose rendering | 0 | 6 profiles | 0 | 0 |
+| Compose child failure and container recreation | 0 | 2 scenarios | 0 | 0 |
+
+The three skips in each full suite require the complete live backend stack,
+an approved live Databricks fixture, or standalone Management and Prediction
+stack URLs. The real authenticated Serving recovery test ran in both suites.
+
+The Kubernetes Foundation command was
+`python -m pytest tests/ml/k8s/test_foundation.py tests/ml/k8s/test_storage_configuration.py tests/ml/k8s/test_acceptance.py tests/ml/test_deployment_entrypoint.py --noconftest -q -p no:cacheprovider --basetemp=/tmp/pr-b-closure-k8s --junitxml=/workspace/pr-b-closure-evidence/k8s-static.xml`.

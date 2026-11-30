@@ -1103,6 +1103,16 @@
       "sha256": "c71aaf7ba1588c6065a27f4ac97a32f2204e6b7ae20567bbc53c06b58fa0310d"
     },
     {
+      "path": "docs/evidence/serving-runtime-recovery/README.md",
+      "bytes": 3718,
+      "sha256": "fd514c203f04056478e53db658d2ba9ba4ff8441eab6df8f4711dbfd401bafb7"
+    },
+    {
+      "path": "docs/evidence/serving-runtime-recovery/compose-result.json",
+      "bytes": 3873,
+      "sha256": "151ab6b5085d627659e4327a66fa018f305c4b5e06073bdb8b7e416bc03568a6"
+    },
+    {
       "path": "docs/evidence/serving-runtime-recovery/compose.yaml",
       "bytes": 1750,
       "sha256": "6b7e49fe11dc2d6507fb11278dfd187731edc31cb0d873150c2167f9ecd8b996"
@@ -1269,8 +1279,8 @@
     },
     {
       "path": "docs/reviews/serving-runtime-recovery.md",
-      "bytes": 29104,
-      "sha256": "d9688cf73f396dc25d00b24641df01833e9e42e9263a892f77ce1896327f2b3a"
+      "bytes": 36224,
+      "sha256": "009fb78651fa132ccedafa73549c01aff02da1c038805cf75401c58cb83cb269"
     },
     {
       "path": "docs/reviews/wp1-api-foundation-report.md",
