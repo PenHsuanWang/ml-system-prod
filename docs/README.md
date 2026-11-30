@@ -55,9 +55,7 @@ CI 與重跑指令以 [實作狀態](implementation-status.md#驗證入口) 及
 - [微服務演進指南](microservice-contracts.md)：設計準則，不代表已拆成自治微服務。
 - [通用 Backend Docker 驗證](docker-validation.md)：底層共通能力的選用檢查，
   不取代 ML Compose／K8s 完整驗收。
-- [EBM 後續計畫](ebm-integration-plan.md)、[Notebook 原始 fit–gap](EBM_PoC_ML_System_Fit_Gap_2026-10-29.md)：
-  保留數值對照、Temporal、Calibration、Energy／RUL 等尚未完成工作的來源。
-- [原始參考資料](references/README.md)：來源原稿，非現行實作規範。
+- [工作負載後續驗收邊界](ebm-integration-plan.md)：未完成的模型資格與擴充範圍。
 
 ## 驗收與歷史資料
 

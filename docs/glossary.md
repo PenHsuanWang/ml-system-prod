@@ -23,4 +23,4 @@
 | Task Envelope／Payload | envelope 承載 job metadata 與 payload；payload 是特定 handler 的輸入。 | worker adapter 解碼 envelope 並查找 handler；各 handler／use case 須定義自己的 schema、語意及授權。型別註記不是通用 runtime validator。 |
 | Process／Request／Job Scope | 不同資源與上下文的生命週期。 | API 與 Taskiq 子程序各自建構 runtime；跨程序狀態透過外部服務協調，不透過 Python 全域物件共享。 |
 
-目前實作與可選擴充點以 [設計規格](software-design.md) 及 [模組規範](module-spec.md) 為準。歷史設計決策見 [ADRs](adr/README.md)，來源材料見 [references](references/README.md)。
+目前實作與可選擴充點以 [設計規格](software-design.md) 及 [模組規範](module-spec.md) 為準。歷史設計決策見 [ADRs](adr/README.md)。

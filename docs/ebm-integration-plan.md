@@ -17,7 +17,7 @@ Serving 與完整 Compose／K8s 工程生命週期已交付；操作集中於
 | Temporal | 未實作 | as-of 可得時間、rolling-origin、晚到標籤與校正切換驗證 |
 
 合成 fixture 與綠色 CI 不能代替企業資料品質或 PoC 數值對照。
-原始 Notebook 的來源 hash、觀察與差距保留於 [原始 fit–gap](EBM_PoC_ML_System_Fit_Gap_2026-10-29.md)。
+工作負載專屬的原始分析與資料資格證據應保存在核准的內部環境；本文件不作原始資料或模型品質的證明。
 
 ## 兩條演算法軌道
 

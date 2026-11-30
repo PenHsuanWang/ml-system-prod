@@ -10,7 +10,7 @@
 | 狀態 | 工程交付基線；組織架構、安全與生產驗收仍待指定責任人審查 |
 | 適用對象 | 系統架構、Backend、Solution／Data Science、Platform／IT、測試與維運團隊 |
 | 適用程式 | 本專案 `server.py`、`worker.py`、`manage.py`、`src/`、`bootstrap/` 與部署／測試設定 |
-| 參考資料 | 使用者提供的 [SVG 與設計原稿](references/README.md)，採納紀錄見 [architecture.md](architecture.md) |
+| 參考資料 | [現行架構](architecture.md) 與 [架構決策紀錄](adr/README.md) |
 | 配套規範 | [模組規範](module-spec.md)、[產品與部署](deployment/day1-deployment-runbook.md)、[ADRs](adr/README.md)、[驗證紀錄](implementation-status.md) |
 
 此文件描述**目前可核對的實作及明確標示的擴充契約**，不是已完成目標環境生產驗收的聲明。程式與測試是行為證據；規格不一致時必須修訂程式或文件並重新驗證，不能只改圖。版本號是文件版本，獨立於 Python package 的 `0.1.0`。

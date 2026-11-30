@@ -78,16 +78,6 @@
       "sha256": "232001ccb8c8959f29d34a3a054eeb5e28a984bf0df4f638bfa676b85eaedaeb"
     },
     {
-      "path": "REVIEW-P1-P2-REMEDIATION.md",
-      "bytes": 3201,
-      "sha256": "d4b5a8fae3514fe0e3529aa265fd79ac2ecaa11ff07ad1b617abc02fd8d3dc4d"
-    },
-    {
-      "path": "REVIEW-REPORT.md",
-      "bytes": 6314,
-      "sha256": "721c98ecdf5b75d6cddfd54d169065cf6be12970157494afa64f601afcbb4dc3"
-    },
-    {
       "path": "alembic.ini",
       "bytes": 119,
       "sha256": "37b33fe5bf7607382819edf04bd62669d14e9caae1b0596d0d956c2d310a4f17"
@@ -508,14 +498,9 @@
       "sha256": "5df2bed7509847222f7e8489cfe9062af1fea68253acd31fcfab934801de9cf4"
     },
     {
-      "path": "docs/EBM_PoC_ML_System_Fit_Gap_2026-10-29.md",
-      "bytes": 31399,
-      "sha256": "b193cc3e75887eac514b4d5bd3a7dacc529487962f1f0c7b395620c8506a5003"
-    },
-    {
       "path": "docs/README.md",
-      "bytes": 5597,
-      "sha256": "a8cdbc37336c9cf6324d4f5451e04860f5ed3552783344271e16b6b21011a92e"
+      "bytes": 5400,
+      "sha256": "cdf4b29d92652377e0899692fad2d9ecd8353f2dd2c0d9ba4201e9836d3a212e"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -734,8 +719,8 @@
     },
     {
       "path": "docs/ebm-integration-plan.md",
-      "bytes": 5253,
-      "sha256": "8dd9eb42f69842c8e0f33cbf35b564397f001f898cfe6731aebaa1db57f92f18"
+      "bytes": 5277,
+      "sha256": "0cf22f2e0ac4b383498da7eb8092731dc680c44fd040b5f262a5ff16ce434c54"
     },
     {
       "path": "docs/evidence/developer-guide-2026-10-24/README.md",
@@ -1144,8 +1129,8 @@
     },
     {
       "path": "docs/glossary.md",
-      "bytes": 4561,
-      "sha256": "a5920df302522122b9cc2a0927aae288cad0847e66823db773333dbe6a09eef3"
+      "bytes": 4508,
+      "sha256": "9a197822e297508dcc997d4f66065b78a6530eb08207f3b3ec6c5af20b6f986c"
     },
     {
       "path": "docs/implementation-status.md",
@@ -1201,21 +1186,6 @@
       "path": "docs/pytorch-ml-system-lld.md",
       "bytes": 103481,
       "sha256": "30f975f28ffcade098218a628617a4e30ae93c6a86bf8d4f152fe4532a690883"
-    },
-    {
-      "path": "docs/references/README.md",
-      "bytes": 1292,
-      "sha256": "16c42b6b029914a291f2f17d045dc2e66726836209aa50fa8b8aa1ab7c7cf950"
-    },
-    {
-      "path": "docs/references/pdm-solution-kernel-original.md",
-      "bytes": 34405,
-      "sha256": "4a300386e0d18561a797027def0694d75bdcad656034fe9c8212c87435a25593"
-    },
-    {
-      "path": "docs/references/pdm-solution-kernel-original.svg",
-      "bytes": 32763,
-      "sha256": "aeb74970cff7a5c4b1b3b558b46ba0b6315a864bc160f43f38451279c8b2017a"
     },
     {
       "path": "docs/reviews/databricks-ebm-staging-evidence.md",
@@ -1349,8 +1319,8 @@
     },
     {
       "path": "docs/software-design.md",
-      "bytes": 34444,
-      "sha256": "d1322ec14f24d522250a492f1a8e80337a67b45b38396bd026ef528f2a853364"
+      "bytes": 34400,
+      "sha256": "dc886c9af742c942dc546b7cfd0f06da23f840fbc58a4032a5c6e4b146b2bbb0"
     },
     {
       "path": "docs/standards/api-design-standard.md",
@@ -1446,16 +1416,6 @@
       "path": "pyproject.toml",
       "bytes": 2229,
       "sha256": "f5e8f2c9b9ae60ff758b5acbffa85d65e7625d6e00fe58b52ecf5662bcbce67d"
-    },
-    {
-      "path": "pytorch-ml-system-hld.md",
-      "bytes": 32190,
-      "sha256": "8f7a89f4369b76732c5d89b8a5de1e8a158dcbcea00ca890402b211736764691"
-    },
-    {
-      "path": "pytorch-ml-system-lld.md",
-      "bytes": 82775,
-      "sha256": "2440bc3f857fd592621e176f9e14b92611451437bb72cdea0c399628f4f3b590"
     },
     {
       "path": "requirements-build.in",
