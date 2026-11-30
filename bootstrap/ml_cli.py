@@ -169,6 +169,15 @@ def control(settings: MLSettings, once: bool) -> None:
                     },
                 )
                 # Count observations, not successful transitions. Reconcile may return pending.
+                if settings.tracker_backend == "mlflow":
+                    try:
+                        supervisor.reconcile_tracking()
+                    except Unavailable:
+                        cycle_failed = True
+                        logging.getLogger(__name__).warning(
+                            "Training tracking synchronization unavailable",
+                            extra={"event": "training.tracking.sync_unavailable"},
+                        )
                 health.completed(len(rows), failed=cycle_failed)
                 if once:
                     return

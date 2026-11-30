@@ -40,6 +40,11 @@ services:
       ML_TEST_REDIS_URL: redis://redis:6379/1
       ML_TEST_MANAGEMENT_URL: http://management:8000
       ML_TEST_PREDICTION_URL: http://control:8001
+      ML_REQUIRE_TRACKING_RECOVERY: "1"
+      ML_TEST_TRACKING_RECOVERY_URI: http://mlflow:5000
+      ML_TEST_TRACKING_RECOVERY_EVIDENCE: /app/var/acceptance/mlflow-recovery.json
+      ML_REQUIRE_SERVING_RECOVERY: "1"
+      ML_TEST_SERVING_MONGO_URI: mongodb://root:${ML_MONGO_PASSWORD:?}@mongo:27017/?authSource=admin
       APP_TASK_BACKEND: disabled
       APP_MONGO_ENABLED: "true"
       APP_IDENTITY_ENABLED: "true"

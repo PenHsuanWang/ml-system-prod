@@ -11,26 +11,82 @@ logger = logging.getLogger(__name__)
 
 _SDK_CODES = {
     "UNAUTHENTICATED": "AUTHENTICATION_FAILURE",
+    "CUSTOMER_UNAUTHORIZED": "AUTHENTICATION_FAILURE",
     "PERMISSION_DENIED": "AUTHORIZATION_FAILURE",
+    "RESOURCE_DOES_NOT_EXIST": "REMOTE_NOT_FOUND",
+    "RESOURCE_ALREADY_EXISTS": "REMOTE_ALREADY_EXISTS",
     "DEADLINE_EXCEEDED": "DEPENDENCY_TIMEOUT",
     "TEMPORARILY_UNAVAILABLE": "DEPENDENCY_UNAVAILABLE",
+    "REQUEST_LIMIT_EXCEEDED": "RATE_LIMITED",
+    "TOO_MANY_REQUESTS": "RATE_LIMITED",
+    "BAD_REQUEST": "REQUEST_REJECTED",
+    "INVALID_PARAMETER_VALUE": "REQUEST_REJECTED",
 }
+_HTTP_CODES = {
+    400: "REQUEST_REJECTED",
+    401: "AUTHENTICATION_FAILURE",
+    403: "AUTHORIZATION_FAILURE",
+    404: "REMOTE_NOT_FOUND",
+    408: "DEPENDENCY_TIMEOUT",
+    429: "RATE_LIMITED",
+    500: "DEPENDENCY_UNAVAILABLE",
+    502: "DEPENDENCY_UNAVAILABLE",
+    503: "DEPENDENCY_UNAVAILABLE",
+    504: "DEPENDENCY_TIMEOUT",
+}
+TRANSIENT_CODES = frozenset(
+    {
+        "DEPENDENCY_TIMEOUT",
+        "DEPENDENCY_UNAVAILABLE",
+        "CONNECTION_FAILURE",
+        "RATE_LIMITED",
+    }
+)
 
 
-def _error_code(error: Exception) -> str:
+def error_code(error: Exception) -> str:
     from mlflow.exceptions import MlflowException
     from requests.exceptions import ConnectionError as RequestsConnectionError
     from requests.exceptions import Timeout as RequestsTimeout
+    from urllib3.exceptions import (
+        ConnectTimeoutError,
+        MaxRetryError,
+        NewConnectionError,
+        ReadTimeoutError,
+    )
 
-    if isinstance(error, Conflict):
-        return "REGISTRATION_CONFLICT"
-    if isinstance(error, (TimeoutError, RequestsTimeout)):
-        return "DEPENDENCY_TIMEOUT"
-    if isinstance(error, (ConnectionError, RequestsConnectionError)):
-        return "CONNECTION_FAILURE"
-    if isinstance(error, MlflowException):
-        return _SDK_CODES.get(error.error_code, "UNEXPECTED_ERROR")
-    return "UNEXPECTED_ERROR"
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    fallback = "UNEXPECTED_ERROR"
+    while pending and len(seen) < 16:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, Conflict):
+            return "REGISTRATION_CONFLICT"
+        if isinstance(current, NewConnectionError):
+            return "CONNECTION_FAILURE"
+        if isinstance(
+            current, (TimeoutError, RequestsTimeout, ConnectTimeoutError, ReadTimeoutError)
+        ):
+            return "DEPENDENCY_TIMEOUT"
+        response = getattr(current, "response", None)
+        http_status = getattr(current, "mlflow_http_status", getattr(response, "status_code", None))
+        status = _HTTP_CODES.get(http_status)
+        if isinstance(current, MlflowException):
+            if code := _SDK_CODES.get(current.error_code):
+                return code
+        if status:
+            return status
+        if isinstance(current, (ConnectionError, RequestsConnectionError)):
+            fallback = "CONNECTION_FAILURE"
+        if isinstance(current, MaxRetryError) and isinstance(current.reason, BaseException):
+            pending.append(current.reason)
+        for cause in (current.__context__, current.__cause__):
+            if cause is not None:
+                pending.append(cause)
+    return fallback
 
 
 @contextmanager
@@ -44,7 +100,7 @@ def observe_mlflow(phase: str, **identity: str) -> Iterator[None]:
             "ARTIFACT_VERIFICATION_FAILURE"
             if phase == "artifact.verify"
             and isinstance(error, (MLError, ValueError, FileNotFoundError))
-            else _error_code(error)
+            else error_code(error)
         )
         logger.warning(
             "MLflow operation failed",

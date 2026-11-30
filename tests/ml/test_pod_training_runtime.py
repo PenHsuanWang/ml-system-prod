@@ -402,33 +402,28 @@ def test_durable_training_slot_never_admits_a_second_fit(native):
 
 
 @pytest.mark.parametrize("collision", [True, False])
-def test_tracker_startup_reconciles_only_named_experiment_collision(monkeypatch, collision):
-    import mlflow
-    from mlflow.exceptions import MlflowException
-    from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, RESOURCE_ALREADY_EXISTS
-
+def test_tracker_initialization_reconciles_only_named_experiment_collision(monkeypatch, collision):
     from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
+    from src.infrastructure.mlflow.transport import RemoteFailure
 
+    tracker = MLflowExperimentTracker("https://tracking.example")
     reads = []
 
-    def get(name):
+    def call(operation, name, **kwargs):
+        if operation == "experiment.create":
+            raise RemoteFailure("REMOTE_ALREADY_EXISTS" if collision else "AUTHORIZATION_FAILURE")
         reads.append(name)
-        return None if len(reads) == 1 else SimpleNamespace(experiment_id="winner")
+        return None if len(reads) == 1 else {"id": "winner", "name": name, "stage": "active"}
 
-    def create(name):
-        raise MlflowException(
-            "safe test failure",
-            error_code=(RESOURCE_ALREADY_EXISTS if collision else PERMISSION_DENIED),
-        )
-
-    client = SimpleNamespace(get_experiment_by_name=get, create_experiment=create)
-    monkeypatch.setattr(mlflow, "MlflowClient", lambda **kwargs: client)
+    monkeypatch.setattr(tracker.transport, "call", call)
+    journal = SimpleNamespace(check=lambda: None)
+    assert reads == []
     if collision:
-        assert MLflowExperimentTracker("https://tracking.example").experiment_id == "winner"
+        assert tracker.ensure_experiment(journal, time.time() + 10) == "winner"
         assert reads == ["ml-training", "ml-training"]
     else:
-        with pytest.raises(MlflowException):
-            MLflowExperimentTracker("https://tracking.example")
+        with pytest.raises(RemoteFailure, match="operation could not be completed"):
+            tracker.ensure_experiment(journal, time.time() + 10)
         assert reads == ["ml-training"]
 
 

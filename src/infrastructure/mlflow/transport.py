@@ -1,0 +1,220 @@
+"""Wall-clock isolation for synchronous MLflow SDK and artifact operations."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from src.domain.ml import Unavailable
+from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
+
+logger = logging.getLogger(__name__)
+
+DEFINITE_REJECTIONS = frozenset(
+    {
+        "AUTHENTICATION_FAILURE",
+        "AUTHORIZATION_FAILURE",
+        "REQUEST_REJECTED",
+    }
+)
+
+
+class RemoteFailure(Unavailable):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        self.retryable = code in TRANSIENT_CODES
+        super().__init__("MLflow operation could not be completed")
+
+
+def tracking_endpoint(uri: str) -> str:
+    parsed = urlsplit(uri)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or any(char.isspace() for char in uri)
+    ):
+        raise ValueError(
+            "MLflow requires an explicit HTTP(S) tracking endpoint without credentials"
+        )
+    _ = parsed.port
+    return uri.rstrip("/")
+
+
+class MLflowTransport:
+    def __init__(self, uri: str) -> None:
+        self.uri = tracking_endpoint(uri)
+
+    def call(
+        self, operation: str, *args: Any, deadline: float | None = None, **identity: str
+    ) -> Any:
+        started = time.monotonic()
+        budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
+        remaining = min(budget, deadline - time.time()) if deadline is not None else budget
+        transport_timeout = min(5, int(os.environ.get("MLFLOW_HTTP_REQUEST_TIMEOUT", "5")))
+        if transport_timeout < 1:
+            raise ValueError("MLflow HTTP timeout must be positive")
+        code = "UNEXPECTED_ERROR"
+        with tempfile.TemporaryDirectory(prefix="mlflow-call-") as directory:
+            output = Path(directory) / "result.json"
+            if remaining > 0:
+                try:
+                    subprocess.run(
+                        [sys.executable, "-m", "src.infrastructure.mlflow.transport", str(output)],
+                        input=json.dumps([self.uri, operation, args]),
+                        text=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=remaining,
+                        env={
+                            **os.environ,
+                            "MLFLOW_HTTP_REQUEST_TIMEOUT": str(transport_timeout),
+                            "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
+                            "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
+                            "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
+                            "MLFLOW_ARTIFACT_UPLOAD_DOWNLOAD_TIMEOUT": str(transport_timeout),
+                            "MLFLOW_ENABLE_MULTIPART_UPLOAD": "false",
+                            "MLFLOW_ENABLE_MULTIPART_DOWNLOAD": "false",
+                            "AWS_MAX_ATTEMPTS": "1",
+                        },
+                        check=True,
+                    )
+                    with output.open("rb") as stream:
+                        response = json.loads(stream.read(1 << 20))
+                    if "value" in response:
+                        return response["value"]
+                    code = response["error"]
+                except subprocess.TimeoutExpired:
+                    # subprocess.run kills and waits for the local helper.
+                    # The remote service may still commit any dispatched request.
+                    code = "DEPENDENCY_TIMEOUT"
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    pass
+            else:
+                code = "DEPENDENCY_TIMEOUT"
+        logger.warning(
+            "MLflow operation failed",
+            extra={
+                **identity,
+                "event": "mlflow.operation.failed",
+                "phase": operation,
+                "dependency": "mlflow",
+                "error_code": code,
+                "elapsed_ms": (time.monotonic() - started) * 1000,
+            },
+        )
+        raise RemoteFailure(code)
+
+
+def _run(value: Any) -> dict[str, Any]:
+    return {
+        "run_id": value.info.run_id,
+        "experiment_id": value.info.experiment_id,
+        "status": value.info.status,
+        "lifecycle": value.info.lifecycle_stage,
+        "artifact_uri": value.info.artifact_uri,
+        "tags": value.data.tags,
+    }
+
+
+def _version(value: Any) -> dict[str, Any]:
+    return {
+        key: getattr(value, key)
+        for key in ("name", "version", "run_id", "source", "status", "tags")
+    }
+
+
+def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
+    if operation == "experiment.lookup":
+        found = client.get_experiment_by_name(args[0])
+        return (
+            {"id": found.experiment_id, "name": found.name, "stage": found.lifecycle_stage}
+            if found
+            else None
+        )
+    if operation == "experiment.create":
+        return client.create_experiment(args[0])
+    if operation == "run.lookup":
+        values = client.search_runs(
+            [args[0]], f"tags.attempt_id = '{args[1]}'", run_view_type=3, max_results=10
+        )
+        return {"items": [_run(value) for value in values], "more": bool(values.token)}
+    if operation == "run.create":
+        return _run(client.create_run(args[0], tags=args[1]))
+    if operation == "run.get":
+        return _run(client.get_run(args[0]))
+    if operation == "metrics":
+        from mlflow.entities import Metric
+
+        run, points = args
+        timestamp = int(time.time() * 1000)
+        client.log_batch(
+            run,
+            metrics=[Metric(name, value, timestamp, step) for step, name, value in points],
+            synchronous=True,
+        )
+        return None
+    if operation == "model_version.lookup":
+        values = client.search_model_versions(
+            f"name = '{args[0]}' AND tags.attempt_id = '{args[1]}'", max_results=10
+        )
+        return {"items": [_version(value) for value in values], "more": bool(values.token)}
+    if operation == "model_version.create":
+        name, source, run, tags = args
+        return _version(
+            client.create_model_version(name, source, run, tags=tags, await_creation_for=0)
+        )
+    if operation == "registered_model.create":
+        client.create_registered_model(args[0])
+        return None
+    if operation == "upload":
+        client.log_artifacts(args[0], args[1], artifact_path="bundle")
+        return None
+    if operation == "artifact.download":
+        return client.download_artifacts(args[0], "bundle", args[1])
+    if operation == "run.terminate":
+        client.set_terminated(args[0], status=args[1])
+        return None
+    raise ValueError("Invalid MLflow transport operation")
+
+
+def main() -> None:
+    from mlflow import MlflowClient
+    from mlflow.utils import rest_utils
+
+    # The SDK's RestException can preserve its JSON code while discarding the
+    # HTTP status. Keep the typed status before crossing the isolation boundary.
+    verify = rest_utils.verify_rest_response
+
+    def verify_with_status(response: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return verify(response, *args, **kwargs)
+        except Exception as error:
+            error.__dict__["mlflow_http_status"] = response.status_code
+            raise
+
+    rest_utils.verify_rest_response = verify_with_status
+
+    uri, operation, args = json.load(sys.stdin)
+    try:
+        outcome = {
+            "value": _dispatch(MlflowClient(tracking_uri=uri, registry_uri=uri), operation, args)
+        }
+    except Exception as error:
+        outcome = {"error": error_code(error)}
+    Path(sys.argv[1]).write_text(json.dumps(outcome))
+
+
+if __name__ == "__main__":
+    main()

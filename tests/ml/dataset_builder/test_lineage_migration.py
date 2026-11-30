@@ -83,3 +83,41 @@ def test_lineage_upgrade_downgrade_preserves_preexisting_versions(migration_url)
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_mlflow_ledger_upgrade_preserves_preexisting_job_and_empty_downgrade(migration_url):
+    from src.infrastructure.persistence.ml_database import jobs
+
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = migration_url
+    command.upgrade(config, "0009_dataset_build_jobs")
+    engine = create_engine(migration_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                insert(jobs).values(
+                    id="legacy",
+                    tenant_id="tenant",
+                    owner_id="actor",
+                    state="SUCCEEDED",
+                    phase="COMPLETED",
+                    revision=3,
+                    current_attempt_id="legacy-attempt",
+                    spec_json="{}",
+                    spec_digest="a" * 64,
+                    created_at=1,
+                    deadline=2,
+                    queue_deadline=1,
+                    cancel_requested=False,
+                    model_binding_id="legacy-binding",
+                )
+            )
+        command.upgrade(config, "head")
+        assert "mlflow_tracking_operations" in inspect(engine).get_table_names()
+        with engine.connect() as connection:
+            assert connection.scalar(select(jobs.c.model_binding_id)) == "legacy-binding"
+        command.downgrade(config, "0009_dataset_build_jobs")
+        assert "mlflow_tracking_operations" not in inspect(engine).get_table_names()
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

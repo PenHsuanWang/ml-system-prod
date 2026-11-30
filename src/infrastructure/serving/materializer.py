@@ -5,6 +5,7 @@ from typing import Any
 
 from src.domain.ml import MLError
 from src.infrastructure.mlflow.diagnostics import observe_mlflow
+from src.infrastructure.mlflow.transport import MLflowTransport
 from src.infrastructure.serving.artifacts import ArtifactVerifier
 from src.infrastructure.serving.ebm_artifacts import EBMArtifactVerifier, read_json
 
@@ -33,14 +34,16 @@ class BundleMaterializer:
             match = re.fullmatch(r"runs:/([a-f0-9]{32})/bundle", artifact_ref)
             if match is None:
                 raise MLError("Unapproved run artifact reference")
-            from mlflow import MlflowClient
-            client = MlflowClient(tracking_uri=self.tracking_uri)
             self.local_root.mkdir(parents=True, exist_ok=True)
-            cache = self.local_root/expected_digest
+            cache = self.local_root / expected_digest
             if not cache.exists():
                 with tempfile.TemporaryDirectory(dir=self.local_root) as staging:
-                    with observe_mlflow("artifact.download", run_id=match[1]):
-                        result = Path(client.download_artifacts(match[1], "bundle", staging))
+                    transport = MLflowTransport(self.tracking_uri)
+                    result = Path(
+                        transport.call("artifact.download", match[1], staging, run_id=match[1])
+                    )
+                    if not result.resolve().is_relative_to(Path(staging).resolve()):
+                        raise MLError("Artifact download escaped the approved staging directory")
                     with observe_mlflow("artifact.verify", run_id=match[1]):
                         verify_bundle(result, expected_digest)
                     try:

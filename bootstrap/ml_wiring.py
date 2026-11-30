@@ -19,6 +19,7 @@ from src.infrastructure.datasets.ml_recipes import ApprovedRecipeResolver
 from src.infrastructure.datasets.snapshots import FileDatasetSource
 from src.infrastructure.datasets.ebm_snapshots import EBMFileDatasetSource
 from bootstrap.ml_training_wiring import training_executor
+from src.infrastructure.mlflow.finalization import MLflowFinalization
 from src.infrastructure.mlflow.tracking import LocalExperimentTracker, MLflowExperimentTracker
 from src.infrastructure.ingestion.persistence.ingestion_jobs import SQLIngestionJobRepository
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
@@ -62,9 +63,14 @@ class Components:
                 else None,
             },
         )
-        tracker = (LocalExperimentTracker(self.settings.artifact_root)
-                   if self.settings.tracker_backend == "local" else
-                   MLflowExperimentTracker(self.settings.tracking_uri))
+        tracker = None
+        tracking = None
+        if settings.tracker_backend == "local":
+            tracker = LocalExperimentTracker(settings.artifact_root)
+        else:
+            tracking = MLflowFinalization(
+                MLflowExperimentTracker(settings.tracking_uri), self.training
+            )
         materializer = BundleMaterializer(self.settings.artifact_root, self.settings.tracking_uri)
         classifier = BundleEvaluator(materializer, partial(PyTorchRuntime, model_factory=build_mlp,
                                                           expected_code_digest=self.settings.code_revision), FileDatasetSource(self.settings.dataset_root))
@@ -76,7 +82,7 @@ class Components:
         supervisor = TrainingSupervisor(self.training, executor, self.registry, tracker, evaluator,
                                         timeout=self.settings.training_timeout, heartbeat=self.settings.heartbeat_seconds,
                                         runtime_code=self.settings.code_revision, runtime_image=self.settings.image_digest,
-                                        draining=draining)
+                                        draining=draining, tracking=tracking)
         return supervisor
 
 

@@ -2,6 +2,7 @@ from typing import Protocol
 
 from src.domain.ml import Actor
 from src.domain.model_registry.models import Approval, Evaluation, ModelBinding
+from src.domain.training.models import Claim
 
 
 class RegistryRepository(Protocol):
@@ -24,3 +25,8 @@ class ExperimentTracker(Protocol):
                  manifest_digest: str, attempt_id: str) -> tuple[str, str]: ...
 
     def finish(self, run_id: str, status: str) -> None: ...
+
+
+class TrackingFinalization(Protocol):
+    def begin(self, claim: Claim) -> ExperimentTracker: ...
+    def reconcile(self) -> None: ...

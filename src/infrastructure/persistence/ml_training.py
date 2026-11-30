@@ -16,6 +16,8 @@ from src.infrastructure.ml_tracing import capture_context
 from src.domain.training.models import Attempt, Claim, Job, JobState, TERMINAL, TrainingCommand
 from src.infrastructure.persistence.ml_database import attempts, audit, Database, evaluations, jobs, keys, models, outbox, tenants
 
+from src.infrastructure.persistence.tracking_operations import enqueue_completion
+
 
 def job_from_row(row: Mapping[str, Any]) -> Job:
     return Job(
@@ -250,6 +252,11 @@ class SQLTrainingRepository:
                       .values(phase=phase, revision=jobs.c.revision+1))
             values = {"phase": phase, "revision": attempts.c.revision+1}
             if evidence_json is not None:
+                previous = c.scalar(select(attempts.c.result_json).where(
+                    attempts.c.id == claim.job.attempt_id
+                ))
+                if previous is not None and previous != evidence_json:
+                    raise Conflict("Training output evidence changed during replay")
                 values["result_json"] = evidence_json
             c.execute(update(attempts).where(attempts.c.id ==
                       claim.job.attempt_id).values(**values))
@@ -327,6 +334,7 @@ class SQLTrainingRepository:
                 evaluation["model_binding_id"] != binding_id or
                     evaluation["manifest_digest"] != binding["manifest_digest"]):
                 raise Conflict("Result evidence does not match the attempt")
+            enqueue_completion(c, claim, binding, evaluation)
             c.execute(update(attempts).where(attempts.c.id == claim.job.attempt_id).values(
                 state="SUCCEEDED", phase="COMPLETED", revision=attempts.c.revision+1))
             c.execute(update(jobs).where(jobs.c.id == row["id"]).values(state="SUCCEEDED",
