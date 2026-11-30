@@ -973,6 +973,11 @@
       "sha256": "150909eb87dbae7189724c09310bfffe464a19b6f1844ddea66464cefffa96d1"
     },
     {
+      "path": "docs/evidence/mlflow-dependency-recovery/postgresql-recovery.json",
+      "bytes": 883,
+      "sha256": "60884b0d08c72733745fdb28e111f97a3072ee936bc8485b07cc4ab9d685a2e8"
+    },
+    {
       "path": "docs/evidence/prediction-endpoints-20261126/ml-regression.txt",
       "bytes": 2698,
       "sha256": "6b1e67ac58db29f85c1d92116f2ee26f4e2d05c690f0abad6ed0937ce50b3612"
@@ -1259,8 +1264,8 @@
     },
     {
       "path": "docs/reviews/mlflow-dependency-recovery.md",
-      "bytes": 11461,
-      "sha256": "6c602d53f23d817b494c126c803c3c8e277d7c2fb57b5eba2a1a82cfb54dd933"
+      "bytes": 24487,
+      "sha256": "1ed24fe7cffbcdac47fa171dd0fce941166fd797e715ce125ae4bcaa82300d10"
     },
     {
       "path": "docs/reviews/production-profile-check.json",

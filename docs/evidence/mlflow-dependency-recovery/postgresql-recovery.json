@@ -1,0 +1,21 @@
+{
+  "job_id": "16c301c8-14fc-4a64-ac25-a831e897312a",
+  "attempt_id": "1ff7a242-cc92-49d5-abac-4a30dcc0f17d",
+  "run_id": "fee5cb7c6a3c451bb32e388dea8b30a3",
+  "model_version": "15",
+  "manifest_digest": "49bc80badb0b19163cc147e191b2a8a36718c4dfd1d23a33f09fc6eb7432cf95",
+  "job_state": "SUCCEEDED",
+  "evaluation": "APPROVED_BY_POLICY",
+  "sync_before": "PENDING",
+  "sync_after": "DONE",
+  "run_before": "RUNNING",
+  "run_after": "FINISHED",
+  "remote_run_count": 1,
+  "remote_version_count": 1,
+  "training_attempt_count": 1,
+  "prediction_during_tracking_outage": 200,
+  "restart_sync_seconds": 6.36277660401538,
+  "source_commit": "1d4c38541087b38dfd8cc49656d7eb752161e697",
+  "fixture": "Synthetic PostgreSQL authority, MLflow SDK and server 3.18.0, MongoDB-backed Serving",
+  "duration_scope": "Control restart through SQL, remote readback, and cached Serving verification"
+}
