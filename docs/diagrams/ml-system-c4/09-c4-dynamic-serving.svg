@@ -1,8 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1900" height="1150" viewBox="0 0 1900 1150" role="img" aria-labelledby="mainTitle mainDesc">
-<title id="mainTitle">Model Serving · Boot and Predict</title><desc id="mainDesc">Model downloads occur at deployment startup, never on each prediction request.</desc>
-<defs>
-
-<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#647782" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></marker>
-</defs>
-<style>text{font-family:'Noto Sans CJK TC','Noto Sans CJK','PingFang TC','Microsoft JhengHei','Arial',sans-serif;paint-order:stroke;stroke:none;}</style>
-<rect x="0" y="0" width="1900" height="1150" rx="0" fill="#FBFAF8" stroke="none" stroke-width="1" /><rect x="55" y="48" width="6" height="68" rx="3" fill="#7899AD" stroke="none" stroke-width="1" /><text x="78" y="55" font-size="15" font-weight="700" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="2.2">C4 / DYNAMIC</text><text x="78" y="96" font-size="34" font-weight="750" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Model Serving · Boot and Predict</text><text x="80" y="137" font-size="19" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Model downloads occur at deployment startup, never on each prediction request.</text><rect x="70" y="190" width="1760" height="374" rx="18" fill="#F3F1F7" stroke="#A39BB8" stroke-width="1.7" /><rect x="90" y="214" width="5" height="31" rx="2" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="108" y="231" font-size="22" font-weight="650" fill="#34434E" text-anchor="start" dominant-baseline="middle" >BOOT PHASE — MLflow / Artifact Access Allowed</text><text x="1805" y="231" font-size="14" font-weight="400" fill="#6F7D86" text-anchor="end" dominant-baseline="middle" >No request traffic until readiness</text><line x1="90" y1="265" x2="1810" y2="265" stroke="#A39BB8" stroke-opacity=".29" /><rect x="70" y="606" width="1760" height="362" rx="18" fill="#EDF3F6" stroke="#7899AD" stroke-width="1.7" /><rect x="90" y="630" width="5" height="31" rx="2" fill="#7899AD" stroke="none" stroke-width="1" /><text x="108" y="647" font-size="22" font-weight="650" fill="#34434E" text-anchor="start" dominant-baseline="middle" >REQUEST PHASE — No MLflow Registry Lookup</text><text x="1805" y="647" font-size="14" font-weight="400" fill="#6F7D86" text-anchor="end" dominant-baseline="middle" >Bounded, isolated inference</text><line x1="90" y1="681" x2="1810" y2="681" stroke="#7899AD" stroke-opacity=".29" /><polyline points="472,384 545,384" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="909,384 982,384" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1346,384 1419,384" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="472,797 545,797" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="909,797 982,797" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1346,797 1419,797" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"  marker-end="url(#arrow)"/><polyline points="1601,462 1601,606 1164,606 1164,721" fill="none" stroke="#647782" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 7" marker-end="url(#arrow)"/><rect x="109" y="315" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="108" y="311" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#7899AD" stroke-width="1.6" /><rect x="109" y="312" width="8" height="149" rx="5" fill="#7899AD" stroke="none" stroke-width="1" /><text x="132" y="337" font-size="12" font-weight="650" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">DEPLOYMENT STEP</text><text x="132" y="371" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Immutable Spec</text><text x="132" y="423" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Version / Image / Digest</text><rect x="546" y="315" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="545" y="311" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#94A5AE" stroke-width="1.6" /><rect x="546" y="312" width="8" height="149" rx="5" fill="#94A5AE" stroke="none" stroke-width="1" /><text x="569" y="337" font-size="12" font-weight="650" fill="#607784" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">DEPLOYMENT STEP</text><text x="569" y="371" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Verified Retriever</text><text x="569" y="423" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >MLflow fixed artifact URI</text><rect x="983" y="315" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="982" y="311" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#C3AA87" stroke-width="1.6" /><rect x="983" y="312" width="8" height="149" rx="5" fill="#C3AA87" stroke="none" stroke-width="1" /><text x="1006" y="337" font-size="12" font-weight="650" fill="#9E805B" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">DEPLOYMENT STEP</text><text x="1006" y="371" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >PyTorch Loader</text><text x="1006" y="423" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Trusted weights + architecture</text><rect x="1420" y="315" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="1419" y="311" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#A39BB8" stroke-width="1.6" /><rect x="1420" y="312" width="8" height="149" rx="5" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="1443" y="337" font-size="12" font-weight="650" fill="#7B7193" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">DEPLOYMENT STEP</text><text x="1443" y="371" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Ready Replica</text><text x="1443" y="423" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Warm-up + provenance</text><rect x="109" y="725" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="108" y="721" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#7899AD" stroke-width="1.6" /><rect x="109" y="722" width="8" height="149" rx="5" fill="#7899AD" stroke="none" stroke-width="1" /><text x="132" y="747" font-size="12" font-weight="650" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">REQUEST STEP</text><text x="132" y="781" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >HTTPS Prediction</text><text x="132" y="833" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Client request + schema</text><rect x="546" y="725" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="545" y="721" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#7899AD" stroke-width="1.6" /><rect x="546" y="722" width="8" height="149" rx="5" fill="#7899AD" stroke="none" stroke-width="1" /><text x="569" y="747" font-size="12" font-weight="650" fill="#4C7189" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">REQUEST STEP</text><text x="569" y="781" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Auth + Admission</text><text x="569" y="833" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Tenant + batch + quota</text><rect x="983" y="725" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="982" y="721" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#C3AA87" stroke-width="1.6" /><rect x="983" y="722" width="8" height="149" rx="5" fill="#C3AA87" stroke="none" stroke-width="1" /><text x="1006" y="747" font-size="12" font-weight="650" fill="#9E805B" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">REQUEST STEP</text><text x="1006" y="781" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Pinned Inference</text><text x="1006" y="833" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >eval() / inference_mode()</text><rect x="1420" y="725" width="364" height="151" rx="14" fill="#D2D9D9" stroke="none" stroke-width="0" opacity="0.28"/><rect x="1419" y="721" width="364" height="151" rx="14" fill="#FFFFFF" stroke="#A39BB8" stroke-width="1.6" /><rect x="1420" y="722" width="8" height="149" rx="5" fill="#A39BB8" stroke="none" stroke-width="1" /><text x="1443" y="747" font-size="12" font-weight="650" fill="#7B7193" text-anchor="start" dominant-baseline="middle" letter-spacing="1.2">REQUEST STEP</text><text x="1443" y="781" font-size="20" font-weight="400" fill="#34434E" text-anchor="start" dominant-baseline="middle" >Response + Version</text><text x="1443" y="833" font-size="15" font-weight="400" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" >Output / model / generation</text><rect x="1314.0" y="573" width="182" height="28" rx="7" fill="#FFFFFF" stroke="#E0E5E5" stroke-width="0.7" /><text x="1405" y="587" font-size="14" font-weight="550" fill="#6F7D86" text-anchor="middle" dominant-baseline="middle" >in-memory handle</text><line x1="60" y1="1095" x2="1840" y2="1095" stroke="#E0E5E5"/><text x="70" y="1121" font-size="13" font-weight="500" fill="#6F7D86" text-anchor="start" dominant-baseline="middle" letter-spacing="1">PYTORCH ML SYSTEM  •  DESIGN PROPOSAL  •  EDITABLE SVG</text><text x="1830" y="1121" font-size="13" font-weight="600" fill="#6F7D86" text-anchor="end" dominant-baseline="middle" >09-C4-DYNAMIC-SERVING</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="693" viewBox="0 0 1160 693" role="img" aria-labelledby="title description">
+<title id="title">Prediction sequence</title>
+<desc id="description">Dynamic view  |  Read bands top to bottom. Steps that fail reject the request. Sources: bootstrap/ml_gateway.py, ml_serving.py; src/infrastructure/deployment/endpoints.py.</desc>
+<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#526a72"/></marker></defs>
+<style>
+    text { font-family: 'DejaVu Sans', sans-serif; fill: #26383f; }
+    .title { font-size: 30px; font-weight: 700; }
+    .subtitle { font-size: 14px; }
+    .group { font-size: 14px; font-weight: 700; }
+    .name { font-size: 14px; font-weight: 700; }
+    .body { font-size: 13px; }
+    .source { font-size: 11px; fill: #4c6168; }
+    .arrow { fill: none; stroke: #526a72; stroke-width: 1.6; }
+    </style>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="34" y="48" class="title">Prediction sequence</text>
+<text x="34" y="76" class="subtitle">Dynamic view  |  Read bands top to bottom. Steps that fail reject the request.</text>
+<rect x="34" y="109" width="1092" height="176" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="132" class="group">01  Authorize and locate</text>
+<rect x="48" y="147" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="60" y="171" class="name">Client request</text>
+<text x="60" y="194" class="body">Authenticated prediction on a</text>
+<text x="60" y="213" class="body">named endpoint</text>
+<path d="M296 201 H316" class="arrow" marker-end="url(#tip)"/>
+<rect x="321" y="147" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="333" y="171" class="name">Gateway identity</text>
+<text x="333" y="194" class="body">Resolve actor and check</text>
+<text x="333" y="213" class="body">prediction permission</text>
+<path d="M569 201 H589" class="arrow" marker-end="url(#tip)"/>
+<rect x="594" y="147" width="245" height="109" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="606" y="171" class="name">Tenant active route</text>
+<text x="606" y="194" class="body">Read SQL route, deployment and</text>
+<text x="606" y="213" class="body">generation</text>
+<path d="M842 201 H862" class="arrow" marker-end="url(#tip)"/>
+<rect x="867" y="147" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="879" y="171" class="name">Gateway runtime check</text>
+<text x="879" y="194" class="body">Resolve controller-owned</text>
+<text x="879" y="213" class="body">address via endpoint resolver;</text>
+<text x="879" y="232" class="body">verify readiness and identity</text>
+<rect x="34" y="301" width="1092" height="176" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="324" class="group">02  Forward and verify</text>
+<rect x="48" y="339" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="60" y="363" class="name">Gateway forwarding</text>
+<text x="60" y="386" class="body">Forward authorized request and</text>
+<text x="60" y="405" class="body">safe correlation</text>
+<path d="M296 393 H316" class="arrow" marker-end="url(#tip)"/>
+<rect x="321" y="339" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="333" y="363" class="name">Serving inference</text>
+<text x="333" y="386" class="body">Enforce identity, input and</text>
+<text x="333" y="405" class="body">bounded prediction for loaded</text>
+<text x="333" y="424" class="body">model</text>
+<path d="M569 393 H589" class="arrow" marker-end="url(#tip)"/>
+<rect x="594" y="339" width="245" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="606" y="363" class="name">Provenance checks</text>
+<text x="606" y="386" class="body">Check response deployment,</text>
+<text x="606" y="405" class="body">model and applicable physical</text>
+<text x="606" y="424" class="body">identity</text>
+<path d="M842 393 H862" class="arrow" marker-end="url(#tip)"/>
+<rect x="867" y="339" width="245" height="109" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
+<text x="879" y="363" class="name">Final SQL route recheck</text>
+<text x="879" y="386" class="body">Compare route and deployment</text>
+<text x="879" y="405" class="body">generation; verify applicable</text>
+<text x="879" y="424" class="body">endpoint identity again</text>
+<rect x="34" y="493" width="1092" height="157" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
+<text x="48" y="516" class="group">Outcome</text>
+<rect x="48" y="531" width="525" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
+<text x="60" y="555" class="name">Verified response</text>
+<text x="60" y="578" class="body">Return approved model provenance and prediction</text>
+<rect x="587" y="531" width="525" height="90" rx="5" fill="#f5eee8" stroke="#bac5c8"/>
+<text x="599" y="555" class="name">Rejection</text>
+<text x="599" y="578" class="body">Deny unauthorized or invalid requests and fail closed for unresolved</text>
+<text x="599" y="597" class="body">readiness, identity or route</text>
+<text x="34" y="673" class="source">Sources: bootstrap/ml_gateway.py, ml_serving.py; src/infrastructure/deployment/endpoints.py</text>
+</svg>

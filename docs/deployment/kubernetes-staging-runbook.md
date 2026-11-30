@@ -1,20 +1,14 @@
 # Kubernetes Foundation — Minikube Runbook
 
-Scope: fresh, isolated, **idle-role** startup on one-node Minikube. This is PR 1
-of the six-PR migration. Read [ADR-017](../adr/017-kubernetes-runtime-boundaries.md)
-before running commands. ACTIVE-serving recovery, cross-Pod training recovery,
-real CSI qualification, HA and production readiness are not delivered here.
-
-This boundary applies to the Foundation profile. Native Serving, Pod Training and
-combined Acceptance are now implemented as opt-in overlays; select the current
-[deployment profile](../../deploy/k8s/README.md) before following a runbook.
+The Foundation profile verifies fresh isolated startup of idle application
+roles on one-node Minikube. Read [ADR-017](../adr/017-kubernetes-runtime-boundaries.md)
+and select the intended [deployment profile](../../deploy/k8s/README.md). Use
+the applicable overlays to qualify native Serving and Pod-aware Training.
 
 ## 1. Prerequisites and review
 
 Use Linux/WSL2, Docker, a running `minikube` profile, kubectl with Kustomize,
 OpenSSL, and Python 3.11+ with PyYAML (`python -m pip install 'PyYAML>=6,<7'`).
-The original Foundation smoke used 2 CPUs and approximately 10 GB RAM; this is a
-historical observation, not a minimum or capacity qualification for full Acceptance.
 Reserve disk space for images and PVCs. Infrastructure is single replica with local hostpath storage.
 The application helper intentionally has no production-context option.
 
@@ -27,10 +21,8 @@ python scripts/check_k8s.py
 python -m pytest tests/ml/k8s --noconftest -q
 ```
 
-Do not include existing unrelated untracked drafts in commits. Before each
-work package fetch master and create its feature branch. Review precise staged
-paths and commit in separate design, deployment and validation units. Open a
-Draft PR with executed checks and remaining gates; do not merge automatically.
+Use a disposable namespace with reviewed source and keep its credentials and
+private overlay outside Git.
 
 ## 2. Build and load the reviewed images
 
@@ -149,25 +141,16 @@ qualification entry point; health/TLS smoke does not replace its evidence.
 
 - Fixed two global serving reservations, with rollout headroom required.
 - Control/Gateway share networking and files; shared networking does not share PID namespaces.
-- Separate supervisor keeps child-process training. Control cannot reliably
-  observe its processes across Pods; no real workloads until the runtime PRs.
-- No ACTIVE runtime rebuilding yet. Do not claim safe model recovery or zero-downtime rollout.
+- The idle-role smoke does not exercise native Serving or cross-Pod Training recovery. Use the corresponding runtime procedures.
 - Secret/CA init copies are snapshots. Rotation needs coordinated upstream
   changes and affected Pod recreation; no hot reload is promised. MLflow auth
   bootstrap passwords do not rotate an existing auth database.
 - The local writer is a bootstrap admin; infrastructure connection identities
   are development identities, not enterprise least-privilege qualification.
-- Namespace NetworkPolicy needs an enforcing CNI. The tested default kindnet
-  does not establish that the policy is enforced. Formal positive/negative
-  network tests belong to company-cluster acceptance.
+- Namespace NetworkPolicy needs an enforcing CNI. Verify positive and negative network paths against the actual target CNI.
 - `Recreate`/one replica and RWO hostpath do not prove physical execution death,
   exactly-once work, HA, cross-node storage correctness or backup recoverability.
-- Databricks is disabled; no company endpoint or data is contacted.
+- Databricks is disabled in the disposable Foundation overlay.
 
 Retain the namespace/PVCs after verification for review. Cleanup requires an
 explicit decision about local data; this helper provides no automatic deletion.
-
-Next packages: Storage Contracts → Serving Runtime → Training Runtime → K8s
-Acceptance → Production Operations. Only the last package's actual company
-environment evidence can close production gates. The six packages preserve
-model/data/governance contracts and keep SDKs outside Domain/Application.

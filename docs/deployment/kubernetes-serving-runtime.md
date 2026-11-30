@@ -1,13 +1,13 @@
 # Kubernetes Serving Runtime
 
-This is the third Kubernetes engineering PR, after Foundation and Storage
-Contracts. It preserves SQL governance and model behavior; ADR-019 records the
-runtime identity and recovery rules.
+The native Serving overlay retains SQL governance and model behavior.
+[ADR-019](../adr/019-kubernetes-serving-runtime.md) records its runtime
+identity and recovery rules.
 
 ## Prepare the isolated profile
 
 Use the existing Minikube profile/context and Foundation's pinned image-lock
-workflow. The production runtime image must contain this PR's source. Keep the
+workflow. The production runtime image must contain the reviewed source. Keep the
 full source revision and the real containerd manifest digest; never substitute a
 Docker image ID for an image manifest digest. Credentials and rendered private
 resources remain under ignored `var/` with private permissions.
@@ -115,5 +115,4 @@ python -m pytest tests/ml/test_serving_runtime.py tests/ml/test_model_governance
 Minikube does not qualify cross-node rescheduling, node partition/force deletion,
 production CSI, registry loss, arbitrary credential rotation, HA controllers,
 Autoscaling, mTLS/CNI enforcement or production rollout operations. See the [Pod Training Runtime](kubernetes-training-runtime.md) and
-[governed Acceptance](kubernetes-acceptance.md) runbooks for the subsequent
-qualification layers. Production Operations must qualify the actual company environment.
+[governed Acceptance](kubernetes-acceptance.md) runbooks for the combined runtime qualification. The actual site requires independent qualification.

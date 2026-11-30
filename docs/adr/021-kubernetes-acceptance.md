@@ -1,7 +1,5 @@
 # ADR-021: Governed Kubernetes acceptance and Compose regression
 
-Status: Implemented and merged (PR #11); synthetic engineering acceptance only. Production acceptance pending.
-
 ## Decision
 
 Qualify one immutable production source/image in a new disposable
@@ -45,11 +43,9 @@ passing Kubernetes acceptance result.
 
 Keep the existing complete real-service Compose Backend acceptance as an
 independent required regression. A Kubernetes success does not substitute for
-Compose, and a Compose success does not certify Kubernetes. No workload, loss,
-feature, dataset/artifact schema, ownership/route fence, approval rule, global
-Serving capacity or default local execution change is planned.
+Compose, and a Compose success does not certify Kubernetes. Keep workload, data, artifact, ownership, routing and approval contracts intact across qualification profiles.
 
 Single-node Minikube acceptance leaves cross-node CSI/flock, node partitions,
 force deletion, enterprise identities, CNI enforcement, production SLO/capacity,
-backup/restore and release operations to work package 6. Reports must retain
+backup/restore and release operations to site-specific qualification. Reports must retain
 `production_accepted=false` and explicit pending production gates.

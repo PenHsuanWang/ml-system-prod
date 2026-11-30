@@ -1,6 +1,6 @@
 # Databricks Batch Ingestion 操作手冊
 
-更新：2026-11-19。Batch adapter 已合併；真實 Warehouse 資格仍待執行。
+Live SQL Warehouse qualification requires an approved isolated environment.
 設計決策見 [ADR-016](adr/016-databricks-batch-ingestion.md)，目前工程驗收見
 [實作狀態](implementation-status.md)。
 
@@ -279,7 +279,7 @@ CI 有獨立的 ingestion-container PostgreSQL gate；live gate 透過手動 dis
 Backend stack 驗收明確分開這個外部 Warehouse gate；其成功不代表 Databricks
 已完成 qualification。Backend report 會列出獨立驗收範圍與原因。
 Kafka、incremental extraction、Parquet publisher、remote Spark Jobs、Dataset Builder
-及 Raw-to-Feature／Training orchestration 均不在本次 MVP 範圍。
+及 Raw-to-Feature／Training orchestration 均不在目前 SQL Warehouse Batch Adapter 的支援範圍。
 
 ## Runtime source management
 

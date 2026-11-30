@@ -1,14 +1,8 @@
 # Governed Kubernetes engineering acceptance
 
-This is work package 5, following Foundation, Storage, Serving and Training
-Runtime. ADR-021 defines the scope. All application roles run together in the
-new `ml-k8s-acceptance` namespace. Earlier qualification namespaces and PVCs
-are retained. This is a synthetic-data engineering gate, not production approval. See the
-[implementation status](../implementation-status.md).
-
-For the combined C4 topology, role-to-Pod mapping, Services, PVCs, networking and
-the dated local cluster snapshot, start with the [Kubernetes architecture guide](kubernetes-architecture.md).
-That local snapshot is distinct from the fresh CI qualification below.
+Use an isolated `ml-k8s-acceptance` namespace to exercise the governed
+lifecycle with synthetic data. Review [Kubernetes placement](kubernetes-architecture.md)
+and [ADR-021](../adr/021-kubernetes-acceptance.md) before startup.
 
 ## Build and prepare
 
@@ -57,7 +51,7 @@ model-environment value remain in use. Reviewer approvals target that isolated
 test namespace's environment and never authorize a real production installation.
 No shared base, workload, loss, seed, feature, schema or approval rule is changed.
 
-## Executed operations and faults
+## Operations and faults under test
 
 The tools operator has no API token, retains non-root/read-only runtime security,
 and stops after two hours. It creates scoped reviewer/viewer/foreign-tenant test
@@ -113,5 +107,4 @@ external qualification.
 Minikube acceptance leaves production CSI/flock across nodes, node partitions,
 force deletion, CNI enforcement, enterprise identity/MLflow authorization,
 production SLO/capacity, backup/restore and deployment operations unqualified.
-The final Production Operations work package must qualify the actual company
-environment. `production_accepted` remains false.
+The actual site requires independent qualification. The synthetic gate does not set `production_accepted`.

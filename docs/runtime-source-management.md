@@ -269,7 +269,7 @@ Supply `ML_CATALOG_POLICY_FILE` as a separate read-only file. Example:
     "actor_ids": ["metadata-browser"],
     "connection_ref": "warehouse-main",
     "table_scope": ["example_catalog", "example_schema"],
-    "columns": ["equipment_id", "temperature"]
+    "columns": ["sample_group", "temperature"]
   }]
 }
 ~~~

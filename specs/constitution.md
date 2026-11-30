@@ -4,7 +4,7 @@
 
 ## Principle I. Architecture boundaries are mandatory
 
-- 系統沿用 `python-backend-server-template` 的 Domain、Application、API、Infrastructure、Plugins、Bootstrap 分層。
+- 系統採用 Domain、Application、API、Infrastructure、Plugins、Bootstrap 分層。
 - Domain 不依賴 FastAPI、PyTorch、MLflow、資料庫、Taskiq 等 Framework／SDK。
 - Application 定義它實際消費的窄 Port，不因新增產品能力而修改通用平台的 Domain／API。
 - Bootstrap 是 composition root；API 和 Worker 不以全域 Service Locator 動態搜尋任意類別。
@@ -52,4 +52,4 @@
 
 ## Governance
 
-此 Constitution 是全域工程指引，不覆蓋已核准 ADR 或 HLD／LLD 的角色邊界。當 Feature Spec 與已核准架構原則衝突，須記錄 ADR、影響範圍、相容性測試與核准，不能由 Coding Agent 自行靜默修改原則。實際採用 GitHub Spec Kit 時，應將審查後的內容合併到其生成的 `.specify/memory/constitution.md`。
+此 Constitution 是全域工程指引，不覆蓋已核准 ADR 或 HLD／LLD 的角色邊界。當 Feature Spec 與已核准架構原則衝突，須記錄 ADR、影響範圍、相容性測試與核准，不能由 Coding Agent 自行靜默修改原則。行為變更依文件標準，在同一 PR 更新相關契約與圖表。

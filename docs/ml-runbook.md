@@ -58,7 +58,7 @@ Identity／HTTP 拒絕可能使用巢狀 `error`；413 `PAYLOAD_TOO_LARGE` 將 r
 放在 HTTP header。請依 response status 與各 operation 的契約處理。
 422 的 JSON `request_id` 與 `X-Request-ID` header 可用同一個值查詢。
 
-## Self-service quickstart (WP7)
+## Self-service quickstart
 
 Start on the API origin supplied by your deployment owner. The reference
 development ports are 8000 for Management and 8001 for Prediction Gateway.
@@ -244,7 +244,7 @@ measurement remain Production Operations work; do not infer them from design tab
 
 Back up App DB, MLflow metadata DB, versioned artifact bytes, registered dataset snapshots, identity state and pinned source/images as a coordinated recovery set. Database backups do not recreate missing artifacts. Do not garbage-collect active, rollback or approval-referenced bundles.
 
-## Dataset discovery and lineage (WP3)
+## Dataset discovery and lineage
 
 These authenticated metadata APIs belong to **Management (8000)**. Gateway (8001) remains the
 prediction entry point. Use Management `/docs` or `/openapi.json` for typed parameters and responses.
@@ -293,7 +293,7 @@ curl -sS -H "Authorization: Bearer $ACCESS_TOKEN" \
 To acquire new data, use existing `POST /ingestion/jobs` with `source_id`, `source_version`
 and `Idempotency-Key`, then follow the returned status/result URLs. Discovery neither ingests
 data nor proves that a table is currently reachable. Select snapshots for all approved input roles and retain
-their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs-wp6)
+their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs)
 or use the authorized operator CLI after checking current builder inputs.
 Successful builds register the dataset and verified receipt together in SQL.
 
@@ -344,7 +344,7 @@ Exact dataset lookups can return 404. Existing error envelopes and request IDs a
 401 may use the existing `detail` body. Correct 4xx requests/permissions before retrying.
 
 Apply additive `0008_dataset_lineage` with `python -m bootstrap.ml_cli migrate` through the
-approved maintenance role before upgraded roles start. It follows WP2 `0007_prediction_contracts`.
+approved maintenance role before upgraded roles start. It follows `0007_prediction_contracts`.
 No existing source/dataset digests or historical rows are rewritten. Keep the table when rolling
 back application code. An explicit downgrade to 0007 removes only new receipt evidence, retains
 dataset versions/content and makes lineage incomplete; back up evidence first. Migration tests
@@ -395,7 +395,7 @@ and worker-only credentials retain their existing contracts.
 See [runtime source management](runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
 
-## Training recipe and job discovery (WP4)
+## Training recipe and job discovery
 
 Use the Management API on port 8000 and sign in through the existing Identity workflow. Open
 Management `/docs`, choose **Authorize** and use the current Bearer access token. All paths below
@@ -413,7 +413,7 @@ model version created by a later training job.
 | `/training/jobs/{job_id}/metrics` | Same visibility as job status. Returns persisted fit metric snapshots for the observed current attempt, ordered by zero-based epoch index. Before a result is checkpointed the status is `unknown` with an empty `samples` array. |
 
 1. List recipes and read the exact recipe version. Compare its dataset schema and feature shape
-   with an accessible version from [Dataset discovery](#dataset-discovery-and-lineage-wp3).
+   with an accessible version from [Dataset discovery](#dataset-discovery-and-lineage).
    The synthetic request example requires a separately registered compatible dataset. Training admission checks the selected version again.
 2. Copy the recipe detail's `submit_example` and replace the dataset reference as needed.
    Submit to the existing `POST /training/jobs` with an `Idempotency-Key`. A 202 response means
@@ -444,9 +444,9 @@ evaluation or registration failed. Check the job state separately.
 Authentication failure is 401. Recipe/profile reads return 403 without `ml:train`. Unknown
 recipes or invisible job details return 404. Invalid query fields, state or bounds return 422.
 Unavailable or invalid stored evidence returns 503 with the existing retryable error envelope.
-Use the response's `X-Request-ID` when reporting a problem. No schema change is needed for WP4.
+Use the response's `X-Request-ID` when reporting a problem.
 
-## Model registry and deployment discovery (WP5)
+## Model registry and deployment discovery
 
 On Management port 8000, sign in through Identity and use the Bearer token in `/docs`.
 Paths below are relative to `/api/v1`. Grant `ml.model.read` in Identity to inspect models and
@@ -512,9 +512,9 @@ and unavailable persisted evidence is 503 with the existing error envelope and r
 
 The existing `GET /model_registry/models` binding array, versions, evaluations and approval
 contracts remain in place. Deployment detail retains its existing response and accepts the
-new read grant. Creation and rollback still require `ml:deploy`. WP5 adds no SQL migration.
+new read grant. Creation and rollback still require `ml:deploy`.
 
-## Dataset build jobs (WP6)
+## Dataset build jobs
 
 Management (port 8000) serves the following authenticated paths under `/api/v1/datasets`.
 Sign in through Identity and authorize the Bearer token in Management `/docs`.

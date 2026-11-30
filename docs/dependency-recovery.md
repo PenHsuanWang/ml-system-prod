@@ -99,8 +99,7 @@ The HTTP APIs cannot prove absence after a lost response. A retried lookup
 can reconcile delayed visibility, and an unresolved operation stays blocked
 from another create. Existing training recovery still has its own deadline
 and reconciliation limit. Pending model registration and remote artifact
-operations can consume that budget. General training scheduling and delivery
-liveness are follow-up work.
+operations can consume that budget. An unresolved attempt can exhaust automatic stale-ownership recovery. Preserve its evidence and investigate the blocked operation under the current claim and operator procedures.
 
 ### Operator procedure for unresolved RUN or VERSION operations
 

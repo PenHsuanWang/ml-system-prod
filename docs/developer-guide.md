@@ -2,13 +2,11 @@
 
 | 項目 | 內容 |
 | --- | --- |
-| 文件版本／日期 | DG-001 v1.1／2026-10-26 |
 | 適用對象 | 在本平台上開發業務功能的各業務團隊 Backend 工程師、Reviewer |
-| 教學來源基線 | [軟體架構設計規格](software-design.md) v1.3、[模組功能規範](module-spec.md)、[術語](glossary.md) |
-| 審核狀態 | 已完成內容核對及隔離範例驗證；v1.0 歷史證據見第 11 節；現行重跑指令及交付見第 12 節 |
+| 教學來源基線 | [共用 Backend 設計](software-design.md)、[模組功能規範](module-spec.md)、[術語](glossary.md) |
 | 文件定位 | **操作手冊**。規範性條文以 module-spec 與 `scripts/check_boundaries.py` 為準；兩者衝突時以程式與規範為準並回報平台團隊 |
 
-本平台是通用 Python Backend 藍圖，**不預載產品專屬模型與流程**；identity/jobs/exports/kernels 仍提供共用平台模型與政策。各業務團隊以「應用能力（capability）」為單位加入功能：同一個 capability 名稱橫跨數個分層 package，最後在 `bootstrap/` 明確組裝。本手冊用中性範例 `items` 示範完整流程，請將 `items` 換成你的能力名稱。
+通用 Backend 提供 identity、jobs、exports 和 kernels。已安裝的 ML 能力由 ML composition roots 組裝。各業務團隊以「應用能力（capability）」為單位加入功能：同一個 capability 名稱橫跨數個分層 package，最後在 `bootstrap/` 明確組裝。本手冊用中性範例 `items` 示範完整流程，請將 `items` 換成你的能力名稱。
 
 ---
 
@@ -1138,20 +1136,19 @@ async def test_routes_map_domain_errors() -> None:
 
 ## 10. 相關文件
 
-- [ML System 開發方向與架構設計](pytorch-ml-system-lld.md)：以本平台實作訓練、MLflow、核准、部署與推論的目標設計及分階段驗收
+- [ML System LLD](pytorch-ml-system-lld.md)：訓練、MLflow、核准、部署與推論的實作契約
 - [模組功能規範](module-spec.md)：各層與 `ModuleDefinition`／`ModuleExports` 的規範性定義
-- [微服務契約設計與演進指南](microservice-contracts.md)：跨 process／deployment 的 HTTP、command、event、資料與相容性治理
+- [Runtime 介面契約](microservice-contracts.md)：HTTP、command、所有權與相容性
 - [軟體架構設計規格](software-design.md)：生命週期、並行、任務、失敗語意
 - [術語](glossary.md)：Application Factory、Capability、Tenant 等定義
 - [產品與部署說明](deployment/day1-deployment-runbook.md)：環境變數、部署與權限
-- [ADRs](adr/README.md)：架構決策與待決事項（OD-01～OD-05 與新應用直接相關）
+- [ADRs](adr/README.md)：適用的架構決策與取捨
 
 
 ## 11. 範例與驗證範圍
 
-本手冊的 22 個 Python 區塊是通用 `items` 能力教學，不是 ML Training／Serving
-或已安裝的業務功能。原始測試 fixtures 與歷史執行證據保留於
-`scripts/verify_guide.py` 的可重跑驗證。歷史通過不代表新 source 通過。
+本手冊的 22 個 Python 區塊共同組成合成 `items` 教學。
+[驗證腳本](../scripts/verify_guide.py) 在隔離副本執行教學與固定 fixtures。
 
 ```sh
 python scripts/verify_guide.py --materialize-only --output-dir var/guide-validation
@@ -1167,5 +1164,4 @@ scope 與完整服務回歸見 [驗證入口](implementation-status.md#驗證入
 新增模型使用 [Workload Contract v1](workload-extension-contract.md)，新增來源使用
 [Data Ingress 指南](data-ingress-implementation.md)；既有 File／Databricks batch 與
 核准 DatasetBuilder 已實作。Raw Snapshot、DatasetVersion、Training、Evaluation／
-Approval 與 Deployment 的完成條件各自獨立。Kafka、Remote Executor、Calibration／
-工作負載專屬分析與自動 ingestion-to-build 仍是後續工作，見 [實作狀態](implementation-status.md)。
+Approval 與 Deployment 的完成條件各自獨立。支援範圍與驗證入口見 [實作狀態](implementation-status.md)。

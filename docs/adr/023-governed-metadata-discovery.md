@@ -1,7 +1,5 @@
 # ADR-023 Governed metadata discovery with a dedicated identity
 
-Date 2026-11-26. Status implemented for engineering review.
-
 The immutable SQL Source Catalog describes approved extractions. It cannot expose
 external catalogs that have not been registered. Introduce Catalog Discovery in
 the existing Management runtime, with narrow application policy/provider ports.

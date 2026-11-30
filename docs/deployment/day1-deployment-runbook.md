@@ -10,10 +10,8 @@ Controller 的 network namespace。多主機、Kubernetes、NFS 與自動 Raw-to
 `compose.ml.yaml` 合併**。它不建立內建 MLflow、MinIO 或基礎設施服務。根目錄
 README 的 `create_ml_env.py` 與 `up --build` 則是參考開發環境的操作。
 
-本文件提供可重複執行的程序，不代表外部環境已通過驗收。最新參考 Backend／K8s
-source、測試數與證據集中於 [實作狀態](../implementation-status.md)；真實 Databricks、
-這次 release 的外部 MLflow、production 容量與回復能力仍須取得自己的執行證據。
-參考環境的既有 CI 結果不能替代新 profile 或本次 production release 的驗收。
+本文件提供可重複執行的部署程序。[實作狀態](../implementation-status.md) 提供驗證入口。
+目標環境須獨立驗證 Databricks、MLflow、容量與回復能力。
 
 ## 1. 接收版本化 release 與核准前提
 
@@ -380,7 +378,7 @@ PY
 tenant／recipe／schema 相符的 DatasetVersion；缺少它時是 No-Go，不能把新取回的
 Raw Snapshot ID 填進 Training API。
 
-若使用已發布的 RawSnapshots，先依 [Dataset build jobs](../ml-runbook.md#dataset-build-jobs-wp6) 選取核准 builder 與輸入，提交明確建置，再核對 DatasetVersion、content digest、receipt 與 lineage。既有 operator CLI 仍可使用，但必須核對當前版本的 CLI help、核准 workload schema 及 private role；不能使用 dev demo 代替 production 資料建置。
+若使用已發布的 RawSnapshots，先依 [Dataset build jobs](../ml-runbook.md#dataset-build-jobs) 選取核准 builder 與輸入，提交明確建置，再核對 DatasetVersion、content digest、receipt 與 lineage。既有 operator CLI 仍可使用，但必須核對當前版本的 CLI help、核准 workload schema 及 private role；不能使用 dev demo 代替 production 資料建置。
 
 以 scientist 帳號提交 `POST /api/v1/training/jobs`，帶唯一、已記錄的 Idempotency-Key：
 

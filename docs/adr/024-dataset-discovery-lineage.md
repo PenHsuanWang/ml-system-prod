@@ -1,13 +1,10 @@
 # ADR-024 — Dataset discovery and immutable build provenance
 
-Status: accepted for WP3 implementation; production qualification remains separate.
-
 ## Context
 
-The existing Dataset Catalog resolves exact known versions. Approved DatasetBuilder verifies raw
-snapshots and publishes a canonical filesystem receipt, but the catalog does not bind that
-evidence to a dataset version. API users cannot enumerate raw snapshots or dataset versions
-and cannot discover source/builder lineage without operator-provided resource IDs/files.
+Operators and clients need authorized discovery of immutable datasets and their
+verified input provenance. Bind the evidence to SQL identity at publication and
+reuse the existing catalogs so metadata reads do not depend on filesystem mounts.
 
 ## Decision
 
@@ -45,7 +42,5 @@ SQL is authoritative for recorded provenance. Immutable files may remain unrefer
 failed SQL transaction, as with existing artifact publication. An explicit schema downgrade
 removes new provenance evidence, not dataset content. Missing files are not probed by metadata
 GETs; complete lineage is not live external readiness or fresh byte-integrity qualification.
-Migration 0008 follows WP2 migration 0007 on master, with no parallel Alembic head.
-Dataset creation remains the operator CLI; WP6 orchestration and WP4/WP5 APIs are outside WP3.
-See the [workflow and rollback guidance](../ml-runbook.md#dataset-discovery-and-lineage-wp3)
-and [dataset discovery](../ml-runbook.md#dataset-discovery-and-lineage-wp3).
+An authorized CLI and [durable build worker](025-self-service-and-dataset-build.md)
+can publish datasets. See [discovery and lineage](../ml-runbook.md#dataset-discovery-and-lineage).

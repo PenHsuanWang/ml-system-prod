@@ -1,9 +1,5 @@
 # ADR-022 Runtime-managed sources and deployment-time connections
 
-Date 2026-11-25
-
-Status implemented for review. External Databricks and production qualification remain separate.
-
 ## Context and decision
 
 The legacy databricks-sql@1 adapter resolves a startup-loaded template reference.
@@ -26,23 +22,10 @@ SourceManagementService uses narrow management-repository and approval ports.
 Authenticated strict API DTOs delegate authorization and registration to it.
 Infrastructure supplies typed Databricks approval and SQL persistence.
 
-~~~mermaid
-flowchart LR
-  Ops[Deployment operator] --> Connections[Approved connections and credentials]
-  Ops --> Policy[Tenant and table access policy]
-  User[Source operator] --> API[Existing Management API]
-  API --> Service[SourceManagementService]
-  Service --> Policy
-  Service --> Catalog[(Existing SQLSourceCatalog)]
-  Client[Ingestion client] --> Jobs[Existing ingestion API and SQL jobs]
-  Jobs --> Catalog
-  Catalog --> Worker[Existing Ingestion Worker]
-  Worker --> Policy
-  Worker --> Adapter[DatabricksSQLBatchAdapter]
-  Connections --> Adapter
-  Adapter --> Warehouse[Fixed Delta version]
-  Warehouse --> Raw[Existing immutable Raw Snapshot publication]
-~~~
+The Ingestion Worker claims the durable job, resolves the pinned version from SQL,
+and passes it to the approved adapter. The adapter reads bounded results from the
+approved Warehouse. The Worker publishes the Raw Snapshot through the verified
+staging and publication contract.
 
 ## Authorization and credential boundary
 

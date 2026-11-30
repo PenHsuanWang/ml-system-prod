@@ -23,7 +23,7 @@ Applies to new or explicitly revised APIs. Existing wire contracts are preserved
 
 Gateway domain failures include 401, 403, 404, 503. JSON Serving errors can propagate 429 and 504.
 The Gateway HTTP transport timeout maps to 503. Malformed upstream successful bodies map to 503 after
-the WP1 response check. Error bodies preserve existing pass-through behavior.
+the response contract check. Error bodies preserve existing pass-through behavior.
 413 uses the correlation header. The shared 422 handler generates its own body ID, so the header is
 the correlation authority for validation failures. Harmonizing the shared handler requires a
 separate review.

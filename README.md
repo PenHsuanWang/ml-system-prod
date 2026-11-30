@@ -2,11 +2,10 @@
 
 A Python ML system with durable jobs, isolated PyTorch CPU training, immutable inference bundles, exact-bundle evaluation, manual approval, fixed-version serving, and fenced rollout/rollback.
 
-The code extends the pinned backend template in place. Domain and application layers exchange immutable DTOs through narrow Protocol ports. `bootstrap/ml_*` assembles role-specific implementations; generic `server.py` defaults remain unchanged. GPU, DDP and HPO remain outside this CPU MVP. Kubernetes engineering qualification is documented below.
-
-Implementation and target-environment qualification are tracked separately in [implementation status](docs/implementation-status.md).
-
-PR #11 的最終 source `43b6606` 已通過完整 K8s engineering acceptance 與獨立 Compose Backend 驗收（1169 passed，零 failure／error／skip）。實際 source／image、原始證據及 production 限制集中於 [實作狀態](docs/implementation-status.md)；文件入口見 [docs 導讀](docs/README.md)。
+The platform uses role-specific composition roots and approved CPU workloads.
+Start with the [documentation index](docs/README.md),
+[as-built architecture](docs/architecture.md) and
+[current capabilities and qualification](docs/implementation-status.md).
 
 ## Choose a deployment path
 
@@ -80,7 +79,7 @@ docker compose --env-file .env.ml -f compose.ml.yaml up --build -d
 
 Management is at `http://127.0.0.1:8000`; prediction ingress is at `http://127.0.0.1:8001`. Roles include management, relay, training supervisor and controller, backed by PostgreSQL, RabbitMQ quorum queues, Redis, Mongo Identity, MLflow and MinIO. MLflow has its own metadata database. An explicit one-shot service applies migrations.
 
-The local/VM controller starts a separate serving process for each generation; the reference ingress shares its network namespace in Compose. The standalone `serving` Docker target also accepts a controller-delivered DeploymentSpec and externally supplied expected digest. Reference images and the complete Backend path have the qualification above; a production release still needs its own approved image/code identity and deployment evidence.
+The local/VM controller starts a separate serving process for each generation; the reference ingress shares its network namespace in Compose. The standalone `serving` Docker target also accepts a controller-delivered DeploymentSpec and externally supplied expected digest. Qualify the target release image, source identity and complete Backend path with the applicable acceptance procedure.
 
 To add the implemented Databricks worker to the **complete reference stack**, first copy and fill the approved paths in `.env.ml.ingestion.example`, then use all three files:
 
@@ -115,7 +114,7 @@ Submit `POST /api/v1/training/jobs` with an `Idempotency-Key` and this body:
 {
   "spec": {
     "recipe": {"id": "nn_classifier", "version": "1.0.0"},
-    "dataset": {"id": "dataset-demo", "version": "2026-10-28-v1"}
+    "dataset": {"id": "dataset-demo", "version": "v1"}
   }
 }
 ```
@@ -128,7 +127,7 @@ Start with `GET /api/v1/platform/info` on Management or Prediction Gateway for
 documentation and sign-in links. After login, `GET /api/v1/platform/capabilities`
 shows the entry points for your account. Gateway users can list their assigned
 endpoints and see the deployed model version and verified inference contract.
-Swagger UI and ReDoc load from the API origin. [Role-by-role quickstart](docs/ml-runbook.md#self-service-quickstart-wp7)
+Swagger UI and ReDoc load from the API origin. [Role-by-role quickstart](docs/ml-runbook.md#self-service-quickstart)
 
 | Operation | Endpoint |
 | --- | --- |
@@ -170,26 +169,13 @@ Use the [Day-1 runbook](docs/deployment/day1-deployment-runbook.md) for installa
 See the [documentation index](docs/README.md) for architecture, operations,
 extension contracts and accepted decisions.
 
-## Kubernetes migration
+## Kubernetes profiles
 
-目前 K8s 採用分離的 Management、Relay、Pod-aware Training、Control／Gateway 共用
-Pod，以及獨立的固定版本 Serving。請先讀 [Kubernetes 架構與 Minikube 運行現況](docs/deployment/kubernetes-architecture.md)：
-內含 C4 Container／Deployment 圖、Pods／Services／DNS／NetworkPolicy、PVC／暫存空間、
-Secret／RBAC 與資源設定，並區分 PR #11 最終宣告和本地保留的驗收環境快照。
-
-The six-work-package roadmap is defined in [ADR-017](docs/adr/017-kubernetes-runtime-boundaries.md).
-Foundation, Storage Contracts, Serving Runtime and Pod Training Runtime have
-local Minikube qualification. Governed Kubernetes Acceptance combines their runtime
-contracts with the full ML lifecycle and fault suite. Their operating instructions and explicit limits are:
-
-- [Foundation](docs/deployment/kubernetes-staging-runbook.md)
-- [Storage Contracts](docs/deployment/kubernetes-storage-contracts.md)
-- [Serving Runtime](docs/deployment/kubernetes-serving-runtime.md)
-- [Pod Training Runtime](docs/deployment/kubernetes-training-runtime.md)
-- [Governed Kubernetes Acceptance](docs/deployment/kubernetes-acceptance.md)
-
-The independent Compose Backend regression remains required. Actual company-environment
-Production Operations is the final work package. Local qualification is not production approval.
+The [Kubernetes architecture](docs/deployment/kubernetes-architecture.md)
+describes Pod placement, storage and trust boundaries. Use the
+[profile index](deploy/k8s/README.md) for the Foundation, Storage, Serving,
+Pod Training and governed acceptance procedures. Kubernetes and Compose
+qualification apply independently to the tested source and profile.
 
 ## Runtime source management
 
@@ -214,4 +200,4 @@ Management (8000) provides authorized ingestion job/snapshot and dataset family/
 Dataset detail exposes safe schema, shape and split metadata; lineage traces verified builder
 receipts to approved source versions when inputs are visible. Existing legacy lineage can be
 incomplete, and dataset creation remains the operator CLI. See the
-[API and operator walkthrough](docs/ml-runbook.md#dataset-discovery-and-lineage-wp3).
+[API and operator walkthrough](docs/ml-runbook.md#dataset-discovery-and-lineage).

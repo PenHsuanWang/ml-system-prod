@@ -1,38 +1,32 @@
-# 實作與驗收狀態
+# Current capabilities and verification
 
-Current code baseline: master after PR #29, 2026-11-30, source `86bda97`. This page is a capability index, not a release certificate. A later source or image must be independently verified. Implemented means code exists; engineering evidence applies only to the executed revision, profile and scope. External and production qualification remain separate.
-
-## Implemented capabilities
-
-| Capability | Current code/contract |
+| Capability | Current contract |
 | --- | --- |
-| Training | Durable admission, idempotency, SQL job/attempt/outbox, isolated CPU execution, checkpoint and bounded recovery; approved static workloads. [Architecture](architecture.md) |
-| Data ingress | File and Databricks SQL Warehouse batch; governed connections, immutable sources and raw snapshots, opt-in metadata discovery. [Source management](runtime-source-management.md) |
-| Dataset | Catalog/version discovery, verified immutable build receipts and lineage; explicit durable build submission and separate worker. No automatic ingestion trigger. [ADR-024](adr/024-dataset-discovery-lineage.md), [ADR-025](adr/025-self-service-and-dataset-build.md) |
-| Training discovery | Approved recipe/resource metadata, scoped jobs, resolved spec and persisted metrics. [Operations](ml-runbook.md) |
-| Registry and deployment | Exact-bundle evaluation, explicit approval, fixed version and generation, SQL route fencing; scoped governance discovery. [Architecture](architecture.md) |
-| Prediction | Active route discovery, independently reviewed usage and immutable technical contract; explicit publication and legacy incomplete metadata. [Contract](prediction-contract.md) |
-| Platform usability | Scoped capabilities, subject audit and local API documentation assets. [API standard](standards/api-design-standard.md) |
-| Deployment | Local/Compose/VM roles; opt-in Kubernetes native serving and pod-aware training. [Deployment](deployment/kubernetes-architecture.md) |
-| Reliability | Structured logging, safe local runtime recovery, bounded lazy MLflow dependency operations and durable finalization ledger. [ADR-026](adr/026-runtime-recovery.md) |
+| Identity and discovery | Session-backed identity, tenant and owner-scoped access, permission checks and scoped self-service discovery. [API standard](standards/api-design-standard.md) |
+| Sources and acquisition | Immutable source versions, File Batch and Databricks SQL Warehouse, governed metadata discovery, durable ingestion and immutable raw snapshots. [Source management](runtime-source-management.md) |
+| Datasets | Version discovery, verified build receipts and lineage; explicit durable build and separate worker or authorized operator CLI. [Ingress and builds](data-ingress-implementation.md) |
+| Training | Scoped idempotency, pinned specs, SQL jobs/attempts/outbox, isolated approved CPU workloads and execution reconciliation. [Training contracts](pytorch-ml-system-lld.md#training-admission-and-idempotency) |
+| Model governance | Fixed model version, exact-bundle evaluation, explicit approval and fixed-generation rollout, rollback or ACTIVE runtime repair. [Architecture](architecture.md) |
+| Prediction | Authorized endpoint discovery and forwarding, bounded inference, response provenance and final SQL route check. [Prediction contract](prediction-contract.md) |
+| Dependency recovery | Journaled MLflow mutations and durable FINISH intent, safe local Serving replacement, structured correlation. [Dependency recovery](dependency-recovery.md), [Serving recovery](serving-runtime-recovery.md) |
+| Deployment | Local/VM subprocesses, bundled and external-service Compose, Kubernetes overlays for native Serving and Pod-aware Training. [Runtime placement](architecture.md#deployment-placement) |
 
-## Engineering verification and qualification
+## Limits and qualification
 
-Earlier isolated CPU, Compose, PostgreSQL and Minikube engineering suites exercised the governed lifecycle and selected fault scenarios. Later work added focused discovery, builder, observability, serving recovery and MLflow recovery regressions. These results are revision-specific; consult the actual [workflow runs](../.github/workflows/) and current executable tests, not a prior pass count. Do not infer that all latest profiles or live external services passed.
-
-## 尚未完成或需獨立核准
-
-- Approved real data, representative quality policy and model parity; enterprise Databricks/MLflow credentials, authorization, TLS, artifact access and actual target infrastructure.
-- Automatic ingestion-to-build triggering, remote executor and streaming integrations are not delivered by explicit build submission or batch ingestion.
-- Workload-specific calibration/temporal/reporting extensions are deferred; see [validation boundaries](workload-validation.md).
-- Production Operations: multi-node/partition and storage qualification, backup/restore, RPO/RTO, capacity, SLOs, alerts and authorized sign-off. GPU/DDP/HPO are not part of current CPU qualification. No production approval is implied.
+- Acquisition and dataset builds are explicit. Streaming and ingestion-triggered dataset builds are unsupported.
+- Approved workloads use trusted CPU code. Arbitrary submitted code, GPU execution, distributed training, autoscaling and general remote execution are unsupported.
+- Recovery depends on durable ownership and physical or remote evidence. The stale-training acquisition limit can leave unresolved attempts requiring operator review. Ambiguous MLflow or Serving ownership stays blocked.
+- Site-specific quality, storage semantics, availability, capacity, backup/restore, identity, TLS and external integrations require qualification for the actual source, image and deployment. Synthetic engineering runs establish only the scenario executed.
 
 ## 驗證入口
 
-Use the pinned Python/CPU runtime and disposable fixtures. The [ML workflow](../.github/workflows/ml-ci.yml) and [Kubernetes workflows](../.github/workflows/) define actual gates and required dependencies.
+See the [ML workflow](../.github/workflows/ml-ci.yml) and [Kubernetes workflows](../.github/workflows/).
+Run in disposable environments with dependencies configured for the gate.
 
 ```sh
 python scripts/check_boundaries.py
+python scripts/check_docs.py
+python -m pytest tests/ml tests/test_boundaries.py -q
 python scripts/check_ingestion.py
 python scripts/check_deployment.py
 python scripts/check_serving_runtime.py
@@ -41,4 +35,6 @@ python scripts/check_k8s_acceptance.py
 python scripts/verify_ml_acceptance.py --output-dir var/acceptance/local
 ```
 
-See [Compose regression](ml-runbook.md#完整-compose-回歸), [Kubernetes acceptance](deployment/kubernetes-acceptance.md), and [dependency recovery](dependency-recovery.md). Missing required runtime fixtures are blocked or failed, never passed. Do not use production resources for synthetic qualification.
+Follow the [Compose regression](ml-runbook.md#完整-compose-回歸) and
+[Kubernetes acceptance](deployment/kubernetes-acceptance.md) runbooks for their
+respective dependencies and entry points.

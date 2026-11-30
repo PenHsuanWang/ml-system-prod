@@ -1,42 +1,21 @@
 # Data Ingress 實作與操作指南
 
-更新：2026-11-19。File 與 Databricks SQL Warehouse Batch Adapter 已實作；
-真實 Warehouse／企業環境資格仍待核准 fixture 與實測。Databricks 的配置與
-credentials 見 [專用手冊](databricks-ingestion-runbook.md)，當前進度與證據見
-[實作狀態](implementation-status.md)。本頁集中說明共用 batch／snapshot 契約。
+File Batch and Databricks SQL Warehouse acquisition share the same bounded
+batch and snapshot contracts. See the [Databricks runbook](databricks-ingestion-runbook.md)
+for credentials and environment-specific qualification.
 
 ## 1. 範圍與邊界
 
-本輪提供：核准的 File Source Definition → 有界 JSONL 擷取 → 私有 Staging → 不可變 Raw Snapshot → SQL metadata／可恢復的 Ingestion Job。HTTP 接受工作後回覆 202，實體檔案讀取由另一個 SQL polling worker 程序執行。
+批次資料流程：核准的 Source Definition → 有界 JSONL 擷取 → 私有 Staging → 不可變 Raw Snapshot → SQL metadata／可恢復的 Ingestion Job。HTTP 接受工作後回覆 202，實體檔案讀取由另一個 SQL polling worker 程序執行。
 
 Raw Snapshot 是來源資料的取得證據，**不是** 已核准的 Training DatasetVersion 或模型訓練成果。成功發布不會建立 Dataset Catalog version，也不會啟動 Trainer。後續 Raw-to-Feature 必須由獨立、版本化且經核准的 Dataset Builder 處理。
 
 原有 `DatasetCatalog`、`FileDatasetSource`與既有 workload-specific 匯入契約保持既有職責。`ModuleExports.datasets`／`ExportSource` 是 Data Egress，不作為 Ingress 註冊介面。新增來源也不修改 `TrainingService`、`TrainingSupervisor`、Trainer、Serving 或 MLflow 治理流程。
 
-```mermaid
-flowchart LR
-  subgraph Batch[Batch - 已實作的通用執行契約]
-    File[Approved Local File] --> Reg[Approved Source Adapter Registry]
-    DBX[Databricks - future adapter] -.-> Reg
-    Reg --> App[IngestionService / Durable SQL Job]
-    API[Management API - 202] --> App
-    App --> Worker[Separate SQL Polling Worker]
-    Worker --> Stage[Adapter Acquisition / Private Staging]
-    Stage --> Intent[Durable Publication Intent]
-    Intent --> Pub[Raw Snapshot Publisher]
-    Pub --> Raw[(Immutable Raw Snapshot + Catalog)]
-  end
-  subgraph Stream[Streaming - 尚未實作]
-    Kafka[Approved Kafka Subscription] -.-> Poll[Ownership / Bounded Poll]
-    Poll -.-> Publish[Raw Publication / Durable Checkpoint]
-    Publish -.-> Commit[Commit Partition Offsets]
-  end
-  Raw -.-> Builder[Versioned Dataset Builder Boundary - future]
-  Builder -.-> Catalog[Existing Dataset Catalog]
-  Catalog --> Train[Existing ML Training Workflow]
-```
-
-Registry 只負責核准實作、版本與能力的 lookup；實際資料讀取發生在已選定的 Adapter。圖中 Databricks、Kafka 與 Dataset Builder 虛線皆為擴充目標，沒有宣稱可運作的 Adapter。
+The adapter registry resolves approved implementations and versions. The Worker
+uses that adapter and private staging before publishing the Raw Snapshot.
+[The lineage diagram](diagrams/ml-system-c4/11-c4-data-ownership-lineage.svg)
+shows publication and the explicit downstream build path.
 
 ## 2. 程式位置與 Port ownership
 
@@ -240,7 +219,7 @@ Cleanup 取得所有租戶的非終態 Job IDs（包含 lease 過期與 reconcil
 
 File v1 與本機 Raw Store 支援 UTF-8 JSONL，每筆是 JSON object。檔案及記錄不可為空；拒絕空白行、non-object、duplicate keys、invalid UTF-8、NaN／Infinity／overflow、超出檔案／單行／筆數上限的資料。最後一筆不強制 newline。驗證後保留輸入原始 bytes，不做數值正規化、補值、欄位抽取、train/test split、Spectrogram 或 CDF 計算。
 
-本輪實際 Manifest 使用 `manifest_version: raw-snapshot-v1`，與歷史提案中的示意 JSON 分開。欄位包含 snapshot／tenant、source ID／version／configuration digest、adapter type／version、source revision、data format／schema、content digest、size／count、Job timestamp／ID，以及 `part: {path: data.jsonl, sha256, size_bytes}`。Attempt identity 與 owner fencing 另存 SQL history／staging evidence；Job ID 是 Manifest 的穩定 producer／execution identity。Manifest 不包含 Source 配置或 secrets。
+Raw Snapshot 採用 `manifest_version: raw-snapshot-v1`。欄位包含 snapshot／tenant、source ID／version／configuration digest、adapter type／version、source revision、data format／schema、content digest、size／count、Job timestamp／ID，以及 `part: {path: data.jsonl, sha256, size_bytes}`。Attempt identity 與 owner fencing 另存 SQL history／staging evidence；Job ID 是 Manifest 的穩定 producer／execution identity。Manifest 不包含 Source 配置或 secrets。
 
 內部儲存布局為 `.staging/<tenant-digest>/<job-id>/<attempt-id>-<random>` 與 `published/<tenant-digest>/<snapshot-id>/`。路徑以 directory file descriptors 逐層開啟，拒絕 `..`、absolute/ambiguous relative paths、symlink components、FIFO 及其他 non-regular files。File Adapter 以開啟的 FD 比較讀取前後 device／inode／size／mtime／ctime，並可核對釘選 SHA-256；來源被截斷、增長或改寫會失敗，檔案 handles 可靠關閉。
 
@@ -258,46 +237,20 @@ File v1 與本機 Raw Store 支援 UTF-8 JSONL，每筆是 JSON object。檔案�
 
 現有 `tests/ml/ingestion/test_ocp.py` 使用 File、獨立 Memory、獨立 Generated 三種來源，透過 test-side registration 跑相同的 staging、取消及完整 Job workflow。Memory／Generated 只存在測試，不是假裝已實作的外部整合。
 
-## 10. 下一階段來源與 Dataset Builder 契約
+## 10. Databricks and dataset builds
 
-### Databricks Batch：已實作，真實 Warehouse 驗收待執行
+`DatabricksSQLBatchAdapter` uses the shared Batch Port, Registry and verified
+JSONL publication. The worker resolves an approved connection with deployed
+credentials and uses a pinned source revision and bounded extraction. Client
+payloads cannot provide arbitrary SQL or endpoints. See the
+[Databricks runbook](databricks-ingestion-runbook.md) for supported source and
+authentication modes.
 
-`DatabricksSQLBatchAdapter` 已沿用同一 Batch Port、Registry、Job 與 Raw Publisher。
-本版為 OAuth M2M／固定 Delta Version／bounded JSONL；下列原設計中的 incremental、
-remote export orchestration 仍是未來能力，並未在本版宣告支援：
-
-- Source Definition 只保存核准 connection／workspace reference、table 或 query-template ID／version；secret 由部署的 credentials provider 注入，禁止 caller SQL 或 endpoint。
-- 每次 bounded extraction 先釘選 Delta table version 或 immutable export reference；多表來源需保存各自版本。Query 參數、partition／time window 必須有 server-approved schema 與上限。
-- 以有界 partition／Arrow／JSONL export stream 寫入 staging，不將 Spark／pandas／SDK objects 傳入 Application。
-- 記錄不含 credentials 的 revision（例如 `delta:approved-table:123`）與 query-template version；外部 export 的識別及狀態必須 durable，不能在 worker 回應遺失後盲目建立另一個 remote run。
-- 明確的 SDK timeout、rate limit、retry categories、incremental watermark／late-arrival 語意、source revocation 及 cancel／unknown-result 對帳測試。
-
-初版 Store 的資料格式仍是 JSONL；若要 Parquet、多 parts 或不同 schema，須另行版本化 Raw Snapshot format／validator／publisher contract，不能僅改 adapter metadata。
-
-### Kafka Streaming：獨立生命週期提案，未實作／未驗證
-
-Kafka 不實作成一次性的 `FileBatchAdapter.acquire()`。後續使用獨立 Application streaming capability／Port，例如受控 `poll(subscription, ownership, positions, bounds)`，回傳純 staged event-batch DTO；Bootstrap 另建 Consumer lifecycle，不在既有 batch service 加 `if source_type == kafka`。
-
-| 未來契約 | 必備內容 |
-| --- | --- |
-| Approved subscription | topic allowlist、connection／schema／consumer-group identity、server-owned credentials |
-| Ownership | 每個 topic/partition 的 lease、generation／fencing，rebalance 後舊 owner 不可提交 |
-| Bounded polling | max records／bytes／poll duration、in-flight budgets、backpressure、lag metrics |
-| Durable position | 各 partition 的起始／結束／next offsets 與 compare-and-swap checkpoint，不能用一個全域 offset |
-| Dedup／replay | 穩定 event identity、跨 batch dedup 範圍／保留期，crash 後從 durable checkpoint 重播 |
-| Commit ordering | 先發布可驗證 Raw Snapshot，再提交 SQL checkpoint／evidence，最後確認相應 Kafka offsets；較早 commit 會有資料遺失窗口 |
-| Error policy | poison-message quarantine 與明確是否前進 offset、schema evolution、late/out-of-order event／watermark 規則 |
-| Shutdown | 停止接新 records、排空或保留未完成批次、durable checkpoint、close consumer，不能提前 commit |
-
-Kafka broker offsets 只是來源進度，不代替 Raw Snapshot／SQL 業務成果。批次發布與 checkpoint 的不確定結果仍需 stable batch identity、fencing 及 reconciliation，不宣稱跨 Kafka／SQL／storage exactly once。
-
-### DatasetBuilder：已實作的明確 operator 步驟
-
-Builder 只讀已發布的 Raw Snapshot ID／manifest digest，驗證版本化 raw contract，
-產生不可變 FeatureSnapshot、DatasetVersion 與 build receipt；不執行來源 SDK。
-實際 API、schema 與限制由已核准 builder discovery 提供；見 [build jobs](ml-runbook.md#dataset-build-jobs-wp6)。
-目前沒有自動 ingestion-to-build orchestration；其他模型的 Builder、Kafka streaming
-與多格式 Raw Snapshot 需各自定義版本與驗收，不因現行 Builder 存在而自動支援。
+Dataset builds consume approved published snapshots and their manifest digests.
+An authorized user submits an explicit durable job for the separate Dataset
+Build Worker or invokes the authorized operator CLI. The output is an immutable
+DatasetVersion and verified build receipt. See [build jobs](ml-runbook.md#dataset-build-jobs).
+Streaming and automatic ingestion-to-build triggers are unsupported.
 
 ## 11. 驗證與操作交付
 
@@ -310,7 +263,7 @@ python -m pytest tests/ml tests/test_boundaries.py -q
 
 新增測試涵蓋 registry／DTO／permissions、real File FD／JSONL、原子發布與 collision、SQL ownership、失敗後恢復、獨立 worker subprocess／HTTP、三種 Adapter 的 OCP Contract。實際命令、版本與結果集中於 [實作狀態](implementation-status.md)，不在本指南複製逐次測試數。
 
-PostgreSQL、RabbitMQ、Databricks、Kafka、真實 credentials、目標 image／filesystem 若不可用，須標示 NOT VERIFIED。本輪 SQL polling 不依賴 RabbitMQ；既有 Training broker 路徑的資格不因此自動提升。正式使用前仍需 retention／GC、resource profile、吞吐／延遲、migration／backup-restore、multi-host clock／lease 及故障注入的部署級驗證。
+PostgreSQL、Databricks、真實 credentials、目標 image／filesystem 若不可用，須標示 NOT VERIFIED。Ingestion SQL polling 不依賴 RabbitMQ；既有 Training broker 路徑的資格不因此自動提升。正式使用前仍需 retention／GC、resource profile、吞吐／延遲、migration／backup-restore、multi-host clock／lease 及故障注入的部署級驗證。
 
 ## Runtime source management
 
@@ -322,7 +275,7 @@ See [runtime source management](runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
 
 
-## Bounded job and raw snapshot discovery (WP3)
+## Bounded job and raw snapshot discovery
 
 Authenticated `GET /api/v1/ingestion/jobs` and `/snapshots` reuse existing read permissions,
 SQL tenant/owner filtering and operator visibility. Snapshots require a durably PUBLISHED job.
@@ -331,4 +284,4 @@ also accept state. Metadata includes immutable source/configuration/content/mani
 counts and sizes, without payload bytes or internal paths. Existing submit/status/result/cancel
 and snapshot-detail contracts are unchanged. Dataset readers can discover versions and inspect
 verified builder lineage, subject to additional raw-input access. See the
-[complete metadata workflow](ml-runbook.md#dataset-discovery-and-lineage-wp3).
+[complete metadata workflow](ml-runbook.md#dataset-discovery-and-lineage).

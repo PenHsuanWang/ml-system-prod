@@ -20,7 +20,7 @@
 `production` image 的 [entrypoint](../bootstrap/deployment_entrypoint.py) 要求
 `ML_RUNTIME_ROLE`、絕對路徑 `ML_RUNTIME_CONFIG_FILE`，並在 exec 前載入每個 role
 允許的私有欄位。Role 可為 migrate、management、relay、supervisor、control、gateway、
-ingestion-worker、operator、serving；ingestion-worker／operator 的 ML 組裝角色為 management。
+ingestion-worker、dataset-build-worker、operator、serving；ingestion-worker／dataset-build-worker／operator 的 ML 組裝角色為 management。
 它不等同下表的 `ML_DEPLOYMENT_ROLE`。Private JSON 必須是該 UID 擁有的 regular file、
 mode `0400` 或 `0600`，最多 64 KiB，路徑不經 symlink、拒絕重複及未允許 keys。
 不要用環境變數預先注入同一組受保護連線／認證欄位來繞過 loader。
@@ -134,7 +134,7 @@ idempotency 不套用 Training 的 86400 秒 TTL。
 
 Builder 必須使用相同 tenant／App DB／Raw root／Dataset root 與受信任 operator UID，
 以 snapshot ID／manifest digest 解析已發布資料，輸出 immutable DatasetVersion 與 receipt。
-它不輪詢來源、不啟動訓練、不核准模型；[builder discovery and submission](ml-runbook.md#dataset-build-jobs-wp6)。
+它不輪詢來源、不啟動訓練、不核准模型；[builder discovery and submission](ml-runbook.md#dataset-build-jobs)。
 
 ## Runtime source management
 
@@ -153,11 +153,11 @@ sources through available-sources. See [configuration, APIs and limits](runtime-
 External Databricks qualification and production approval remain separate.
 
 
-## Dataset lineage schema (WP3)
+## Dataset lineage schema
 
 No new environment variables or secret mounts are required. Existing ML database, dataset root,
 execution root and raw snapshot root retain their meanings. Apply additive migration
-`0008_dataset_lineage` before starting upgraded Management/Builder roles; it follows WP2 0007.
+`0008_dataset_lineage` before starting upgraded Management/Builder roles; it follows 0007.
 New receipts are bounded to 64 KiB and stored in the existing App DB. Existing dataset records
 remain unchanged and missing SQL provenance stays incomplete. See
-[upgrade, rollback and permissions](ml-runbook.md#dataset-discovery-and-lineage-wp3).
+[upgrade, rollback and permissions](ml-runbook.md#dataset-discovery-and-lineage).

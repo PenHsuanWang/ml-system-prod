@@ -1,10 +1,5 @@
 # ADR-018: Kubernetes Storage Contracts
 
-Date: 2026-11-17
-
-Status: Implemented and merged (PR #8); local qualification does not approve a production CSI.
-Baseline: master `f2040edd7151453a0fba547c455159f2657b07d0` after PR #7.
-
 ## Decision and preserved contracts
 
 Keep the absolute RawSnapshot, Dataset, DatasetBuilder and execution paths and
@@ -86,7 +81,7 @@ no network or database service. Its enforcement still depends on the CNI.
 The cache test does not contact MLflow or replace formal artifact-proxy and
 writer/reader authorization qualification. No real job, tenant, approval or
 source registration is created. Synthetic direct-trainer execution is not
-evidence of Supervisor ownership/recovery (the Training Runtime work package).
+evidence of Supervisor ownership and recovery.
 
 Record the actual manifest image digest, PVC/StorageClass, PV UID/CSI driver,
 writer/recovery/reader Pod UIDs, actual node placement, checks and scope limits.
@@ -103,9 +98,8 @@ do not silently substitute copy/delete, skip cases or relax access modes.
 
 Minikube hostpath tests establish only the tested local backend/process/Pod
 behavior. Power-loss, node failure, storage-server interruption, true multi-node
-concurrent publication, CSI backup/restore and production durability stay pending
-for Production Operations. Serving ACTIVE recovery and Pod-aware job ownership
-remain in their dedicated PRs. No production readiness follows from this PR.
+concurrent publication, CSI backup/restore and production durability require
+site qualification. Serving and Pod Training recovery have dedicated runtime checks.
 
 See [the storage runbook](../deployment/kubernetes-storage-contracts.md).
 

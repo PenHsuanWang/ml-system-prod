@@ -1,6 +1,6 @@
 # ML System documentation
 
-Start with the [engineering guidance](../AGENTS.md), [architecture](architecture.md) and [implementation status](implementation-status.md). The code and executable tests describe actual behavior; accepted decisions constrain changes. HLD/LLD may retain design targets explicitly marked as such. Conflicts must be resolved, not silently ignored.
+Start with the [engineering guidance](../AGENTS.md), [architecture](architecture.md) and [implementation status](implementation-status.md). The code and executable tests describe actual behavior; accepted decisions constrain changes. HLD, LLD and diagrams describe the current implementation. Resolve conflicts against source and executable tests.
 
 ## 日常入口
 
@@ -22,9 +22,9 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 ## 設計與開發參考
 
-- [Engineering constitution](../specs/constitution.md), [software design](software-design.md), [module boundaries](module-spec.md), [developer guide](developer-guide.md), [microservice evolution](microservice-contracts.md), [glossary](glossary.md).
-- [C4 diagrams](diagrams/ml-system-c4/): structural views; current ADRs and code define detailed recovery behavior.
-- [Documentation standard](standards/documentation-standard.md). Keep durable contracts, not per-PR reports or proprietary examples.
+- [Engineering constitution](../specs/constitution.md), [software design](software-design.md), [module boundaries](module-spec.md), [developer guide](developer-guide.md), [interface contracts](microservice-contracts.md), [glossary](glossary.md).
+- [C4 diagrams](diagrams/ml-system-c4/): the architecture index links each diagram to source.
+- [Documentation standard](standards/documentation-standard.md). Synchronize affected documents and diagrams in the same PR as behavior changes.
 
 ## 維護檢查
 
