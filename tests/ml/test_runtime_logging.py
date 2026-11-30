@@ -580,7 +580,7 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
         ),
         executor=SimpleNamespace(inspect=inspect, result=lambda _: None),
         registry=None,
-        tracker=None,
+        tracker=SimpleNamespace(),
         evaluator=None,
     )
     reference = json.dumps(
@@ -718,13 +718,12 @@ def test_gateway_initial_route_failures_preserve_http_and_safe_diagnostics(
     ],
 )
 def test_mlflow_failure_uses_typed_evidence_and_re_raises(output, monkeypatch, failure, expected):
-    import mlflow
     from mlflow.exceptions import MlflowException
     from mlflow.protos.databricks_pb2 import PERMISSION_DENIED, UNAUTHENTICATED
     from requests.exceptions import ConnectionError as RequestsConnectionError
     from requests.exceptions import Timeout
 
-    from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
+    from src.infrastructure.mlflow.diagnostics import observe_mlflow
 
     private = "https://PRIVATE_HOST/token=PRIVATE_TOKEN"
     error = {
@@ -735,14 +734,12 @@ def test_mlflow_failure_uses_typed_evidence_and_re_raises(output, monkeypatch, f
         "unknown": RuntimeError(f"token expired at {private}"),
     }[failure]
 
-    def reject(name):
+    with (
+        bind_job_context("job-one", "req-one"),
+        pytest.raises(type(error)) as raised,
+        observe_mlflow("experiment.lookup"),
+    ):
         raise error
-
-    monkeypatch.setattr(
-        mlflow, "MlflowClient", lambda **kwargs: SimpleNamespace(get_experiment_by_name=reject)
-    )
-    with bind_job_context("job-one", "req-one"), pytest.raises(type(error)) as raised:
-        MLflowExperimentTracker(private)
     assert raised.value is error
     (row,) = [row for row in records(output) if row["event"] == "mlflow.operation.failed"]
     assert row["phase"] == "experiment.lookup" and row["dependency"] == "mlflow"
@@ -752,26 +749,23 @@ def test_mlflow_failure_uses_typed_evidence_and_re_raises(output, monkeypatch, f
 
 
 def test_mlflow_download_and_integrity_failures_are_distinct(output, monkeypatch, tmp_path):
-    import mlflow
-    from requests.exceptions import Timeout
+    import subprocess
 
     from src.domain.ml import MLError
+    from src.infrastructure.mlflow.transport import RemoteFailure
     from src.infrastructure.serving.materializer import BundleMaterializer
 
     run_id = "a" * 32
     cache = tmp_path / ("b" * 64)
     materializer = BundleMaterializer(tmp_path, "https://example.test")
-    error = Timeout("PRIVATE_ARTIFACT_URL")
 
-    def download(*args):
-        raise error
+    def download(self, *args, **kwargs):
+        raise subprocess.TimeoutExpired("PRIVATE_ARTIFACT_URL", 1)
 
-    monkeypatch.setattr(
-        mlflow, "MlflowClient", lambda **kwargs: SimpleNamespace(download_artifacts=download)
-    )
-    with pytest.raises(Timeout) as raised:
+    monkeypatch.setattr(subprocess.Popen, "communicate", download)
+    with pytest.raises(RemoteFailure) as raised:
         materializer.materialize(f"runs:/{run_id}/bundle", cache.name)
-    assert raised.value is error and not cache.exists()
+    assert raised.value.code == "DEPENDENCY_TIMEOUT" and not cache.exists()
     cache.mkdir()
     with pytest.raises(MLError, match="Invalid EBM JSON contract"):
         materializer.materialize(f"runs:/{run_id}/bundle", cache.name)

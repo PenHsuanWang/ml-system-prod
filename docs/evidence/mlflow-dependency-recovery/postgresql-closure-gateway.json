@@ -1,0 +1,32 @@
+{
+  "source_commit": "8401186e821426274d945d44f483e54ad7bf9bb4",
+  "qualification": "Disposable PostgreSQL and MongoDB, real MLflow SDK and server 3.18.0, actual authenticated TCP Gateway and Serving subprocesses",
+  "outage": "The isolated fixture tracking endpoint was closed after the original deployment loaded its model. That physical instance stayed alive across both requests.",
+  "job_id": "dd6ddafb-01d1-4746-9cdf-cfd20f8e9ca0",
+  "attempt_id": "796c3dcb-1f1c-497f-9ec7-47b4345c9c38",
+  "run_id": "90846dfe7a3f4c7885e9b77e90b922f6",
+  "model_version": "12",
+  "manifest_digest": "84305318e5658516ee68a518e550534e253eab7bb807c826723b2008f73395cb",
+  "job_state": "SUCCEEDED",
+  "evaluation": "APPROVED_BY_POLICY",
+  "sync_before": "PENDING",
+  "sync_after": "DONE",
+  "run_before": "RUNNING",
+  "run_after": "FINISHED",
+  "remote_run_count": 1,
+  "remote_version_count": 1,
+  "training_attempt_count": 1,
+  "gateway_http_before_and_after_outage": [
+    200,
+    200
+  ],
+  "route_revision": 1,
+  "deployment_id": "d10c85b2-a555-4aa1-b9af-090ae29f39f6",
+  "approved_model_binding_id": "10bbed7a-0a5f-4c99-909d-6b529a8bd499",
+  "identical_model_provenance": true,
+  "unchanged_runtime_id": "94b3973793964b7a80cde27d523a37e9",
+  "unchanged_runtime_pid": 1102643,
+  "uncached_artifact_failed_closed": true,
+  "cached_offline_startup_http": 200,
+  "restart_sync_seconds": 3.553829525015317
+}

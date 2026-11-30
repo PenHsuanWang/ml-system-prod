@@ -1,5 +1,5 @@
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from uuid import uuid4
 from collections.abc import Mapping
 from typing import Any
@@ -35,21 +35,30 @@ class SQLRegistryRepository:
     def __init__(self, database: Database) -> None:
         self.db = database
 
+    @staticmethod
+    def _existing_binding(c, binding: ModelBinding) -> ModelBinding | None:
+        existing = c.execute(select(models).where(
+            models.c.attempt_id == binding.attempt_id)).mappings().first()
+        if existing is None:
+            return None
+        result = binding_from_row(existing)
+        if result != replace(binding, binding_id=result.binding_id):
+            raise Conflict("Attempt already bound to different model origin")
+        return result
+
     def save_binding(self, binding: ModelBinding) -> ModelBinding:
         try:
             with self.db.transaction() as c:
-                existing = c.execute(select(models).where(
-                    models.c.attempt_id == binding.attempt_id)).mappings().first()
-                if existing is not None:
-                    result = binding_from_row(existing)
-                    if result.manifest_digest != binding.manifest_digest:
-                        raise Conflict("Attempt already bound to different model content")
-                    return result
+                if existing := self._existing_binding(c, binding):
+                    return existing
                 values = asdict(binding)
                 values["id"] = values.pop("binding_id")
                 c.execute(insert(models).values(**values))
             return binding
         except IntegrityError:
+            with self.db.transaction() as c:
+                if existing := self._existing_binding(c, binding):
+                    return existing
             raise Conflict("Model binding was concurrently registered") from None
 
     def get_model(self, actor: Actor, binding_id: str) -> ModelBinding:

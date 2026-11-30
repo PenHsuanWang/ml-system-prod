@@ -3,7 +3,6 @@
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC
 
 import pytest
 
@@ -476,51 +475,30 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
 ):
     import json
     import os
-    import secrets
-    import socket
     import time
-    from datetime import datetime, timedelta
     from pathlib import Path
-    from uuid import uuid4
 
-    import httpx
-    import jwt
     import pytest
-    from pymongo import MongoClient
 
     from src.domain.ml import Conflict
     from src.infrastructure.deployment.endpoints import LocalEndpointResolver
     from src.infrastructure.deployment.local_runtime import publish, publish_record, read_record
     from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
+    from tests.ml.serving_fixture import (
+        authenticated_gateway,
+        await_condition,
+        disposable_mongo_uri,
+    )
 
-    mongo_uri = os.getenv("ML_TEST_SERVING_MONGO_URI")
-    if not mongo_uri:
-        message = (
-            "Set ML_TEST_SERVING_MONGO_URI to a disposable MongoDB for authenticated TCP recovery"
-        )
-        if os.getenv("ML_REQUIRE_SERVING_RECOVERY") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
+    disposable_mongo_uri()
     settings, repo = components.settings, components.deployments
-    mongo_name, secret = "recovery_" + uuid4().hex, secrets.token_hex(32)
-    env = {
-        "APP_MONGO_URI": mongo_uri,
-        "APP_MONGO_DATABASE": mongo_name,
-        "APP_JWT_SECRET": secret,
-        "ML_DATABASE_URL": settings.database_url,
-        "ML_ARTIFACT_ROOT": str(settings.artifact_root),
-        "ML_DATASET_ROOT": str(settings.dataset_root),
-        "ML_EXECUTION_ROOT": str(settings.execution_root),
-        "ML_DEPLOYMENT_ROLE": "gateway",
+    proxy_environment = {
         "HTTP_PROXY": "http://127.0.0.1:1",
         "HTTPS_PROXY": "http://127.0.0.1:1",
         "ALL_PROXY": "http://127.0.0.1:1",
         "NO_PROXY": "",
         "no_proxy": "",
-        "ML_LOG_LEVEL": "INFO",
     }
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
     owner = components.services.training.submit(actor, "recovery-training", intent)
     components.supervisor().execute(SQLOutboxRepository(components.database).lease(1)[0].command)
     job = components.training.get(owner.job_id)
@@ -540,88 +518,18 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     restarted = LocalServingExecutor(root, authority=repo.runtime_guard)
     controller = DeploymentController(repo, executor, rollout_deadline=executor.rollout_deadline)
     resolver = LocalEndpointResolver(root)
-    gateway = None
-    mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
+
+    def activate(candidate):
+        deployment = repo.get(actor, candidate.deployment_id)
+        if deployment.state == "ACTIVE":
+            return deployment
+        controller.reconcile(deployment)
+        return None
+
     try:
-        now = datetime.now(UTC)
-        expires = now + timedelta(minutes=5)
-        mongo[mongo_name].identity_users.insert_one(
-            {
-                "_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "active": True,
-                "permissions": ["ml:predict"],
-            }
-        )
-        mongo[mongo_name].identity_sessions.insert_one(
-            {
-                "_id": "disposable-session",
-                "user_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "revoked": False,
-                "jti": "test-only",
-                "expires_at": expires,
-            }
-        )
-        token = jwt.encode(
-            {
-                "sub": actor.actor_id,
-                "tenant": actor.tenant_id,
-                "session": "disposable-session",
-                "jti": "test-only",
-                "exp": expires,
-                "iat": now,
-                "iss": "backend",
-                "aud": "backend-api",
-            },
-            secret,
-            algorithm="HS256",
-        )
-        with socket.socket() as listener, (tmp_path / "gateway.log").open("wb") as log:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen()
-            gateway_port = listener.getsockname()[1]
-            gateway = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "uvicorn",
-                    "bootstrap.ml_gateway:create_app",
-                    "--factory",
-                    "--fd",
-                    str(listener.fileno()),
-                ],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                pass_fds=(listener.fileno(),),
-            )
-
-        def await_condition(operation, seconds=25):
-            deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline:
-                try:
-                    value = operation()
-                    if value:
-                        return value
-                except httpx.TransportError:
-                    pass
-                time.sleep(0.2)
-            pytest.fail("Disposable Serving recovery exceeded its test deadline")
-
-        def activate(candidate):
-            deployment = repo.get(actor, candidate.deployment_id)
-            if deployment.state == "ACTIVE":
-                return deployment
-            controller.reconcile(deployment)
-            return None
-
-        with httpx.Client(
-            base_url=f"http://127.0.0.1:{gateway_port}",
-            trust_env=False,
-            timeout=1,
-            headers={"Authorization": f"Bearer {token}"},
+        with authenticated_gateway(
+            settings, actor, monkeypatch, tmp_path, environment=proxy_environment
         ) as client:
-            await_condition(lambda: client.get("/health/ready").status_code == 200)
             active = await_condition(lambda: activate(requested))
             route = repo.route(actor.tenant_id, active.endpoint_id)
             initial = resolver.instance(active)
@@ -753,10 +661,8 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
                     + "\n"
                 )
     finally:
-        for child in [*executor._processes.values(), *restarted._processes.values(), gateway]:
+        for child in [*executor._processes.values(), *restarted._processes.values()]:
             if child is not None:
                 if child.poll() is None:
                     child.kill()
                 child.wait(timeout=5)
-        mongo.drop_database(mongo_name)
-        mongo.close()

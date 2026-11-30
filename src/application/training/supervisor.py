@@ -9,7 +9,11 @@ from dataclasses import asdict
 from typing import Protocol
 from uuid import uuid4
 
-from src.application.model_registry.ports import ExperimentTracker, RegistryRepository
+from src.application.model_registry.ports import (
+    ExperimentTracker,
+    RegistryRepository,
+    TrackingFinalization,
+)
 from src.application.training.ports import TrainingExecutor, TrainingRepository
 from src.domain.ml import Conflict, Unavailable, canonical_json, digest
 from src.domain.model_registry.models import Evaluation, ModelBinding
@@ -32,7 +36,7 @@ class TrainingSupervisor:
         repository: TrainingRepository,
         executor: TrainingExecutor,
         registry: RegistryRepository,
-        tracker: ExperimentTracker,
+        tracker: ExperimentTracker | None,
         evaluator: Evaluator,
         *,
         timeout: int = 300,
@@ -40,11 +44,15 @@ class TrainingSupervisor:
         runtime_code: str | None = None,
         runtime_image: str | None = None,
         draining: Callable[[], bool] | None = None,
+        tracking: TrackingFinalization | None = None,
     ) -> None:
         self.repository = repository
         self.executor = executor
         self.registry = registry
+        if (tracker is None) == (tracking is None):
+            raise ValueError("Configure one training tracking backend")
         self.tracker = tracker
+        self.tracking = tracking
         self.evaluator = evaluator
         self.timeout = timeout
         self.heartbeat = heartbeat
@@ -371,6 +379,10 @@ class TrainingSupervisor:
                 finished.set()
                 renewal.join(timeout=1)
 
+    def reconcile_tracking(self) -> None:
+        if self.tracking is not None:
+            self.tracking.reconcile()
+
     def _finalize(self, claim: Claim, result: TrainingOutput) -> None:
         try:
             run_id = self._commit_result(claim, result)
@@ -381,7 +393,7 @@ class TrainingSupervisor:
                 extra={"event": "training.finalize.failed", "phase": "finalize"},
             )
             raise
-        if run_id is not None:
+        if run_id is not None and self.tracker is not None:
             try:
                 self.tracker.finish(run_id, "FINISHED")
             except Exception:
@@ -401,11 +413,15 @@ class TrainingSupervisor:
             )
 
     def _commit_result(self, claim: Claim, result: TrainingOutput) -> str | None:
+        # Bind the tracking store before the first output checkpoint. An older
+        # completed output without a journal may already have sent mutations.
+        tracker = self.tracking.begin(claim) if self.tracking is not None else self.tracker
+        assert tracker is not None
         # A transient external failure leaves recoverable phase evidence; no second fit.
         self.repository.checkpoint_phase(claim, "REGISTER", canonical_json(asdict(result)))
         spec = json.loads(claim.job.spec_json)
         workload = workload_for_spec(spec)
-        run_id = self.tracker.start(
+        run_id = tracker.start(
             claim.job.attempt_id,
             {
                 "training_job_id": claim.job.job_id,
@@ -425,9 +441,9 @@ class TrainingSupervisor:
             extra={"event": "training.mlflow.run.started", "run_id": run_id},
         )
         for item in result.metrics:
-            self.tracker.metrics(run_id, dict(item.values), item.step)
+            tracker.metrics(run_id, dict(item.values), item.step)
         name = "tenant-" + digest(claim.job.tenant_id)[:16] + "-nn"
-        version, artifact_ref = self.tracker.register(
+        version, artifact_ref = tracker.register(
             run_id, name, result.bundle_ref, result.manifest_digest, claim.job.attempt_id
         )
         body = {
@@ -461,6 +477,8 @@ class TrainingSupervisor:
         self.repository.checkpoint_phase(claim, "EVALUATE")
         try:
             evaluation = self.evaluator.evaluate(binding, claim.job.spec_json)
+        except Unavailable:
+            raise
         except Exception:
             # Record a truthful immutable ERROR while preserving bounded recovery.
             # Exception messages may contain SDK credentials or raw inputs.
@@ -524,4 +542,13 @@ class TrainingSupervisor:
                 "outcome": "sql_terminal",
             },
         )
+        if self.tracking is not None:
+            logger.info(
+                "Tracking synchronization recorded with SQL completion",
+                extra={
+                    "event": "training.tracking.sync_pending",
+                    "run_id": run_id,
+                    "model_binding_id": binding.binding_id,
+                },
+            )
         return run_id

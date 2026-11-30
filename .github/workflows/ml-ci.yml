@@ -260,6 +260,7 @@ jobs:
             var/acceptance-stack-data/acceptance/result.json
             var/acceptance-stack-data/acceptance/junit.xml
             var/acceptance-stack-data/acceptance/ebm-e2e.json
+            var/acceptance-stack-data/acceptance/mlflow-recovery.json
             var/acceptance-stack-data/acceptance/ebm-junit.xml
             var/acceptance-stack-data/acceptance/*.log
       - name: Remove only this disposable stack

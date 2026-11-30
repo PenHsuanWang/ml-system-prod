@@ -67,6 +67,23 @@ attempts = Table("training_attempts", metadata, identity(),
 Index("uq_attempt_live_owner", attempts.c.job_id, unique=True,
       postgresql_where=attempts.c.state.in_(["STARTING", "RUNNING", "LOST"]),
       sqlite_where=attempts.c.state.in_(["STARTING", "RUNNING", "LOST"]))
+tracking_operations = Table(
+    "mlflow_tracking_operations", metadata,
+    Column("attempt_id", ForeignKey("training_attempts.id"), primary_key=True),
+    Column("kind", String(16), primary_key=True),
+    Column("store_id", String(64), nullable=False),
+    Column("state", String(24), nullable=False),
+    Column("identity", String(64)),
+    Column("remote_id", String(128)),
+    Column("evidence", Text),
+    Column("tries", Integer, nullable=False, server_default="0"),
+    Column("next_at", Float, nullable=False, server_default="0"),
+    Column("lease_token", String(64)),
+    Column("lease_until", Float, nullable=False, server_default="0"),
+    Column("last_error", String(64)),
+)
+Index("ix_mlflow_sync_due", tracking_operations.c.kind, tracking_operations.c.store_id,
+      tracking_operations.c.state, tracking_operations.c.next_at)
 keys = Table("idempotency_keys", metadata,
              Column("scope_digest", String(64), primary_key=True),
              Column("request_fingerprint", String(64), nullable=False),
