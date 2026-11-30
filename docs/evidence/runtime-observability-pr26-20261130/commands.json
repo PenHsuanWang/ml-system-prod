@@ -1,0 +1,201 @@
+{
+  "source_commit": "311aa930af91fb13070e55423a5fab362938655c",
+  "working_directory": "/workspace/ml-observability",
+  "python": "/workspace/ml-system-prod/.venv/bin/python",
+  "full_argv": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/ml",
+    "tests/test_boundaries.py",
+    "tests/test_observability.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp=/tmp/pr26-full-{sqlite|postgres}",
+    "--junitxml=/workspace/pr26-evidence/full-{sqlite|postgres}.xml"
+  ],
+  "focused_argv": [
+    "python",
+    "-m",
+    "pytest",
+    "tests/ml/test_runtime_logging.py",
+    "tests/ml/test_training_contracts.py",
+    "tests/ml/test_prediction_gateway_docs.py",
+    "tests/ml/test_tracing.py",
+    "tests/test_observability.py",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "--basetemp=/tmp/pr26-focused[-pg]",
+    "--junitxml=/workspace/pr26-evidence/focused-{sqlite|postgres}.xml"
+  ],
+  "environment_keys": {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "ML_TEST_DATABASE_URL": "Dedicated disposable PostgreSQL DSN; omitted in SQLite lane",
+    "ML_TEST_AMQP_URL": "Dedicated disposable RabbitMQ DSN",
+    "ML_TEST_REDIS_URL": "Dedicated disposable Redis DB 15"
+  },
+  "credentials": "Synthetic fixture values omitted; no enterprise/private credentials inspected or used",
+  "static_checks": [
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_boundaries.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.23480296600610018,
+      "log": "gate-0.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "pyflakes",
+        "bootstrap",
+        "src",
+        "tests/ml"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.8648593609686941,
+      "log": "gate-1.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "mypy",
+        "--follow-imports=skip",
+        "src/domain/ml.py",
+        "src/domain/training",
+        "src/domain/deployments",
+        "src/domain/model_registry",
+        "src/domain/prediction",
+        "src/domain/datasets",
+        "src/application/training",
+        "src/application/deployments",
+        "src/application/model_registry",
+        "src/application/prediction",
+        "src/application/datasets",
+        "src/application/ml_services.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.6184483969700523,
+      "log": "gate-2.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ingestion.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.7368308950099163,
+      "log": "gate-3.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_deployment.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.46920643997145817,
+      "log": "gate-4.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_serving_runtime.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.19913848099531606,
+      "log": "gate-5.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_k8s_acceptance.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.060776452999562025,
+      "log": "gate-6.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_training_runtime.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.13547542894957587,
+      "log": "gate-7.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ebm_typing.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 1.2974006640142761,
+      "log": "gate-8.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_init.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.265520941989962,
+      "log": "gate-9.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "ruff",
+        "check",
+        "src/application/training/outbox.py",
+        "bootstrap/ml_gateway.py",
+        "tests/ml/test_runtime_logging.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.0219623270095326,
+      "log": "gate-10.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "ruff",
+        "format",
+        "--check",
+        "src/application/training/outbox.py",
+        "bootstrap/ml_gateway.py",
+        "tests/ml/test_runtime_logging.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.020352217950858176,
+      "log": "gate-11.log"
+    }
+  ],
+  "additional_checks": [
+    [
+      "python",
+      "scripts/check_docs.py"
+    ],
+    [
+      "python",
+      "scripts/update_manifest.py",
+      "--check"
+    ],
+    [
+      "git",
+      "diff",
+      "--check"
+    ]
+  ],
+  "log_capture": "Reuse docs/evidence/runtime-observability-20261130/log_probe.py with test-only output path override; pytest tests/ml/test_runtime_logging.py -q -p no:cacheprovider",
+  "probe_commands": [
+    "python /workspace/pr26-evidence/relay_probe.py",
+    "python (test-only script closes its publisher channel before OutboxRelay.run_once)",
+    "python -m bootstrap.ml_cli relay (3 second idle window, SIGTERM)"
+  ]
+}

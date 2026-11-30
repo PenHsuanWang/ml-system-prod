@@ -1018,6 +1018,31 @@
       "sha256": "93728db982b5f6965b3f3294309cc8ae0823043a93cfa4d2f33ca504e52d6817"
     },
     {
+      "path": "docs/evidence/runtime-observability-pr26-20261130/SHA256SUMS.txt",
+      "bytes": 351,
+      "sha256": "86a5fdacbc2da5def84126c30d32407bbdefd29e8bb896d6de3364006bf3e7d8"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr26-20261130/commands.json",
+      "bytes": 5503,
+      "sha256": "43edc3ab8e8e66b7b5e8d510df3a8fd685de9ff409b276921817485851f74a81"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr26-20261130/logger-callsite-audit.json",
+      "bytes": 28980,
+      "sha256": "8761b5281e3d18f17a115d2f7cb636f30cb27ed5799eec64d663e60ad20fae08"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr26-20261130/representative-events.jsonl",
+      "bytes": 15033,
+      "sha256": "afe151f3d0974d6e4377faed06ffea2772834e591526bc7893deee1f9b15d987"
+    },
+    {
+      "path": "docs/evidence/runtime-observability-pr26-20261130/verification.json",
+      "bytes": 9908,
+      "sha256": "c38495e6ec26a1c8edaa6f5a7061f88829c7381f3f7b8757274bd405315203d3"
+    },
+    {
       "path": "docs/evidence/runtime-sources-20261125/checks.json",
       "bytes": 4158,
       "sha256": "ca3e826cb695ac0fa95829499f29158d0ec5879a38fb1a3c4005f480dbc35765"
@@ -1194,8 +1219,8 @@
     },
     {
       "path": "docs/reviews/runtime-observability-report.md",
-      "bytes": 28512,
-      "sha256": "376bcf4b601d54cabad948e37d9b54806dbcd7ac6917d17ccfb3c28c1678166d"
+      "bytes": 38872,
+      "sha256": "f00839924a40aeaee80c7eab6413706f1ee1558473d38ac0a10a74dc47ce16a8"
     },
     {
       "path": "docs/reviews/runtime-source-management-plan.md",

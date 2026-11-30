@@ -2,6 +2,10 @@
 
 Date: 2026-11-30 (Asia/Taipei). Baseline and tests identify UTC timestamps where recorded.
 
+The latest [PR #26 closure](#pr26-closure) records the current reviewed fixes and
+healthy PostgreSQL rerun. Earlier sections/evidence retain their original source
+identity and historical limitations.
+
 ## A. Executive summary and provenance
 
 Structured application logging now reuses the Management formatter/owned handlers
@@ -309,3 +313,113 @@ fix/runtime-observability-hardening` operation with the prepared title/body fail
 hosted CI result can be confirmed. The [branch comparison](https://github.com/PenHsuanWang/ml-system-prod/compare/master...fix/runtime-observability-hardening)
 is available for review/manual Draft creation. Master was not modified; no PR was
 merged. No additional API retries or production actions were attempted.
+
+<a id="pr26-closure"></a>
+
+## PR #26 review closure — 2026-11-30
+
+This section supersedes affected current-contract/acceptance statements above;
+original execution results and evidence remain historical. PR #26 is identified by
+the review request; the earlier failed Draft creation record does not describe
+its current GitHub state.
+
+Reviewed head: `10cb7c9bc375ac7a78bd93abdd8cf0192e4a4141`.
+Implementation and test source: `311aa930af91fb13070e55423a5fab362938655c`.
+Existing feature branch remains `fix/runtime-observability-hardening`. No new
+branch/PR, production change, dependency, migration or architecture was introduced.
+Only three production files change in this closure; SQL Outbox persistence is
+unchanged. Subsequent commits contain documentation/evidence/manifest only.
+
+### Confirmed findings and minimum corrections
+
+| Item | Confirmed behavior | Correction / verification | Disposition |
+| --- | --- | --- | --- |
+| Fix 1: retry truthfulness | `SQLOutboxRepository.retry()` can write PENDING, write DEAD at try 20, or return without a write for a replaced lease | `relay.retry.completed` now says only that handling returned. No new query, return contract, transaction or retry change. Actual SQL tests verify all three outcomes; stale state remains identical and lease tokens remain absent from output | RESOLVED |
+| Fix 2: Control accounting | Caught Training/Serving reconciliation exceptions and Conflicts left summary failures at zero | Record whether each completed iteration caught any such failure; pass that Boolean into the existing summary. Failures count failed **iterations**, not individual exceptions; processed remains scanned Deployment rows, not successful operations. Pending returns/rejections never imply activation. Idle and existing stalled-clock tests remain valid | RESOLVED |
+| Fix 3: initial Gateway routes | Lookup and no-active checks preceded the diagnostic boundary | Narrow logging/re-raise around the existing lookup plus a separate inactive event; endpoint/request ID, phase and constant codes distinguish outcomes. Existing authentication, single lookup/order, exception identities, 404/503 semantics and no-upstream-on-failure behavior remain | RESOLVED |
+| Verification 4: child files | Compute output goes to runner.log locally, but inherits guardian.log in Pod-aware Training; local Serving goes to serving.log | Guide now documents each path, approved operator retrieval, ownership-secret caution and native Serving console distinction. Local regression produced 22 runner files/65 JSON records and 3 guardian files/3 JSON records; Serving descriptor/path is source-verified (fixture files are empty). Live kubectl retrieval is not claimed | VERIFIED at stated source/process levels |
+| Verification 5: sensitive data | Formatter field allowlisting does not sanitize arbitrary messages | Reviewed 102 new/changed log calls against master 0e05d05 and all 43 prior committed samples. Messages are constant or contain approved IDs/codes/digests/limits/counts/durations; no raw records, credential values or ownership tokens are introduced. Added SQL/cause/token assertions only within confirmed-gap tests; no redaction framework | VERIFIED within application-owned logging scope |
+
+`gateway.route.lookup.failed` uses `ROUTE_LOOKUP_FAILED`; no assignment uses
+`gateway.route.inactive` / `NO_ACTIVE_DEPLOYMENT`. Both have `phase=route_lookup`.
+Historical `relay.retry.scheduled` samples belong to their recorded older source;
+they were not rewritten to conceal the old semantics.
+
+### Reproduction, regression and environment evidence
+
+[Closure verification](../evidence/runtime-observability-pr26-20261130/verification.json),
+[exact command scopes](../evidence/runtime-observability-pr26-20261130/commands.json),
+[formatted records](../evidence/runtime-observability-pr26-20261130/representative-events.jsonl)
+and the [call-site inventory](../evidence/runtime-observability-pr26-20261130/logger-callsite-audit.json)
+retain evidence without private connection values. Test counts overlap and must
+not be added together.
+
+| Execution | Outcome | Exit |
+| --- | --- | --- |
+| Test-first reproduction on reviewed code | 23 passed, **9 failed** (three retry outcomes, three caught-failure summaries, three initial-route diagnostics) | 1, expected reproduction |
+| Focused SQLite: runtime logging, Training contracts, Gateway docs/contracts, tracing and generic observability | **80 passed**, zero failed/skipped; 2.41 s | 0 |
+| Equivalent focused PostgreSQL | **80 passed**, zero failed/skipped; 4.52 s | 0 |
+| Complete SQLite ML + boundaries + generic observability | **1,595 passed, 3 skipped**, zero failed/errors; 134.87 s | 0 |
+| Complete PostgreSQL ML + boundaries + generic observability | **1,595 passed, 3 skipped**, zero failed/errors; 158.70 s | 0 |
+| Focused formatted-record capture | **32 passed**, zero failed/skipped | 0 |
+| Real Relay + RabbitMQ + PostgreSQL | Broker publication and separate SQL finalization observed; Outbox PUBLISHED and job QUEUED, not falsely SUCCEEDED | 0 |
+| Controlled real publisher channel fault | Closed the isolated publisher channel; publish failed with ChannelInvalidStateError, retry handling returned and actual SQL row is PENDING with tries=1; no successful publication | 0 |
+| Real healthy idle Relay + SIGTERM | Two bounded progress summaries, then stopped; exit 0 | 0 |
+| Existing boundaries/Pyflakes/core Mypy and seven scoped CI gates; focused Ruff lint/format | All 12 commands passed | 0 |
+
+The full commands remain `python -m pytest tests/ml tests/test_boundaries.py
+tests/test_observability.py -q`, with isolated basetemp/JUnit output and the
+existing ML_TEST_DATABASE_URL / ML_TEST_AMQP_URL / ML_TEST_REDIS_URL fixture
+conventions. Both full lanes executed the two **real** Taskiq/RabbitMQ/Redis
+receiver cases, including terminal-write rejection before ACK and duplicate
+delivery without another fit. Remaining skips require approved live Databricks
+or the complete external Backend Stack (including the opt-in raw-EBM Stack case).
+They are not passed qualification. No mocks are labelled as live runtime evidence.
+
+At the user's cleanup request, only Docker **build cache** was cleared (reported
+6.892 GB; 8.9 GiB free afterward). No existing Docker image, container, volume,
+repository, private setup or user data was pruned. The clean feature checkout was
+moved by copy/repair to persistent `/workspace/ml-observability`, preserving the
+original copy and all other worktrees. New labelled, loopback-only test containers
+provide PostgreSQL 17.12, RabbitMQ and Redis. PostgreSQL uses 2 GiB tmpfs,
+max_wal_size=128 MB, min_wal_size=32 MB and checkpoint_timeout=30 s; these are
+isolated test infrastructure settings, not deployment changes. No filesystem
+mount workaround or production-code modification was needed for the final runs.
+The old interrupted 512 MiB PostgreSQL run remains historical; this healthy full
+rerun resolves its application-regression evidence gap.
+
+The live Relay probe proves publication/finalization and isolated channel-fault
+handling, not a complete HTTP-to-model workflow or production network partition.
+The application runs from the checkout; no rebuilt production image or full
+Compose/Kubernetes deployment qualification is claimed. Child retrieval commands
+are operator procedures, not new public APIs or permission grants.
+
+### Updated AC-01–AC-16 assessment
+
+These are implementation/local engineering results. Target qualification stays
+separate; historical blocked results above were not retroactively changed.
+
+| ID | Current status | Closure evidence / remaining limit |
+| --- | --- | --- |
+| AC-01 | PASSED | Existing role configuration and actual process-format tests retained |
+| AC-02 | PASSED locally | Real publisher/SQL outcome, idle/SIGTERM and controlled channel fault; three SQL retry outcomes have truthful neutral logs; no enterprise guarantee |
+| AC-03 | BLOCKED for target recovery | Caught failures now enter loop summaries and state/fence regression passes; actual native recovery/retirement target scenario not run |
+| AC-04 | PASSED | Initial lookup/inactive 404/503 HTTP and formatted diagnostics now covered; original auth/upstream/proxy tests preserved |
+| AC-05 | PASSED | Real CPU/SQL regression plus real Taskiq receiver ACK/dedup tests |
+| AC-06 | PASSED | Existing process/API/SQL Ingestion regression preserved; live Warehouse qualification separate |
+| AC-07 | PASSED at application level | Immutable builder/lineage and real loaded-runtime regressions preserved; accurate child file destinations documented |
+| AC-08 | PASSED | Correlation, ContextVar isolation and original request/endpoint metadata maintained |
+| AC-09 | PASSED | Idle/pending/failing Control summaries, existing no-progress-on-stall clock test and actual bounded Relay loop evidence |
+| AC-10 | PASSED | SQL/lease/exhaustion distinctions, original errors and safe route diagnostics; closed channel does not emit publication success |
+| AC-11 | PASSED for reviewed scope | All introduced log calls and committed samples reviewed; actual lease token and synthetic cause secrets absent; no universal text scrubber claimed |
+| AC-12 | BLOCKED for target deployment | Real local processes/dependencies passed; full Compose/Kubernetes release qualification NOT_RUN here |
+| AC-13 | PASSED | Healthy full SQLite/PostgreSQL and live receiver regression; the old final-PostgreSQL infrastructure gap is resolved |
+| AC-14 | PASSED | Actual commands, counts, scoped runtime evidence and explicit remaining skips retained |
+| AC-15 | PASSED | Current event/counter semantics and runner/guardian/serving retrieval guide corrected |
+| AC-16 | PASSED | Three localized production edits; no registry/state machine/schema/policy/framework change |
+
+Implementation is ready for independent PR review. `local_runtime_qualified`,
+`kubernetes_runtime_qualified`, `enterprise_observability_qualified` and
+`production_accepted` remain **false** for the overall platform. Full Stack,
+enterprise Databricks/MLflow and Kubernetes acceptance remain separate work.
+Master was not modified and PR #26 must not be merged by this task.

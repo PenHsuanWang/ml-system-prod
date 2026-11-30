@@ -1,0 +1,302 @@
+{
+  "reviewed_head": "10cb7c9bc375ac7a78bd93abdd8cf0192e4a4141",
+  "implementation_commit": "311aa930af91fb13070e55423a5fab362938655c",
+  "branch": "fix/runtime-observability-hardening",
+  "pr": 26,
+  "environment": {
+    "python": "3.12.14",
+    "postgres": "17.12",
+    "database_storage": "Dedicated 2 GiB tmpfs, max_wal_size 128 MB, checkpoint_timeout 30 s",
+    "dependencies": "New task-labelled, loopback-only PostgreSQL/RabbitMQ/Redis containers from existing images",
+    "application": "Host checkout and real subprocesses; not a rebuilt production image or complete Compose deployment",
+    "dependency_inventory": [
+      "/pr26-observability-postgres sha256:27aa017e1766f3ab3af3701c15f045b222603c679d06876caadc9d24f6093ade running mounts=0",
+      "/pr26-observability-rabbit sha256:ec3a3dd1c4b844070f3d829d8cb731b714a8159511c6bfff543d1447c053f5e6 running mounts=0",
+      "/pr26-observability-redis sha256:7631cf0694bd7ce08b1c4052bef663c5142de1614f0ca75d4966a1ed0b2ba4e4 running mounts=0"
+    ],
+    "rabbitmq_version": "4.4.1",
+    "redis_version": "Redis server v=7.4.12 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=13f1be1732592706"
+  },
+  "results": {
+    "reproduction": {
+      "tests": 32,
+      "passed": 23,
+      "failed": 9,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 1.365,
+      "skips": [],
+      "exit_status": 1
+    },
+    "focused_sqlite": {
+      "tests": 80,
+      "passed": 80,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 2.412,
+      "skips": [],
+      "exit_status": 0
+    },
+    "focused_postgres": {
+      "tests": 80,
+      "passed": 80,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 4.522,
+      "skips": [],
+      "exit_status": 0
+    },
+    "full_sqlite": {
+      "tests": 1598,
+      "passed": 1595,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 3,
+      "seconds": 134.842,
+      "skips": [
+        {
+          "test": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "test": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "test": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        }
+      ],
+      "exit_status": 0
+    },
+    "full_postgres": {
+      "tests": 1598,
+      "passed": 1595,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 3,
+      "seconds": 158.687,
+      "skips": [
+        {
+          "test": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "test": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "test": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        }
+      ],
+      "exit_status": 0
+    },
+    "log_capture": {
+      "tests": 32,
+      "passed": 32,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 1.263,
+      "skips": [],
+      "exit_status": 0
+    }
+  },
+  "real_relay": {
+    "publication": {
+      "broker_publication": "PASS",
+      "sql_outbox_state": "PUBLISHED",
+      "training_job_state": "QUEUED",
+      "job_id": "dd49e653-8ef2-47b3-a5e8-fff3f86b049e",
+      "scope": "Real RabbitMQ publication and SQL finalization only; no consumer or model qualification claimed"
+    },
+    "controlled_channel_fault": {
+      "scenario": "Real RabbitMQ publisher channel deliberately closed before publish",
+      "sql_outbox_state": "PENDING",
+      "tries": 1,
+      "successful_publications": 0,
+      "scope": "Controlled isolated client channel fault, not a production network partition"
+    },
+    "idle_sigterm": {
+      "exit_status": 0,
+      "events": [
+        "relay.started",
+        "relay.health.summary",
+        "relay.health.summary",
+        "relay.stopped"
+      ]
+    },
+    "scope": "Real AMQP and SQL publication/handling; isolated closed client channel fault is not enterprise network-partition qualification"
+  },
+  "child_log_verification": {
+    "runner": "22 test files / 65 structured records in completed PostgreSQL regression",
+    "guardian": "3 test files / 3 structured records; actual compute inherits guardian output",
+    "serving": "Source-verified Popen descriptor/path; 4 fixture files contain no JSON runtime records",
+    "kubectl_retrieval": "STATIC_VERIFIED procedures only; no live Kubernetes retrieval claimed"
+  },
+  "audit": {
+    "new_or_changed_logger_calls": 102,
+    "baseline_for_log_audit": "0e05d053e69f06ed69cb53d7727ca294d2923b83",
+    "historical_committed_records_reviewed": 43,
+    "conclusion": "New messages are static or contain approved IDs, codes, digests, limits, counts and durations; unknown extras and exception text remain excluded. No general string scrubber is claimed."
+  },
+  "cleanup": {
+    "operation": "docker builder prune --all --force",
+    "reported_build_cache_reclaimed": "6.892GB",
+    "free_space_after_cleanup": "8.9 GiB",
+    "existing_images_pruned": false,
+    "existing_containers_pruned": false,
+    "volumes_pruned": false,
+    "user_files_deleted": false
+  },
+  "qualification": {
+    "rabbitmq_redis_receiver": "PASS in both full database lanes including terminal commit barrier and duplicate delivery",
+    "full_compose_stack": "NOT_RUN for this surgical review closure",
+    "kubernetes": "NOT_RUN; Minikube unavailable; no cluster mutation",
+    "hosted_ci": "NOT_VERIFIED pending GitHub API access",
+    "production_accepted": false
+  },
+  "static_checks": [
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_boundaries.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.23480296600610018,
+      "log": "gate-0.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "pyflakes",
+        "bootstrap",
+        "src",
+        "tests/ml"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.8648593609686941,
+      "log": "gate-1.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "mypy",
+        "--follow-imports=skip",
+        "src/domain/ml.py",
+        "src/domain/training",
+        "src/domain/deployments",
+        "src/domain/model_registry",
+        "src/domain/prediction",
+        "src/domain/datasets",
+        "src/application/training",
+        "src/application/deployments",
+        "src/application/model_registry",
+        "src/application/prediction",
+        "src/application/datasets",
+        "src/application/ml_services.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.6184483969700523,
+      "log": "gate-2.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ingestion.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.7368308950099163,
+      "log": "gate-3.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_deployment.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.46920643997145817,
+      "log": "gate-4.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_serving_runtime.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.19913848099531606,
+      "log": "gate-5.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_k8s_acceptance.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.060776452999562025,
+      "log": "gate-6.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_training_runtime.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.13547542894957587,
+      "log": "gate-7.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ebm_typing.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 1.2974006640142761,
+      "log": "gate-8.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_init.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.265520941989962,
+      "log": "gate-9.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "ruff",
+        "check",
+        "src/application/training/outbox.py",
+        "bootstrap/ml_gateway.py",
+        "tests/ml/test_runtime_logging.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.0219623270095326,
+      "log": "gate-10.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "ruff",
+        "format",
+        "--check",
+        "src/application/training/outbox.py",
+        "bootstrap/ml_gateway.py",
+        "tests/ml/test_runtime_logging.py"
+      ],
+      "exit_status": 0,
+      "elapsed_seconds": 0.020352217950858176,
+      "log": "gate-11.log"
+    }
+  ],
+  "test_resource_cleanup": "Only the three new test containers were stopped; no container/image/volume prune. All pre-existing containers and user worktrees preserved."
+}
