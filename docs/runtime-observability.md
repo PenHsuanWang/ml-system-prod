@@ -173,7 +173,7 @@ verified observation of an ACTIVE physical instance by that Control process.
 Use the deployment ID, generation, SQL route revision where present, and
 physical runtime ID to correlate events. Control may observe an existing healthy
 instance after restarting. See the lifecycle and operator checklist.
-[Serving runtime recovery](reviews/serving-runtime-recovery.md#operator-procedure)
+[Serving runtime recovery](serving-runtime-recovery.md#operator-procedure)
 
 Replace the uppercase placeholders using approved operator metadata and verify
 context/namespace before retrieval. Paths above use the reference execution root;
@@ -186,7 +186,7 @@ change grants no new permissions. Supervisor `kubectl logs` shows its main proce
 output, not all compute/guardian file records. Local/Compose child file records
 are likewise not automatically copied into container logs or a central backend. Central collection, retention, TLS/exporter
 qualification, log access control, dashboards and alert policy remain deployment
-responsibilities. [The implementation report](reviews/runtime-observability-report.md)
+responsibilities. [Runtime recovery decisions](adr/026-runtime-recovery.md)
 separates local process evidence, blocked Compose/Kubernetes checks and enterprise
 qualification. Production acceptance remains false.
 

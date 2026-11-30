@@ -46,12 +46,12 @@ file/directory fsync and immutable identity. Retries of already-visible snapshot
 must also sync the publication parent before acknowledging success. A sync error
 continues to require reconciliation; directory visibility alone is insufficient.
 
-EBM snapshots sync their staging directory before rename and their publication
+reference workload snapshots sync their staging directory before rename and their publication
 parent afterward, including idempotent retries. DatasetBuilder receipts retain
 hard-link publication and validate collisions, then sync the receipt directory
 on both initial publication and a retry of an existing receipt.
 
-MLP/EBM checkpoint replacement and atomic progress/result JSON use file fsync,
+approved workload checkpoint replacement and atomic progress/result JSON use file fsync,
 atomic replacement, then parent-directory fsync. These are I/O-only changes:
 the callback ordering of each trainer, serialized content and model computation
 remain unchanged. No new checkpoint format or automatic training relaunch is
@@ -73,7 +73,7 @@ no network or database service. Its enforcement still depends on the CNI.
 1. A writer exercises actual RawSnapshot/Dataset/receipt/checkpoint code on the
    mounted filesystem, including concurrent independent publisher processes,
    SIGKILL cut points before/after rename/link, injected sync/ENOSPC errors and
-   integrity rejection. Checkpoint tests use real MLP and EBM trainers.
+   integrity rejection. Checkpoint tests use real approved workloads trainers.
 2. The writer persists its synthetic publication intent and pauses immediately
    after another raw rename. The operator runner normally deletes this test
    Pod with one-second grace, waits for kubelet-confirmed deletion and preserves

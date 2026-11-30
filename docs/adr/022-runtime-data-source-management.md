@@ -101,4 +101,4 @@ SQL catalog content and explicit injection.
 Registration reports external_qualification=not_verified. Fixture integration
 does not qualify real Warehouse permissions, OAuth, schema availability,
 Databricks Kubernetes operation or production readiness. Review the
-[implementation report](../reviews/runtime-source-management-report.md).
+[source management contract](../runtime-source-management.md).

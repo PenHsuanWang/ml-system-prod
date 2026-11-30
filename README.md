@@ -1,4 +1,4 @@
-# ML System EBM
+# ML System
 
 A Python ML system with durable jobs, isolated PyTorch CPU training, immutable inference bundles, exact-bundle evaluation, manual approval, fixed-version serving, and fenced rollout/rollback.
 
@@ -12,7 +12,7 @@ PR #11 的最終 source `43b6606` 已通過完整 K8s engineering acceptance 與
 
 | Goal | Entry point | What it starts / requires |
 | --- | --- | --- |
-| Local algorithm development | `bootstrap.ml_cli demo` / `demo-ebm` below | SQLite, a development tracker and synthetic data |
+| Local algorithm development | `bootstrap.ml_cli demo` below | SQLite, a development tracker and synthetic data |
 | Reference development stack | `compose.ml.yaml` below | Project-owned infrastructure, MLflow and MinIO; `dev` settings |
 | Reference stack with batch ingestion | Add Ingestion / Databricks overlays below | The separate Ingestion Worker plus approved source configuration |
 | One-node Kubernetes engineering qualification | [K8s profile index](deploy/k8s/README.md) and [Acceptance runbook](docs/deployment/kubernetes-acceptance.md) | Pinned production image, private role Secrets/CA, native Serving and Pod-aware Training in isolated Minikube |
@@ -20,16 +20,14 @@ PR #11 的最終 source `43b6606` 已通過完整 K8s engineering acceptance 與
 
 Start with the Day-1 runbook when MLflow and Databricks are already supplied by another team. It gives the preflight, migration, dependency qualification, complete role startup, operator source registration, smoke tests and Go/No-Go evidence in one order. The reference development command is not the production deployment command.
 
-The [2026-11-10 deployment delivery record](docs/reviews/day1-deployment-2026-11-10.md) separates the new profile's implementation and isolated qualification from site-specific production gates. The earlier qualified-source CI above does not claim this new profile or your external services have passed production acceptance.
+The reference profile and target deployment require independent qualification; see [implementation status](docs/implementation-status.md).
 
 Raw acquisition publishes an immutable **Raw Snapshot**. Training consumes a separately approved
-**DatasetVersion**. The EBM path includes an explicit operator-only RawSnapshot-to-DatasetBuilder;
-ingestion does not trigger it automatically.
+**DatasetVersion**. An authorized user can explicitly submit a durable dataset build; ingestion does not trigger it automatically.
 
 Use the [configuration reference](docs/configuration-reference.md) for actual defaults,
 role configuration and timeout constraints, and the [ML operations contract](docs/ml-runbook.md#api-與-client-契約)
-for permissions, idempotency, cancellation and errors. The [documentation/code audit](docs/reviews/documentation-code-audit-2026-11-19.md)
-maps the important implementation areas to their maintained guides.
+for permissions, idempotency, cancellation and errors. See the [documentation index](docs/README.md) for maintained guides.
 
 ## Real local training
 
@@ -56,16 +54,9 @@ python -m bootstrap.ml_cli register-dataset --tenant-id demo \
 
 The JSON contains `features` (rows of two finite numbers in `[-100,100]`), `labels` (0 or 1), and `splits` with nonempty `train`, `validation`, `test` index lists. Splits must be disjoint and cover every row; training must contain both classes. The importer validates and stores a content-addressed snapshot, including its split indices. Dataset versions are immutable and tenant-scoped. Submit its ID/version using the normal training API. Other feature shapes/tasks require a new approved recipe and schema.
 
-## EBM neural workload
+## Workload extension
 
-The approved `ebm_poc_replay_v1@1.0.0` workload adds immutable `[N,7,4,9,31]` feature snapshots, CNN training, safe epoch resume, complete neural bundles, exact-bundle evaluation and fixed-version neural serving. It uses the existing Job, Registry, Approval and Deployment flow.
-
-```sh
-python -m pip install -e '.[dev,training,ebm]'
-python -m bootstrap.ml_cli demo-ebm
-```
-
-The synthetic development demo registers an EBM dataset and trains in a supervised child. Without an explicitly configured quality policy, training can succeed but evaluation rejects approval. See [EBM usage and implementation status](docs/ebm-implementation-status.md) for the explicit DatasetBuilder, dataset import, API contracts, policy configuration and the independent bundle smoke. [Databricks batch ingestion](docs/databricks-ingestion-runbook.md) remains a separate Raw Snapshot capability; automatic ingestion-to-build orchestration, calibrated Energy/RUL and batch reports remain separate work packages.
+Additional approved workload profiles reuse the governed training and serving lifecycle. Discover the exact recipe, builder, schemas, limits and synthetic request through Management. The [workload contract](docs/workload-extension-contract.md) and [validation boundaries](docs/workload-validation.md) describe the extension requirements. Fit success is not quality approval; a missing required policy rejects approval.
 
 ## Reference development stack
 
@@ -177,7 +168,7 @@ Use the [Day-1 runbook](docs/deployment/day1-deployment-runbook.md) for installa
 ## Design and provenance
 
 See the [documentation index](docs/README.md) for architecture, operations,
-extension contracts, retained evidence and historical design references.
+extension contracts and accepted decisions.
 
 ## Kubernetes migration
 

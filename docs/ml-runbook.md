@@ -8,14 +8,14 @@ In the production profile, execute approved maintenance through its secret-loadi
 
 Actual defaults, environment keys and profile overrides are in the
 [configuration reference](configuration-reference.md). Lifecycle JSON examples start in
-the [README](../README.md); EBM schemas/policy and Ingestion have their own linked guides.
+the [README](../README.md); Workload contracts and Ingestion have their own linked guides.
 
 ## API 與 client 契約
 
 參考 Compose 的預測入口為 `http://127.0.0.1:8001/docs`。在 Management 登入後，
 於 Swagger 選 **Authorize** 並貼上 access token。使用 `GET /api/v1/prediction/endpoints` 列出可用端點，
-開啟明細取得輸入契約與 `request_example`，在預測操作中選用 MLP 或 EBM 格式。成功回應的 `provenance` 提供這次實際使用的名稱、版本與部署世代。
-端點 API 與契約發布步驟見[探索 API 文件](plans/prediction-endpoint-discovery.md)。
+開啟明細取得輸入契約與 `request_example`，在預測操作中使用該已核准契約。成功回應的 `provenance` 提供這次實際使用的名稱、版本與部署世代。
+端點 API 與契約發布步驟見[探索 API 文件](prediction-contract.md)。
 
 Management／Gateway／Serving 使用目前 Identity session 的 Bearer token。帳號不會在
 啟動時自動建立；`manage.py create-admin` 的 dot permissions 對映為以下 colon scopes。
@@ -84,7 +84,7 @@ and CSS from the application image. The browser requires neither a CDN nor Googl
 | Role and grants | Workflow |
 | --- | --- |
 | Data operator with `ml:ingest` and approved source access | Find `ingestion-submit`, select an approved `source_id` and `source_version`, then submit `POST /api/v1/ingestion/jobs`. Poll the job and collect the published snapshot ID, source revision and manifest digest. `catalog` separately requires `ml:catalog:read` and an enabled catalog. `source-management` requires `ml:source:manage` and the source access policy. |
-| Dataset builder with `ml:dataset:manage` and visibility to the input snapshots | Find `dataset-build` and select the EBM builder version. Use published snapshot IDs and manifest digests for its required input roles. Submit a build job and collect the exact dataset version from its result URL. A user with dataset read grants can follow the dataset link and inspect lineage. The deployment needs the opt-in worker to process the job. |
+| Dataset builder with `ml:dataset:manage` and visibility to the input snapshots | Find `dataset-build` and select the approved builder version. Use published snapshot IDs and manifest digests for its required input roles. Submit a build job and collect the exact dataset version from its result URL. A user with dataset read grants can follow the dataset link and inspect lineage. The deployment needs the opt-in worker to process the job. |
 | Trainer with `ml:train` | Find `dataset-read` and `training`. Match the dataset version and feature schema to a recipe version, submit the documented spec with an idempotency key, and poll status. Hand off the resulting model binding ID and manifest digest. |
 | Reviewer with `ml:model:read` and `ml:model:approve` | Find `model-registry`, verify model lineage, evaluation and policy, and approve the binding for the intended environment. Public technical contract and usage publication use the existing verified operator CLI. |
 | Deployer with `ml:deploy` | Follow `deployment-submit` using the binding and approval IDs for the intended environment. Inspect `deployment-read` for the rollout state, generation and route revision. A read-only observer can use `ml:deployment:read`. |
@@ -185,12 +185,9 @@ Keep the Management upstream private. Permit and rate-limit login according to s
 policy. Preserve `Cache-Control: no-store` on authentication and authorized discovery
 responses. Apply the existing account, session and resource policies throughout.
 Qualify the proxy and full lifecycle on disposable Compose and target Kubernetes
-using the deployment runbooks. The [WP7 verification report](reviews/wp7-platform-usability-report.md)
-tracks executed evidence and deployment limits.
+using the deployment runbooks. Use [implementation status](implementation-status.md) and current qualification evidence.
 
-Management body 上限 64 KiB，Gateway／Serving 8 MiB；MLP 每次 1–128 筆兩維
-features，EBM 每次 1–16 筆 `[7,4,9,31]` precomputed spectrogram，固定 signal／Pad
-順序。Serving 實體計算容量為 2，timeout 後計算仍占 slot 直到結束。429／503／504
+Management body 上限 64 KiB，Gateway／Serving 8 MiB；每一模型的 batch、shape 與順序以已發布的 prediction contract 為準。Serving 實體計算容量為 2，timeout 後計算仍占 slot 直到結束。429／503／504
 不保證立即重送成功；先查狀態，Training 以原 key 在有效期內對帳，避免重複意圖。
 
 ## Ownership and recovery
@@ -288,16 +285,16 @@ session token. Discover resources rather than requesting filesystem paths or pri
 curl -sS -H "Authorization: Bearer $ACCESS_TOKEN" \
   "$MANAGEMENT_URL/api/v1/ingestion/available-sources"
 curl -sS -H "Authorization: Bearer $ACCESS_TOKEN" \
-  "$MANAGEMENT_URL/api/v1/ingestion/jobs?source_id=builder-fdc&state=PUBLISHED&limit=25"
+  "$MANAGEMENT_URL/api/v1/ingestion/jobs?source_id=example-source&state=PUBLISHED&limit=25"
 curl -sS -H "Authorization: Bearer $ACCESS_TOKEN" \
-  "$MANAGEMENT_URL/api/v1/ingestion/snapshots?source_id=builder-fdc&source_version=v1"
+  "$MANAGEMENT_URL/api/v1/ingestion/snapshots?source_id=example-source&source_version=v1"
 ```
 
 To acquire new data, use existing `POST /ingestion/jobs` with `source_id`, `source_version`
 and `Idempotency-Key`, then follow the returned status/result URLs. Discovery neither ingests
-data nor proves that a table is currently reachable. Select FDC/wafer snapshots and retain
+data nor proves that a table is currently reachable. Select snapshots for all approved input roles and retain
 their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs-wp6)
-or use the authorized [DatasetBuilder CLI](ebm-implementation-status.md#rawsnapshot-datasetbuilder).
+or use the authorized operator CLI after checking current builder inputs.
 Successful builds register the dataset and verified receipt together in SQL.
 
 After a synthetic `built`, `v1` dataset has been published, a reader can discover and inspect it:
@@ -417,9 +414,7 @@ model version created by a later training job.
 
 1. List recipes and read the exact recipe version. Compare its dataset schema and feature shape
    with an accessible version from [Dataset discovery](#dataset-discovery-and-lineage-wp3).
-   MLP needs the approved two-feature dataset contract. EBM needs the EBM replay dataset
-   schema and `[7, 4, 9, 31]` per-sample shape. The EBM example uses a synthetic dataset that
-   must be registered separately. Training admission checks the selected dataset again.
+   The synthetic request example requires a separately registered compatible dataset. Training admission checks the selected version again.
 2. Copy the recipe detail's `submit_example` and replace the dataset reference as needed.
    Submit to the existing `POST /training/jobs` with an `Idempotency-Key`. A 202 response means
    the job was accepted. See the existing [client contract](#api-與-client-契約) for replay,
@@ -427,7 +422,7 @@ model version created by a later training job.
 3. List jobs or poll the existing status URL. Follow the job's spec and metrics endpoints to
    read its resolved inputs and recorded training metrics. A completed job with a
    `model_binding_id` can be inspected through the existing registry with `ml:model:read`.
-   EBM evaluation can reject a successfully trained model when an operator policy is absent.
+   A workload evaluation can reject a successfully trained model when an operator policy is absent.
    Deployment still requires the existing environment approval.
 
 Job lists use the shared limit (default 25, maximum 100) and offset (0 through 1,000,000).
@@ -496,8 +491,8 @@ contracts as a prediction-only user.
 
 The evaluation list returns a projection of stored metrics and the original report's
 persisted `report_digest`. The API does not independently verify those metrics against
-the report. For MLP the digest covers the complete evaluator report, including unfiltered
-metrics, decision and binding, dataset, policy and evaluator identities. A successful EBM
+the report. For the reference classifier the digest covers the complete evaluator report, including unfiltered
+metrics, decision and binding, dataset, policy and evaluator identities. A successful retrospective workload
 evaluation report also includes the frozen policy configuration digest and retrospective
 replay semantics. Supervisor errors use a reduced error-report contract, and legacy rows can
 lack the original report inputs. The list cannot verify a complete report. Use the
@@ -526,7 +521,7 @@ Sign in through Identity and authorize the Bearer token in Management `/docs`.
 
 | Operation | Access and contract |
 | --- | --- |
-| `GET /builders` and `GET /builders/{builder_id}/versions/{version}` | `ml:dataset:manage`. Discover the approved `ebm-dataset-builder` version `1.0.0`, input roles, shape, limits, configuration schema and a synthetic request. |
+| `GET /builders` and `GET /builders/{builder_id}/versions/{version}` | `ml:dataset:manage`. Discover the exact approved builder version, input roles, shape, limits, configuration schema and a synthetic request. |
 | `POST /build-jobs` | `ml:dataset:manage` and ingestion read access to all input snapshots under owner/operate rules. Returns 202 with a durable job identity, status URL and result URL. |
 | `GET /build-jobs` and `GET /build-jobs/{job_id}` | Within the tenant, the authenticated owner or `ml:jobs:read_all`. List supports state, exclusive creation-time bounds in UTC Unix seconds, limit and offset. |
 | `GET /build-jobs/{job_id}/result` | Same job visibility. A successful result returns dataset ID/version, content and receipt digests and a link to DatasetVersion metadata. Before success returns 409. |
@@ -538,13 +533,10 @@ uses the existing 401/403/404/422 error handling. An input manifest mismatch ret
 and an aggregate build limit violation returns 400. A full tenant queue returns 429.
 For a dependency outage or ambiguous submission, retry using the original key.
 
-1. List published snapshots using `GET /api/v1/ingestion/snapshots`. Select 2–32 unique
-   snapshots, including both `fdc` and `wafer`, covering up to 16 MiB and 8,192 records combined.
-   The builder validates the inner `ebm-raw-input-v1` records and creates an immutable
-   `ebm-feature-snapshot-v1` dataset with per-sample shape `[7, 4, 9, 31]`.
+1. List published snapshots using `GET /api/v1/ingestion/snapshots`. Select unique inputs matching the builder's published input roles, aggregate limits, schemas and output shape. The builder validates the inner records and publishes an immutable dataset.
 2. Read builder detail and copy its `submit_example`. Replace each snapshot ID and manifest
    digest with the selected values, select a new dataset ID/version, and set the requested
-   recipe and segment. Submit with a visible ASCII `Idempotency-Key` of 1–128 characters.
+   builder-specific configuration. Submit with a visible ASCII `Idempotency-Key` of 1–128 characters.
    Keys are scoped to actor and tenant for as long as the job is retained. Reordering inputs
    or spelling out the same defaults gives the same intent. A different intent under the
    same key returns 409. Each tenant can hold up to 100 pending builds.
@@ -625,3 +617,7 @@ after resolving its cause, submit it under a new key. Cancellation and manual re
 running job are deferred. Stop the worker to pause processing. On rollback, retain the queue
 table to preserve pending jobs and job evidence. Downgrading 0009 drops that queue but keeps
 already published datasets and lineage. The explicit operator CLI remains available.
+
+## Runtime recovery contracts
+
+For local serving lifetime, unknown owner handling and original rollout deadline, see [local serving recovery](serving-runtime-recovery.md). For MLflow dispatch evidence, bounded transport, durable run finalization and approved operator enrollment, see [dependency recovery](dependency-recovery.md). Both preserve SQL authority and fail closed on uncertain external state.

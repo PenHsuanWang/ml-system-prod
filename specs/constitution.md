@@ -1,7 +1,6 @@
 # Project Constitution — PyTorch ML System
 
-> 狀態：Draft · 版本：0.1 · 日期：2026-10-28  
-> 此為**供審查的建議條款**，尚未由 Repository 維護者核准或套用到程式碼。
+> Engineering guidance. Read with current code, tests and accepted ADRs; this is not production qualification.
 
 ## Principle I. Architecture boundaries are mandatory
 
@@ -53,4 +52,4 @@
 
 ## Governance
 
-此 Constitution 是全域原則，不覆蓋 HLD／LLD 的角色邊界。當 Feature Spec 與已核准架構原則衝突，須記錄 ADR、影響範圍、相容性測試與核准，不能由 Coding Agent 自行靜默修改原則。實際採用 GitHub Spec Kit 時，應將審查後的內容合併到其生成的 `.specify/memory/constitution.md`。
+此 Constitution 是全域工程指引，不覆蓋已核准 ADR 或 HLD／LLD 的角色邊界。當 Feature Spec 與已核准架構原則衝突，須記錄 ADR、影響範圍、相容性測試與核准，不能由 Coding Agent 自行靜默修改原則。實際採用 GitHub Spec Kit 時，應將審查後的內容合併到其生成的 `.specify/memory/constitution.md`。

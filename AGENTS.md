@@ -1,0 +1,10 @@
+# ML System engineering guidance
+
+Start with [documentation index](docs/README.md), [current architecture](docs/architecture.md), [implementation status](docs/implementation-status.md), [ADR index](docs/adr/README.md) and [engineering constitution](specs/constitution.md). Read the relevant contracts, current code and tests before changing behavior. Historical proposals and diagrams are not proof of implementation; report conflicts explicitly.
+
+- Preserve Clean Architecture: Domain and Application do not import concrete infrastructure (including type-checking imports); API adapts transport; Bootstrap composes roles; approved plugins implement computation. Reuse existing ports, services, repositories and tests.
+- Prefer the smallest correct change. Do not add services, abstractions, compatibility layers or dependencies without a demonstrated requirement. Do not broaden scope or weaken invariants to pass tests.
+- Preserve tenant/owner/permission checks, durable SQL authority, atomic idempotency and outbox, at-least-once delivery, execution ownership/fencing, physical-stop proof, immutable lineage and artifact identities, evaluation/approval and fixed-version routing. Never infer external non-commit or physical exit from timeout or missing observation.
+- For new workloads read [extension contract](docs/workload-extension-contract.md) and [validation boundaries](docs/workload-validation.md). For API changes read [API standard](docs/standards/api-design-standard.md). For recovery read the relevant ADR and operations guide.
+- Run affected executable tests and applicable gates; see [verification entry points](docs/implementation-status.md#驗證入口). Do not replace required runtime qualification with mocks, OpenAPI, or historical evidence. Report passed, failed, blocked and not executed separately; engineering verification is not production qualification.
+- Update existing authoritative documents and ADRs when contracts change. Keep examples synthetic and domain-neutral. Do not commit credentials, proprietary data, internal infrastructure identities, business project details or raw incident evidence.

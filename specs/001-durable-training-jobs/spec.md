@@ -3,7 +3,7 @@
 > **Spec ID**：ML-SPEC-001  
 > **版本**：0.2（Review Reconciliation）
 > **修訂日期**：2026-10-29  
-> **狀態**：Draft — 待需求、API 契約及驗收者審查；尚未實作／未驗證  
+> **狀態**：Historical requirement baseline — durable training is implemented; use current code, ADRs and tests for actual API and behavior. Original acceptance proposals do not certify production.  
 > **日期**：2026-10-28  
 > **Owner（建議）**：Backend / ML Platform  
 > **架構依據**：PyTorch ML System HLD §5–10；LLD §2–6、§15（PyTorch Runner 為 ML-SPEC-003 範圍）  

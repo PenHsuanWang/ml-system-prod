@@ -60,7 +60,7 @@ K8s 使用受限 operator／既有驗收 helper，不能裸跑 CLI 當作等價�
 | `ML_ACK_TIMEOUT_MS` | `1800000` | 嚴格大於 `1000 × (training_timeout + cancel_grace + 120)` |
 | `ML_IMAGE_DIGEST` | `unqualified-development` | 非 dev 須真實 sha256 manifest digest；不是 Docker config image ID |
 | `ML_CODE_REVISION` | `development` | 非 dev MLSettings 接受 40-hex SHA 或 sha256 digest；production entrypoint／K8s Serving 僅接受 40-hex SHA |
-| `ML_EBM_QUALITY_POLICY_JSON` | 空字串 | 核准的 EBM policy；空值拒絕品質核准，不會阻止成功 fit；格式見 [EBM 使用說明](ebm-implementation-status.md#品質政策與固定-serving) |
+| `ML_EBM_QUALITY_POLICY_JSON` | 空字串 | 核准的 reference workload policy；空值拒絕品質核准，不會阻止成功 fit；格式見 [workload validation](workload-validation.md) |
 | `ML_SERVING_BACKEND` | `local` | local／kubernetes；切換時依 Serving 手冊重新核准部署 |
 | `ML_SERVING_NAMESPACE` | 空字串 | kubernetes backend 必須明確指定合規 namespace |
 | `ML_SERVING_IMAGE_REPOSITORY` | 空字串 | kubernetes backend 必須指定 repository，runtime digest 來自凍結 DeploymentSpec |
@@ -134,7 +134,7 @@ idempotency 不套用 Training 的 86400 秒 TTL。
 
 Builder 必須使用相同 tenant／App DB／Raw root／Dataset root 與受信任 operator UID，
 以 snapshot ID／manifest digest 解析已發布資料，輸出 immutable DatasetVersion 與 receipt。
-它不輪詢來源、不啟動訓練、不核准模型；[完整輸入與 CLI](ebm-implementation-status.md#rawsnapshot-datasetbuilder)。
+它不輪詢來源、不啟動訓練、不核准模型；[builder discovery and submission](ml-runbook.md#dataset-build-jobs-wp6)。
 
 ## Runtime source management
 

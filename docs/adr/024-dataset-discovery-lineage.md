@@ -4,7 +4,7 @@ Status: accepted for WP3 implementation; production qualification remains separa
 
 ## Context
 
-The existing Dataset Catalog resolves exact known versions. EBM DatasetBuilder verifies raw
+The existing Dataset Catalog resolves exact known versions. Approved DatasetBuilder verifies raw
 snapshots and publishes a canonical filesystem receipt, but the catalog does not bind that
 evidence to a dataset version. API users cannot enumerate raw snapshots or dataset versions
 and cannot discover source/builder lineage without operator-provided resource IDs/files.
@@ -48,4 +48,4 @@ GETs; complete lineage is not live external readiness or fresh byte-integrity qu
 Migration 0008 follows WP2 migration 0007 on master, with no parallel Alembic head.
 Dataset creation remains the operator CLI; WP6 orchestration and WP4/WP5 APIs are outside WP3.
 See the [workflow and rollback guidance](../ml-runbook.md#dataset-discovery-and-lineage-wp3)
-and [implementation plan](../plans/dataset-discovery-lineage.md).
+and [dataset discovery](../ml-runbook.md#dataset-discovery-and-lineage-wp3).

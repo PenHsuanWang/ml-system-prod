@@ -5,6 +5,8 @@
 > 程式基線：[`python-backend-server-template`](https://github.com/PenHsuanWang/python-backend-server-template)  
 > 注意：本套件為**依 Spec Kit 概念手工撰寫的 Markdown 起始文件**，並非已由 `specify` CLI 初始化、驗證或執行，也不宣稱任何 ML 元件已實作。
 
+The following starter-kit plan is historical design context, not the current feature backlog. Durable training is implemented; see [current status](../docs/implementation-status.md), accepted [ADRs](../docs/adr/README.md) and current tests. Use the constitution and template for new requirements; do not regenerate completed feature implementations from this plan.
+
 ## 1. 目的與範圍
 
 SDD 的規格應成為**實作前可審查、實作後可驗收**的行為契約。既有 HLD/LLD 不必被取代：

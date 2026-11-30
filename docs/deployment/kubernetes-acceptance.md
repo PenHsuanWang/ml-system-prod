@@ -4,7 +4,7 @@ This is work package 5, following Foundation, Storage, Serving and Training
 Runtime. ADR-021 defines the scope. All application roles run together in the
 new `ml-k8s-acceptance` namespace. Earlier qualification namespaces and PVCs
 are retained. This is a synthetic-data engineering gate, not production approval. See the
-[executed review and immutable evidence](../reviews/k8s-acceptance-2026-11-18.md).
+[implementation status](../implementation-status.md).
 
 For the combined C4 topology, role-to-Pod mapping, Services, PVCs, networking and
 the dated local cluster snapshot, start with the [Kubernetes architecture guide](kubernetes-architecture.md).
@@ -50,7 +50,7 @@ placeholder overlay directly. Private rendered resources, credentials, CA keys,
 fixture identities and raw synthetic data stay below ignored `var/`. Upload only
 the explicitly allowlisted result files, never the full private directory.
 
-The opt-in Acceptance overlay alone sets a named engineering EBM policy and
+The opt-in Acceptance overlay alone sets a named engineering reference workload policy and
 60-second Training/10-second queue/one-second stop-grace budgets for bounded
 faults. Strict production entrypoint, verified MLflow TLS and the production
 model-environment value remain in use. Reviewer approvals target that isolated
@@ -62,7 +62,7 @@ No shared base, workload, loss, seed, feature, schema or approval rule is change
 The tools operator has no API token, retains non-root/read-only runtime security,
 and stops after two hours. It creates scoped reviewer/viewer/foreign-tenant test
 accounts and synthetic inputs. Existing ingestion and DatasetBuilder adapters
-publish and verify the EBM input lineage; these are fixture preparation, not
+publish and verify the reference workload input lineage; these are fixture preparation, not
 evidence of a live external Warehouse. MLP includes a deliberately inverted
 test-label dataset to verify real quality rejection.
 
@@ -72,7 +72,7 @@ The harness exercises idempotency, tenant isolation, permission denial and missi
 approval; explicit HTTP approval, native activation and Gateway inference;
 Serving Pod deletion, ACTIVE Deployment reconstruction and Control/Gateway
 restart; policy rejection; a real candidate reader-auth failure; approved update,
-retirement and rollback as a new generation; EBM lineage/inference; and the global
+retirement and rollback as a new generation; reference workload lineage/inference; and the global
 two-Serving-reservation limit. Existing Training's seven real cases then execute
 in this same namespace while both approved endpoints remain active.
 
@@ -104,7 +104,7 @@ image pins, Foundation smoke and bounded Pod status. No private manifests or
 configuration are uploaded. Failure/partial receipts remain incomplete.
 
 `ML contracts and CPU lifecycle` continues to run the entire existing isolated
-real-service Compose Backend acceptance, including EBM, with zero required-suite
+real-service Compose Backend acceptance, including reference workload, with zero required-suite
 skips. Keep this independent gate; do not repoint Compose tests at Kubernetes or
 replace the existing local adapter. Foundation/profile and fail-closed evidence
 tests run in both relevant CI paths. Live Databricks remains a separate approved

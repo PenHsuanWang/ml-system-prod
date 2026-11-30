@@ -1,6 +1,6 @@
 # ML System 架構導讀
 
-本專案以既有 Python Backend substrate 承載受治理的 CPU MLP／EBM 生命週期。
+本專案以既有 Python Backend substrate 承載受治理的 CPU ML 生命週期。
 程式碼與 [實作狀態](implementation-status.md) 描述已存在能力；
 [HLD](pytorch-ml-system-hld.md)、[LLD](pytorch-ml-system-lld.md) 保留設計契約，
 後續 K8s 決策由 [ADR-017～021](adr/README.md) 補充。
@@ -56,11 +56,11 @@ SQL lease 失效、缺少 Pod 或 PID 不明不能釋放實體 slot 或啟動第
 靜態註冊。通用 `ModuleCatalog`、kernel plugin 與 ML workload registry 是不同契約。
 DatasetBuilder、取得來源、模型計算、執行位置與 Serving 不互相承接對方治理生命週期。
 
-### WP3 metadata discovery and lineage
+### Metadata discovery and lineage
 
 Management exposes bounded, tenant-scoped ingestion job/snapshot and dataset family/version
 collections through existing application services. SQL remains the metadata authority; HTTP
-does not read raw payloads or filesystem receipts. New EBM builds verify the existing receipt
+does not read raw payloads or filesystem receipts. New approved dataset builds verify the existing receipt
 and atomically bind it to DatasetVersion in SQL. Complete lineage also enforces input job
 owner/operate visibility. Legacy missing evidence and restricted inputs are explicit states.
 
@@ -69,7 +69,7 @@ flowchart LR
   R[Authenticated reader] --> M[Management API]
   M --> S[Existing ingestion / DatasetService]
   S --> SQL[(Existing SQL catalogs)]
-  B[Existing EBM DatasetBuilder] --> P[Verified immutable files and receipt]
+  B[Approved DatasetBuilder] --> P[Verified immutable files and receipt]
   P --> T[Atomic dataset + provenance registration]
   T --> SQL
   SQL --> L[Authorized source / snapshot / builder lineage]
@@ -107,3 +107,42 @@ Opt-in Management discovery uses a dedicated Databricks identity and independent
 ml:catalog:read grants. Ingestion clients can browse currently eligible registered
 sources through available-sources. See [configuration, APIs and limits](runtime-source-management.md#governed-runtime-metadata-discovery).
 External Databricks qualification and production approval remain separate.
+
+## Current self-service, build and recovery boundaries
+
+Management provides explicit dataset build admission and scoped training, registry and deployment discovery. A separate SQL build worker reuses the approved builder; publication atomically binds dataset, verified receipt and terminal job under a live claim. Gateway discovers authorized active endpoints without remote tracking or artifact access. See [ADR-025](adr/025-self-service-and-dataset-build.md).
+
+Local Serving recovery preserves SQL authorization, original rollout deadline, and physical lifetime ownership. MLflow operations use bounded lazy transport and a durable mutation/finalization ledger; SQL success and external synchronization are separate, and loaded inference does not depend on tracking for each request. See [ADR-026](adr/026-runtime-recovery.md). Diagrams are structural views; current recovery details are governed by these ADRs and code.
+
+## Current container-level role and data-flow view
+
+```mermaid
+flowchart LR
+  Client --> Management[Management API]
+  Client --> Gateway[Prediction Gateway]
+  Source[Approved data source] --> Ingest[Ingestion worker]
+  Management --> SQL[(Application SQL)]
+  Ingest --> SQL
+  Ingest --> Raw[(Immutable raw snapshots)]
+  SQL --> Build[Dataset build worker]
+  Raw --> Build
+  Build --> Dataset[(Immutable dataset and receipt)]
+  Build --> SQL
+  SQL --> Relay[Outbox relay]
+  Relay --> Broker[RabbitMQ]
+  Broker --> Worker[Training supervisor]
+  Dataset --> Worker
+  Worker --> Fit[Isolated compute]
+  Fit --> Bundle[(Immutable bundle)]
+  Worker --> SQL
+  Worker --> Tracking[MLflow tracking and registry]
+  Worker --> Redis[(Technical ACK snapshot)]
+  SQL --> Control[Control / reconciliation]
+  Control --> Tracking
+  Control --> Runtime[Approved serving runtime]
+  Bundle --> Runtime
+  SQL --> Gateway
+  Gateway --> Runtime
+```
+
+Roles are logical; actual topology and optional workers depend on the selected profile. MLflow may serve artifact access during materialization, not per prediction. SQL records business authority and immutable references; raw/dataset/execution stores hold bytes. The [Kubernetes dataset-build overlay](../deploy/k8s/dataset-build/) and [Compose dataset-build overlay](../compose.ml.dataset-build.yaml) are explicit deployment choices. See [ADR-025](adr/025-self-service-and-dataset-build.md) and [ADR-026](adr/026-runtime-recovery.md) for authority and recovery rules.

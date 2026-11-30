@@ -9,9 +9,9 @@ credentials 見 [專用手冊](databricks-ingestion-runbook.md)，當前進度�
 
 本輪提供：核准的 File Source Definition → 有界 JSONL 擷取 → 私有 Staging → 不可變 Raw Snapshot → SQL metadata／可恢復的 Ingestion Job。HTTP 接受工作後回覆 202，實體檔案讀取由另一個 SQL polling worker 程序執行。
 
-Raw Snapshot 是來源資料的取得證據，**不是** MLP Dataset、EBM FeatureSnapshot 或模型訓練成果。成功發布不會建立 Dataset Catalog version，也不會啟動 Trainer。後續 Raw-to-Feature 必須由獨立、版本化且經核准的 Dataset Builder 處理。
+Raw Snapshot 是來源資料的取得證據，**不是** 已核准的 Training DatasetVersion 或模型訓練成果。成功發布不會建立 Dataset Catalog version，也不會啟動 Trainer。後續 Raw-to-Feature 必須由獨立、版本化且經核准的 Dataset Builder 處理。
 
-原有 `DatasetCatalog`、`FileDatasetSource`、`EBMFileDatasetSource` 與 MLP／EBM 匯入契約保持既有職責。`ModuleExports.datasets`／`ExportSource` 是 Data Egress，不作為 Ingress 註冊介面。新增來源也不修改 `TrainingService`、`TrainingSupervisor`、Trainer、Serving 或 MLflow 治理流程。
+原有 `DatasetCatalog`、`FileDatasetSource`與既有 workload-specific 匯入契約保持既有職責。`ModuleExports.datasets`／`ExportSource` 是 Data Egress，不作為 Ingress 註冊介面。新增來源也不修改 `TrainingService`、`TrainingSupervisor`、Trainer、Serving 或 MLflow 治理流程。
 
 ```mermaid
 flowchart LR
@@ -291,13 +291,13 @@ Kafka 不實作成一次性的 `FileBatchAdapter.acquire()`。後續使用獨立
 
 Kafka broker offsets 只是來源進度，不代替 Raw Snapshot／SQL 業務成果。批次發布與 checkpoint 的不確定結果仍需 stable batch identity、fencing 及 reconciliation，不宣稱跨 Kafka／SQL／storage exactly once。
 
-### EBM DatasetBuilder：已實作的明確 operator 步驟
+### DatasetBuilder：已實作的明確 operator 步驟
 
 Builder 只讀已發布的 Raw Snapshot ID／manifest digest，驗證版本化 raw contract，
 產生不可變 FeatureSnapshot、DatasetVersion 與 build receipt；不執行來源 SDK。
-實際 CLI、schema 與限制見 [EBM 使用說明](ebm-implementation-status.md)。
+實際 API、schema 與限制由已核准 builder discovery 提供；見 [build jobs](ml-runbook.md#dataset-build-jobs-wp6)。
 目前沒有自動 ingestion-to-build orchestration；其他模型的 Builder、Kafka streaming
-與多格式 Raw Snapshot 需各自定義版本與驗收，不因 EBM Builder 存在而自動支援。
+與多格式 Raw Snapshot 需各自定義版本與驗收，不因現行 Builder 存在而自動支援。
 
 ## 11. 驗證與操作交付
 

@@ -51,7 +51,7 @@ roles request graceful SIGINT and use normal 15-second grace deletion with confi
 Pod disappearance. This handles the existing Python PID 1 shutdown default without
 changing application shutdown policy or using force deletion. It uses the
 existing Training supervisor, independent bundle evaluator, Model Registry and
-explicit approvals. The EBM fixture uses a named engineering-only quality policy
+explicit approvals. The reference workload fixture uses a named engineering-only quality policy
 for a synthetic dataset. It does not claim product quality or Notebook parity.
 No approval rule, dataset, algorithm or production policy is weakened globally.
 
@@ -60,7 +60,7 @@ MLP prediction through Gateway; normal Serving Pod deletion and a new Pod UID;
 whole native Deployment deletion and ACTIVE reconstruction; unchanged SQL route,
 generation, approval and spec digest across recovery; Control/Gateway restart;
 new approved model update and confirmed old runtime retirement; rollback as a new
-generation; and EBM inference through the same runtime contract. The operator's
+generation; and reference workload inference through the same runtime contract. The operator's
 password/tokens never enter receipts or logs. A sanitized receipt records checks,
 source/image pins and route identities. Model payloads, role files and CA keys stay
 in the private environment. Retain failed receipts and inspect that environment
@@ -70,7 +70,7 @@ retry against that retained fixture with a new output path. It verifies the
 retained route still refers to that first fixture; later rollout stages require
 inspection rather than blind replay.
 
-The final EBM runtime, namespace/PVCs and operator are retained for inspection.
+The final reference workload runtime, namespace/PVCs and operator are retained for inspection.
 Relay and Supervisor stay scaled to zero: this is an isolated Serving qualification
 stack, not an ongoing training service. An interrupted run may also leave Control
 scaled to zero. Do not run the harness against shared data. Inspect its namespace

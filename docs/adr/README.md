@@ -22,12 +22,12 @@ ADR-015 是未納入 Git 的早期提案編號，不代表已採用的額外契�
 
 本文件記錄設計取捨與取代關係。「採用」表示本專案的程式與文件基線，不表示組織已完成生產核准。ADR-001～009 為 2026-10-23 的歷史決策；ADR-010 於 2026-10-24 確立通用藍圖政策；ADR-011～013 補充 v1.3 工程基線。實際驗證以 [實作狀態](../implementation-status.md) 為準。
 
-**現行規範優先序：** ADR-010 取代舊決策中任何可被解讀為預設產品領域、設定階層或流程的描述。下方舊決策保留原始因果與來源名稱作歷史追溯；原始設計與歷史敘述不是新增功能的必備需求。保留的通用工程決策與 package 基線繼續有效。
+**現行規範優先序：** ADR-010 取代舊決策中任何可被解讀為預設產品領域、設定階層或流程的描述。下方舊決策保留原始因果作歷史追溯；原始設計與歷史敘述不是新增功能的必備需求。保留的通用工程決策與 package 基線繼續有效。
 
 | ID | 日期 | 狀態 | 決策與理由 | 代價／重新評估條件 |
 | --- | --- | --- | --- | --- |
 | ADR-001 | 2026-10-23 | **由 ADR-008 取代** | 前版採 `backend/modules/<name>/` feature module、模組內分層及 `runtime/composition.py` 組裝。 | 保留此紀錄解釋既有版本；不得再作新增 package 的規範。 |
-| ADR-002 | 2026-10-23 | 採用 | 不將 PdM 模型、Global → Fab → Tool 或診斷 pipeline 寫入通用核心；原稿保存參考。 | 首個應用須定義自身 domain、階層設定與流程，不能假設通用平台已提供這些語意。 |
+| ADR-002 | 2026-10-23 | 採用 | 不將特定產品模型、組織階層或固定業務流程寫入通用核心。 | 首個應用須定義自身 domain、階層設定與流程，不能假設通用平台已提供這些語意。 |
 | ADR-003 | 2026-10-23 | 信任模型保留；實體位置由 ADR-008 取代 | 插件使用受信任、明確註冊的 Python 實作，於 lifespan 建立並注入；前版模組內 `plugins/` 位置不再使用。 | Python import 執行程式；AST checker 不提供 sandbox。第三方分發／熱更新前須另定契約版本、簽章、artifact 驗證與程序隔離。 |
 | ADR-004 | 2026-10-23 | 採用 | 開發可用單程序 memory；共享任務採 Taskiq＋RabbitMQ、Redis TTL 快照。先寫終態再 ack，明列不確定提交與重送界線。 | 無 outbox、跨儲存交易、自動業務重試或永久結果；關鍵副作用需持久冪等與 reconciliation。 |
 | ADR-005 | 2026-10-23 | 採用 | 計算容量使用 memory 或 Redis lease，具 owner token、續租與 fencing token；失效時取消 cooperative 工作。 | 不能殺死 Python thread，也不能保證舊持有者停止寫入；外部 adapter 必須檢查 fencing，Redis failover／災難復原需另訂策略。 |
@@ -35,7 +35,7 @@ ADR-015 是未納入 Git 的早期提案編號，不代表已採用的額外契�
 | ADR-007 | 2026-10-23 | 內向抽象原則保留；檢查規範由 ADR-009 更新 | infrastructure 使用 TaskResolver 與 domain export policy，避免具體 application 耦合；靜態檢查搭配行為測試。 | 靜態 import 不能驗證反射、re-export 語意、外部副作用或所有 SOLID 特性。 |
 | ADR-008 | 2026-10-23 | **採用；取代 ADR-001 及 ADR-003 的 package 位置** | 採用使用者 SVG 的實體架構與命名：根目錄 `bootstrap/`，以及 `src/{api,services,application,domain,plugins,infrastructure,config,utils,shared_models}`。 | 更改 Python import 路徑，跨層同一能力的檔案不再集中於 feature package；須用一致能力名稱、規範與靜態檢查維持可追溯性。 |
 | ADR-009 | 2026-10-23 | 採用；更新 ADR-007 的邊界守門 | 按實體層驗證向內 import；保留穩定 facade、跨層啟動描述與 API／worker 共用使用案例。 | facade 不能重出口外層造成反向依賴；明確註冊不是安全 sandbox，也不提供動態外掛相容性保證。 |
-| ADR-010 | 2026-10-24 | **採用；通用定位優先於舊領域描述** | 將範本限定為通用 server 平台；保留 Application Factory、分層、契約與擴充點，產品模型與流程由應用提供。 | 歷史原稿與驗證證據不改寫；新增應用仍須定義 schema、授權、資源及副作用契約。 |
+| ADR-010 | 2026-10-24 | **採用；通用定位優先於舊領域描述** | 將範本限定為通用 server 平台；保留 Application Factory、分層、契約與擴充點，產品模型與流程由應用提供。 | 歷史材料不作現行規範；新增應用仍須定義 schema、授權、資源及副作用契約。 |
 
 ## 歷史決策詳細說明（2026-10-23）
 
@@ -53,7 +53,7 @@ ADR-015 是未納入 Git 的早期提案編號，不代表已採用的額外契�
 - `src/plugins/{inference,heuristics,interceptors}` 實作 domain 策略；`src/infrastructure/{persistence,messaging,locking,downstream}` 實作 outbound ports。身份技術 adapter 另列 `infrastructure/security.py`。
 - `src/config`、`src/utils`、`src/shared_models` 按需使用，不能充當繞過邊界的共用資料夾。
 
-SVG 的業務標籤未變成預設行為。`application/hierarchy.py` 保留不帶政策的擴充位置；沒有 Fab／Tool 設定解析。`application/orchestration.py` 管理既有背景 kernel 使用案例接入；沒有預設 Lock → Fetch → Evaluate → Publish 診斷流程。`plugins` 的目錄存在不代表已有模型／規則／interceptor 實作。這保留 ADR-002 的通用核心界線。
+SVG 的業務標籤未變成預設行為。`application/hierarchy.py` 保留不帶政策的擴充位置；沒有預設業務階層設定解析。`application/orchestration.py` 管理既有背景 kernel 使用案例接入；沒有預設 Lock → Fetch → Evaluate → Publish 診斷流程。`plugins` 的目錄存在不代表已有模型／規則／interceptor 實作。這保留 ADR-002 的通用核心界線。
 
 新增應用沿 `domain/<capability>`、`application/<capability>`、`api/<capability>` 及相應 plugins／infrastructure 模組協作。組裝描述放在 `bootstrap/`，不再建立 `backend/modules/<name>/`。具體規則見 [Package 與模組規範](../module-spec.md)。
 
@@ -63,7 +63,7 @@ SVG 所示 `src/domain/models.py`、`src/domain/ports.py` 聚合內層穩定契�
 
 保留 `ModuleDefinition`、`ModuleContext`、`ModuleExports`、`ModuleCatalog`、`build_modules()` 及 `create_app(..., modules=...)` 的 Python 註冊契約，實作移至 `bootstrap`。此處 module 指跨層功能的啟動描述，不代表 feature module 實體目錄。依賴排序、資源 rollback、反向關閉、任務 namespace 與測試注入能力繼續使用。
 
-`bootstrap.plugin_loader.PluginBinding(name, implementation, contract_version="solution-kernel/v1")` 與 `load_approved_plugins()` 只處理受信任且明確選入的 kernel bindings；檢查 `<capability>.<local_name>`、重名、契約識別、KernelSpec 版本／kind 及 execute 為 async function／async callable。`ModuleCatalog` 實際使用此驗證器，不從 request／queue 決定 import 路徑；它不保證 async 函式內不阻塞或可取消，也不驗證模型內容、簽章或外部核准。`bootstrap.config.load_settings()` 是入口實際使用的設定載入點；`src/services/lifecycle.py` 登記 dispatcher、active operations、threads 的關閉順序。`src/application/registry.py` 查找已註冊任務；它不負責按工廠身份自動選擇演算法。API 與 worker 各自建立資源，直接重用 application 使用案例，worker 不經 API 轉送。
+`bootstrap.plugin_loader.PluginBinding(name, implementation, contract_version="solution-kernel/v1")` 與 `load_approved_plugins()` 只處理受信任且明確選入的 kernel bindings；檢查 `<capability>.<local_name>`、重名、契約識別、KernelSpec 版本／kind 及 execute 為 async function／async callable。`ModuleCatalog` 實際使用此驗證器，不從 request／queue 決定 import 路徑；它不保證 async 函式內不阻塞或可取消，也不驗證模型內容、簽章或外部核准。`bootstrap.config.load_settings()` 是入口實際使用的設定載入點；`src/services/lifecycle.py` 登記 dispatcher、active operations、threads 的關閉順序。`src/application/registry.py` 查找已註冊任務；它不負責按業務身份自動選擇演算法。API 與 worker 各自建立資源，直接重用 application 使用案例，worker 不經 API 轉送。
 
 CI 守門應依新分層攔截 domain 反向 import、application 選擇具體 adapter、API 存取 infrastructure、plugins 與 infrastructure 直接耦合等問題。行為、動態 import、第三方副作用及資源 ownership 仍需審查與測試；穩定公開名稱不等於任意重出口皆合理。
 
@@ -78,7 +78,7 @@ CI 守門應依新分層攔截 domain 反向 import、application 選擇具體 a
 - HTTP transport schema 由 API 驗證；訊息 adapter 解碼 queue envelope，handler 必須在 application 邊界驗證其專屬使用案例輸入，domain 維持資料不變量與政策。現行 kernel 使用通用 JSON payload，尚無逐 kernel 的 schema registry；此決策不宣稱已新增該能力。
 - 新應用以 capability 沿各層新增，由 `bootstrap` 明確選入；不得把單一產品模型或固定流程加入預設啟動清單、共用 DTO 或通用 adapter。
 
-本次保留歷史決策、原始 references 與既有 evidence，不改寫歷史輸出。現行交付文件、架構圖及擴充規範採通用術語；原稿僅作來源追溯。詳見 [術語規範](../glossary.md)、[軟體設計規格](../software-design.md) 與 [模組規範](../module-spec.md)。
+保留通用歷史決策與取代關係。現行交付文件、架構圖及擴充規範採通用術語。詳見 [術語規範](../glossary.md)、[軟體設計規格](../software-design.md) 與 [模組規範](../module-spec.md)。
 
 ## 待需求確定的決策
 
@@ -121,3 +121,8 @@ lifecycle behavior and separate external qualification requirements.
 
 [ADR-024 Dataset discovery and immutable build provenance](024-dataset-discovery-lineage.md)
 defines SQL receipt identity, atomic publication, input visibility and legacy incomplete lineage.
+
+## Current additional decisions
+
+- [ADR-025 — Governed self-service and durable dataset builds](025-self-service-and-dataset-build.md)
+- [ADR-026 — Runtime recovery and external consistency](026-runtime-recovery.md)

@@ -6,7 +6,7 @@ Baseline: master `a5c3847f06deba4c4822556e98b8151b82453dff`, after PR #9.
 
 ## Decision and preserved contracts
 
-Keep the approved MLP/EBM handlers, trainers, features, losses, Dataset rules,
+Keep the approved approved workload handlers, trainers, features, losses, Dataset rules,
 checkpoint/bundle formats, Evaluation, Approval, Outbox and SQL owner-token fencing.
 No SQL migration, dependency or new workload is required. Keep the local adapter
 as default. The opt-in `minikube-training` overlay extends native Serving with a

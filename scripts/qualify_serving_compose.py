@@ -38,7 +38,7 @@ project = [
     "-p",
     "pr-b-" + run_id[:12],
     "-f",
-    str(source / "docs/evidence/serving-runtime-recovery/compose.yaml"),
+    str(source / "scripts/fixtures/serving-recovery/compose.yaml"),
 ]
 if override := os.environ.get("PRB_COMPOSE_OVERRIDE"):
     project.extend(("-f", str(Path(override).resolve())))

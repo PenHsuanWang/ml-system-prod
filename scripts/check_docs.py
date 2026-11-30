@@ -68,7 +68,8 @@ def main():
         ROOT / name
         for name in sorted(tracked)
         if name.startswith("docs/")
-        or name == "README.md"
+        or name in {"README.md", "AGENTS.md"}
+        or (name.startswith("specs/") and name.endswith(".md"))
         or (name.startswith("deploy/") and name.endswith(".md"))
     ]
     errors = []

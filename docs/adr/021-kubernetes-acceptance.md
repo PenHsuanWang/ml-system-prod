@@ -13,7 +13,7 @@ manufacture physical-stop evidence or release reservations by deleting records.
 
 Provision only synthetic datasets and scoped dev reviewer/viewer/foreign-tenant
 accounts as fixtures. The acceptance overlay explicitly selects a named
-`engineering-test-only` EBM policy while retaining the strict production entrypoint
+`engineering-test-only` reference workload policy while retaining the strict production entrypoint
 and model environment. Its namespace alone is the disposable test boundary. Those settings
 must never enter the reusable production base or other qualification profiles.
 An engineering approval exercises the existing approval contract in the isolated namespace; it is not
@@ -22,7 +22,7 @@ enterprise-data, model-quality or production approval.
 Exercise MLP training/evaluation/approval/inference, idempotent admission,
 authorization and tenant isolation, real quality rejection, approved update and
 rollback, failed-candidate route preservation, ACTIVE runtime reconstruction,
-Control/Gateway restart and EBM raw-input/builder/model lineage. Reuse the seven
+Control/Gateway restart and reference workload raw-input/builder/model lineage. Reuse the seven
 real Training fault scenarios in this same namespace, including same-fit Control
 takeover, cancel, deadline, drain and Redis/manual-ACK gating.
 

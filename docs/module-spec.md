@@ -262,7 +262,7 @@ Service／Supervisor 沒有 provider-specific dispatch。Generic factory 新增�
 
 - `src/domain/ingestion/` 保存純 DTO、合法狀態、identity／bounds／digest invariants 與安全錯誤；不依賴 FastAPI、SQLAlchemy、Spark、Kafka 或 MLflow。
 - `src/application/ingestion/ports.py` 定義這個使用案例消費的窄 Workflow Ports。Registry、Service、Supervisor 只依注入契約，不依具體 File／Databricks／Kafka Adapter。
-- `src/infrastructure/ingestion/` 實作檔案 FD 存取、JSONL Staging／Raw Store 與 SQL Source／Job／Raw metadata；不承載 EBM feature engineering。
+- `src/infrastructure/ingestion/` 實作檔案 FD 存取、JSONL Staging／Raw Store 與 SQL Source／Job／Raw metadata；不承載 workload-specific feature engineering。
 - `src/api/ingestion/` 處理嚴格 envelope、actor 與安全 metadata HTTP 回應；高成本檔案擷取不在 request handler 執行。
 - `bootstrap/ingestion_wiring.py` 負責具體建構、approved roots 與 `(adapter_type, version, capabilities)` 註冊；`bootstrap/ingestion_cli.py` 提供 operator／worker 入口。
 
@@ -272,4 +272,4 @@ Service／Supervisor 沒有 provider-specific dispatch。Generic factory 新增�
 
 File Batch Ingestion 使用獨立 durable SQL queue 與 migration `0006_ingestion`，不復用 Training 的模型 binding／evaluation finish 契約。Snapshot publication 前需先保存 owner-fenced exact intent；發布後 SQL commit 失敗必須保留同一候選對帳，不得盲目重新擷取來源。取消在 intent 前生效，intent 後回 409；沒有新增 ingestion AMQP ACK。
 
-新的 Source Adapter 應以 Bootstrap registration 及共用 Adapter Contract Tests 擴充，不修改穩定 Service／Job state machine。EBM DatasetBuilder 已實作，操作見 EBM 使用說明；Streaming、其他 Builder 與多格式 Raw Snapshot 仍各自需要版本化契約及驗收。
+新的 Source Adapter 應以 Bootstrap registration 及共用 Adapter Contract Tests 擴充，不修改穩定 Service／Job state machine。核准 DatasetBuilder 已實作，操作見 ML runtime guide；Streaming、其他 Builder 與多格式 Raw Snapshot 仍各自需要版本化契約及驗收。

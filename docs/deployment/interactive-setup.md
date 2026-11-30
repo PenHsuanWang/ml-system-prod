@@ -93,7 +93,7 @@ definitions 必須在共享 runtime root 外。初始化建立所需目錄，保
 | Paths／ports／resources／deadlines | 沿用 `.env.ml.production.example` 的 keys；可選逐欄檢視進階值，最終檢查 port、UID／GID、positive limits、heartbeat／stale 與 ACK timeout 關係 |
 
 外部 profile 沿用已存在的 artifact proxy 契約，application 不另保存直接 S3 憑證。
-所有數值預設是設定起點，不是經核准的容量或 SLO。EBM 品質政策可保留原值或載入
+所有數值預設是設定起點，不是經核准的容量或 SLO。reference workload 品質政策可保留原值或載入
 已核准 JSON；空值保持 unqualified，不自動加入 engineering permissive policy。
 完整欄位／角色矩陣見[設定參考](../configuration-reference.md)及
 [Day-1 手冊](day1-deployment-runbook.md)。

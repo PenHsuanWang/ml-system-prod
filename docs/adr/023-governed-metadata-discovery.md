@@ -31,5 +31,5 @@ semantics. An empty filtered page can still have a continuation. All source
 configuration digests, legacy contracts and downstream lifecycle remain unchanged.
 
 See [operator workflow](../runtime-source-management.md#governed-runtime-metadata-discovery)
-and [implementation plan](../plans/governed-discovery.md). External Databricks and
+and [governed metadata discovery](../runtime-source-management.md#governed-runtime-metadata-discovery). External Databricks and
 site-specific Kubernetes discovery remain separate qualification requirements.

@@ -21,6 +21,11 @@
 > **本版變更依據**：[初次審查](https://github.com/PenHsuanWang/ml-system-prod/blob/55dd2266395801b0dbeea40d34f4f92276fb6ac3/docs/architecture-review-2026-10-29.md)、[v1.2 複查](https://github.com/PenHsuanWang/ml-system-prod/blob/55dd2266395801b0dbeea40d34f4f92276fb6ac3/docs/architecture-review-2026-10-29-v1.2.md) 與 [ADR-014](adr/014-implementation-baseline.md)。使用者已要求開始 Python 實作；本版收斂必要的技術契約，產品留存／SLO 與正式驗收仍維持待核准。
 > **Source of Truth**：衍生 ML System 的候選文件位於 `docs/pytorch-ml-system-*.md`；根目錄 v1.0 為歷史副本。實作範圍及實測證據另見 [Implementation Status](implementation-status.md)，不得由設計文字推定已交付功能。
 
+## Current baseline reconciliation (2026-11-30)
+
+The existing implementation includes governed batch ingestion and metadata discovery, explicit durable dataset builds, scoped training/registry/deployment discovery, prediction publication, local/VM and opt-in Kubernetes runtime adapters, and bounded dependency recovery. See [current architecture](architecture.md), [implementation status](implementation-status.md), [ADR-025](adr/025-self-service-and-dataset-build.md) and [ADR-026](adr/026-runtime-recovery.md). These accepted decisions and verified current code supersede conflicting earlier proposals. The numbered design sections below retain original rationale, invariants and illustrative targets for traceability; example SQL, DTOs, milestone plans and diagrams are not an assertion of current wire schema or deployed topology. Check actual source and executable tests before implementing.
+
+
 ## 0. 文件契約與設計邊界
 
 ### 0.1 目標

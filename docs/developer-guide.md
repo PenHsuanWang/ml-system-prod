@@ -1151,7 +1151,7 @@ async def test_routes_map_domain_errors() -> None:
 
 本手冊的 22 個 Python 區塊是通用 `items` 能力教學，不是 ML Training／Serving
 或已安裝的業務功能。原始測試 fixtures 與歷史執行證據保留於
-[範例證據](evidence/developer-guide-2026-10-24/README.md)。歷史通過不代表新 source 通過。
+`scripts/verify_guide.py` 的可重跑驗證。歷史通過不代表新 source 通過。
 
 ```sh
 python scripts/verify_guide.py --materialize-only --output-dir var/guide-validation
@@ -1166,6 +1166,6 @@ scope 與完整服務回歸見 [驗證入口](implementation-status.md#驗證入
 
 新增模型使用 [Workload Contract v1](workload-extension-contract.md)，新增來源使用
 [Data Ingress 指南](data-ingress-implementation.md)；既有 File／Databricks batch 與
-EBM DatasetBuilder 已實作。Raw Snapshot、DatasetVersion、Training、Evaluation／
+核准 DatasetBuilder 已實作。Raw Snapshot、DatasetVersion、Training、Evaluation／
 Approval 與 Deployment 的完成條件各自獨立。Kafka、Remote Executor、Calibration／
-RUL 與自動 ingestion-to-build 仍是後續工作，見 [實作狀態](implementation-status.md)。
+工作負載專屬分析與自動 ingestion-to-build 仍是後續工作，見 [實作狀態](implementation-status.md)。

@@ -6,7 +6,8 @@ runtime plugin API; both are exposed as read-only mappings after validation.
 | Exact approved Recipe | Workload ID | Training handler |
 | --- | --- | --- |
 | `nn_classifier@1.0.0` | `nn_classifier` | `_train_mlp` |
-| `ebm_poc_replay_v1@1.0.0` | `ebm_poc_replay_v1` | `_train_ebm` |
+
+The table shows the generic classifier example, not a complete registry. Inspect the actual approved mapping and authenticated recipe discovery for all other profiles.
 
 `src/domain/training/workloads.py` defines the immutable `WorkloadContract` values
 and explicitly constructs `APPROVED_WORKLOADS`. `workload_for_spec()` remains the
@@ -17,8 +18,7 @@ ID fail during construction. Distinct Recipe versions may share the same identic
 contract; incompatible contracts need distinct Workload IDs.
 
 Compatibility remains unchanged: legacy MLP specs may omit workload metadata and
-receive the existing MLP defaults. Explicitly supplied metadata must match. EBM
-specs require all existing workload/component fields. Workload IDs, evaluator
+receive the existing MLP defaults. Explicitly supplied metadata must match. Other approved workload specs must provide all required workload/component fields. Workload IDs, evaluator
 versions, runtime compatibility IDs, input/output schemas and artifact profiles
 retain their existing meanings and values.
 
@@ -43,10 +43,9 @@ To add a workload in a future reviewed PR:
    with any separately reviewed admission/resource/dataset contracts it needs.
 
 Registrations never come from requests, environment variables, import paths, class
-names or user-supplied callables. There is no dynamic discovery, third workload,
-new dependency or persistent registry in v1. Recipe admission, public request
+names or user-supplied callables. There is no dynamic registration or persistent plugin registry in this contract. Recipe admission, public request
 schemas, Supervisor/Worker/Outbox behavior, Evaluation, Serving and Deployment
 extension remain separate concerns; registration alone does not enable them.
 
 Focused verification: `python -m pytest tests/ml/test_workload_dispatch.py -q`.
-Existing MLP/EBM child, training/resume and platform regressions remain applicable.
+Existing approved-workload child, training/resume and platform regressions remain applicable.

@@ -20,6 +20,11 @@ Compose／K8s profile、runtime 常數或 production 驗收紀錄。
 
 ---
 
+## Current baseline reconciliation (2026-11-30)
+
+The existing implementation includes governed batch ingestion and metadata discovery, explicit durable dataset builds, scoped training/registry/deployment discovery, prediction publication, local/VM and opt-in Kubernetes runtime adapters, and bounded dependency recovery. See [current architecture](architecture.md), [implementation status](implementation-status.md), [ADR-025](adr/025-self-service-and-dataset-build.md) and [ADR-026](adr/026-runtime-recovery.md). These accepted decisions and verified current code supersede conflicting earlier proposals. The numbered design sections below retain original rationale, invariants and illustrative targets for traceability; example SQL, DTOs, milestone plans and diagrams are not an assertion of current wire schema or deployed topology. Check actual source and executable tests before implementing.
+
+
 ## 0. Executive Summary
 
 本系統以 FastAPI 為 HTTP 控制介面、PyTorch 為 Neural Network 訓練／推論引擎、MLflow 為 Experiment Tracking／Model Registry／Artifact 管理服務，支援從資料版本固定、模型訓練、評估與核准，到固定模型版本部署、線上預測及回滾的完整生命週期。

@@ -36,7 +36,7 @@ Private files and credentials remain below ignored var/ and never enter Git.
 The configure step is restricted to this isolated namespace. It sets a 60-second
 training timeout, 10-second queue budget and one-second cancellation grace for
 bounded engineering fault tests; it does not alter the reusable production
-configuration or EBM quality policy. EBM training/evaluation is verified without
+configuration or reference workload quality policy. reference workload training/evaluation is verified without
 granting Model Approval or claiming product-quality acceptance.
 
 ## Executed qualification
@@ -46,7 +46,7 @@ It has no Kubernetes API token and a two-hour deadline. All training requests th
 use Management HTTP, the real SQL Outbox/Relay, RabbitMQ and Taskiq Worker. The
 operator never calls a trainer directly or edits SQL job/ownership/terminal states.
 
-The runner exercises MLP and EBM training, technical snapshots and manual ACK;
+The runner exercises approved workloads training, technical snapshots and manual ACK;
 pauses a compute group in its original Supervisor PID namespace to test cancel
 and independent guardian deadline; kills the Taskiq child while its guardian and
 same fit remain alive, waits for Control's fenced takeover and resumes that same
