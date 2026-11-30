@@ -589,8 +589,8 @@
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 28064,
-      "sha256": "31f2ef6b01d6462af05fdb505891afa094f9e204fdb6cf8391c804a26c988f39"
+      "bytes": 28926,
+      "sha256": "daff98c0cc629e17df425d5e9a33ad2e8a3d2115d632dd2186b3580764e57361"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -1264,8 +1264,8 @@
     },
     {
       "path": "docs/reviews/serving-runtime-recovery.md",
-      "bytes": 4603,
-      "sha256": "2c3419d3e8c68018b6cfe3ff7d57eb15d48e48c353a63a721e817e6ba95d8c01"
+      "bytes": 29104,
+      "sha256": "d9688cf73f396dc25d00b24641df01833e9e42e9263a892f77ce1896327f2b3a"
     },
     {
       "path": "docs/reviews/wp1-api-foundation-report.md",
@@ -1304,8 +1304,8 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 17892,
-      "sha256": "f4c86b9fe9030e79e6d0d2760b6bb4b5a04cdadfadb4f9cac7666b9bb096658a"
+      "bytes": 18588,
+      "sha256": "7b5ae758231db3e9e704d0c2f06e0d6297bd78365a88382ee36dd052a2c48251"
     },
     {
       "path": "docs/runtime-source-management.md",

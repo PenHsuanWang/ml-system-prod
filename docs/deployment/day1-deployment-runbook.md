@@ -285,6 +285,23 @@ Management 與 Gateway 主要檢查 App DB／Identity，Ingestion health 檢查�
 它們不代表 Warehouse OAuth、MLflow write/read、資料完整性或模型品質已通過。
 Gateway readiness 也不表示某個 model generation 已載入；仍需完成 ACTIVE 與實際 prediction。
 
+### 重建 Control 與 Gateway
+
+使用同一個已核准的 release、設定、Compose project 與持久化 execution／artifact
+storage。先停止 Gateway，再重建 Control，最後重建 Gateway 以加入新的 network
+namespace。預留推論維護窗口，執行完後以已授權的 synthetic prediction 驗證服務。
+
+```sh
+ml_release_compose stop gateway
+ml_release_compose up -d --no-deps --force-recreate control
+ml_release_compose up -d --no-deps --force-recreate gateway
+```
+
+已加入 Serving lifetime lock 協定的 ACTIVE deployment，可由 Control 在確認
+舊程序已停止、SQL 路由仍授權且原 artifact 可驗證後復原。遇到舊版或遺失的
+ownership 記錄時，先保留執行目錄與日誌並完成維運資格核對。
+[Serving 復原與維運核對程序](../reviews/serving-runtime-recovery.md#operator-procedure)
+
 ## 8. 首筆真實 Databricks ingestion 與 digest 驗證
 
 Management API 啟動並就緒後，使用核准帳號登入，再 GET `/api/v1/identity/me`。
