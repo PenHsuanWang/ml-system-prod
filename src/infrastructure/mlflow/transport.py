@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -79,6 +80,10 @@ class MLflowTransport:
                         timeout=remaining,
                         env={
                             **os.environ,
+                            # Older SDK artifact repositories resolve the
+                            # explicit client URI through child-local settings.
+                            "MLFLOW_TRACKING_URI": self.uri,
+                            "MLFLOW_REGISTRY_URI": self.uri,
                             "MLFLOW_HTTP_REQUEST_TIMEOUT": str(transport_timeout),
                             "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
                             "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
@@ -192,6 +197,10 @@ def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
 def main() -> None:
     from mlflow import MlflowClient
     from mlflow.utils import rest_utils
+
+    # Older SDKs raise urllib3 RetryError on the first retryable HTTP status
+    # even with zero retries requested. Keep the response for verification.
+    rest_utils.http_request = partial(rest_utils.http_request, raise_on_status=False)
 
     # The SDK's RestException can preserve its JSON code while discarding the
     # HTTP status. Keep the typed status before crossing the isolation boundary.
