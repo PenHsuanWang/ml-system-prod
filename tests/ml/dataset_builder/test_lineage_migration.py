@@ -121,3 +121,89 @@ def test_mlflow_ledger_upgrade_preserves_preexisting_job_and_empty_downgrade(mig
         command.upgrade(config, "head")
     finally:
         engine.dispose()
+
+
+def test_training_liveness_upgrade_preserves_legacy_identity_and_deferral(migration_url):
+    from sqlalchemy import MetaData, Table, update
+
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = migration_url
+    command.upgrade(config, "0010_mlflow_tracking")
+    engine = create_engine(migration_url)
+    try:
+        metadata = MetaData()
+        jobs = Table("training_jobs", metadata, autoload_with=engine)
+        attempts = Table("training_attempts", metadata, autoload_with=engine)
+        outbox = Table("outbox_events", metadata, autoload_with=engine)
+        with engine.begin() as connection:
+            connection.execute(
+                jobs.insert().values(
+                    id="legacy-job",
+                    tenant_id="tenant",
+                    owner_id="actor",
+                    state="RUNNING",
+                    phase="FIT",
+                    revision=9,
+                    current_attempt_id="legacy-fit",
+                    spec_json="{}",
+                    spec_digest="a" * 64,
+                    created_at=1,
+                    deadline=2,
+                    queue_deadline=1,
+                    cancel_requested=False,
+                )
+            )
+            connection.execute(
+                attempts.insert().values(
+                    id="legacy-fit",
+                    job_id="legacy-job",
+                    number=1,
+                    state="LOST",
+                    phase="FIT",
+                    revision=4,
+                    heartbeat_at=1,
+                    reconciliation_count=5,
+                    execution_ref="original",
+                )
+            )
+            connection.execute(
+                outbox.insert().values(
+                    id="legacy-command",
+                    job_id="legacy-job",
+                    attempt_id="legacy-fit",
+                    spec_digest="a" * 64,
+                    state="PUBLISHED",
+                    lease_until=0,
+                    next_retry_at=0,
+                    tries=1,
+                    context_json="{}",
+                )
+            )
+        command.upgrade(config, "head")
+        from src.infrastructure.persistence.ml_database import (
+            attempts as upgraded_attempts,
+        )
+        from src.infrastructure.persistence.ml_database import (
+            outbox as upgraded_outbox,
+        )
+
+        with engine.connect() as connection:
+            prior = connection.execute(select(upgraded_attempts)).mappings().one()
+            assert prior["launch_intent"] is None and not prior["physical_stopped"]
+            assert prior["execution_ref"] == "original" and prior["reconciliation_count"] == 5
+            delivery = connection.execute(select(upgraded_outbox)).mappings().one()
+            assert delivery["id"] == "legacy-command" and delivery["state"] == "PUBLISHED"
+            assert delivery["delivery_due"] == 0 and not delivery["delivery_settled"]
+        with pytest.raises(RuntimeError, match="outstanding training delivery"):
+            command.downgrade(config, "0010_mlflow_tracking")
+        with engine.begin() as connection:
+            connection.execute(
+                update(upgraded_outbox).values(delivery_settled=True, delivery_due=None)
+            )
+        command.downgrade(config, "0010_mlflow_tracking")
+        assert "launch_intent" not in {
+            column["name"] for column in inspect(engine).get_columns("training_attempts")
+        }
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

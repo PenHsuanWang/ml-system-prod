@@ -71,23 +71,25 @@ requires an explicit decision about the retained local data.
 
 ## Operational rules
 
-Only Worker launches new fits. Only Control takes stale SQL ownership in the Pod
-profile. A Worker crash/redelivery may observe an existing fit; it must not relaunch
-it. Control is a remote observer/finalizer and cannot access another Pod's PID.
-The guardian is trusted static compute supervision, not another business owner.
+Only Worker launches new fits. The Control Training lane owns stale SQL claims
+and finalizes verified output. A new broker copy may wait for safe admission
+while Control observes the old attempt. The guardian remains scoped compute
+supervision. Control uses no foreign PID signaling or additional RBAC.
 
-The physical training-slot intent outlives process/Pod/SQL lease uncertainty. Do
-not remove `active-training.json`, edit SQL owner tokens, forge stopped receipts
-or force-delete resources to free it. Missing or contradictory identity/receipt,
-API failure or lost dispatch remains NEEDS_RECONCILIATION and unacked. Recovery
-budget exhaustion does not prove death. Node/CSI failure needs site-specific
-physical fencing and an authorized operational recovery procedure.
+The physical training-slot intent remains reserved through process, Pod and
+SQL lease uncertainty. Keep `active-training.json`, the guardian receipt and
+the SQL execution reference intact. Missing or contradictory evidence leaves
+the attempt unresolved. Recovery-budget escalation initiates paced
+re-observation. Node and CSI failures still require an authorized procedure
+that establishes physical fencing.
 
-Cancel, deadline and drain commit terminal state only after physical confirmation.
-A drained fit fails with SUPERVISOR_DRAIN unless user cancellation won; retry uses
-the existing explicit retry API. SQL terminal state plus exact intent validation
-precedes Redis evidence, which precedes transport ACK. Redis failure may hold the
-next delivery; it never revokes an already committed SQL result or authorizes refit.
+Cancel, deadline and active-fit drain retain physical stop proof. A completed
+fit interrupted during drain retains its result for Control. SQL terminal state
+and exact command precede Redis persistence, followed by positive ACK.
+A Redis outage causes a committed SQL deferral followed by negative
+disposition. The same command can return when Redis recovers. See the
+[delivery runbook](../ml-runbook.md#broker-and-tracking-failures) for backlog
+and recovery diagnostics.
 
 The overlay adds only get-Pod API permission to Supervisor/Control. It grants no
 Secret read, Pod exec/delete or cluster-wide rights. Taskiq stops admission on its

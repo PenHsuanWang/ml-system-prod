@@ -485,3 +485,20 @@ Workers resolve exact SQL catalog definitions at execution. Legacy templates
 and worker-only credentials retain their existing contracts.
 See [runtime source management](../runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
+
+### Training delivery during a PR-D rollout
+
+Quiesce the old Supervisor and relay, apply schema `0011_training_liveness`,
+then start the upgraded roles together. Control uses independently supervised
+Training, Deployment, Tracking and queue-deadline work. A blocked Training lane
+can coexist with a healthy Deployment lane. Confirm the separate summaries and
+inspect the SQL delivery schedule for prolonged non-terminal or Redis outages.
+
+Control stops scheduling on SIGTERM and joins in-flight operations before SQL
+disposal. The deployment's existing termination grace is the external hard
+boundary. Preserve the execution store and PostgreSQL when replacing role
+containers so the next process can observe the same evidence. Downgrade
+requires clearing all outstanding obligations via normal delivery and stopping
+the upgraded roles before returning to earlier admission behavior. See
+[delivery recovery](../ml-runbook.md#ownership-and-recovery) and the
+[PR-D report](../reviews/reconciliation-liveness.md).

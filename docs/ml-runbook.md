@@ -197,17 +197,52 @@ features，EBM 每次 1–16 筆 `[7,4,9,31]` precomputed spectrogram，固定 s
 
 Management readiness checks App DB and Mongo Identity. Serving requires a trusted DeploymentSpec, runtime/code match, complete artifact verification and golden inference. A loaded model does not query MLflow per prediction; current authorization still applies.
 
-Inspect durable Job/attempt state before acting. A stale heartbeat is not death proof. The executor saves a stable launch record before spawning. Local execution records host, boot ID, PID and start ticks; Pod Training also freezes Pod UID, container ID, execution/attempt and original launch identity, with a scoped guardian stop receipt. Missing identity remains UNKNOWN and never triggers a second fit. Recycled PIDs are never signaled.
+Inspect durable Job/attempt state before acting. Control owns stale recovery for
+both Local and Pod Training. Local admission checks the database's physical
+training slot. A completed fit has a fenced physical-stop checkpoint before
+external finalization, so another fit can enter while that result remains
+unresolved. An unknown fit continues to reserve capacity. Pod Training retains
+its native guardian slot and UID/container-bound stop receipt.
 
-`python -m bootstrap.ml_cli control --once` scans stale executions and desired deployments. Automatic recovery is bounded to five claims; `RECONCILIATION_BUDGET_EXHAUSTED` requires investigation. Unknown execution remains nonterminal. Do not edit SQL to fake success/cancellation. Operator intervention must first establish physical executor state; no unsafe force-success endpoint exists.
+The stable launch intent is committed before spawn, and the spawn is fenced
+against ownership transfer. A new attempt explicitly recorded as never reaching
+launch intent can be closed when its original owner is fenced. Legacy or
+contradictory metadata stays unresolved. Local foreign PID namespace or boot
+identity leaves stop unconfirmed. Keep execution evidence and obtain verified
+physical identity through the approved platform procedure before intervention.
+
+Control runs independent Training, Deployment, Tracking (when using MLflow)
+and SQL queue-deadline iterations. `python -m bootstrap.ml_cli control --once`
+joins one iteration of each enabled lane. At five recovery acquisitions,
+`RECONCILIATION_BUDGET_EXHAUSTED` marks escalation. Re-observation remains
+eligible with capped exponential pacing at up to 300 seconds. Job identity,
+output, capacity ownership and immutable deadlines still apply.
 
 ## Broker and tracking failures
 
-Outbox retries retain command identity, back off with jitter, and become DEAD after 20 publication attempts. Alert on age, DEAD publication and uncertain attempts. Repair topology before reviewed replay. Returned/nacked/ambiguous publication is never marked successful.
+The relay leases initial publications and retains the existing DEAD state after
+20 initial attempts. Before attempting publication, it also records a
+slow fallback for confirmation loss and broker delivery exhaustion. For unresolved work, the Worker commits a paced
+schedule for the same command ID, then negatively disposes the original
+delivery. An active fit or finalization is observed from SQL by Control. The
+relay sends another copy when its schedule is due and the job is eligible for
+admission or terminal replay. Default QoS and Worker concurrency remain one.
 
-Worker ACK requires durable terminal evidence and a Redis technical snapshot. Redis is not the Job authority. ACK timeout/channel closure may cause redelivery; claims and final evidence prevent another fit. Queue, compute, cancellation and total finalization deadlines are distinct.
+Positive ACK requires exact terminal SQL evidence followed by a Redis snapshot.
+ACK uncertainty drains the affected consumer so the broker can close the
+channel. SQL scheduling allows replay after quorum delivery exhaustion. Use
+`training.recovery.handoff_committed`, `training.delivery.deferred`,
+`training.delivery.disposition_failed` and `training.message.acked` to distinguish
+the SQL commit, negative disposition, uncertain transport and positive ACK.
+The existing broker dead-letter queue receives rejected copies. Monitor its
+retention and backlog according to site policy. The relay's source is SQL.
 
-Fit success followed by tracking/registration failure preserves the bundle and checkpoint. Recovery finalizes that result and reconciles the registration origin; it does not retrain. Quality rejection retains the report and prevents approval.
+After a fit succeeds, restore the required tracking or artifact dependency and
+let Control finalize the original attempt. A running MLflow FINISH obligation
+keeps its independent retry lease. Restore Redis to allow terminal replay.
+Repair initial DEAD publication according to existing reviewed replay
+procedures. Avoid altering reply evidence or manually releasing capacity.
+Quality rejection remains durable and prevents approval.
 
 ## Deployment failures
 

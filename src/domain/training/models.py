@@ -55,6 +55,7 @@ class TrainingCommand:
 class LeasedCommand:
     command: TrainingCommand
     lease_token: str
+    redelivery: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,3 +94,4 @@ class Claim:
     job: Job
     owner_token: str
     already_complete: bool = False
+    physical_stopped: bool = False

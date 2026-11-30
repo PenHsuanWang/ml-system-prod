@@ -177,3 +177,290 @@ async def test_worker_consumer_starts_with_unreachable_mlflow(components):
             worker.kill()
             worker.wait(timeout=5)
         await publisher.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_real_deferred_finalization_allows_next_fit_and_replays_exact_command(
+    components, actor, intent, tmp_path
+):
+    """Actual broker disposition under QoS 1 with a committed, lost remote reply."""
+    import aio_pika
+    from mlflow import MlflowClient
+    from redis.asyncio import Redis
+    from sqlalchemy import select
+
+    from src.application.training.outbox import OutboxRelay
+    from src.infrastructure.persistence.ml_database import attempts, outbox
+    from src.infrastructure.persistence.tracking_operations import row
+
+    broker_url = os.getenv("ML_TEST_AMQP_URL")
+    redis_url = os.getenv("ML_TEST_REDIS_URL")
+    tracking_url = os.getenv("ML_TEST_TRACKING_RECOVERY_URI")
+    if not all((broker_url, redis_url, tracking_url)):
+        if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
+            pytest.fail("Required delivery liveness needs disposable RabbitMQ, Redis and MLflow")
+        pytest.skip("Disposable RabbitMQ, Redis and MLflow are required")
+    settings = components.settings
+    queue = "liveness-" + uuid4().hex
+    a = components.services.training.submit(actor, "deferred-a", intent)
+    b = components.services.training.submit(actor, "eligible-b", intent)
+    with components.database.transaction() as connection:
+        commands = dict(connection.execute(select(outbox.c.job_id, outbox.c.id)).all())
+    fault = tmp_path / "fault-active"
+    fault.touch()
+    harness = tmp_path / "liveness_worker.py"
+    harness.write_text(
+        """
+import os
+from pathlib import Path
+from bootstrap.ml_worker import broker
+from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+
+original = MLflowTransport.call
+def call(self, phase, *args, **identity):
+    result = original(self, phase, *args, **identity)
+    if (phase == "model_version.create" and identity.get("attempt_id") == os.environ["TEST_ATTEMPT"]
+            and Path(os.environ["TEST_FAULT"]).exists()):
+        raise RemoteFailure("DEPENDENCY_TIMEOUT")
+    return result
+
+MLflowTransport.call = call
+"""
+    )
+    configuration = {
+        **os.environ,
+        "PYTHONPATH": str(tmp_path) + os.pathsep + os.getcwd(),
+        "ML_DEPLOYMENT_ROLE": "supervisor",
+        "ML_DATABASE_URL": settings.database_url,
+        "ML_DATASET_ROOT": str(settings.dataset_root),
+        "ML_ARTIFACT_ROOT": str(settings.artifact_root),
+        "ML_EXECUTION_ROOT": str(settings.execution_root),
+        "ML_TRACKER_BACKEND": "mlflow",
+        "ML_TRACKING_URI": tracking_url,
+        "ML_RABBITMQ_URL": broker_url,
+        "ML_REDIS_URL": redis_url,
+        "ML_QUEUE_NAME": queue,
+        "ML_HEARTBEAT_SECONDS": "1",
+        "ML_STALE_AFTER_SECONDS": "4",
+        "TEST_ATTEMPT": a.attempt_id,
+        "TEST_FAULT": str(fault),
+    }
+
+    async def until(condition, seconds=70):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            assert worker.poll() is None, "Disposable Taskiq Worker exited"
+            if value := await condition():
+                return value
+            await asyncio.sleep(0.1)
+        pytest.fail("Disposable delivery liveness test exceeded its deadline")
+
+    def start_worker(env):
+        with (tmp_path / "worker.log").open("ab") as log:
+            return subprocess.Popen(
+                [sys.executable, "-m", "taskiq", "worker", "liveness_worker:broker",
+                 "--workers", "1", "--max-async-tasks", "1", "--ack-type", "manual"],
+                env=env, stdout=log, stderr=subprocess.STDOUT,
+            )
+
+    def stop_worker(process):
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+    publisher = RabbitMQCommandPublisher(broker_url, queue, settings.ack_timeout_ms)
+    await publisher.start()
+    snapshots = Redis.from_url(redis_url)
+    rabbit = await aio_pika.connect(broker_url)
+    channel = await rabbit.channel()
+    repository = SQLOutboxRepository(components.database)
+    relay = OutboxRelay(repository, publisher)
+    worker = start_worker(configuration)
+    started = time.monotonic()
+    try:
+        # Admit A ahead of B independent of the SQL IDs used to break equal deadlines.
+        items = {item.command.job_id: item for item in repository.lease(2)}
+        for job in (a, b):
+            await publisher.publish(items[job.job_id].command)
+            repository.published(items[job.job_id])
+
+        async def b_acked():
+            return await snapshots.get("ml:ack:" + commands[b.job_id])
+
+        assert json.loads(await until(b_acked))["state"] == "SUCCEEDED"
+        next_done = time.monotonic()
+        pending = components.training.get(a.job_id)
+        assert pending.state not in TERMINAL and pending.phase == "REGISTER"
+        assert await snapshots.get("ml:ack:" + commands[a.job_id]) is None
+        with components.database.transaction() as connection:
+            remote_run = row(connection, a.attempt_id, "RUN")["remote_id"]
+            assert row(connection, a.attempt_id, "VERSION")["state"] == "DISPATCH_POSSIBLE"
+            physical = connection.execute(select(attempts).where(
+                attempts.c.id == a.attempt_id
+            )).mappings().one()
+            assert physical["physical_stopped"] and physical["result_json"]
+            stopped_output = physical["result_json"]
+            first_due = connection.scalar(select(outbox.c.delivery_due).where(
+                outbox.c.id == commands[a.job_id]
+            ))
+        log = (tmp_path / "worker.log").read_text()
+        assert "training.recovery.handoff_committed" in log
+        assert "training.delivery.deferred" in log
+        assert await relay.run_once() == 0
+        queue_state = await channel.declare_queue(queue, passive=True)
+        assert queue_state.declaration_result.message_count == 0
+
+        # Restart the consumer with a genuinely refused Redis endpoint.
+        stop_worker(worker)
+        worker = start_worker({**configuration, "ML_REDIS_URL": "redis://127.0.0.1:1/0"})
+        fault.unlink()
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline and components.training.get(a.job_id).state not in TERMINAL:
+            control = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "bootstrap.ml_cli", "control", "--once",
+                env={**configuration, "ML_DEPLOYMENT_ROLE": "control"},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            assert await asyncio.wait_for(control.wait(), 30) == 0
+            await asyncio.sleep(0.25)
+        recovered_at = time.monotonic()
+        completed = components.training.get(a.job_id)
+        assert completed.state == "SUCCEEDED"
+        binding = components.registry.get_model(actor, completed.model_binding_id)
+        assert binding.run_id == remote_run
+        assert components.training.attempt_result(a.job_id, a.attempt_id) == stopped_output
+
+        async def redeliver_after_redis_error():
+            await relay.run_once()
+            text = (tmp_path / "worker.log").read_text()
+            return text.count("training.delivery.deferred") >= 2
+
+        assert await until(redeliver_after_redis_error, seconds=20)
+        assert await snapshots.get("ml:ack:" + commands[a.job_id]) is None
+        stop_worker(worker)
+        worker = start_worker(configuration)
+
+        async def a_acked():
+            await relay.run_once()
+            return await snapshots.get("ml:ack:" + commands[a.job_id])
+
+        assert json.loads(await until(a_acked, seconds=20))["state"] == "SUCCEEDED"
+        async def settled():
+            with components.database.transaction() as connection:
+                return connection.scalar(select(outbox.c.delivery_settled).where(
+                    outbox.c.id == commands[a.job_id]
+                ))
+
+        await until(settled, seconds=5)
+        with components.database.transaction() as connection:
+            assert row(connection, a.attempt_id, "FINISH")["remote_id"] == remote_run
+        client = MlflowClient(tracking_uri=tracking_url)
+        experiment_id = client.get_run(remote_run).info.experiment_id
+        assert len(client.search_runs([experiment_id], f"tags.attempt_id = '{a.attempt_id}'")) == 1
+        assert len([
+            version for version in client.search_model_versions(f"name = '{binding.registered_name}'")
+            if version.tags.get("attempt_id") == a.attempt_id
+        ]) == 1
+        executions = [
+            json.loads(path.read_text())["producer"]["attempt_id"]
+            for path in settings.execution_root.glob("*/spec.json")
+        ]
+        assert executions.count(a.attempt_id) == executions.count(b.attempt_id) == 1
+        if output_dir := os.getenv("ML_TEST_LIVENESS_EVIDENCE_DIR"):
+            from pathlib import Path
+
+            Path(output_dir, "delivery-liveness.json").write_text(json.dumps({
+                "job_a": a.job_id, "job_b": b.job_id,
+                "original_run_id": remote_run, "model_version": binding.version,
+                "a_state_during_b_success": pending.state, "b_state": "SUCCEEDED",
+                "a_physical_stop_committed": True, "a_ack_before_terminal": False,
+                "a_ack_during_redis_outage": False, "a_ack_after_redis_restored": True,
+                "a_relay_due_epoch": first_due, "a_terminal_after_restart": True,
+                "a_fit_count": 1, "b_fit_count": 1, "remote_runs": 1, "remote_versions": 1,
+                "seconds_until_b_ack": next_done - started,
+                "seconds_until_a_recovered": recovered_at - started,
+                "seconds_until_a_ack": time.monotonic() - started,
+            }, indent=2) + "\n")
+    finally:
+        stop_worker(worker)
+        await snapshots.aclose()
+        await rabbit.close()
+        await publisher.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_quorum_delivery_limit_and_lost_confirmation_preserve_sql_replay(
+    components, actor, intent,
+):
+    import aio_pika
+    from sqlalchemy import select
+
+    from src.application.training.outbox import OutboxRelay
+    from src.domain.ml import Unavailable
+    from src.infrastructure.persistence.ml_database import outbox
+
+    broker_url = os.getenv("ML_TEST_AMQP_URL")
+    if not broker_url:
+        if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
+            pytest.fail("Required delivery liveness needs disposable RabbitMQ")
+        pytest.skip("Disposable RabbitMQ is required")
+    queue = "lost-delivery-" + uuid4().hex
+    job = components.services.training.submit(actor, "quorum-delivery-limit", intent)
+    publisher = RabbitMQCommandPublisher(broker_url, queue, components.settings.ack_timeout_ms)
+    await publisher.start()
+    connection = await aio_pika.connect(broker_url)
+    repository = SQLOutboxRepository(components.database, delivery_timeout=0.2, lease_seconds=2)
+    try:
+        async def get(channel):
+            source = await channel.get_queue(queue)
+            for _ in range(30):
+                if message := await source.get(fail=False):
+                    return message
+                await asyncio.sleep(0.02)
+            return None
+
+        assert await OutboxRelay(repository, publisher).run_once() == 1
+        first_channel = await connection.channel()
+        initial = await get(first_channel)
+        assert initial is not None
+        command_id = initial.message_id
+        # Leave the message unacknowledged, as a dead Worker would.
+        await first_channel.close()
+        resumed = await connection.channel()
+        next_copy = await get(resumed)
+        assert next_copy is not None and next_copy.message_id == command_id
+        assert next_copy.redelivered
+        counts = []
+        for _ in range(24):
+            if next_copy is None:
+                break
+            counts.append(next_copy.headers.get("x-delivery-count", 0))
+            await next_copy.reject(requeue=True)
+            next_copy = await get(resumed)
+        assert next_copy is None and max(counts) >= 19
+        assert components.training.get(job.job_id).state == "QUEUED"
+
+        class LostConfirmation:
+            async def publish(self, command):
+                await publisher.publish(command)
+                raise Unavailable("Synthetic confirmation lost after accepted publication")
+
+        # SQL replays even after the quorum broker exhausted its delivery limit.
+        assert await OutboxRelay(repository, LostConfirmation()).run_once() == 0
+        replay = await get(resumed)
+        assert replay is not None and replay.message_id == command_id
+        assert json.loads(replay.body)["args"][0]["job_id"] == job.job_id
+        await replay.reject(requeue=False)
+        assert await OutboxRelay(repository, publisher).run_once() == 0
+        with components.database.transaction() as db:
+            state = db.execute(select(outbox).where(outbox.c.id == command_id)).mappings().one()
+            assert state["state"] == "PUBLISHED"
+            assert state["delivery_due"] > time.time() and not state["delivery_settled"]
+    finally:
+        await connection.close()
+        await publisher.close()

@@ -110,19 +110,16 @@ state. Correlate native resource creation, Serving readiness and SQL route ident
 
 ## Idle progress and repeated failures
 
-Relay, Control, Ingestion and Dataset Build polling loops emit at most one health
-summary per configured interval **after a processing iteration returns**. There
-is no independent timer asserting progress while a loop stalls. Summaries report
-iterations, processed items, explicitly counted loop failures and uptime. For
-Control, processed means scanned Deployment rows, including pending or rejected
-observations, not successful operations or rollouts. Its failure count is the number
-of loop iterations with a caught Training/Serving reconciliation failure.
-This includes unexpected exceptions caught inside Pod recovery. Ordinary pending
-Pod observations and expected loss of a fenced Pod claim are reported through
-their own diagnostics. Multiple failures count once per iteration. Deployment
-Conflict accounting and the scanned-row count follow the existing Control
-contract. Worker processed counts similarly do not certify publication.
-Taskiq idle waiting is broker-owned and has no fabricated SQL polling heartbeat.
+Relay, Control, Ingestion and Dataset Build emit bounded health summaries after
+work returns. Control reports `control.training.health.summary`,
+`control.deployment.health.summary`, `control.tracking.health.summary` and
+`control.deadlines.health.summary` independently. Deployment processed counts
+represent scanned rows, including pending results. A lane's failure count is the
+number of iterations containing an observed failure. An ordinary RUNNING
+observation is progress in observation. It carries no success claim about the
+job. A long invocation emits `control.lane.in_flight` with its phase and age.
+A fatal exception stops Control supervision and is reported on the owning lane.
+Taskiq idle waiting is broker-owned.
 
 An application handler retains the first structured WARNING/ERROR, then bounds
 identical event/logger/request/job/attempt/deployment/phase/error-code diagnostics
@@ -214,15 +211,14 @@ origin conflict has its own code. Enable DEBUG for operation returns or confirme
 model version reuse. Experiment and run names, remote response bodies, URLs,
 local artifact paths, metric values and credentials are omitted.
 
-Recovery uses the recovered job, attempt and execution IDs. Local worker
-recovery starts with an empty request, delivery and trace context because its
-claim has no authoritative carrier. The worker restores the original delivery
-context before returning to the ACK loop. Pod recovery binds the same recovered
-identifiers around observation, stop, finalization and failure events.
+A Worker scope contains only the delivered command. Control starts each lane in
+an independent thread. Recovery binds that job, attempt and execution without
+an inherited request, command or trace carrier. Unparseable persisted identity
+is reported as `training.recovery.blocked`. A handoff event records a committed
+SQL schedule. A later delivery disposition event records the AMQP write.
+Positive ACK has its own event after Redis and the AMQP ACK return.
 
-At DEBUG, `control.phase.started` and `control.phase.returned` show the existing
-sequential Training and Deployment reconciliation intervals. Their order helps
-locate an iteration that stops progressing. The readiness of an existing local
+The readiness of an existing local
 instance can remain unconfirmed because the request timed out, the request
 failed, a response could not be parsed, or the response did not confirm readiness.
 The DEBUG event preserves the observed result while the existing timeout and

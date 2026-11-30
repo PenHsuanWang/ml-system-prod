@@ -430,3 +430,10 @@ results and complete release-image acceptance remain unverified.
 Native Kubernetes and enterprise MLflow/Databricks remain **NOT RUN**.
 The existing Kubernetes workflow and PR-B production files were unchanged.
 The scope is `READY_FOR_REVIEW_WITH_ENVIRONMENT_QUALIFICATION_PENDING`.
+
+### Scheduling after PR-D
+
+PR-D separates the existing FINISH reconciler into its own Control lane. The
+durable operation ledger, SQL ownership, verification and retry outcomes above
+keep their original contract. See [PR-D](reconciliation-liveness.md) for the
+independent-progress qualification.
