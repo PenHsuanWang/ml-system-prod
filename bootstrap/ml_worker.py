@@ -7,6 +7,8 @@ import os
 import signal
 import threading
 
+from opentelemetry import context as trace_context
+
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.ml_wiring import build_components
@@ -18,6 +20,7 @@ from src.infrastructure.messaging.ml_rabbitmq import TASK_NAME
 from src.infrastructure.messaging.training_ack import RedisAcknowledgementStore
 from src.infrastructure.ml_tracing import operation
 from src.shared_models.context import bind_job_context
+from src.shared_models.runtime_logging import diagnostic_context
 
 
 def build_broker():
@@ -83,6 +86,10 @@ def build_broker():
                 ):
                     break
                 if draining.is_set():
+                    logging.getLogger(__name__).info(
+                        "Training delivery waiting for capacity during drain",
+                        extra={"event": "training.delivery.draining", "phase": "capacity"},
+                    )
                     return {"state": "DRAINING", "command_id": command.command_id}
                 await asyncio.sleep(1)
         try:
@@ -117,6 +124,10 @@ def build_broker():
                 )
             if draining.is_set():
                 # Manual mode leaves this delivery unacked; channel closure requeues it.
+                logging.getLogger(__name__).info(
+                    "Training delivery unacknowledged at drain",
+                    extra={"event": "training.delivery.draining", "phase": "ack_wait"},
+                )
                 return {"state": "DRAINING", "command_id": command.command_id}
             # Only Control recovers stale SQL claims in the Pod profile. A Worker
             # never steals another attempt to decide whether its delivery can ACK.
@@ -126,20 +137,26 @@ def build_broker():
                 else await asyncio.to_thread(components.training.recoverable, settings.stale_after)
             )
             for claim, ref in recoveries:
-                try:
-                    await asyncio.to_thread(
-                        state["supervisor"].monitor, claim, ExecutionHandle(**json.loads(ref))
-                    )
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Reconciliation pending job=%s",
-                        claim.job.job_id,
-                        extra={
-                            "event": "training.reconciliation.pending",
-                            "job_id": claim.job.job_id,
-                            "attempt_id": claim.job.attempt_id,
-                        },
-                    )
+                with (
+                    bind_job_context(claim.job.job_id, None),
+                    diagnostic_context(isolate=True, attempt_id=claim.job.attempt_id),
+                ):
+                    # Recovery has no authoritative delivery carrier. to_thread copies this scope.
+                    trace_token = trace_context.attach(trace_context.Context())
+                    handle = None
+                    try:
+                        handle = ExecutionHandle(**json.loads(ref))
+                        await asyncio.to_thread(state["supervisor"].monitor, claim, handle)
+                    except Exception:
+                        logging.getLogger(__name__).warning(
+                            "Recovery reconciliation pending",
+                            extra={
+                                "event": "training.reconciliation.pending",
+                                "execution_id": handle.execution_id if handle else None,
+                            },
+                        )
+                    finally:
+                        trace_context.detach(trace_token)
             await asyncio.sleep(2)
 
     @broker.task(task_name=TASK_NAME, ack_type="manual")
@@ -151,6 +168,7 @@ def build_broker():
         carrier = json.loads(command.context_json)
         with (
             bind_job_context(command.job_id, carrier.get("x-request-id")),
+            diagnostic_context(attempt_id=command.attempt_id, outbox_event_id=command.command_id),
             operation(
                 "ml.training.execute",
                 carrier=carrier,
@@ -161,6 +179,10 @@ def build_broker():
                 },
             ),
         ):
+            logging.getLogger(__name__).info(
+                "Training command received",
+                extra={"event": "training.delivery.received"},
+            )
             return await run(command, context)
 
     return broker

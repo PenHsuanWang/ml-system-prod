@@ -32,6 +32,10 @@ class LocalServingExecutor:
         directory.mkdir(mode=0o700, exist_ok=True)
         spec = directory/"deployment.json"
         if spec.exists():
+            logger.debug(
+                "Existing serving specification observed",
+                extra={"event": "deployment.runtime.spec_present", "phase": "prepare"},
+            )
             return
         # Exclusive intent spans controllers sharing the local/VM execution store.
         # An interrupted intent stays uncertain; recovery must never spawn twice.
@@ -154,6 +158,12 @@ class LocalServingExecutor:
     def ready(self, deployment: Deployment) -> bool:
         directory = self.root/deployment.deployment_id
         instance = directory/"instance.json"
+        fields = {
+            "deployment_id": deployment.deployment_id,
+            "generation": deployment.generation,
+            "phase": "readiness",
+        }
+        started = time.monotonic()
         if (directory/"launch-failed").exists():
             raise Conflict("Serving launch failed before readiness")
         if not instance.exists():
@@ -161,7 +171,14 @@ class LocalServingExecutor:
             if intent.exists() and time.time()-intent.stat().st_mtime > self.startup_timeout:
                 raise Conflict("Serving launch intent requires reconciliation")
             return False
-        metadata = json.loads(instance.read_text())
+        try:
+            metadata = json.loads(instance.read_text())
+        except (OSError, ValueError):
+            logger.warning(
+                "Serving instance metadata could not be read",
+                extra={**fields, "event": "deployment.runtime.metadata_unreadable"},
+            )
+            raise
         try:
             response = httpx.get(metadata["address"]+"/health/ready", timeout=2)
             actual = response.json()
@@ -170,8 +187,23 @@ class LocalServingExecutor:
                 actual.get("manifest_digest") == json.loads(deployment.spec_json)["manifest_digest"]
             ):
                 return True
-        except (httpx.HTTPError, ValueError):
-            pass
+        except (httpx.HTTPError, ValueError) as error:
+            code = (
+                "UPSTREAM_TIMEOUT" if isinstance(error, httpx.TimeoutException) else
+                "READINESS_REQUEST_FAILED" if isinstance(error, httpx.HTTPError) else
+                "READINESS_RESPONSE_INVALID"
+            )
+        else:
+            code = "READINESS_NOT_CONFIRMED"
+        logger.debug(
+            "Serving readiness remains unconfirmed",
+            extra={
+                **fields,
+                "event": "deployment.runtime.readiness_pending",
+                "error_code": code,
+                "elapsed_ms": (time.monotonic() - started) * 1000,
+            },
+        )
         if time.time()-metadata["created_at"] > self.startup_timeout:
             raise Conflict("Serving startup did not become ready")
         return False

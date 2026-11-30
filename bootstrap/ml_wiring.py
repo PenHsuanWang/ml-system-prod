@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from functools import partial
 import json
+import logging
+import re
 
 from bootstrap.ml_config import MLSettings
 from src.application.datasets.build_jobs import DatasetBuildService
@@ -45,6 +47,21 @@ class Components:
     services: MLServices
 
     def supervisor(self, *, draining=None) -> TrainingSupervisor:
+        settings = self.settings
+        logging.getLogger(__name__).info(
+            "Training supervisor configuration selected",
+            extra={
+                "event": "training.supervisor.configured",
+                "training_backend": settings.training_backend,
+                "serving_backend": settings.serving_backend,
+                "tracker_backend": settings.tracker_backend,
+                "training_timeout_seconds": settings.training_timeout,
+                "max_pending": settings.max_pending,
+                "image_digest": settings.image_digest
+                if re.fullmatch(r"sha256:[a-f0-9]{64}", settings.image_digest)
+                else None,
+            },
+        )
         tracker = (LocalExperimentTracker(self.settings.artifact_root)
                    if self.settings.tracker_backend == "local" else
                    MLflowExperimentTracker(self.settings.tracking_uri))

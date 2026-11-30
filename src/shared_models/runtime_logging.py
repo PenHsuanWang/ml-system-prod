@@ -22,6 +22,14 @@ FIELDS = frozenset(
         "dataset_version_id",
         "run_id",
         "phase",
+        "dependency",
+        "execution_id",
+        "training_backend",
+        "serving_backend",
+        "tracker_backend",
+        "image_digest",
+        "training_timeout_seconds",
+        "max_pending",
         "outcome",
         "elapsed_ms",
         "error_code",
@@ -49,8 +57,9 @@ FIELDS = frozenset(
 
 
 @contextmanager
-def diagnostic_context(**fields: Any) -> Iterator[None]:
-    token = runtime_log_context.set({**runtime_log_context.get(), **fields})
+def diagnostic_context(*, isolate: bool = False, **fields: Any) -> Iterator[None]:
+    inherited = {} if isolate else runtime_log_context.get()
+    token = runtime_log_context.set({**inherited, **fields})
     try:
         yield
     finally:

@@ -198,12 +198,14 @@ def create_app(
             )
             raise Unavailable("No active model")
         phase = "deployment"
+        route_error_code = "SERVING_IDENTITY_OR_ROUTE_UNAVAILABLE"
         # Address is controller-owned, never taken from request input.
         try:
             deployment = await asyncio.to_thread(
                 state["components"].deployments.get, actor, route.deployment_id
             )
             if deployment.generation != route.generation or deployment.resources_released:
+                route_error_code = "DEPLOYMENT_ASSIGNMENT_MISMATCH"
                 raise Unavailable("Serving route identity mismatch")
             phase = "resolution"
             address = state["resolver"].resolve(deployment)
@@ -217,6 +219,15 @@ def create_app(
                 or actual.get("tenant_id") != actor.tenant_id
                 or not matches_identity(deployment, actual)
             ):
+                route_error_code = (
+                    "SERVING_NOT_READY"
+                    if (
+                        health.status_code != 200
+                        or not isinstance(actual, dict)
+                        or actual.get("ready") is not True
+                    )
+                    else "SERVING_IDENTITY_MISMATCH"
+                )
                 raise Unavailable("Serving route identity mismatch")
             phase = "prediction"
             response = await state["client"].post(
@@ -230,6 +241,7 @@ def create_app(
                 or not matches_identity(deployment, value.get("provenance"))
                 or value["provenance"].get("pod_uid", "") != actual.get("pod_uid", "")
             ):
+                route_error_code = "SERVING_RESPONSE_IDENTITY_MISMATCH"
                 raise Unavailable("Serving response identity mismatch")
             if response.is_success:
                 GatewayPredictionResult.model_validate_json(response.content, strict=True)
@@ -238,6 +250,7 @@ def create_app(
                 state["components"].deployments.route, actor.tenant_id, body.endpoint_id
             )
             if current != route or response.is_redirect:
+                route_error_code = "ROUTE_RECHECK_REJECTED"
                 raise Unavailable("Serving route changed during prediction")
             return JSONResponse(value, status_code=response.status_code)
         except Unavailable:
@@ -248,7 +261,8 @@ def create_app(
                     "phase": phase,
                     "deployment_id": route.deployment_id,
                     "generation": route.generation,
-                    "error_code": "SERVING_IDENTITY_OR_ROUTE_UNAVAILABLE",
+                    "error_code": route_error_code,
+                    "endpoint_id": body.endpoint_id,
                 },
             )
             raise
@@ -261,6 +275,10 @@ def create_app(
                     "phase": phase,
                     "error_code": "UPSTREAM_TIMEOUT"
                     if isinstance(error, httpx.TimeoutException)
+                    else "UPSTREAM_CONNECTION_FAILED"
+                    if isinstance(error, httpx.ConnectError)
+                    else "UPSTREAM_RESPONSE_INVALID"
+                    if phase in {"readiness", "prediction"} and isinstance(error, ValueError)
                     else "UPSTREAM_UNAVAILABLE",
                     "deployment_id": route.deployment_id,
                     "generation": route.generation,

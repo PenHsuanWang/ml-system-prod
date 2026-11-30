@@ -27,11 +27,20 @@ class Evaluator(Protocol):
 
 
 class TrainingSupervisor:
-    def __init__(self, repository: TrainingRepository, executor: TrainingExecutor,
-                 registry: RegistryRepository, tracker: ExperimentTracker,
-                 evaluator: Evaluator, *, timeout: int = 300, heartbeat: int = 2,
-                 runtime_code: str | None = None, runtime_image: str | None = None,
-                 draining: Callable[[], bool] | None = None) -> None:
+    def __init__(
+        self,
+        repository: TrainingRepository,
+        executor: TrainingExecutor,
+        registry: RegistryRepository,
+        tracker: ExperimentTracker,
+        evaluator: Evaluator,
+        *,
+        timeout: int = 300,
+        heartbeat: int = 2,
+        runtime_code: str | None = None,
+        runtime_image: str | None = None,
+        draining: Callable[[], bool] | None = None,
+    ) -> None:
         self.repository = repository
         self.executor = executor
         self.registry = registry
@@ -105,7 +114,11 @@ class TrainingSupervisor:
                 try:
                     self.executor.launch(handle)
                     logger.info(
-                        "Execution launch returned", extra={"event": "training.execution.launched"}
+                        "Execution launch returned",
+                        extra={
+                            "event": "training.execution.launched",
+                            "execution_id": handle.execution_id,
+                        },
                     )
                 except OSError:
                     confirmed = self.executor.stop(handle)
@@ -133,7 +146,11 @@ class TrainingSupervisor:
                 raise
 
     def monitor(self, claim: Claim, handle: ExecutionHandle) -> None:
-        with diagnostic_context(job_id=claim.job.job_id, attempt_id=claim.job.attempt_id):
+        with diagnostic_context(
+            job_id=claim.job.job_id,
+            attempt_id=claim.job.attempt_id,
+            execution_id=handle.execution_id,
+        ):
             try:
                 started = time.monotonic()
                 next_heartbeat = 0.0
@@ -261,6 +278,16 @@ class TrainingSupervisor:
         """One Control observation; never launch or hold the Serving loop for a fit."""
         job = self.repository.heartbeat(claim)
         observation = self.executor.inspect(handle)
+        logger.debug(
+            "Training recovery observed execution",
+            extra={
+                "event": "training.recovery.observed",
+                "job_id": job.job_id,
+                "attempt_id": job.attempt_id,
+                "execution_id": handle.execution_id,
+                "outcome": observation.state,
+            },
+        )
         if job.cancel_requested or time.time() > job.deadline or observation.reason == "DEADLINE":
             confirmed = observation.state == "STOPPED" or self.executor.stop(handle)
             code = "CANCELLED" if job.cancel_requested else "TRAINING_DEADLINE"
@@ -312,39 +339,68 @@ class TrainingSupervisor:
         with diagnostic_context(job_id=claim.job.job_id, attempt_id=claim.job.attempt_id):
             try:
                 self.repository.heartbeat(claim)
-                finished = threading.Event()
-
-                def renew() -> None:
-                    while not finished.wait(self.heartbeat):
-                        try:
-                            self.repository.heartbeat(claim)
-                        except Conflict:
-                            return
-                        except Exception:
-                            import logging
-
-                            logging.getLogger(__name__).warning(
-                                "Finalization heartbeat pending job=%s", claim.job.job_id
-                            )
-
-                renewal = threading.Thread(
-                    target=renew, name="training-finalization-lease", daemon=True
-                )
-                renewal.start()
-                try:
-                    self._finalize(claim, result)
-                finally:
-                    finished.set()
-                    renewal.join(timeout=1)
             except Exception:
                 logger.warning(
-                    "Training operation interrupted",
+                    "Training finalization ownership check interrupted",
                     exc_info=True,
-                    extra={"event": "training.finalize.failed", "phase": "finalize"},
+                    extra={"event": "training.finalize.failed", "phase": "finalize_heartbeat"},
                 )
                 raise
+            finished = threading.Event()
+
+            def renew() -> None:
+                while not finished.wait(self.heartbeat):
+                    try:
+                        self.repository.heartbeat(claim)
+                    except Conflict:
+                        return
+                    except Exception:
+                        import logging
+
+                        logging.getLogger(__name__).warning(
+                            "Finalization heartbeat pending job=%s", claim.job.job_id
+                        )
+
+            renewal = threading.Thread(
+                target=renew, name="training-finalization-lease", daemon=True
+            )
+            renewal.start()
+            try:
+                self._finalize(claim, result)
+            finally:
+                finished.set()
+                renewal.join(timeout=1)
 
     def _finalize(self, claim: Claim, result: TrainingOutput) -> None:
+        try:
+            run_id = self._commit_result(claim, result)
+        except Exception:
+            logger.warning(
+                "Training result finalization interrupted",
+                exc_info=True,
+                extra={"event": "training.finalize.failed", "phase": "finalize"},
+            )
+            raise
+        if run_id is not None:
+            try:
+                self.tracker.finish(run_id, "FINISHED")
+            except Exception:
+                logger.warning(
+                    "Tracking termination failed after SQL completion",
+                    extra={
+                        "event": "training.tracking.finish_failed",
+                        "phase": "tracking_finish",
+                        "run_id": run_id,
+                        "outcome": "sql_terminal",
+                    },
+                )
+                raise
+            logger.info(
+                "Tracking termination returned",
+                extra={"event": "training.tracking.finished", "run_id": run_id},
+            )
+
+    def _commit_result(self, claim: Claim, result: TrainingOutput) -> str | None:
         # A transient external failure leaves recoverable phase evidence; no second fit.
         self.repository.checkpoint_phase(claim, "REGISTER", canonical_json(asdict(result)))
         spec = json.loads(claim.job.spec_json)
@@ -458,7 +514,7 @@ class TrainingSupervisor:
                     "stop_confirmed": True,
                 },
             )
-            return
+            return None
         self.repository.finish(claim, binding.binding_id, evaluation.evaluation_id)
         logger.info(
             "training.attempt.finalized",
@@ -468,4 +524,4 @@ class TrainingSupervisor:
                 "outcome": "sql_terminal",
             },
         )
-        self.tracker.finish(run_id, "FINISHED")
+        return run_id

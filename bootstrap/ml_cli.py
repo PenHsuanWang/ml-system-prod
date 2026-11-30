@@ -77,9 +77,14 @@ def control(settings: MLSettings, once: bool) -> None:
         try:
             while True:
                 cycle_failed = False
+                training_started = time.monotonic()
+                logging.getLogger("bootstrap.ml_cli").debug(
+                    "Control training reconciliation phase entered",
+                    extra={"event": "control.phase.started", "phase": "training"},
+                )
                 components.training.expire_queued()
                 if settings.training_backend == "pod":
-                    reconciler.tick()
+                    cycle_failed = reconciler.tick()
                 for claim, ref in (
                     ()
                     if settings.training_backend == "pod"
@@ -97,6 +102,15 @@ def control(settings: MLSettings, once: bool) -> None:
                                 "job_id": claim.job.job_id,
                             },
                         )
+                logging.getLogger("bootstrap.ml_cli").debug(
+                    "Control training reconciliation phase returned",
+                    extra={
+                        "event": "control.phase.returned",
+                        "phase": "training",
+                        "elapsed_ms": (time.monotonic() - training_started) * 1000,
+                    },
+                )
+                deployment_started = time.monotonic()
                 with components.database.transaction() as connection:
                     rows = (
                         connection.execute(
@@ -139,6 +153,14 @@ def control(settings: MLSettings, once: bool) -> None:
                                 "deployment_id": deployment.deployment_id,
                             },
                         )
+                logging.getLogger("bootstrap.ml_cli").debug(
+                    "Control deployment reconciliation phase returned",
+                    extra={
+                        "event": "control.phase.returned",
+                        "phase": "deployment",
+                        "elapsed_ms": (time.monotonic() - deployment_started) * 1000,
+                    },
+                )
                 # Count observations, not successful transitions. Reconcile may return pending.
                 health.completed(len(rows), failed=cycle_failed)
                 if once:

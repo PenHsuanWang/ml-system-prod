@@ -1,0 +1,215 @@
+{
+  "source_commit": "66949321a59c90414aba7a13b14c50e48a142af4",
+  "baseline": "d9606c2f7bfb2662ff0e38ab008acfa6ad8edbaa",
+  "branch": "fix/runtime-observability-hardening",
+  "prior_pr": 26,
+  "environment": "Python 3.12.14, CPU, host checkout, disposable loopback-only test dependencies",
+  "tests": {
+    "focused": {
+      "status": "PASS",
+      "exit_status": 0,
+      "passed": 196,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 17.292,
+      "skip_reasons": [],
+      "local_junit": "/workspace/phase1-evidence/focused.xml",
+      "command": "python -m pytest tests/ml/test_runtime_logging.py tests/ml/test_pod_training_runtime.py tests/ml/test_serving_runtime.py tests/ml/test_deployment_qualification.py tests/ml/test_prediction_gateway_docs.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/phase1-focused-final --junitxml=/workspace/phase1-evidence/focused.xml"
+    },
+    "sqlite": {
+      "status": "PASS",
+      "exit_status": 0,
+      "passed": 1604,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 3,
+      "seconds": 162.608,
+      "skip_reasons": [
+        {
+          "case": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "case": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "case": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        }
+      ],
+      "local_junit": "/workspace/phase1-evidence/final-sqlite.xml",
+      "command": "python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/phase1-final-sqlite --junitxml=/workspace/phase1-evidence/final-sqlite.xml",
+      "fixture_environment": [
+        "ML_TEST_AMQP_URL (dedicated loopback RabbitMQ)",
+        "ML_TEST_REDIS_URL (dedicated loopback Redis)",
+        "ML_TEST_DATABASE_URL unset (per-test SQLite)"
+      ]
+    },
+    "postgres": {
+      "status": "PASS",
+      "exit_status": 0,
+      "passed": 1604,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 3,
+      "seconds": 208.126,
+      "skip_reasons": [
+        {
+          "case": "tests.ml.ebm.test_realdata_e2e.test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway",
+          "reason": "Requires the disposable backend stack"
+        },
+        {
+          "case": "tests.ml.ingestion.test_databricks_live.test_live_warehouse_postgres_and_independent_worker",
+          "reason": "Requires approved Databricks fixture, OAuth secret files and PostgreSQL"
+        },
+        {
+          "case": "tests.ml.integration.test_backend_stack.test_live_backend_train_approve_predict_rollout_rollback_and_revoke",
+          "reason": "Set isolated ML_TEST_MANAGEMENT_URL and ML_TEST_PREDICTION_URL"
+        }
+      ],
+      "local_junit": "/workspace/phase1-evidence/final-postgres.xml",
+      "command": "python -m pytest tests/ml tests/test_boundaries.py tests/test_observability.py -q -p no:cacheprovider --basetemp=/tmp/phase1-final-postgres --junitxml=/workspace/phase1-evidence/final-postgres.xml",
+      "fixture_environment": [
+        "ML_TEST_AMQP_URL (dedicated loopback RabbitMQ)",
+        "ML_TEST_REDIS_URL (dedicated loopback Redis)",
+        "ML_TEST_DATABASE_URL (dedicated loopback PostgreSQL)"
+      ]
+    }
+  },
+  "static_gates": [
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_boundaries.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-0.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "pyflakes",
+        "bootstrap",
+        "src",
+        "tests/ml"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-1.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "-m",
+        "mypy",
+        "--follow-imports=skip",
+        "src/domain/ml.py",
+        "src/domain/training",
+        "src/domain/deployments",
+        "src/domain/model_registry",
+        "src/domain/prediction",
+        "src/domain/datasets",
+        "src/application/training",
+        "src/application/deployments",
+        "src/application/model_registry",
+        "src/application/prediction",
+        "src/application/datasets",
+        "src/application/ml_services.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-2.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ingestion.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-3.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_deployment.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-4.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_serving_runtime.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-5.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_k8s_acceptance.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-6.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_training_runtime.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-7.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_ebm_typing.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-8.log"
+    },
+    {
+      "command": [
+        "/workspace/ml-system-prod/.venv/bin/python",
+        "scripts/check_init.py"
+      ],
+      "exit_status": 0,
+      "log": "/workspace/phase1-evidence/gate-9.log"
+    }
+  ],
+  "additional_gates": [
+    "Ruff check and format --check on new and already scoped changed modules",
+    "python scripts/check_docs.py",
+    "python scripts/update_manifest.py --check",
+    "git diff --check"
+  ],
+  "local_mlflow": {
+    "status": "PASS",
+    "exit_status": 0,
+    "command": "python -m mlflow server --host 127.0.0.1 --port 15558 --workers 1 --backend-store-uri sqlite:///TEST_ROOT/metadata.db --artifacts-destination TEST_ROOT/artifacts",
+    "probe": "PYTHONPATH=/workspace/ml-observability python /workspace/phase1-evidence/mlflow_probe.py",
+    "validated": [
+      "actual CPU child",
+      "SDK run and model version",
+      "bundle verification",
+      "independent evaluation",
+      "approval",
+      "Serving HTTP 200",
+      "run FINISHED"
+    ],
+    "scope": "Seeded synthetic dataset and fixture identity ASGI with an actual local server and SQLite. No enterprise identity or network qualification."
+  },
+  "qualification": {
+    "external_databricks": "BLOCKED",
+    "enterprise_mlflow": "BLOCKED",
+    "complete_stack": "NOT RUN",
+    "native_kubernetes": "NOT RUN",
+    "hosted_ci": "NOT VERIFIED",
+    "production_accepted": false
+  },
+  "historical_local_checks": [
+    "Initial focus 195 passed and 1 test observation mismatch. Expected the existing wrapped MLError when reading a missing cached manifest. Corrected the test and focused suite passed.",
+    "Initial core Mypy check flagged a bare return for the annotated result. Made the implicit None explicit and reran all final gates and full suites."
+  ]
+}
