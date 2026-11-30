@@ -170,10 +170,32 @@ def create_app(
         actor = await state["identity"].resolve(credentials.credentials)
         authorization = f"Bearer {credentials.credentials}"
         actor.require("ml:predict")
-        route = await asyncio.to_thread(
-            state["components"].deployments.route, actor.tenant_id, body.endpoint_id
-        )
+        try:
+            route = await asyncio.to_thread(
+                state["components"].deployments.route, actor.tenant_id, body.endpoint_id
+            )
+        except Exception:
+            logger.warning(
+                "Active route lookup failed",
+                exc_info=True,
+                extra={
+                    "event": "gateway.route.lookup.failed",
+                    "phase": "route_lookup",
+                    "endpoint_id": body.endpoint_id,
+                    "error_code": "ROUTE_LOOKUP_FAILED",
+                },
+            )
+            raise
         if route.deployment_id is None:
+            logger.warning(
+                "No active deployment assigned",
+                extra={
+                    "event": "gateway.route.inactive",
+                    "phase": "route_lookup",
+                    "endpoint_id": body.endpoint_id,
+                    "error_code": "NO_ACTIVE_DEPLOYMENT",
+                },
+            )
             raise Unavailable("No active model")
         phase = "deployment"
         # Address is controller-owned, never taken from request input.

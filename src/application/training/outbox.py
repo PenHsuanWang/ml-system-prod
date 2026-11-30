@@ -71,13 +71,13 @@ class OutboxRelay:
                         await asyncio.to_thread(self.repository.retry, item)
                     except Exception:
                         logger.error(
-                            "Outbox retry scheduling failed",
+                            "Outbox retry handling failed",
                             exc_info=True,
                             extra={"event": "relay.retry.failed", "phase": "retry"},
                         )
                         raise
                     logger.warning(
-                        "Outbox retry scheduled", extra={"event": "relay.retry.scheduled"}
+                        "Outbox retry handling returned", extra={"event": "relay.retry.completed"}
                     )
                 else:
                     logger.info(

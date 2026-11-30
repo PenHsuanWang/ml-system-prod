@@ -189,8 +189,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13415,
-      "sha256": "03cdca2d42039cf401c3c51198b67d4b2063f3c36ce6fe464ee1ecdb124293b3"
+      "bytes": 13701,
+      "sha256": "535e0abc2ebd1ec0f82fe281576a54df5a519ae447fe388b90e2cfc7e201026c"
     },
     {
       "path": "bootstrap/ml_config.py",
@@ -199,8 +199,8 @@
     },
     {
       "path": "bootstrap/ml_gateway.py",
-      "bytes": 10418,
-      "sha256": "69bcc0c45b844e83d33db29f26873d613655d1875cd6a22b7a5f8381900197a9"
+      "bytes": 11209,
+      "sha256": "35f6f973d90805e8f3564e63a805c43090092047048b57e4b0fdaa2dc3e9c12f"
     },
     {
       "path": "bootstrap/ml_serving.py",
@@ -1244,8 +1244,8 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 11948,
-      "sha256": "3cf884465ac30a8a7ab2a663b42216ffadf49972359b0432fdda1f41ec032164"
+      "bytes": 14407,
+      "sha256": "440556db105c6565a0c7593b6ec8264a092c00a7c7d1575a494f57ca30ebbbbb"
     },
     {
       "path": "docs/runtime-source-management.md",
@@ -2049,8 +2049,8 @@
     },
     {
       "path": "src/application/training/outbox.py",
-      "bytes": 4074,
-      "sha256": "b65e870bc00fbb48909f3d2dc916d6edf42710d422a9ff9c58d4b0c459239767"
+      "bytes": 4080,
+      "sha256": "7b1eb89d85d003fe3591f7479d54b1d133edea866ac6d07e9ad78feafee5e420"
     },
     {
       "path": "src/application/training/ports.py",
@@ -3364,8 +3364,8 @@
     },
     {
       "path": "tests/ml/test_runtime_logging.py",
-      "bytes": 18470,
-      "sha256": "90efece006c1885b9748461a2abdbd22b132df940fce68ce1a389bb44f6b1ae4"
+      "bytes": 26145,
+      "sha256": "43ad6e11765875a299e490a1114f2a55ba9797a1c593ca7abc0e43a6e9b29dfd"
     },
     {
       "path": "tests/ml/test_serving_runtime.py",

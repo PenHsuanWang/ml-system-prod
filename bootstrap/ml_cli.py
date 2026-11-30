@@ -76,6 +76,7 @@ def control(settings: MLSettings, once: bool) -> None:
         reconciler = TrainingReconciler(components.training, supervisor, settings.stale_after)
         try:
             while True:
+                cycle_failed = False
                 components.training.expire_queued()
                 if settings.training_backend == "pod":
                     reconciler.tick()
@@ -87,6 +88,7 @@ def control(settings: MLSettings, once: bool) -> None:
                     try:
                         supervisor.monitor(claim, ExecutionHandle(**json.loads(ref)))
                     except Exception:
+                        cycle_failed = True
                         logging.getLogger("bootstrap.ml_cli").warning(
                             "Job reconciliation pending job=%s",
                             claim.job.job_id,
@@ -121,12 +123,14 @@ def control(settings: MLSettings, once: bool) -> None:
                         ):
                             controller.reconcile(deployment)
                     except Conflict:
+                        cycle_failed = True
                         if deployment.state != "ACTIVE" and components.deployments.fence(
                             deployment
                         ):
                             if executor.retire(deployment):
                                 components.deployments.release(deployment)
                     except Unavailable:
+                        cycle_failed = True
                         logging.getLogger("bootstrap.ml_cli").warning(
                             "Serving reconciliation pending deployment=%s",
                             deployment.deployment_id,
@@ -135,7 +139,8 @@ def control(settings: MLSettings, once: bool) -> None:
                                 "deployment_id": deployment.deployment_id,
                             },
                         )
-                health.completed(len(rows))
+                # Count observations, not successful transitions. Reconcile may return pending.
+                health.completed(len(rows), failed=cycle_failed)
                 if once:
                     return
                 time.sleep(1)

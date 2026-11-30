@@ -156,7 +156,7 @@ async def test_relay_actual_formatted_events_follow_operation_results(output, fa
     rows = [r for r in records(output) if r["event"] != "relay.outbox.leased"]
     events = [r["event"] for r in rows]
     assert ("relay.outbox.marked_published" in events) == (failure is None)
-    assert ("relay.retry.scheduled" in events) == (failure == "publish")
+    assert ("relay.retry.completed" in events) == (failure == "publish")
     if failure == "finalize":
         assert events == ["relay.publish.succeeded", "relay.outbox.finalization.failed"]
     if failure != "lease":
@@ -443,3 +443,183 @@ def test_formatter_preserves_deployment_environment_and_valid_revision(monkeypat
     assert row["environment"] == "production" and row["code_revision"] == "a" * 40
     monkeypatch.setenv("ML_CODE_REVISION", "s" * 40)
     assert "code_revision" not in json.loads(MLJsonFormatter("control").format(record))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["pending", "stale", "dead"])
+async def test_sql_relay_retry_return_does_not_assert_a_scheduled_retry(
+    components, actor, intent, output, outcome
+):
+    from sqlalchemy import select
+
+    from src.domain.ml import Unavailable
+    from src.infrastructure.persistence.ml_database import outbox
+    from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
+
+    components.services.training.submit(actor, "review-retry", intent)
+    store = SQLOutboxRepository(components.database, lease_seconds=0)
+    if outcome == "dead":
+        # Existing lease semantics increment tries; the twentieth claim exhausts retries.
+        for _ in range(19):
+            assert len(store.lease(1)) == 1
+    before = {}
+
+    def row():
+        with components.database.transaction() as connection:
+            return dict(connection.execute(select(outbox)).mappings().one())
+
+    class Publisher:
+        async def publish(self, command):
+            if outcome == "stale":
+                # A competing real lease replaces this Relay's token before retry handling.
+                assert store.lease(1)[0].command == command
+            before.update(row())
+            raise Unavailable("Synthetic broker unavailable") from RuntimeError(
+                "BROKER_PASSWORD_SENTINEL"
+            )
+
+    assert await OutboxRelay(store, Publisher()).run_once() == 0
+    after = row()
+    if outcome == "stale":
+        assert after == before
+    else:
+        assert after["state"] == ("DEAD" if outcome == "dead" else "PENDING")
+        assert after["tries"] == (20 if outcome == "dead" else 1)
+        assert after["lease_until"] == 0
+        assert after["next_retry_at"] > before["next_retry_at"]
+    events = [item["event"] for item in records(output)]
+    assert "relay.retry.completed" in events
+    assert "relay.retry.scheduled" not in events
+    assert "relay.publish.succeeded" not in events
+    assert "BROKER_PASSWORD_SENTINEL" not in output.getvalue()
+    assert before["lease_token"] not in output.getvalue()
+
+
+@pytest.mark.parametrize("scenario", ["idle", "pending", "unavailable", "conflict", "training"])
+def test_control_health_counts_observed_failures_without_claiming_completion(
+    components, output, monkeypatch, scenario
+):
+    from bootstrap import ml_cli
+    from src.domain.ml import Conflict, Unavailable
+    from tests.ml.test_serving_runtime import deployment as fixture
+
+    clock = [0.0]
+    monkeypatch.setattr(runtime_logging, "monotonic", lambda: clock[0])
+    monkeypatch.setenv("ML_LOG_HEALTH_INTERVAL_SECONDS", "1")
+    has_deployment = scenario not in {"idle", "training"}
+    value = fixture.__wrapped__()
+
+    class Transaction:
+        def __enter__(self):
+            def execute(query):
+                clock[0] = 2.0
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(
+                        all=lambda: [{"synthetic": True}] if has_deployment else []
+                    )
+                )
+
+            return SimpleNamespace(execute=execute)
+
+        def __exit__(self, *args):
+            return False
+
+    def monitor(*args):
+        raise Unavailable("PRIVATE_TRAINING_DEPENDENCY")
+
+    def reconcile(*args):
+        if scenario == "unavailable":
+            raise Unavailable("PRIVATE_SERVING_DEPENDENCY")
+        if scenario == "conflict":
+            raise Conflict("PRIVATE_FENCE_DETAIL")
+        # A returned reconcile call can still mean pending; it does not prove activation.
+
+    claim = SimpleNamespace(job=SimpleNamespace(job_id="synthetic-recovery-job"))
+    reference = json.dumps(
+        {"execution_id": "exec-one", "directory": "/synthetic", "identity_json": "{}"}
+    )
+    runtime = SimpleNamespace(
+        database=SimpleNamespace(transaction=Transaction, close=lambda: None),
+        training=SimpleNamespace(
+            expire_queued=lambda: None,
+            recoverable=lambda _: [(claim, reference)] if scenario == "training" else [],
+        ),
+        deployments=SimpleNamespace(),
+        supervisor=lambda: SimpleNamespace(monitor=monitor),
+    )
+    monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
+    monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
+    monkeypatch.setattr(ml_cli, "serving_executor", lambda _: None)
+    monkeypatch.setattr(ml_cli, "deployment_from_row", lambda _: value)
+    monkeypatch.setattr(
+        ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
+    )
+    ml_cli.control(components.settings, once=True)
+    (summary,) = [r for r in records(output) if r["event"] == "control.health.summary"]
+    assert summary["iterations"] == 1
+    assert summary["processed"] == int(has_deployment)  # Scanned rows, never a success count.
+    assert summary["failures"] == int(scenario in {"unavailable", "conflict", "training"})
+    assert not any(r.get("outcome") == "success" for r in records(output))
+    assert not any(r["event"] == "deployment.route.activated" for r in records(output))
+    assert "PRIVATE_" not in output.getvalue()
+
+
+@pytest.mark.parametrize(
+    "scenario,status,event,code",
+    [
+        ("unavailable", 503, "gateway.route.lookup.failed", "ROUTE_LOOKUP_FAILED"),
+        ("missing", 404, "gateway.route.lookup.failed", "ROUTE_LOOKUP_FAILED"),
+        ("inactive", 503, "gateway.route.inactive", "NO_ACTIVE_DEPLOYMENT"),
+    ],
+)
+def test_gateway_initial_route_failures_preserve_http_and_safe_diagnostics(
+    actor, output, monkeypatch, scenario, status, event, code
+):
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from bootstrap import ml_gateway
+    from src.api.prediction_docs import PREDICT_EXAMPLES
+    from src.domain.deployments.models import Route
+    from src.domain.ml import NotFound, Unavailable
+    from tests.ml.test_api import Identity
+
+    calls = []
+
+    def route(tenant, endpoint):
+        calls.append((tenant, endpoint))
+        if scenario == "unavailable":
+            raise Unavailable("Database is unavailable") from RuntimeError("SQL_PASSWORD_SENTINEL")
+        if scenario == "missing":
+            raise NotFound("Endpoint not found")
+        return Route(tenant, endpoint, 1, None, 0)
+
+    def forbidden_followup(*args):
+        raise AssertionError("A failed initial route must not access deployment or upstream")
+
+    monkeypatch.setattr(ml_gateway, "configure_telemetry", lambda _: None)
+    app = ml_gateway.create_app(
+        components=SimpleNamespace(
+            deployments=SimpleNamespace(route=route, get=forbidden_followup)
+        ),
+        identity=Identity(actor),
+        resolver=SimpleNamespace(resolve=forbidden_followup),
+        transport=httpx.MockTransport(forbidden_followup),
+    )
+    with TestClient(app) as client:
+        body = {**PREDICT_EXAMPLES["mlp"]["value"], "endpoint_id": "synthetic-quality"}
+        response = client.post(
+            "/api/v1/prediction/predict",
+            json=body,
+            headers={"Authorization": "Bearer owner", "X-Request-ID": "route-review"},
+        )
+    assert response.status_code == status
+    assert calls == [(actor.tenant_id, "synthetic-quality")]
+    diagnostics = [r for r in records(output) if r["event"] == event]
+    assert len(diagnostics) == 1
+    assert diagnostics[0]["error_code"] == code
+    assert diagnostics[0]["endpoint_id"] == "synthetic-quality"
+    assert diagnostics[0]["request_id"] == "route-review"
+    assert diagnostics[0]["phase"] == "route_lookup"
+    assert response.json()["request_id"] == response.headers["x-request-id"] == "route-review"
+    assert "SQL_PASSWORD_SENTINEL" not in output.getvalue() + response.text

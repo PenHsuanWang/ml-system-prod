@@ -75,7 +75,7 @@ those identities. No arbitrary baggage, credentials or source data propagate.
 | `relay.outbox.leased` (DEBUG) | Existing lease call returned; not a publication |
 | `relay.publish.succeeded` | Publisher returned its existing publication confirmation |
 | `relay.outbox.marked_published` | Separate SQL finalization call returned |
-| `relay.publish.failed`, `relay.retry.scheduled` | Publication failed; retry is logged only after the existing retry write returns |
+| `relay.publish.failed`, `relay.retry.completed` | Publication failed; the existing retry operation returned. It may schedule PENDING, exhaust to DEAD, or do nothing for a stale lease; the event does not assert any of these outcomes |
 | `relay.lease.failed`, `relay.outbox.finalization.failed`, `relay.retry.failed` | Failure at the named boundary; no corresponding success is implied |
 | `deployment.state.changed` | Existing conditional SQL transition returned successfully |
 | `deployment.runtime.created` | Local Popen or native Deployment POST returned; not readiness |
@@ -87,6 +87,7 @@ those identities. No arbitrary baggage, credentials or source data propagate.
 | `deployment.reconcile.failed`, `deployment.fence.conflict` | Reconciliation failure or rejected activation; original exceptions/fencing remain |
 | `http.request.completed` | HTTP middleware finished with request ID, status, route and elapsed duration |
 | `gateway.upstream.failed` | Resolution/readiness/prediction/recheck failed; timeout has `UPSTREAM_TIMEOUT`, other caught failures `UPSTREAM_UNAVAILABLE` |
+| `gateway.route.lookup.failed`, `gateway.route.inactive` | Initial route lookup raised (original exception/status preserved), or the resolved route has no active deployment; phase is `route_lookup`, endpoint and request IDs are retained |
 | `gateway.route.rejected` | Existing identity/readiness/route check rejected the operation; the existing 503 contract remains |
 | `training.job.admitted`, `training.attempt.claimed` | Existing admission or claim returned; an already-complete replay has a DEBUG replay event |
 | `training.execution.launched`, `training.execution.started` | Launch call returned vs. observed RUNNING and recorded that state |
@@ -113,9 +114,13 @@ Relay, Control, Ingestion and Dataset Build polling loops emit at most one healt
 summary per configured interval **after a processing iteration returns**. There
 is no independent timer asserting progress while a loop stalls. Summaries report
 iterations, processed items, explicitly counted loop failures and uptime. For
-Control, processed means scanned deployments, not successful rollouts; worker
-processed counts similarly do not certify publication. Per-operation errors can
-exist even when the loop's aggregate failure counter is zero. Taskiq idle waiting
+Control, processed means scanned Deployment rows, including pending or rejected
+observations, not successful operations or rollouts. Its failure count is the number
+of loop iterations with at least one directly caught Training/Serving reconciliation
+failure or Conflict. Multiple caught failures within one iteration count once. A
+normal return from reconcile does not certify activation. Worker processed counts
+similarly do not certify publication. Internal failures not propagated to the loop
+still require their per-operation diagnostics. Taskiq idle waiting
 is broker-owned and has no fabricated SQL polling heartbeat.
 
 An application handler retains the first structured WARNING/ERROR, then bounds
@@ -149,10 +154,26 @@ reconciliation procedure, not a second fit. An active SQL route without runtime
 readiness is not proof of inference availability. A stop request without confirmed
 retirement must not release a slot. Follow [the existing recovery runbook](ml-runbook.md).
 
-Native roles write container stderr. Local Training/Serving subprocesses continue
-writing their existing private `runner.log` / `serving.log` execution files; this
-change does not forward those files into a central backend. Retrieve them only
-through the approved operator boundary. Central collection, retention, TLS/exporter
+Native role entrypoints write container stderr. Child destinations depend on the
+existing execution adapter:
+
+| Execution mode | Destination | Authorized retrieval |
+| --- | --- | --- |
+| Local/Compose Training (`LocalProcessExecutor`) | `ML_EXECUTION_ROOT/<execution_id>/runner.log` combines compute stdout/stderr | On the worker host, or `docker compose exec -T supervisor tail -n 200 /app/var/executions/EXECUTION_ID/runner.log` when using the reference mount |
+| Pod-aware Training (`PodProcessExecutor`) | `ML_EXECUTION_ROOT/<execution_id>/guardian.log` combines guardian stdout/stderr; its compute child inherits those descriptors, so its records are in the same file, not a separate runner.log | `kubectl exec -n APPROVED_NAMESPACE SUPERVISOR_POD -c supervisor -- tail -n 200 /app/var/executions/EXECUTION_ID/guardian.log` |
+| Local/Compose Serving (`LocalServingExecutor`) | `ML_EXECUTION_ROOT/serving/<deployment_id>/serving.log` combines Serving stdout/stderr | On the Control host, or `docker compose exec -T control tail -n 200 /app/var/executions/serving/DEPLOYMENT_ID/serving.log` |
+| Native Kubernetes Serving | Main Serving process stdout/stderr, not the local executor's serving.log | `kubectl logs -n APPROVED_NAMESPACE SERVING_POD -c serving --tail=200` |
+
+Replace the uppercase placeholders using approved operator metadata and verify
+context/namespace before retrieval. Paths above use the reference execution root;
+follow the configured root for other deployments. Execution IDs come from existing
+restricted attempt execution metadata, not a new public discovery field. Extract
+only the needed ID/directory; do not dump the full execution reference, launch
+receipt, identity envelope or environment because they may contain ownership
+secrets. These commands require existing operator host/exec/log access; this
+change grants no new permissions. Supervisor `kubectl logs` shows its main process
+output, not all compute/guardian file records. Local/Compose child file records
+are likewise not automatically copied into container logs or a central backend. Central collection, retention, TLS/exporter
 qualification, log access control, dashboards and alert policy remain deployment
 responsibilities. [The implementation report](reviews/runtime-observability-report.md)
 separates local process evidence, blocked Compose/Kubernetes checks and enterprise
