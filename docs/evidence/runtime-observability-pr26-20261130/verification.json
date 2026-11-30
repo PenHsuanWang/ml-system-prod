@@ -298,5 +298,16 @@
       "log": "gate-11.log"
     }
   ],
-  "test_resource_cleanup": "Only the three new test containers were stopped; no container/image/volume prune. All pre-existing containers and user worktrees preserved."
+  "test_resource_cleanup": "Only the three new test containers were stopped; no container/image/volume prune. All pre-existing containers and user worktrees preserved.",
+  "delivery": {
+    "git_push": "PASS",
+    "branch": "fix/runtime-observability-hardening",
+    "pr_url": "https://github.com/PenHsuanWang/ml-system-prod/pull/26",
+    "pr_update_attempt": "gh pr comment 26 --repo PenHsuanWang/ml-system-prod --body-file /workspace/pr26-evidence/pr-comment.md",
+    "pr_update_exit_status": 1,
+    "pr_update_error": "Post \"https://api.github.com/graphql\": Forbidden",
+    "hosted_ci": "NOT_VERIFIED: API access unavailable",
+    "master_modified": false,
+    "pr_merged": false
+  }
 }

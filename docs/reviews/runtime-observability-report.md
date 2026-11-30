@@ -423,3 +423,13 @@ Implementation is ready for independent PR review. `local_runtime_qualified`,
 `production_accepted` remain **false** for the overall platform. Full Stack,
 enterprise Databricks/MLflow and Kubernetes acceptance remain separate work.
 Master was not modified and PR #26 must not be merged by this task.
+
+
+PR #26 delivery: corrections and evidence were pushed to the existing branch.
+The authorized `gh pr comment 26 --repo PenHsuanWang/ml-system-prod --body-file
+/workspace/pr26-evidence/pr-comment.md` update failed with exit 1:
+`Post "https://api.github.com/graphql": Forbidden`. The prepared summary remains
+at that local path for manual posting. Git HTTPS push succeeded; GitHub API write
+access and final-head hosted CI remain unverified. No replacement PR was created.
+Only the three newly created test containers were stopped after verification;
+pre-existing images, containers, volumes and worktrees remain preserved.
