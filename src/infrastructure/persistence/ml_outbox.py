@@ -1,5 +1,6 @@
 """Leased confirmed publication of initial and deferred training commands."""
 
+import logging
 import random
 import time
 from uuid import uuid4
@@ -8,7 +9,9 @@ from sqlalchemy import and_, case, func, or_, select, update
 
 from src.domain.ml import Conflict
 from src.domain.training.models import TERMINAL, LeasedCommand, TrainingCommand
-from src.infrastructure.persistence.ml_database import Database, jobs, outbox
+from src.infrastructure.persistence.ml_database import Database, attempts, jobs, outbox
+
+logger = logging.getLogger(__name__)
 
 
 class SQLOutboxRepository:
@@ -177,6 +180,49 @@ class SQLOutboxRepository:
             )
             if result.rowcount != 1:
                 raise Conflict("Delivery deferral does not match durable intent")
+
+    def enroll_historical_terminal(self, command: TrainingCommand) -> None:
+        """Schedule one operator-qualified command without resetting settlement evidence."""
+        if command.schema_version != "1":
+            raise Conflict("Unsupported historical command schema")
+        terminal_identity = (
+            select(jobs.c.id)
+            .join(attempts, attempts.c.id == jobs.c.current_attempt_id)
+            .where(
+                jobs.c.id == command.job_id,
+                jobs.c.current_attempt_id == command.attempt_id,
+                jobs.c.spec_digest == command.spec_digest,
+                jobs.c.state.in_(TERMINAL),
+                attempts.c.job_id == jobs.c.id,
+                attempts.c.state == jobs.c.state,
+            )
+            .exists()
+        )
+        now = time.time()
+        with self.db.transaction() as c:
+            result = c.execute(
+                update(outbox)
+                .where(
+                    self._identity(command),
+                    outbox.c.state.in_(("PUBLISHED", "DEAD")),
+                    outbox.c.delivery_settled.is_(False),
+                    outbox.c.delivery_due.is_(None),
+                    outbox.c.lease_until <= now,
+                    terminal_identity,
+                )
+                .values(delivery_due=now)
+            )
+            if result.rowcount != 1:
+                raise Conflict("No matching unscheduled terminal delivery with unknown settlement")
+        logger.info(
+            "Operator scheduled historical terminal delivery",
+            extra={
+                "event": "training.delivery.historical_enrolled",
+                "job_id": command.job_id,
+                "attempt_id": command.attempt_id,
+                "outbox_event_id": command.command_id,
+            },
+        )
 
     def settle(self, command: TrainingCommand) -> None:
         with self.db.transaction() as c:

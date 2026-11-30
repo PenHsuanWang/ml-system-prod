@@ -303,10 +303,17 @@ class SQLTrainingRepository:
                       claim.job.attempt_id).values(**values))
 
     def recoverable(self, stale_after: int, limit: int = 10) -> tuple[tuple[Claim, str], ...]:
+        claims, _, _ = self.recovery_batch(stale_after, limit)
+        return claims
+
+    def recovery_batch(
+        self, stale_after: int, limit: int = 10
+    ) -> tuple[tuple[tuple[Claim, str], ...], int, bool]:
         if limit <= 0:
-            return ()
+            return (), 0, False
         result = []
         missing = []
+        closed = 0
         now = time.time()
         before = now - stale_after
         live = ("STARTING", "RUNNING", "LOST")
@@ -352,6 +359,7 @@ class SQLTrainingRepository:
                         state=terminal, error_code="EXECUTION_NOT_DISPATCHED",
                         revision=jobs.c.revision + 1,
                     ))
+                    closed += 1
                     continue
                 count = min(2_147_483_647, count + int(bool(reference)))
                 delay = min(300, max(0, stale_after) * 2**min(max(count - 4, 0), 8))
@@ -382,7 +390,7 @@ class SQLTrainingRepository:
                 "job_id": job_id, "attempt_id": attempt_id,
                 "error_code": "EXECUTION_IDENTITY_MISSING",
             })
-        return tuple(result)
+        return tuple(result), closed + len(missing), bool(missing)
 
     def release_recovery(self, claim: Claim, reason: str | None = None) -> None:
         with self.db.transaction() as c:

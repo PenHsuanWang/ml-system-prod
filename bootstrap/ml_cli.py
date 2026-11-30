@@ -92,7 +92,7 @@ def control(settings: MLSettings, once: bool) -> None:
             batch_size = 25
 
             def training_cycle() -> tuple[int, bool]:
-                return 0, reconciler.tick(stop.is_set)
+                return reconciler.tick(stop.is_set)
 
             def deadlines_cycle() -> tuple[int, bool]:
                 return components.training.expire_queued(), False
@@ -147,7 +147,7 @@ def control(settings: MLSettings, once: bool) -> None:
                 tracking = components.supervisor()
 
                 def tracking_cycle() -> tuple[int, bool]:
-                    return 0, tracking.reconcile_tracking()
+                    return tracking.reconcile_tracking()
 
                 operations["tracking"] = tracking_cycle
             run_lanes(operations, stop, once=once)

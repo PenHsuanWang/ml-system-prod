@@ -660,3 +660,45 @@ after resolving its cause, submit it under a new key. Cancellation and manual re
 running job are deferred. Stop the worker to pause processing. On rollback, retain the queue
 table to preserve pending jobs and job evidence. Downgrading 0009 drops that queue but keeps
 already published datasets and lineage. The explicit operator CLI remains available.
+
+### Unresolved delivery settlement after upgrading from 0010
+
+Historical terminal job status and a Redis snapshot cannot by themselves prove
+that RabbitMQ accepted a positive ACK. Migration 0011 leaves historic terminal
+`PUBLISHED` and historic `DEAD` rows unscheduled with unknown settlement.
+`delivery_settled=true` is a receipt from the current Worker after the positive
+ACK call returns.
+
+For an individual unresolved case, use authorized operator access to verify
+the original queue, command ID, job ID, current attempt ID and specification
+digest against the SQL outbox and training records. Use correlated delivery
+failure evidence, such as the original command in a verified dead-letter
+record or the loss of an unsettled broker copy. Leave already acknowledged
+commands alone. Missing or expired Redis snapshots and an empty source queue
+alone do not distinguish a lost copy from a successful historical ACK.
+
+After verifying an unresolved terminal delivery, enroll its exact identity once.
+
+```sh
+python -m bootstrap.ml_delivery_recovery --command-id "$command_id" \
+  --job-id "$job_id" --attempt-id "$attempt_id" --spec-digest "$spec_digest"
+```
+
+The command accepts only an unscheduled, unleased, unsettled row with matching
+terminal job and attempt states. It commits a schedule. The normal relay and
+Worker publish the original command, persist its Redis snapshot and positively
+ACK after rechecking SQL. Confirm `delivery_settled=true` and the exact
+snapshot. An already scheduled or settled row is refused. If the original
+command was `DEAD`, its initial publication state remains `DEAD`. A historical
+non-terminal DEAD row, inconsistent identities or a command with insufficient
+unresolved-delivery evidence requires separate operator investigation.
+
+The shipped quorum source queue routes rejected copies to the durable
+`taskiq.dead_letter` quorum queue. The bundled declaration adds no TTL or
+length cap. It can accumulate malformed messages and valid deferred copies.
+The negative-disposition event reports that the Worker issued the broker
+rejection. It does not confirm durable storage at the destination. Retention
+depends on the broker and its policy. For example, default quorum dead-letter
+forwarding can lose a transfer if the destination cannot accept it. The relay
+uses SQL delivery obligations, independent of those copies. Treat retained
+payloads as restricted, and confirm their identity before any operator action.

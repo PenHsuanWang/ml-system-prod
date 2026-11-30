@@ -310,3 +310,18 @@ external company services remain unverified.
 
 The locally tested behavior is **READY_FOR_REVIEW_WITH_ENVIRONMENT_QUALIFICATION_PENDING**.
 Production acceptance remains false.
+
+## Final review closure
+
+Remote branch and master matched the reviewed head
+`038159abd9f23b165bb19df2a6f61bca549ea841` and baseline
+`86bda973e41cae73bc2c715facbff1b4608436b0` before editing.
+
+| Finding | Change and proof |
+| --- | --- |
+| 01 · Historical settlement | The existing 0011 schema distinguishes a current recorded settlement from an unscheduled legacy row with unknown settlement. The operator command enrolls one verified terminal command, with exact SQL job, attempt, digest and state checks. It refuses current settled, already queued, mismatched and non-terminal records. The real migration/receiver test discards the original broker copy on 0010, upgrades, enrolls under 0011 and settles through the normal relay and Redis ACK. A second historically acknowledged command stays unscheduled. Prior results, attempt revisions and binding remain intact. |
+| 02 · Heartbeat ownership | Finalization keeps its renewal thread under the caller's lifetime, copies diagnostic context and joins the thread before returning or propagating a shutdown error. A controlled heartbeat call remains blocked beyond the former one-second timeout in both normal and interrupted finalization. The interrupted case preserves the result and verifies the stale owner cannot complete after reacquisition. Existing SQL operation bounds and orchestrator termination grace provide the runtime boundaries. |
+| 03 · Lane counters | Training counts execution observations and SQL-only dispositions, including invalid or missing evidence as measured failures. Tracking counts one claimed synchronization or blocked evidence decision. Zero is idle or a tick that failed before processing a record. Failure counters and in-flight events remain separate. Committed outcomes keep their existing domain events. |
+| 04 · Dead-letter qualification | The inspected Taskiq/aio-pika topology routes to the existing durable quorum `taskiq.dead_letter` queue. A fresh disposable vhost test reads both persistent copies and their rejected-source metadata from that actual queue. It consumes only its own copies before resuming SQL replay. The malformed envelope has no Redis ACK or execution and the valid command later settles from SQL. Disposition logs carry no destination persistence guarantee. |
+
+[Operator qualification and retention procedure](../ml-runbook.md#unresolved-delivery-settlement-after-upgrading-from-0010).

@@ -102,7 +102,7 @@ class TrainingBroker(AioPikaBroker):
                 if not self._valid(delivery):
                     await asyncio.wait_for(delivery.reject(requeue=False), timeout=5)
                     logger.warning(
-                        "Invalid training envelope dead-lettered",
+                        "Invalid training envelope rejected",
                         extra={
                             "event": "training.delivery.quarantined",
                             "content_digest": sha256(delivery.body).hexdigest(),

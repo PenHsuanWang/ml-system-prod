@@ -307,7 +307,7 @@ def test_control_bootstrap_logs_pending_only_on_failure(components, output, monk
 
     runtime = SimpleNamespace(
         database=SimpleNamespace(transaction=Transaction, close=lambda: None),
-        training=SimpleNamespace(expire_queued=lambda: 0, recoverable=lambda *_: ()),
+        training=SimpleNamespace(expire_queued=lambda: 0, recovery_batch=lambda *_: ((), 0, False)),
         deployments=SimpleNamespace(),
         supervisor=lambda **_: None,
     )
@@ -591,15 +591,25 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
             }),
         }
     )
+    def tracking():
+        if scenario == "unavailable":
+            raise Unavailable("PRIVATE_TRACKING_DEPENDENCY")
+        return (0, False) if scenario == "idle" else (1, False)
+
+    supervisor.reconcile_tracking = tracking
     runtime = SimpleNamespace(
         database=SimpleNamespace(transaction=Transaction, close=lambda: None),
         training=SimpleNamespace(
             expire_queued=lambda: 0,
-            recoverable=lambda *_: [(claim, reference)] if pod or scenario == "training" else [],
+            recovery_batch=lambda *_: (
+                ((claim, reference),) if pod or scenario == "training" else (), 0, False
+            ),
             release_recovery=lambda *_: None,
         ),
         deployments=SimpleNamespace(),
-        supervisor=lambda **_: supervisor if pod else SimpleNamespace(reconcile_once=monitor),
+        supervisor=lambda **_: supervisor if pod else SimpleNamespace(
+            reconcile_once=monitor, reconcile_tracking=tracking
+        ),
     )
     monkeypatch.setattr(ml_cli, "configure_telemetry", lambda _: None)
     monkeypatch.setattr(ml_cli, "build_components", lambda _: runtime)
@@ -608,16 +618,21 @@ def test_control_health_counts_observed_failures_without_claiming_completion(
     monkeypatch.setattr(
         ml_cli, "DeploymentController", lambda *args: SimpleNamespace(reconcile=reconcile)
     )
-    settings = replace(components.settings, training_backend="pod") if pod else components.settings
+    settings = replace(
+        components.settings, training_backend="pod" if pod else "local", tracker_backend="mlflow"
+    )
     ml_cli.control(settings, once=True)
     by_event = {r["event"]: r for r in records(output)}
     summary = by_event["control.deployment.health.summary"]
     assert summary["iterations"] == 1
     assert summary["processed"] == int(has_deployment)
     assert summary["failures"] == int(scenario in {"unavailable", "conflict"})
-    assert by_event["control.training.health.summary"]["failures"] == int(
-        scenario in {"training", "pod-failed"}
-    )
+    training_summary = by_event["control.training.health.summary"]
+    assert training_summary["processed"] == int(pod or scenario == "training")
+    assert training_summary["failures"] == int(scenario in {"training", "pod-failed"})
+    tracking_summary = by_event["control.tracking.health.summary"]
+    assert tracking_summary["processed"] == int(scenario not in {"idle", "unavailable"})
+    assert tracking_summary["failures"] == int(scenario == "unavailable")
     assert reconciled == ([value] if has_deployment else [])
     if pod:
         recovery_rows = [

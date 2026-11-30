@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import asdict
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -379,24 +380,26 @@ class TrainingSupervisor:
                     except Conflict:
                         return
                     except Exception:
-                        import logging
-
-                        logging.getLogger(__name__).warning(
-                            "Finalization heartbeat pending job=%s", claim.job.job_id
+                        logger.warning(
+                            "Finalization heartbeat pending",
+                            extra={"event": "training.finalize.heartbeat_failed"},
                         )
 
+            context = copy_context()
             renewal = threading.Thread(
-                target=renew, name="training-finalization-lease", daemon=True
+                target=context.run, args=(renew,), name="training-finalization-lease", daemon=False
             )
             renewal.start()
             try:
                 self._finalize(claim, result)
             finally:
                 finished.set()
-                renewal.join(timeout=1)
+                # A blocked SQL call still owns its resources. The process grace
+                # period, rather than a timed join, is the hard shutdown boundary.
+                renewal.join()
 
-    def reconcile_tracking(self) -> bool:
-        return self.tracking.reconcile() if self.tracking is not None else False
+    def reconcile_tracking(self) -> tuple[int, bool]:
+        return self.tracking.reconcile() if self.tracking is not None else (0, False)
 
     def _finalize(self, claim: Claim, result: TrainingOutput) -> None:
         try:

@@ -18,9 +18,9 @@ BATCH_SIZE = 10
 
 
 class RecoveryRepository(Protocol):
-    def recoverable(
+    def recovery_batch(
         self, stale_after: int, limit: int = BATCH_SIZE
-    ) -> tuple[tuple[Claim, str], ...]: ...
+    ) -> tuple[tuple[tuple[Claim, str], ...], int, bool]: ...
     def release_recovery(self, claim: Claim, reason: str | None = None) -> None: ...
 
 
@@ -33,13 +33,13 @@ class TrainingReconciler:
         self.stale_after = stale_after
         self.claims: dict[str, tuple[Claim, ExecutionHandle]] = {}
 
-    def tick(self, draining: Callable[[], bool] = lambda: False) -> bool:
+    def tick(self, draining: Callable[[], bool] = lambda: False) -> tuple[int, bool]:
         if draining():
-            return False
-        had_failure = False
-        for claim, reference in self.repository.recoverable(
+            return 0, False
+        claims, processed, had_failure = self.repository.recovery_batch(
             self.stale_after, BATCH_SIZE - len(self.claims)
-        ):
+        )
+        for claim, reference in claims:
             job = claim.job
             with (
                 bind_job_context(job.job_id, None),
@@ -68,6 +68,7 @@ class TrainingReconciler:
                             "error_code": "EXECUTION_IDENTITY_INVALID",
                         },
                     )
+                    processed += 1
                     had_failure = True
                     continue
                 self.claims[job.job_id] = claim, handle
@@ -82,6 +83,7 @@ class TrainingReconciler:
         for job_id, (claim, handle) in tuple(self.claims.items()):
             if draining():
                 break
+            processed += 1
             started = monotonic()
             with (
                 bind_job_context(job_id, None),
@@ -139,7 +141,7 @@ class TrainingReconciler:
                                 "elapsed_ms": (monotonic() - started) * 1000,
                             },
                         )
-        return had_failure
+        return processed, had_failure
 
     def _release(self, claim: Claim, reason: str | None = None) -> None:
         try:

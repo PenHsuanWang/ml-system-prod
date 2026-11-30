@@ -5,6 +5,7 @@ import sys
 
 FILES = [
     "bootstrap/ml_control_lanes.py",
+    "bootstrap/ml_delivery_recovery.py",
     "bootstrap/ml_worker.py",
     "migrations/versions/0011_training_liveness.py",
     "bootstrap/ml_training_guardian.py",

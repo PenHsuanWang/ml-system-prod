@@ -24,6 +24,8 @@ def upgrade() -> None:
         sa.Column("delivery_settled", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
     op.create_index("ix_outbox_delivery_due", "outbox_events", ["delivery_due"])
+    # Legacy terminal state says nothing about Redis and broker settlement.
+    # Keep terminal PUBLISHED and DEAD rows unscheduled pending qualification.
     op.execute(
         sa.text(
             "UPDATE outbox_events SET delivery_due = 0 WHERE state = 'PUBLISHED' AND "

@@ -201,6 +201,10 @@ async def test_real_deferred_finalization_allows_next_fit_and_replays_exact_comm
         if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
             pytest.fail("Required delivery liveness needs disposable RabbitMQ, Redis and MLflow")
         pytest.skip("Disposable RabbitMQ, Redis and MLflow are required")
+    dlq_fixture = os.getenv("ML_TEST_DEAD_LETTER_AMQP_URL")
+    if dlq_fixture:
+        # This vhost is empty and reserved for this qualification. Normal tests use the main fixture.
+        broker_url = dlq_fixture
     settings = components.settings
     queue = "liveness-" + uuid4().hex
     a = components.services.training.submit(actor, "deferred-a", intent)
@@ -277,6 +281,9 @@ MLflowTransport.call = call
     snapshots = Redis.from_url(redis_url)
     rabbit = await aio_pika.connect(broker_url)
     channel = await rabbit.channel()
+    dead_letters = await channel.get_queue("taskiq.dead_letter") if dlq_fixture else None
+    if dead_letters is not None:
+        assert dead_letters.declaration_result.message_count == 0
     repository = SQLOutboxRepository(components.database)
     relay = OutboxRelay(repository, publisher)
     worker = start_worker(configuration)
@@ -325,6 +332,24 @@ MLflowTransport.call = call
         assert await relay.run_once() == 0
         queue_state = await channel.declare_queue(queue, passive=True)
         assert queue_state.declaration_result.message_count == 0
+        retained = {}
+        if dead_letters is not None:
+            for _ in range(2):
+                copy = await dead_letters.get(timeout=5)
+                assert copy.delivery_mode == aio_pika.DeliveryMode.PERSISTENT
+                [death] = copy.headers["x-death"]
+                assert death["queue"] == queue and death["reason"] == "rejected"
+                retained[copy.message_id] = copy
+            assert set(retained) == {"invalid-liveness-probe", commands[a.job_id]}
+            assert retained["invalid-liveness-probe"].body == b'{"synthetic-invalid-envelope": true}'
+            deferred_body = json.loads(retained[commands[a.job_id]].body)["args"][0]
+            assert deferred_body["command_id"] == commands[a.job_id]
+            assert deferred_body["job_id"] == a.job_id and deferred_body["attempt_id"] == a.attempt_id
+            assert deferred_body["spec_digest"] == a.spec_digest
+            # Consume only our collected test copies. SQL recovery below must still settle A.
+            for copy in retained.values():
+                await copy.ack()
+
 
         # Restart the consumer with a genuinely refused Redis endpoint.
         stop_worker(worker)
@@ -398,6 +423,7 @@ MLflowTransport.call = call
                 "a_ack_during_redis_outage": False, "a_ack_after_redis_restored": True,
                 "a_relay_due_epoch": first_due, "a_terminal_after_restart": True,
                 "a_fit_count": 1, "b_fit_count": 1, "remote_runs": 1, "remote_versions": 1,
+                "verified_persistent_dead_letter_copies": len(retained),
                 "seconds_until_b_ack": next_done - started,
                 "seconds_until_a_recovered": recovered_at - started,
                 "seconds_until_a_ack": time.monotonic() - started,

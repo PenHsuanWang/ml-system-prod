@@ -71,7 +71,7 @@ def test_missing_reference_distinguishes_legacy_from_proven_no_dispatch(componen
         connection.execute(
             update(attempts).where(attempts.c.id == a.attempt_id).values(heartbeat_at=0)
         )
-    assert components.training.recoverable(4) == ()
+    assert components.training.recovery_batch(4) == ((), 1, False)
     assert components.training.get(first.job_id).error_code == "EXECUTION_NOT_DISPATCHED"
     with pytest.raises(Conflict):
         components.training.prepare_execution(owner, "{}")
@@ -85,7 +85,7 @@ def test_missing_reference_distinguishes_legacy_from_proven_no_dispatch(componen
                 launch_intent=None,
             )
         )
-    assert components.training.recoverable(4) == ()
+    assert components.training.recovery_batch(4) == ((), 1, True)
     assert components.training.get(b.job_id).error_code == "EXECUTION_IDENTITY_MISSING"
     with components.database.transaction() as connection:
         row = (
@@ -124,7 +124,7 @@ def test_malformed_reference_keeps_reservation_and_next_record_progresses(
         return "DONE"
 
     reconciler = TrainingReconciler(legacy, SimpleNamespace(reconcile_once=reconcile), 4)
-    assert reconciler.tick()
+    assert reconciler.tick() == (2, True)
     assert observed == [(b.job_id, handle)]
     assert legacy.get(a.job_id).error_code == "EXECUTION_IDENTITY_INVALID"
     assert legacy.get(b.job_id).state == "FAILED"
@@ -490,3 +490,77 @@ def test_invalid_output_after_confirmed_fit_stop_does_not_hold_physical_slot(
             select(attempts.c.physical_stopped).where(attempts.c.id == a.attempt_id)
         )
     assert components.training.claim(b).job.job_id == b.job_id
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_finalization_keeps_sql_owned_until_inflight_renewal_returns(
+    components,
+    actor,
+    intent,
+    monkeypatch,
+    interrupted,
+):
+    from src.domain.ml import Unavailable
+    from src.domain.training.execution import TrainingOutput
+
+    job, command = submit(components, actor, intent, "finalization-lease-drain")
+    owner = components.training.claim(command)
+    components.training.prepare_execution(owner, "{}")
+    components.training.execution_stopped(owner)
+    repository = components.training
+    heartbeat = repository.heartbeat
+    entered = threading.Event()
+    release = threading.Event()
+    body_returned = threading.Event()
+    outcome = []
+
+    def renew(claim):
+        if threading.current_thread().name == "training-finalization-lease":
+            assert not threading.current_thread().daemon
+            entered.set()
+            assert release.wait(10)
+            try:
+                return heartbeat(claim)
+            except Conflict:
+                outcome.append("fenced")
+                raise
+        return heartbeat(claim)
+
+    supervisor = components.supervisor()
+    supervisor.heartbeat = 0.01
+    result = TrainingOutput("/synthetic/bundle", "a" * 64, (), "b" * 64)
+
+    def body(claim, output):
+        repository.checkpoint_phase(claim, "REGISTER", json.dumps(asdict(output)))
+        assert entered.wait(5)
+        body_returned.set()
+        if interrupted:
+            raise Unavailable("Synthetic drain")
+
+    monkeypatch.setattr(repository, "heartbeat", renew)
+    monkeypatch.setattr(supervisor, "_finalize", body)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(supervisor.finalize, owner, result)
+        try:
+            assert body_returned.wait(5)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=1.2)
+            assert repository.attempt_result(job.job_id, job.attempt_id) == json.dumps(
+                asdict(result)
+            )
+            if interrupted:
+                [(replacement, _)] = repository.recoverable(-1)
+                with pytest.raises(Conflict):
+                    repository.finish(owner, "stale-binding", "stale-evaluation")
+                assert replacement.owner_token != owner.owner_token
+        finally:
+            release.set()
+        if interrupted:
+            with pytest.raises(Unavailable, match="Synthetic drain"):
+                future.result(timeout=5)
+            assert outcome == ["fenced"]
+            assert repository.get(job.job_id).state == "NEEDS_RECONCILIATION"
+            assert repository.attempt_result(job.job_id, job.attempt_id)
+        else:
+            future.result(timeout=5)
+    assert not any(t.name == "training-finalization-lease" for t in threading.enumerate())

@@ -239,7 +239,7 @@ class SQLTrackingSync:
         self.database = database
         self.store = store
 
-    def claim(self) -> SyncClaim | None:
+    def claim(self) -> tuple[SyncClaim | None, bool]:
         now = time.time()
         with self.database.transaction() as connection:
             pending = (
@@ -260,7 +260,7 @@ class SQLTrackingSync:
                 .first()
             )
             if pending is None:
-                return None
+                return None, False
             attempt = pending["attempt_id"]
             evidence = json.loads(pending["evidence"])
             result = connection.execute(
@@ -312,7 +312,7 @@ class SQLTrackingSync:
                         tries=tries,
                     )
                 )
-                return SyncClaim(
+                claim = SyncClaim(
                     attempt,
                     evidence["job_id"],
                     result,
@@ -322,6 +322,7 @@ class SQLTrackingSync:
                     lease,
                     tries,
                 )
+                return claim, False
         logger.warning(
             "Tracking synchronization blocked",
             extra={
@@ -334,7 +335,7 @@ class SQLTrackingSync:
                 "error_code": error,
             },
         )
-        return None
+        return None, True
 
     def complete(
         self, claim: SyncClaim, error: str | None = None, *, retryable: bool = False
