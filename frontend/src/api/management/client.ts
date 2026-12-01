@@ -12,15 +12,32 @@ import {
   type JsonResponse,
 } from "../transport/httpClient";
 import { resolveAdvertisedUrl, resolveOperationUrl } from "../transport/urlResolver";
+import { combineAbortSignals } from "../../shared/auth/cancellation";
+import type { SessionManager } from "../../shared/auth/sessionManager";
+import {
+  validateCapabilitiesResponse,
+  type ValidatedCapability,
+} from "../../shared/capabilities/capabilities";
 
 export type ManagementPlatformInfo =
   ManagementPaths["/api/v1/platform/info"]["get"]["responses"][200]["content"]["application/json"];
+
+export type ManagementCapabilitiesResponse =
+  ManagementPaths["/api/v1/platform/capabilities"]["get"]["responses"][200]["content"]["application/json"];
+
+export type DatasetFamilyPageResponse =
+  ManagementPaths["/api/v1/datasets"]["get"]["responses"][200]["content"]["application/json"];
+
+export type TrainingJobPageResponse =
+  ManagementPaths["/api/v1/training/jobs"]["get"]["responses"][200]["content"]["application/json"];
 
 export interface ManagementClientOptions {
   readonly config?: PublicServicesConfig;
   readonly origin?: string;
   readonly timeoutMs?: number;
-  /** Composition hook for the future FE-PR02 Session Manager; unused on public routes. */
+  /** Shared SessionManager for authenticated Management operations. */
+  readonly sessionManager?: SessionManager;
+  /** Legacy composition hook preserved for FE-PR01 compatibility; unused on public routes. */
   readonly getAuthHeaders?: AuthHeaderProvider;
   readonly fetchImpl?: typeof fetch;
 }
@@ -66,14 +83,15 @@ export class ManagementApiClient {
   private readonly config: PublicServicesConfig;
   private readonly origin: string | undefined;
   private readonly timeoutMs: number | undefined;
+  private readonly sessionManager: SessionManager | undefined;
   private readonly fetchImpl: typeof fetch | undefined;
-  /** Reserved for authenticated Management endpoints in FE-PR02. */
   readonly getAuthHeaders: AuthHeaderProvider | undefined;
 
   constructor(options: ManagementClientOptions = {}) {
     this.config = options.config ?? DEFAULT_PUBLIC_SERVICES_CONFIG;
     this.origin = options.origin;
     this.timeoutMs = options.timeoutMs;
+    this.sessionManager = options.sessionManager;
     this.fetchImpl = options.fetchImpl;
     this.getAuthHeaders = options.getAuthHeaders;
   }
@@ -119,5 +137,105 @@ export class ManagementApiClient {
       ...response,
       data: validateManagementLinks(response.data, this.config, this.origin),
     };
+  }
+
+  /** Fetch and validate authenticated Management capabilities under the shared session. */
+  async getCapabilities(
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<readonly ValidatedCapability[]>> {
+    const url = options.advertisedUrl
+      ? resolveAdvertisedUrl("management", options.advertisedUrl, this.config, this.origin)
+      : resolveOperationUrl(
+          "management",
+          "/api/v1/platform/capabilities",
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<ManagementCapabilitiesResponse>(url, options);
+    const validated = validateCapabilitiesResponse(
+      "management",
+      response.data.items,
+      this.config,
+      this.origin,
+    );
+    return { ...response, data: validated };
+  }
+
+  /** Representative authenticated nullable-offset MetadataPage read (datasets). */
+  async listDatasets(
+    params: { readonly limit?: number; readonly offset?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<DatasetFamilyPageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/datasets${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<DatasetFamilyPageResponse>(url, options);
+  }
+
+  /** Representative authenticated nullable-offset MetadataPage read (training jobs). */
+  async listTrainingJobs(
+    params: { readonly limit?: number; readonly offset?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<TrainingJobPageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/training/jobs${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<TrainingJobPageResponse>(url, options);
+  }
+
+  private async authorizedGet<T>(
+    resolvedUrl: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<T>> {
+    if (!this.sessionManager) {
+      throw new TransportError({
+        kind: "http_error",
+        message: "Shared SessionManager is required for authenticated Management requests",
+        status: 401,
+        requestId: null,
+        contentType: null,
+        errorCode: "NOT_AUTHENTICATED",
+      });
+    }
+    const ctx = this.sessionManager.authorizeRequest("management", resolvedUrl);
+    const combined = combineAbortSignals([ctx.signal, options.signal]);
+    try {
+      const response = await fetchJson<T>(resolvedUrl, {
+        method: "GET",
+        headers: ctx.headers,
+        signal: combined.signal,
+        timeoutMs: options.timeoutMs ?? this.timeoutMs ?? 10_000,
+        authenticated: false,
+        onStatusObserved: ctx.onStatusObserved,
+        fetchImpl: this.fetchImpl,
+      });
+      if (!ctx.isStillCurrent()) {
+        throw new TransportError({
+          kind: "aborted",
+          message: "Response discarded because initiating session ended",
+          status: null,
+          requestId: response.requestId,
+          contentType: null,
+          errorCode: "SESSION_SUPERSEDED",
+        });
+      }
+      return response;
+    } finally {
+      combined.dispose();
+    }
   }
 }

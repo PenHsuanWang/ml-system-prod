@@ -129,6 +129,36 @@ function parseAndConfirmSameOrigin(candidate: string, origin: string, expectedRa
   return `${parsed.pathname}${parsed.search}`;
 }
 
+export type TrustedIdentityAction = "login" | "me" | "logout";
+
+/**
+ * Validate an exact operation-specific Identity destination (login, me, or logout).
+ * Rejects arbitrary paths under the Management prefix and forbids query strings.
+ */
+export function resolveTrustedIdentityActionUrl(
+  action: TrustedIdentityAction,
+  candidateUrl: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, `Identity ${action} URL`);
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "IDENTITY_QUERY_FORBIDDEN",
+      `Identity ${action} URL must not include query parameters`,
+    );
+  }
+  const expectedPath = `${validated.management.prefix}/api/v1/identity/${action}`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_IDENTITY_PATH",
+      `Identity ${action} URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
 /**
  * Resolve a generated OpenAPI operation path (e.g. "/api/v1/platform/info")
  * against the target service's configured public prefix (e.g. "/mgmt/api/v1/platform/info").

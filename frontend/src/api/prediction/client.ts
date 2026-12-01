@@ -12,6 +12,12 @@ import {
   type JsonResponse,
 } from "../transport/httpClient";
 import { resolveAdvertisedUrl, resolveOperationUrl } from "../transport/urlResolver";
+import { combineAbortSignals } from "../../shared/auth/cancellation";
+import type { SessionManager } from "../../shared/auth/sessionManager";
+import {
+  validateCapabilitiesResponse,
+  type ValidatedCapability,
+} from "../../shared/capabilities/capabilities";
 
 export type PredictionPlatformInfo =
   PredictionPaths["/api/v1/platform/info"]["get"]["responses"][200]["content"]["application/json"];
@@ -19,11 +25,19 @@ export type PredictionPlatformInfo =
 export type PredictionLiveProbe =
   PredictionPaths["/health/live"]["get"]["responses"][200]["content"]["application/json"];
 
+export type PredictionCapabilitiesResponse =
+  PredictionPaths["/api/v1/platform/capabilities"]["get"]["responses"][200]["content"]["application/json"];
+
+export type PredictionEndpointPageResponse =
+  PredictionPaths["/api/v1/prediction/endpoints"]["get"]["responses"][200]["content"]["application/json"];
+
 export interface PredictionClientOptions {
   readonly config?: PublicServicesConfig;
   readonly origin?: string;
   readonly timeoutMs?: number;
-  /** Composition hook for the future FE-PR02 Session Manager; unused on public routes. */
+  /** Shared SessionManager for authenticated Prediction Gateway operations. */
+  readonly sessionManager?: SessionManager;
+  /** Legacy composition hook preserved for FE-PR01 compatibility; unused on public routes. */
   readonly getAuthHeaders?: AuthHeaderProvider;
   readonly fetchImpl?: typeof fetch;
 }
@@ -75,14 +89,15 @@ export class PredictionApiClient {
   private readonly config: PublicServicesConfig;
   private readonly origin: string | undefined;
   private readonly timeoutMs: number | undefined;
+  private readonly sessionManager: SessionManager | undefined;
   private readonly fetchImpl: typeof fetch | undefined;
-  /** Reserved for authenticated Prediction endpoints in FE-PR02/FE-PR03. */
   readonly getAuthHeaders: AuthHeaderProvider | undefined;
 
   constructor(options: PredictionClientOptions = {}) {
     this.config = options.config ?? DEFAULT_PUBLIC_SERVICES_CONFIG;
     this.origin = options.origin;
     this.timeoutMs = options.timeoutMs;
+    this.sessionManager = options.sessionManager;
     this.fetchImpl = options.fetchImpl;
     this.getAuthHeaders = options.getAuthHeaders;
   }
@@ -140,5 +155,87 @@ export class PredictionApiClient {
       authenticated: false,
       fetchImpl: this.fetchImpl,
     });
+  }
+
+  /** Fetch and validate authenticated Prediction Gateway capabilities under the shared session. */
+  async getCapabilities(
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<readonly ValidatedCapability[]>> {
+    const url = options.advertisedUrl
+      ? resolveAdvertisedUrl("prediction", options.advertisedUrl, this.config, this.origin)
+      : resolveOperationUrl(
+          "prediction",
+          "/api/v1/platform/capabilities",
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<PredictionCapabilitiesResponse>(url, options);
+    const validated = validateCapabilitiesResponse(
+      "prediction",
+      response.data.items,
+      this.config,
+      this.origin,
+    );
+    return { ...response, data: validated };
+  }
+
+  /** Representative authenticated cursor-paginated read (Prediction Gateway endpoints). */
+  async listEndpoints(
+    params: { readonly limit?: number; readonly cursor?: string | null } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<PredictionEndpointPageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.cursor) search.set("cursor", params.cursor);
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "prediction",
+      `/api/v1/prediction/endpoints${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<PredictionEndpointPageResponse>(url, options);
+  }
+
+  private async authorizedGet<T>(
+    resolvedUrl: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<T>> {
+    if (!this.sessionManager) {
+      throw new TransportError({
+        kind: "http_error",
+        message: "Shared SessionManager is required for authenticated Prediction requests",
+        status: 401,
+        requestId: null,
+        contentType: null,
+        errorCode: "NOT_AUTHENTICATED",
+      });
+    }
+    const ctx = this.sessionManager.authorizeRequest("prediction", resolvedUrl);
+    const combined = combineAbortSignals([ctx.signal, options.signal]);
+    try {
+      const response = await fetchJson<T>(resolvedUrl, {
+        method: "GET",
+        headers: ctx.headers,
+        signal: combined.signal,
+        timeoutMs: options.timeoutMs ?? this.timeoutMs ?? 10_000,
+        authenticated: false,
+        onStatusObserved: ctx.onStatusObserved,
+        fetchImpl: this.fetchImpl,
+      });
+      if (!ctx.isStillCurrent()) {
+        throw new TransportError({
+          kind: "aborted",
+          message: "Response discarded because initiating session ended",
+          status: null,
+          requestId: response.requestId,
+          contentType: null,
+          errorCode: "SESSION_SUPERSEDED",
+        });
+      }
+      return response;
+    } finally {
+      combined.dispose();
+    }
   }
 }

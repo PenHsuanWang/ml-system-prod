@@ -1,6 +1,6 @@
-# Frontend Integration Foundation Contract (FE-PR01)
+# Frontend Integration Foundation & Session Contract (FE-PR01 / FE-PR02)
 
-This contract documents the implemented FE-PR01 web runtime, dual-service same-origin transport, OpenAPI type generation pipeline, and opt-in Docker Compose integration profile. For authoritative backend HTTP workflow semantics, see [frontend-integration.md](../frontend-integration.md) and the [API design standard](../standards/api-design-standard.md).
+This contract documents the implemented FE-PR01 web runtime, dual-service same-origin transport, OpenAPI type generation pipeline, opt-in Docker Compose integration profile, and the FE-PR02 shared volatile authentication session, capability discovery, session-scoped query cache, error normalization, pagination adapters, and operation-specific retry/mutation recovery policies. For authoritative backend HTTP workflow semantics, see [frontend-integration.md](../frontend-integration.md) and the [API design standard](../standards/api-design-standard.md).
 
 ## 1. Supported Development Environments & Toolchain
 
@@ -11,14 +11,15 @@ This contract documents the implemented FE-PR01 web runtime, dual-service same-o
 | Package | Version | License | Purpose |
 | --- | --- | --- | --- |
 | `react` / `react-dom` | `19.3.1` | MIT | Minimal SPA diagnostic rendering |
+| `@tanstack/react-query` | `5.108.4` | MIT | Session-scoped volatile server-state query cache (`retry: false`, `gcTime: 0`) |
 | `typescript` | `5.9.3` | Apache-2.0 | Strict static type checking (compatible with `openapi-typescript` `^5.x` peer requirement) |
 | `vite` | `8.4.0` | MIT | Production bundling and local same-origin reverse proxy |
 | `@vitejs/plugin-react` | `6.3.0` | MIT | React JSX/HMR integration for Vite |
 | `openapi-typescript` | `7.13.0` | MIT | Deterministic OpenAPI 3.1 to TypeScript generation |
-| `vitest` | `5.1.2` | MIT | Unit tests for URL security, transport, and codegen guards |
+| `vitest` | `5.1.2` | MIT | Unit tests for URL security, transport, session, capabilities, errors, pagination, retry, and codegen guards |
 | `@types/react`, `@types/react-dom`, `@types/node` | `19.3.3`, `19.3.0`, `22.20.7` | MIT | TypeScript ambient definitions |
 
-The existing [frontend/auth-client.ts](../../frontend/auth-client.ts) is preserved unchanged and verified under TypeScript strict mode.
+The existing [frontend/auth-client.ts](../../frontend/auth-client.ts) compatibility facade is reconciled with the shared [SessionManager](../../frontend/src/shared/auth/sessionManager.ts) (see Section 8) while preserving its exported class, types, constructor signature, unprefixed legacy default (`""`), and streaming `authorizedFetch()`.
 
 ## 2. Public URL and Service Routing Matrix
 
@@ -102,7 +103,83 @@ Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in 
       ```
    5. Start the Web server with read-only rootfs (`--read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true`) and verify prefixed routes and browser connectivity.
 
-## 8. Opt-in Docker Compose Integration Procedure
+## 8. Shared Volatile Session Architecture and `AuthClient` Reconciliation (FE-PR02)
+
+Implemented in [frontend/src/shared/auth/sessionManager.ts](../../frontend/src/shared/auth/sessionManager.ts), [frontend/src/shared/auth/cancellation.ts](../../frontend/src/shared/auth/cancellation.ts), [frontend/src/app/sessionRuntime.ts](../../frontend/src/app/sessionRuntime.ts), and [frontend/auth-client.ts](../../frontend/auth-client.ts):
+
+- **Single shared session authority:** `SessionManager` is the sole in-memory holder of the authenticated access token (stored in a private `#accessToken` field, never exposed in snapshots, React state, query keys, logs, or error objects). Both `ManagementClient` and `PredictionClient` acquire credentials through `SessionManager.authorizeRequest()`.
+- **`AuthClient` reconciliation strategy:** [frontend/auth-client.ts](../../frontend/auth-client.ts) preserves its public exports (`AuthClient`, `AuthClientError`, `TokenResponse`, `Principal`, `AuthClientOptions`), constructor signature, unprefixed legacy default (`baseUrl = ""` resolving `/api/v1/identity/*`), and streaming `authorizedFetch()`. When constructed with `{ sessionManager }`, `AuthClient` delegates all token lifecycle, login, logout, principal lookup, and 401 invalidation directly to the shared `SessionManager` without keeping a duplicate token copy. Path validation additionally rejects dot-segment traversal, backslashes, and encoded path separators (`%2f`, `%5c`, `%2e%2e`).
+- **Volatile memory-only token policy:** Tokens are never written to `localStorage`, `sessionStorage`, `IndexedDB`, cookies, `BroadcastChannel`, or Service Worker caches. A full browser page reload intentionally clears the in-memory session and requires re-authentication.
+- **Trusted Identity discovery and exact URL exceptions:** `validateIdentityDiscovery()` validates Identity links from Management `GET /mgmt/api/v1/platform/info` (and cross-checks Prediction Gateway `identity` links when present) using `resolveTrustedIdentityActionUrl()`, accepting only exact, query-free Management paths `/mgmt/api/v1/identity/login`, `/mgmt/api/v1/identity/me`, and `/mgmt/api/v1/identity/logout`. When `identity` is `null` or missing on Management discovery, authentication is disabled cleanly without guessing fallback paths.
+- **Session epoch model and single-flight `401` invalidation:** Each authenticated session receives a monotonically increasing numeric `epoch`. On any authenticated Management or Prediction HTTP `401`, `httpClient` invokes `onStatusObserved` as soon as response headers arrive (before reading or parsing the response body, so stalled or malformed `401` responses still invalidate immediately). `SessionManager.invalidateOnUnauthorized(epoch)` clears the token, aborts all session-owned requests via the epoch's `AbortController`, increments `epoch`, and triggers cache rotation once per epoch (single-flight). Concurrent `401` responses from the same epoch are deduplicated; HTTP `403` never invalidates the session.
+- **Login, logout, and account-switch race handling:**
+  - `login()` assigns a monotonic attempt sequence number, aborts superseded login attempts, and calls best-effort `POST /logout` on any token acquired by an abandoned attempt before discarding it.
+  - `login()` requires both `POST /api/v1/identity/login` and `GET /api/v1/identity/me` (with verified matching `tenant_id`) before publishing the new session epoch; switching accounts tears down the prior epoch first.
+  - `logout()` sends `POST /api/v1/identity/logout` via `fetchNoContent()` (handling HTTP `204 No Content` with zero JSON parsing), clears the local session immediately regardless of whether backend revocation succeeds or fails, and reports an explicit outcome (`revoked` vs `local_only_revocation_failed`).
+  - **Backend scope boundary (WP D):** Frontend session invalidation and cache clearing protect client memory only; server-side account reactivation and session revival semantics remain governed by backend Identity work (WP D).
+
+## 9. Safe `returnTo` Route Validation
+
+Implemented in [frontend/src/shared/auth/returnTo.ts](../../frontend/src/shared/auth/returnTo.ts):
+
+- Unauthenticated navigation to an allowlisted internal SPA route captures `returnTo` and restores it via `window.history.replaceState` after sign-in.
+- Only explicitly allowlisted UI routes (`/` and `/diagnostics`, with allowlisted query parameters `section` and `tab`) are accepted.
+- Any absolute URL, cross-origin URL, protocol-relative URL (`//...`), unsupported scheme (`javascript:`, `data:`, `file:`), embedded credentials, API prefix (`/mgmt`, `/gateway`, `/api`), path traversal (`..`, `%2e%2e`), backslash, encoded separator (`%2f`, `%5c`), double-encoded payload, or fragment (`#...`) is rejected and safely falls back to `/`.
+
+## 10. Session-Scoped TanStack Query Cache & Request Cancellation
+
+Implemented in [frontend/src/shared/query/sessionQueryCache.ts](../../frontend/src/shared/query/sessionQueryCache.ts) and [frontend/src/shared/auth/cancellation.ts](../../frontend/src/shared/auth/cancellation.ts):
+
+- **Epoch-isolated `QueryClient` rotation:** `SessionQueryCacheManager` creates a fresh volatile `QueryClient` (`retry: false`, `refetchOnWindowFocus: false`, `refetchOnReconnect: false`, `staleTime: 0`, `gcTime: 0`) on every session epoch transition. Ending a session synchronously fences the old epoch, cancels in-flight queries, clears and unmounts the old `QueryClient`, and installs the new instance before notifying React.
+- **Protected query keys:** `buildProtectedQueryKey()` scopes protected server state to `[ "protected", deploymentProfile, sessionEpoch, tenantId, actorId, service, resource, ...qualifiers ]` and never includes tokens or credentials.
+- **Late-callback fencing & cancellation:** `runIfEpochCurrent()` guards async callbacks so obsolete sessions cannot mutate or invalidate a newer session's cache. `combineAbortSignals()` combines component/caller `AbortSignal` with the session epoch `AbortSignal` and cleans up listeners deterministically.
+
+## 11. Independent Capability Discovery
+
+Implemented in [frontend/src/shared/capabilities/capabilities.ts](../../frontend/src/shared/capabilities/capabilities.ts), [frontend/src/api/management/client.ts](../../frontend/src/api/management/client.ts), and [frontend/src/api/prediction/client.ts](../../frontend/src/api/prediction/client.ts):
+
+- Management (`GET /mgmt/api/v1/platform/capabilities`) and Prediction Gateway (`GET /gateway/api/v1/platform/capabilities`) are queried independently under the shared session.
+- A prediction-only account (`ml.predict`) receiving an empty Management capability list (`status: "empty"`) continues to load Prediction Gateway capabilities (`status: "available"`) without error.
+- Capability states distinguish `idle`, `loading`, `available`, `empty`, `forbidden`, `unavailable`, `unsupported`, and `invalid`.
+- Every advertised capability `url` is validated through `resolveAdvertisedUrl(service, url)`. `/mgmt/metrics` is explicitly marked `exposedInProxy: false`. Capability entries with `method: "POST"` (such as `prediction`) are never auto-executed during discovery.
+- The frontend never derives backend `ml:*` authorization scopes by naively replacing `.` with `:` on Identity `permissions`; server-returned capabilities and endpoint responses remain authoritative.
+
+## 12. Shared Error Normalization & Correlation-ID Precedence
+
+Implemented in [frontend/src/shared/errors/apiFailure.ts](../../frontend/src/shared/errors/apiFailure.ts):
+
+- `normalizeApiFailure()` normalizes all backend and transport error shapes into a single `ApiFailure` model (`kind`, `status`, `code`, `message`, `retryable`, `retryAfterSeconds`, `requestId`, `outcome`, `service`, `detailItems`):
+  - `CollectionError` (`{ code, message, retryable, request_id }`)
+  - `PlatformErrorEnvelope` (`{ error: { code, message, request_id } }`)
+  - FastAPI string `detail` and Pydantic `422` validation arrays (field paths + messages without leaking raw response bodies)
+  - Proxy/HTML (`413`, `502`, `503`, `504`), network, timeout, abort, and invalid-response errors
+- **Correlation-ID precedence:** The HTTP `X-Request-ID` response header is always authoritative over any body `request_id` (critical for HTTP `422` where the shared validation handler may generate an independent body ID, and HTTP `413` where `BodyLimitMiddleware` omits `request_id` from the JSON body).
+- **Operation-aware outcome classification:** Distinguishes `"rejected"` (definitive `4xx`), `"unavailable"` (service/network failure on reads), and `"unknown"` (ambiguous `5xx`, network error, timeout, or post-dispatch abort on mutations/predictions where the server may have applied the operation). Controlled safe messages prevent raw HTML or upstream error bodies from leaking into UI state.
+
+## 13. Pagination Adapters
+
+Implemented in [frontend/src/shared/pagination/pagination.ts](../../frontend/src/shared/pagination/pagination.ts):
+
+| Contract | Endpoints | Rules Enforced |
+| --- | --- | --- |
+| `MetadataPage` | Datasets, Training Jobs, Model Bindings, Ingestion Jobs, Dataset Build Jobs | Exact `next_offset` continuation, bounded by `MAX_COLLECTION_OFFSET = 1,000,000` (`src/domain/pagination.py`) |
+| Filtered offset pages | Governed Catalog (`connections`, `catalogs`, `schemas`, `tables`, `columns`), `available-sources` | Resets offset to `0` on filter/scope changes; preserves `total`/`next_offset` semantics |
+| Legacy `SourcePage` | `GET /api/v1/ingestion/sources` | Uncertain continuation (`hasMoreUncertain: true` when `items.length === limit` and `next_offset` is absent), enforces `10,000` offset ceiling (`src/api/ingestion/source_schemas.py`) |
+| Prediction Gateway opaque cursor | `GET /gateway/api/v1/prediction/endpoints` | Opaque `next_cursor` (never constructed client-side), tracks `900s` expiry hint (`src/application/prediction/catalog.py`), resets cursor when `limit`/tenant/actor scope changes, and detects HTTP `422` `SCHEMA_MISMATCH` expired/invalid cursor responses for clean page-1 restart |
+| Bounded legacy Identity Users list | `GET /mgmt/api/v1/identity/users?limit=1..100` | Treats array response as bounded (`limit` clamped to `1..100`, no fabricated offset/cursor pagination) |
+
+## 14. Operation-Specific Retry & Mutation Recovery Policy
+
+Implemented in [frontend/src/shared/retry/retryPolicy.ts](../../frontend/src/shared/retry/retryPolicy.ts):
+
+- **Single read-only retry owner:** `executeReadWithRetry()` is the sole automatic retry mechanism (TanStack Query automatic retries are disabled). Only read-only `GET` queries retry on transient `429`/`503`/`504`/network/timeout errors, with bounded attempts, exponential backoff, jitter, `Retry-After` honoring, and immediate abort on `AbortSignal` or `401`/`403`/`404`/`422`.
+- **Zero automatic replay for mutations and predictions:** `OPERATION_RETRY_POLICIES` sets `allowAutoRetry: false` for login, logout, state transitions, governance mutations, immutable source registration, and `POST /gateway/api/v1/prediction/predict`.
+- **Explicit `Idempotency-Key` submission intent recovery:** `createIdempotentSubmissionIntent()` and `evaluateIdempotentReplay()` bind each submission intent to `(operation, sessionEpoch, tenantId, actorId, idempotencyKey, canonicalPayloadHash)` and enforce the backend retention contract:
+  - Training (`POST /api/v1/training/jobs`): enforces the default **86,400-second (24 h)** retention boundary (`expired_retention_window` after 24 h so callers do not blindly reuse an expired key and create duplicate jobs).
+  - Ingestion (`POST /api/v1/ingestion/jobs`) and Dataset Build (`POST /api/v1/datasets/build-jobs`): persistent keys without a short-term TTL expiry; exact key + payload required (`409` on payload mismatch).
+  - Immutable source registration (`POST /api/v1/ingestion/sources`, `.../versions`) and state-transition mutations: instruct callers to re-read durable server state before deciding to act again.
+
+## 15. Opt-in Docker Compose Integration Procedure
 
 Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and a dedicated writable parent directory (`ML_FRONTEND_CONTRACTS_ROOT`). The `contract-export` one-shot service mounts `ML_FRONTEND_CONTRACTS_ROOT` at `/app/contracts-out`, runs `python -m scripts.export_prefixed_compose_contracts` as non-root `${ML_UID}:${ML_GID}`, and atomically publishes and verifies the replaceable child bundle `/app/contracts-out/bundle` (so staging, atomic rename, and `--replace` backup all remain inside the same writable filesystem rather than targeting a mount root). The `frontend` service consumes `${ML_FRONTEND_CONTRACTS_ROOT}/bundle` via its BuildKit named context `contracts`.
 
@@ -144,18 +221,33 @@ docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend
 rm -rf "$ML_FE_WORK"
 ```
 
-## 9. Kubernetes Production Compatibility Constraints
+## 16. Kubernetes Production Compatibility Constraints
 
 - **KFE-01 (NetworkPolicy):** Proposed future production topology routes `/` to an independent Frontend Web Service, `/mgmt/*` to Management Service, and `/gateway/*` to the independent Gateway Service (PR #38) via approved Site Ingress/TLS. Only approved ingress peers may reach Management and Gateway Services; default-deny NetworkPolicies in [kubernetes-production-operations.md](../deployment/kubernetes-production-operations.md) must not be weakened. If a site places a reverse-proxy Pod in front of APIs, explicit ingress/egress NetworkPolicy peers are required.
 - **KFE-02 (Deployment packaging):** The frontend uses its own independent multi-stage Web image ([frontend/Dockerfile](../../frontend/Dockerfile)), never adds Node.js to [Dockerfile.ml](../../Dockerfile.ml), requires no ML runtime PVC, no backend private runtime configuration, and no Kubernetes API privileges, and is intentionally excluded from [scripts/k8s_production.py](../../scripts/k8s_production.py) workload generation.
 - **KFE-03 (Qualification boundary):** Passing local or Compose checks does not qualify Kubernetes Production Ingress, CNI policies, TLS, admission, or HA.
+- **KFE-04 (Stateless replica independence):** The frontend never relies on sticky sessions or in-process backend state; every authenticated request attaches its in-memory Bearer token and trusts backend-authoritative validation across multi-replica Management and Gateway Pods.
+- **KFE-05 (Signing-key rotation compatibility):** When backend JWT signing keys rotate and an active session begins receiving HTTP `401` responses from Management or Prediction Gateway, `SessionManager` immediately triggers single-flight invalidation, cancels in-flight session work, rotates the TanStack Query cache, and transitions cleanly to re-authentication with zero automatic retry loops.
 
-## 10. Verification Scope, Limitations, and Deferred Work
+## 17. Verification Scope, Commands, Limitations, and Deferred Work
 
-- **Verified locally (macOS):** Clean `npm ci`, deterministic codegen (`npm run verify:codegen`), strict `tsc --noEmit`, Vitest unit tests (URL security, full-lifecycle transport deadlines/aborts, safe error metadata, codegen fail-closed provenance and external-`$ref` guards), production `vite build`, live prefixed & unprefixed Uvicorn + Vite proxy HTTP checks (including 64 KiB vs 8 MiB body limits, docs/assets, health probes, and unknown API/asset 404s), real OpenAPI export via `scripts/export_prefixed_compose_contracts.py` and `scripts/export_openapi.py --verify-only`, and real headless Google Chrome browser verification against the built SPA served via `vite preview`.
-- **CI test-double-backed Web container smoke test:** [frontend-ci.yml](../../.github/workflows/frontend-ci.yml) builds `frontend/Dockerfile` and runs the hardened read-only Nginx container against loopback test-double-backed prefixed Management/Gateway apps to verify Nginx location precedence, read-only `/tmp` tmpfs startup, docs/OpenAPI/health routes, prefix-lookalike rejection, and 64 KiB vs 8 MiB body limits. This smoke test validates Web runtime behavior and OpenAPI contracts; it does not replace full Compose/Kubernetes backend stack qualification.
-- **Blocked locally (requires Docker / Linux CI):** Building and running [frontend/Dockerfile](../../frontend/Dockerfile) (`FE01-V23`) and running live containers for [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) could not execute on the local macOS host because the Docker daemon was not running; Compose resolution (`docker compose config`) was verified offline.
+- **Standard local & CI frontend verification commands:**
+  ```sh
+  cd frontend
+  npm ci --no-audit --no-fund
+  npm run verify:codegen
+  npm run typecheck
+  npm test
+  npm run build
+  ```
+- **Verified locally (macOS):**
+  - Clean `npm ci`, deterministic codegen (`npm run verify:codegen`), strict `tsc --noEmit`, 116 Vitest unit tests covering FE-PR01 (`urlResolver`, `transport`, `generateApi`) and FE-PR02 (`session`, `returnTo`, `capabilitiesAndErrors`, `paginationAndRetry`), production `vite build`, and bundle leak audit (`frontend/dist/`).
+  - **Real MongoDB-backed authenticated HTTP verification:** Local `mongod` + real `bootstrap.ml_api:create_app()` (`root_path=/mgmt`) + real `bootstrap.ml_gateway:create_app()` (`root_path=/gateway`, `ML_GATEWAY_IDENTITY_PREFIX=/mgmt/api/v1/identity`) + real `manage.py create-admin` user provisioning (`alpha_predictor`, `alpha_trainer`, `beta_trainer`) behind Vite same-origin reverse proxy — verified login (`200`), `/me` (`200`), independent Management/Gateway capabilities, `403` preserving session, `POST /logout` (`204 No Content`) revoking tokens with `401` across both services, real SQL cross-tenant isolation (`200` for Tenant A vs `404` for Tenant B), live pagination endpoints (`MetadataPage`, Gateway cursor page, bounded Identity Users list), and direct unprefixed `/api/v1/identity/me` (`AuthClient` legacy compatibility).
+  - **Real headless Google Chrome browser verification (CDP):** Verified against the built SPA served via `vite preview` + real MongoDB-backed backends — deep-link `/diagnostics?section=capabilities` capture and post-login restoration, prediction-only sign-in showing empty Management capabilities and available Prediction capabilities, zero `localStorage`/`sessionStorage`/`document.cookie` usage, HTTP `204` sign-out clearing UI/cache, account switch to `alpha_trainer` showing fresh Management capabilities with no stale state, full page reload clearing volatile memory and requiring re-authentication, same-origin enforcement across all requests, and zero console errors or page exceptions.
+- **CI test-double-backed Web container smoke test:** [frontend-ci.yml](../../.github/workflows/frontend-ci.yml) builds `frontend/Dockerfile` and runs the hardened read-only Nginx container against loopback test-double-backed prefixed Management/Gateway apps alongside `npm run verify:codegen`, `npm run typecheck`, `npm test`, and `npm run build`. This validates Web runtime behavior, unit suites, and OpenAPI contracts; it does not replace full Compose/Kubernetes backend stack qualification.
+- **Blocked locally (requires Docker / Linux CI):** Rebuilding and running the [frontend/Dockerfile](../../frontend/Dockerfile) Nginx container and [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) live containers could not execute on the local macOS host because the Docker daemon was stopped (neither container file changed in FE-PR02; CI validates the Nginx container path).
 - **Deferred scope:**
-  - **FE-PR02:** Shared Session Manager, login/logout UI, capability-driven discovery, complete Error/Pagination adapters, authenticated resource-link verification (`status_url`, `detail_url`, `predict_url`).
-  - **FE-PR03:** Authenticated browser E2E integration, dynamic Prediction input/schema validation, asynchronous job polling.
+  - **FE-PR03:** Dynamic Prediction playground, schema-driven input validation, asynchronous job polling, and authenticated feature workflows.
+  - **FE-PR04 / FE-PR05:** Production product UI, navigation shell, design system, and Identity Admin / governance workflows.
+  - **WP D (Backend):** Server-side account reactivation and session-revival hardening.
   - **M4:** Production Kubernetes frontend manifests, Ingress/NetworkPolicy enrollment, and site qualification.

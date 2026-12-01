@@ -1,11 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 
 import { DEFAULT_PUBLIC_SERVICES_CONFIG } from "../api/config";
 import { CONTRACT_BUILD_METADATA } from "../api/contractMetadata";
-import { ManagementApiClient, type ManagementPlatformInfo } from "../api/management/client";
-import { PredictionApiClient, type PredictionPlatformInfo } from "../api/prediction/client";
+import type { ManagementPlatformInfo } from "../api/management/client";
+import type { PredictionPlatformInfo } from "../api/prediction/client";
 import { TransportError } from "../api/transport/httpClient";
 import { UrlResolutionError } from "../api/transport/urlResolver";
+import {
+  DEFAULT_UI_FALLBACK_ROUTE,
+  resolveSafeReturnTo,
+  validateReturnTo,
+} from "../shared/auth/returnTo";
+import {
+  classifyCapabilityFailure,
+  type CapabilityLoadState,
+  type ValidatedCapability,
+} from "../shared/capabilities/capabilities";
+import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
+import { buildProtectedQueryKeyFromPrincipal } from "../shared/query/sessionQueryCache";
+import { executeReadWithRetry } from "../shared/retry/retryPolicy";
+import { createFrontendRuntime, type FrontendRuntime } from "./sessionRuntime";
 
 type PlatformInfo = ManagementPlatformInfo | PredictionPlatformInfo;
 
@@ -19,7 +41,7 @@ interface ServiceProbeState {
   readonly errorCode: string | null;
 }
 
-const INITIAL_STATE: ServiceProbeState = {
+const INITIAL_PROBE: ServiceProbeState = {
   state: "loading",
   httpStatus: null,
   requestId: null,
@@ -171,12 +193,203 @@ function ServiceCard(props: {
   );
 }
 
-const managementClient = new ManagementApiClient();
-const predictionClient = new PredictionApiClient();
+function CapabilityCard(props: {
+  readonly title: string;
+  readonly testId: string;
+  readonly state: CapabilityLoadState;
+}) {
+  const { title, testId, state } = props;
+  return (
+    <section
+      data-testid={testId}
+      style={{
+        border: "1px solid #cbd5e1",
+        borderRadius: 6,
+        padding: 16,
+        marginBottom: 16,
+        backgroundColor: "#ffffff",
+      }}
+    >
+      <h3 style={{ marginTop: 0 }}>{title}</h3>
+      <p style={{ margin: "0 0 8px 0" }} data-testid={`${testId}-status`}>
+        Status: <code>{state.status}</code>
+      </p>
+      {state.status === "available" && (
+        <ul style={{ margin: 0, paddingLeft: 20 }} data-testid={`${testId}-list`}>
+          {state.items.map((item: ValidatedCapability) => (
+            <li key={`${item.id}-${item.method}-${item.url}`}>
+              <code>{item.id}</code> (<code>{item.method}</code> <code>{item.url}</code>)
+              {!item.exposedInProxy ? " [not exposed in proxy]" : ""}
+              {!item.known ? " [unknown capability id]" : ""} — {item.description}
+            </li>
+          ))}
+        </ul>
+      )}
+      {state.status === "empty" && (
+        <p style={{ margin: 0, color: "#475569" }}>
+          Authenticated, but no capabilities are granted on this service for this account.
+        </p>
+      )}
+      {(state.status === "forbidden" ||
+        state.status === "unavailable" ||
+        state.status === "unsupported" ||
+        state.status === "invalid") && (
+        <div
+          role="alert"
+          style={{
+            padding: 8,
+            backgroundColor: "#fef2f2",
+            border: "1px solid #fecaca",
+            borderRadius: 4,
+            color: "#991b1b",
+          }}
+        >
+          {state.failure.message} (HTTP {state.failure.status ?? "n/a"}, Request-ID:{" "}
+          <code>{state.failure.requestId ?? "none"}</code>)
+        </div>
+      )}
+    </section>
+  );
+}
 
-export function App() {
-  const [management, setManagement] = useState<ServiceProbeState>(INITIAL_STATE);
-  const [prediction, setPrediction] = useState<ServiceProbeState>(INITIAL_STATE);
+function AuthenticatedCapabilitiesSection(props: {
+  readonly runtime: FrontendRuntime;
+  readonly mgmtCapabilitiesUrl: string | undefined;
+  readonly gwCapabilitiesUrl: string | undefined;
+}) {
+  const { runtime, mgmtCapabilitiesUrl, gwCapabilitiesUrl } = props;
+  const session = useSyncExternalStore(
+    (cb) => runtime.sessionManager.subscribe(cb),
+    () => runtime.sessionManager.getSnapshot(),
+  );
+
+  const isAuthenticated = session.status === "authenticated" && session.principal !== null;
+  const principal = session.principal;
+
+  const mgmtQuery = useQuery({
+    queryKey: principal
+      ? buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          session.epoch,
+          principal,
+          "management",
+          "capabilities",
+        )
+      : ["anonymous", "management", "capabilities"],
+    enabled: isAuthenticated,
+    queryFn: async ({ signal }) =>
+      executeReadWithRetry(
+        () =>
+          runtime.managementClient.getCapabilities({
+            signal,
+            ...(mgmtCapabilitiesUrl ? { advertisedUrl: mgmtCapabilitiesUrl } : {}),
+          }),
+        { service: "management", signal },
+      ),
+  });
+
+  const gwQuery = useQuery({
+    queryKey: principal
+      ? buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          session.epoch,
+          principal,
+          "prediction",
+          "capabilities",
+        )
+      : ["anonymous", "prediction", "capabilities"],
+    enabled: isAuthenticated,
+    queryFn: async ({ signal }) =>
+      executeReadWithRetry(
+        () =>
+          runtime.predictionClient.getCapabilities({
+            signal,
+            ...(gwCapabilitiesUrl ? { advertisedUrl: gwCapabilitiesUrl } : {}),
+          }),
+        { service: "prediction", signal },
+      ),
+  });
+
+  const toState = (
+    service: "management" | "prediction",
+    query: typeof mgmtQuery,
+  ): CapabilityLoadState => {
+    if (!isAuthenticated) return { status: "idle" };
+    if (query.isPending || query.isFetching) return { status: "loading" };
+    if (query.isError) {
+      const failure = normalizeApiFailure(query.error, { service, operationKind: "read" });
+      return classifyCapabilityFailure(failure);
+    }
+    if (query.data) {
+      if (query.data.data.length === 0) {
+        return { status: "empty", items: [], requestId: query.data.requestId };
+      }
+      return {
+        status: "available",
+        items: query.data.data,
+        requestId: query.data.requestId,
+      };
+    }
+    return { status: "idle" };
+  };
+
+  if (!isAuthenticated) {
+    return null;
+  }
+
+  return (
+    <section data-testid="capabilities-panel" style={{ marginBottom: 16 }}>
+      <h2>Authenticated Capability Discovery</h2>
+      <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
+        Capabilities are queried independently per service under session epoch{" "}
+        <code>{session.epoch}</code>. Presence of an entry point does not attest to worker, model,
+        or resource-level eligibility.
+      </p>
+      <CapabilityCard
+        title="Management Capabilities"
+        testId="capabilities-management"
+        state={toState("management", mgmtQuery)}
+      />
+      <CapabilityCard
+        title="Prediction Gateway Capabilities"
+        testId="capabilities-prediction"
+        state={toState("prediction", gwQuery)}
+      />
+    </section>
+  );
+}
+
+export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
+  const runtimeRef = useRef<FrontendRuntime | null>(props.runtime ?? null);
+  if (runtimeRef.current === null) {
+    runtimeRef.current = createFrontendRuntime();
+  }
+  const runtime = runtimeRef.current;
+
+  const session = useSyncExternalStore(
+    (cb) => runtime.sessionManager.subscribe(cb),
+    () => runtime.sessionManager.getSnapshot(),
+  );
+
+  const queryClient = useSyncExternalStore(
+    (cb) => runtime.queryCache.subscribe(cb),
+    () => runtime.queryCache.client,
+  );
+
+  const [management, setManagement] = useState<ServiceProbeState>(INITIAL_PROBE);
+  const [prediction, setPrediction] = useState<ServiceProbeState>(INITIAL_PROBE);
+  const [tenantId, setTenantId] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState<ApiFailure | null>(null);
+  const [pendingReturnTo, setPendingReturnTo] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = `${window.location.pathname}${window.location.search}`;
+    const validated = validateReturnTo(raw, runtime.config, window.location.origin);
+    return validated && validated !== DEFAULT_UI_FALLBACK_ROUTE ? validated : null;
+  });
+  const [restoredRoute, setRestoredRoute] = useState<string | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
 
   const runDiagnostics = useCallback(() => {
@@ -184,13 +397,27 @@ export function App() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    setManagement(INITIAL_STATE);
-    setPrediction(INITIAL_STATE);
+    setManagement(INITIAL_PROBE);
+    setPrediction(INITIAL_PROBE);
 
-    void managementClient
+    let mgmtInfo: ManagementPlatformInfo | null = null;
+    let predInfo: PredictionPlatformInfo | null = null;
+
+    const reconcileIdentity = () => {
+      if (mgmtInfo) {
+        try {
+          runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, predInfo);
+        } catch {
+          // Recorded on sessionManager snapshot for diagnostic display.
+        }
+      }
+    };
+
+    void runtime.managementClient
       .getPlatformInfo({ signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return;
+        mgmtInfo = res.data;
         setManagement({
           state: "connected",
           httpStatus: res.status,
@@ -200,16 +427,19 @@ export function App() {
           errorKind: null,
           errorCode: null,
         });
+        reconcileIdentity();
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setManagement(toErrorState(error));
+        runtime.sessionManager.markIdentityUnavailable("Management platform discovery failed");
       });
 
-    void predictionClient
+    void runtime.predictionClient
       .getPlatformInfo({ signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return;
+        predInfo = res.data;
         setPrediction({
           state: "connected",
           httpStatus: res.status,
@@ -219,12 +449,13 @@ export function App() {
           errorKind: null,
           errorCode: null,
         });
+        reconcileIdentity();
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setPrediction(toErrorState(error));
       });
-  }, []);
+  }, [runtime]);
 
   useEffect(() => {
     runDiagnostics();
@@ -233,101 +464,349 @@ export function App() {
     };
   }, [runDiagnostics]);
 
+  const handleSignIn = async (event: FormEvent) => {
+    event.preventDefault();
+    setAuthError(null);
+    const submittedPassword = password;
+    setPassword("");
+    try {
+      await runtime.sessionManager.login({
+        tenant_id: tenantId.trim(),
+        username: username.trim(),
+        password: submittedPassword,
+      });
+      if (pendingReturnTo) {
+        const safeTarget = resolveSafeReturnTo(
+          pendingReturnTo,
+          runtime.config,
+          window.location.origin,
+        );
+        window.history.replaceState(null, "", safeTarget);
+        setRestoredRoute(safeTarget);
+        setPendingReturnTo(null);
+      }
+    } catch (error) {
+      setAuthError(
+        normalizeApiFailure(error, { service: "management", operationKind: "mutation" }),
+      );
+    }
+  };
+
+  const handleRefreshSession = async () => {
+    setAuthError(null);
+    try {
+      await runtime.sessionManager.refreshPrincipal();
+      await runtime.queryCache.client.invalidateQueries();
+    } catch (error) {
+      setAuthError(normalizeApiFailure(error, { service: "management", operationKind: "read" }));
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    setRestoredRoute(null);
+    await runtime.sessionManager.logout();
+  };
+
+  const mgmtCapabilitiesUrl =
+    management.info?.service === "management" ? management.info.capabilities_url : undefined;
+  const gwCapabilitiesUrl =
+    prediction.info?.service === "prediction-gateway"
+      ? prediction.info.capabilities_url
+      : undefined;
+
   return (
-    <main
-      style={{
-        fontFamily: "system-ui, -apple-system, sans-serif",
-        maxWidth: 880,
-        margin: "24px auto",
-        padding: "0 16px",
-        color: "#0f172a",
-      }}
-    >
-      <header style={{ marginBottom: 20 }}>
-        <h1 style={{ marginBottom: 6 }}>
-          Enterprise ML Platform — Frontend Integration Diagnostics
-        </h1>
-        <p style={{ marginTop: 0, color: "#475569" }}>
-          FE-PR01 unauthenticated dual-service transport diagnostic page. Reachable public
-          discovery confirms same-origin proxy routing only; it does not indicate authentication,
-          dependency readiness, or production qualification.
-        </p>
-        <button
-          type="button"
-          onClick={runDiagnostics}
-          style={{
-            padding: "8px 14px",
-            borderRadius: 4,
-            border: "1px solid #334155",
-            backgroundColor: "#f8fafc",
-            cursor: "pointer",
-          }}
-        >
-          Refresh Diagnostics
-        </button>
-      </header>
-
-      <ServiceCard
-        title="Management API"
-        prefix={DEFAULT_PUBLIC_SERVICES_CONFIG.management.prefix}
-        expectedRole={DEFAULT_PUBLIC_SERVICES_CONFIG.management.expectedRole}
-        probe={management}
-      />
-
-      <ServiceCard
-        title="Prediction Gateway"
-        prefix={DEFAULT_PUBLIC_SERVICES_CONFIG.prediction.prefix}
-        expectedRole={DEFAULT_PUBLIC_SERVICES_CONFIG.prediction.expectedRole}
-        probe={prediction}
-      />
-
-      <section
-        data-testid="contract-build-metadata"
+    <QueryClientProvider client={queryClient}>
+      <main
         style={{
-          border: "1px solid #cbd5e1",
-          borderRadius: 6,
-          padding: 16,
-          backgroundColor: "#f8fafc",
+          fontFamily: "system-ui, -apple-system, sans-serif",
+          maxWidth: 880,
+          margin: "24px auto",
+          padding: "0 16px",
+          color: "#0f172a",
         }}
       >
-        <h2 style={{ marginTop: 0 }}>Contract Bundle Build-Input Metadata</h2>
-        <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
-          Static metadata captured when TypeScript types were generated before build; this is
-          build-input provenance only, not live runtime attestation.
-        </p>
-        <dl style={{ display: "grid", gridTemplateColumns: "210px 1fr", rowGap: 6, margin: 0 }}>
-          <dt>Deployment Profile</dt>
-          <dd style={{ margin: 0 }}>
-            <code>{CONTRACT_BUILD_METADATA.deployment_profile}</code>
-          </dd>
-          <dt>Manifest Provenance Status</dt>
-          <dd style={{ margin: 0 }}>
-            <code>{CONTRACT_BUILD_METADATA.provenance_status}</code>
-          </dd>
-          <dt>Manifest Source Revision</dt>
-          <dd style={{ margin: 0 }}>
-            <code>{CONTRACT_BUILD_METADATA.manifest_source_revision ?? "null (UNVERIFIED)"}</code>
-          </dd>
-          <dt>Observed Build Git Revision</dt>
-          <dd style={{ margin: 0 }}>
-            <code>{CONTRACT_BUILD_METADATA.observed_git_revision ?? "unavailable"}</code>
-          </dd>
-          <dt>Code Generator</dt>
-          <dd style={{ margin: 0 }}>
-            <code>
-              {CONTRACT_BUILD_METADATA.generator.name}@{CONTRACT_BUILD_METADATA.generator.version}
-            </code>
-          </dd>
-          <dt>Management OpenAPI SHA-256</dt>
-          <dd style={{ margin: 0, wordBreak: "break-all" }}>
-            <code>{CONTRACT_BUILD_METADATA.contracts.management.sha256}</code>
-          </dd>
-          <dt>Prediction OpenAPI SHA-256</dt>
-          <dd style={{ margin: 0, wordBreak: "break-all" }}>
-            <code>{CONTRACT_BUILD_METADATA.contracts.prediction.sha256}</code>
-          </dd>
-        </dl>
-      </section>
-    </main>
+        <header style={{ marginBottom: 20 }}>
+          <h1 style={{ marginBottom: 6 }}>
+            Enterprise ML Platform — Frontend Integration Diagnostics
+          </h1>
+          <p style={{ marginTop: 0, color: "#475569" }}>
+            FE-PR02 diagnostic integration surface (shared memory-only session, dual-service
+            transport, capability discovery, and session-scoped query cache). Not a production UI.
+          </p>
+          <button
+            type="button"
+            onClick={runDiagnostics}
+            style={{
+              padding: "8px 14px",
+              borderRadius: 4,
+              border: "1px solid #334155",
+              backgroundColor: "#f8fafc",
+              cursor: "pointer",
+            }}
+          >
+            Refresh Diagnostics
+          </button>
+        </header>
+
+        <section
+          data-testid="auth-session-panel"
+          style={{
+            border: "1px solid #cbd5e1",
+            borderRadius: 6,
+            padding: 16,
+            marginBottom: 16,
+            backgroundColor: "#ffffff",
+          }}
+        >
+          <h2 style={{ marginTop: 0 }}>Authentication & Shared Session</h2>
+          <dl style={{ display: "grid", gridTemplateColumns: "200px 1fr", rowGap: 6, margin: "0 0 12px 0" }}>
+            <dt>Session Status</dt>
+            <dd style={{ margin: 0 }} data-testid="session-status">
+              <code>{session.status}</code> (epoch <code>{session.epoch}</code>)
+            </dd>
+            {session.lastInvalidationReason && (
+              <>
+                <dt>Last Invalidation</dt>
+                <dd style={{ margin: 0 }} data-testid="session-invalidation-reason">
+                  <code>{session.lastInvalidationReason}</code>
+                </dd>
+              </>
+            )}
+            {session.lastLogoutOutcome && (
+              <>
+                <dt>Last Logout Outcome</dt>
+                <dd style={{ margin: 0 }} data-testid="session-logout-outcome">
+                  <code>{session.lastLogoutOutcome}</code>
+                </dd>
+              </>
+            )}
+            {pendingReturnTo && (
+              <>
+                <dt>Pending Return Route</dt>
+                <dd style={{ margin: 0 }} data-testid="pending-return-to">
+                  <code>{pendingReturnTo}</code>
+                </dd>
+              </>
+            )}
+            {restoredRoute && (
+              <>
+                <dt>Restored Route</dt>
+                <dd style={{ margin: 0 }} data-testid="restored-route">
+                  <code>{restoredRoute}</code>
+                </dd>
+              </>
+            )}
+            {session.identityDiscoveryError && (
+              <>
+                <dt>Identity Discovery</dt>
+                <dd style={{ margin: 0, color: "#991b1b" }}>{session.identityDiscoveryError}</dd>
+              </>
+            )}
+          </dl>
+
+          {session.status === "authenticated" && session.principal ? (
+            <div data-testid="authenticated-principal">
+              <dl style={{ display: "grid", gridTemplateColumns: "200px 1fr", rowGap: 6, margin: "0 0 12px 0" }}>
+                <dt>Principal Username</dt>
+                <dd style={{ margin: 0 }} data-testid="principal-username">
+                  <code>{session.principal.username}</code>
+                </dd>
+                <dt>Tenant ID</dt>
+                <dd style={{ margin: 0 }} data-testid="principal-tenant">
+                  <code>{session.principal.tenant_id}</code>
+                </dd>
+                <dt>User ID</dt>
+                <dd style={{ margin: 0 }} data-testid="principal-userid">
+                  <code>{session.principal.user_id}</code>
+                </dd>
+                <dt>Identity Permissions</dt>
+                <dd style={{ margin: 0 }} data-testid="principal-permissions">
+                  <code>{session.principal.permissions.join(", ") || "none"}</code>
+                </dd>
+                <dt>Local Expiry Hint</dt>
+                <dd style={{ margin: 0 }} data-testid="session-expires-at">
+                  <code>
+                    {session.expiresAtMs ? new Date(session.expiresAtMs).toISOString() : "unknown"}
+                  </code>
+                </dd>
+              </dl>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="refresh-session-button"
+                  onClick={() => void handleRefreshSession()}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: 4,
+                    border: "1px solid #334155",
+                    backgroundColor: "#f8fafc",
+                    cursor: "pointer",
+                  }}
+                >
+                  Refresh Principal & Capabilities
+                </button>
+                <button
+                  type="button"
+                  data-testid="sign-out-button"
+                  onClick={() => void handleSignOut()}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: 4,
+                    border: "1px solid #991b1b",
+                    backgroundColor: "#fef2f2",
+                    color: "#991b1b",
+                    cursor: "pointer",
+                  }}
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={(e) => void handleSignIn(e)} data-testid="login-form">
+              <div style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: 8, maxWidth: 440 }}>
+                <label htmlFor="tenant-input">Tenant ID</label>
+                <input
+                  id="tenant-input"
+                  data-testid="tenant-input"
+                  type="text"
+                  autoComplete="organization"
+                  value={tenantId}
+                  onChange={(e) => setTenantId(e.target.value)}
+                  required
+                />
+                <label htmlFor="username-input">Username</label>
+                <input
+                  id="username-input"
+                  data-testid="username-input"
+                  type="text"
+                  autoComplete="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                />
+                <label htmlFor="password-input">Password</label>
+                <input
+                  id="password-input"
+                  data-testid="password-input"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                data-testid="sign-in-button"
+                disabled={session.status === "authenticating" || session.status === "signing-out"}
+                style={{
+                  marginTop: 10,
+                  padding: "6px 14px",
+                  borderRadius: 4,
+                  border: "1px solid #1e3a8a",
+                  backgroundColor: "#eff6ff",
+                  color: "#1e3a8a",
+                  cursor: "pointer",
+                }}
+              >
+                {session.status === "authenticating" ? "Signing in..." : "Sign In"}
+              </button>
+            </form>
+          )}
+
+          {authError && (
+            <div
+              role="alert"
+              data-testid="auth-error"
+              style={{
+                marginTop: 12,
+                padding: 10,
+                backgroundColor: "#fef2f2",
+                border: "1px solid #fecaca",
+                borderRadius: 4,
+                color: "#991b1b",
+              }}
+            >
+              <strong>
+                Auth Error ({authError.outcome}
+                {authError.code ? ` / ${authError.code}` : ""}):
+              </strong>{" "}
+              {authError.message} (HTTP {authError.status ?? "n/a"}, Request-ID:{" "}
+              <code>{authError.requestId ?? "none"}</code>)
+            </div>
+          )}
+        </section>
+
+        <AuthenticatedCapabilitiesSection
+          runtime={runtime}
+          mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
+          gwCapabilitiesUrl={gwCapabilitiesUrl}
+        />
+
+        <ServiceCard
+          title="Management API"
+          prefix={DEFAULT_PUBLIC_SERVICES_CONFIG.management.prefix}
+          expectedRole={DEFAULT_PUBLIC_SERVICES_CONFIG.management.expectedRole}
+          probe={management}
+        />
+
+        <ServiceCard
+          title="Prediction Gateway"
+          prefix={DEFAULT_PUBLIC_SERVICES_CONFIG.prediction.prefix}
+          expectedRole={DEFAULT_PUBLIC_SERVICES_CONFIG.prediction.expectedRole}
+          probe={prediction}
+        />
+
+        <section
+          data-testid="contract-build-metadata"
+          style={{
+            border: "1px solid #cbd5e1",
+            borderRadius: 6,
+            padding: 16,
+            backgroundColor: "#f8fafc",
+          }}
+        >
+          <h2 style={{ marginTop: 0 }}>Contract Bundle Build-Input Metadata</h2>
+          <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
+            Static metadata captured when TypeScript types were generated before build; this is
+            build-input provenance only, not live runtime attestation.
+          </p>
+          <dl style={{ display: "grid", gridTemplateColumns: "210px 1fr", rowGap: 6, margin: 0 }}>
+            <dt>Deployment Profile</dt>
+            <dd style={{ margin: 0 }}>
+              <code>{CONTRACT_BUILD_METADATA.deployment_profile}</code>
+            </dd>
+            <dt>Manifest Provenance Status</dt>
+            <dd style={{ margin: 0 }}>
+              <code>{CONTRACT_BUILD_METADATA.provenance_status}</code>
+            </dd>
+            <dt>Manifest Source Revision</dt>
+            <dd style={{ margin: 0 }}>
+              <code>{CONTRACT_BUILD_METADATA.manifest_source_revision ?? "null (UNVERIFIED)"}</code>
+            </dd>
+            <dt>Observed Build Git Revision</dt>
+            <dd style={{ margin: 0 }}>
+              <code>{CONTRACT_BUILD_METADATA.observed_git_revision ?? "unavailable"}</code>
+            </dd>
+            <dt>Code Generator</dt>
+            <dd style={{ margin: 0 }}>
+              <code>
+                {CONTRACT_BUILD_METADATA.generator.name}@{CONTRACT_BUILD_METADATA.generator.version}
+              </code>
+            </dd>
+            <dt>Management OpenAPI SHA-256</dt>
+            <dd style={{ margin: 0, wordBreak: "break-all" }}>
+              <code>{CONTRACT_BUILD_METADATA.contracts.management.sha256}</code>
+            </dd>
+            <dt>Prediction OpenAPI SHA-256</dt>
+            <dd style={{ margin: 0, wordBreak: "break-all" }}>
+              <code>{CONTRACT_BUILD_METADATA.contracts.prediction.sha256}</code>
+            </dd>
+          </dl>
+        </section>
+      </main>
+    </QueryClientProvider>
   );
 }
