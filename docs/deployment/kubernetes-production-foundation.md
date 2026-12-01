@@ -5,7 +5,8 @@ The [Production overlay](../../deploy/k8s/overlays/production/) composes the
 and the shared [Native Serving](../../deploy/k8s/components/native-serving/) and
 [Pod Training](../../deploy/k8s/components/pod-training/) components. The
 prepared profile includes one instance of each application role and requires
-the application schema migration. Control and Gateway share a Pod. Serving
+the application schema migration. Control and Gateway run as independent
+singleton Deployments in Production. Serving
 is an independently created runtime per approved deployment generation.
 Management and Gateway retain ClusterIP Services on ports 8000 and 8001.
 The site manages all infrastructure and the runtime claim.
@@ -39,7 +40,7 @@ before application resources can be installed.
    Treat sample budgets as illustrative. Approve the adapter's existing fixed
    Serving container and init budget explicitly. It must match the sample
    Serving budget until an independently qualified adapter change adjusts it.
-   Review both Control and Gateway when sizing their shared Pod.
+   Size Control and Gateway as separate workloads.
 5. Supply site-approved TCP CIDRs and ports for application SQL, RabbitMQ,
    Redis, MongoDB, MLflow and the Kubernetes API. Use bounded destinations
    consistent with the target CNI's Service address translation. The
@@ -62,7 +63,8 @@ python -m scripts.k8s_production --input var/site-input --output var/site-review
 
 Offline preflight validates the final role allowlists and runtime settings,
 release and resource inputs, storage contract, required configuration
-references and non-development resource inventory. Live preflight requires the
+references, separated Control/Gateway boundary and non-development resource inventory.
+Live preflight requires the
 explicit context to equal the site configuration. It reads the active
 Namespace, StorageClass, bound PVC and its CSI PV. The PV claim UID, provisioner,
 filesystem mode, RWX capability, requested/bound capacity, binding mode and
@@ -99,7 +101,7 @@ of existing installations require a separately authorized procedure.
 | Management | Role Secret, CA and scratch | `raw-snapshots` RW | Existing ingestion factory initializes raw staging and publication directories. Dataset metadata uses SQL. |
 | Relay | Role Secret, CA and scratch | None | Bounded scratch/home. Publishes confirmed SQL Outbox messages. |
 | Control | Role Secret, CA and scratch | `datasets` RO, `executions` RW | Checks stored training evidence and evaluates exact artifacts. Has a 1 GiB cache and projected API credentials. |
-| Gateway | Role Secret, CA and separate scratch | None | Gets routes from SQL and resolves Kubernetes Serving endpoints. No Control cache or API token mount. |
+| Gateway | `ml-runtime-gateway`, CA and Pod-local scratch | None | Uses the dedicated `ml-gateway` ServiceAccount, bounded scratch and memory-backed private config. |
 | Supervisor | Role Secret, CA and scratch | `datasets` RO, `executions` RW | Runs training children and evaluator. Has a 1 GiB cache and projected API credentials. |
 | Ingestion | Role Secret, CA and scratch | `raw-snapshots` RW | Publishes raw staging and final folders through the same mount. Existing approved source setup is separate. |
 | Dataset Build | Role Secret, CA and scratch | `raw-snapshots` RO, `datasets` RW, `executions/dataset-builder` RW | Publishes dataset artifacts and receipts under existing absolute paths. |
@@ -112,6 +114,30 @@ init creates an owned `0700` config directory and `0400` copies. Runtime
 containers mount private memory volumes read-only. Mounted datasets are
 read-only for training and recovery. Dataset staging and final publication
 remain on one filesystem.
+
+The `ml-control` ServiceAccount keeps the Serving controller and Training
+observer grants. `ml-gateway` has auto-mount disabled, no projected API token,
+and no repository-granted workload permissions. It receives only its own SQL,
+Identity and JWT configuration. The API-specific egress policy selects Control
+and Supervisor. NetworkPolicies are additive, so target RBAC and actual API
+network access require separate verification.
+
+The `ml-gateway` ClusterIP Service selects the dedicated Gateway at port 8001.
+Gateway reads the authoritative SQL route and resolves the assigned native
+Serving Service at `http://<generation-specific-resource>.<namespace>.svc:8001`.
+It verifies Serving health, identity, response provenance and Pod UID, then
+rechecks the SQL route. Gateway readiness checks SQL and Identity. The resolver
+can serve an existing healthy generation while Control is stopped, provided
+SQL, Identity, DNS, networking and Serving remain healthy. Rollouts and repair
+still require Control.
+
+Gateway uses a 30-second Uvicorn graceful shutdown timeout and 45-second Pod
+termination grace. Existing upstream readiness and prediction requests use
+separate 10-second HTTPX per-phase timeouts, alongside SQL and Identity work.
+The 30-second window bounds Uvicorn's wait for in-flight tasks. The remaining
+Pod grace leaves time for shutdown and resource cleanup. Neither timeout is a
+prediction latency guarantee. Control retains 360 seconds and its existing
+four reconciliation lanes and drain ordering.
 
 ## External dependencies and owners
 
@@ -173,11 +199,69 @@ A failed migration or mismatched storage/role contract blocks workload
 rollout. Keep failed evidence and coordinate any further change. The tool
 provides neither automatic apply nor upgrade/rollback management.
 
+### Existing-installation topology cutover
+
+Use a reviewed change window, pinned images and the existing compatible
+site configuration. Save the prior combined Deployment and Gateway Service
+definitions privately. Use the active governed model for the before/after
+prediction checks, recording route revision, generation, model binding and
+Serving Pod UID. Check the separated topology in an approved disposable
+environment first. The preparation command only generates private manifests.
+
+1. Keep the combined Control/Gateway Deployment and current Service selector
+   in place. Apply only the new Gateway ServiceAccount and independent
+   Deployment from the prepared bundle. Keep the approved role Secret,
+   configuration, release identity and network dependencies available.
+2. Wait for the new Pod to be ready. Through an approved isolated access path
+   such as deployment port-forward, confirm a bounded authenticated prediction
+   with the expected provenance.
+3. Apply the Service selector change only after step 2. Verify
+   `EndpointSlice` ready targets belong to `ml-gateway`, then verify authenticated
+   predictions through the unchanged Service on port 8001. Stop here if the
+   evidence is wrong and restore the prior selector while the old target is ready.
+4. Apply the Control-only Deployment. Wait for normal singleton replacement
+   and confirm Control is reconciling, the Gateway Pod stayed up, and the
+   Serving identity and SQL route stayed unchanged.
+
+To reverse after Control has been separated, keep the independent Gateway
+serving while restoring the saved combined Control Deployment with its normal
+graceful replacement. Wait for the old topology's Gateway readiness and verify
+its predictions through an isolated access path. Restore the old Service
+selector, verify ready `EndpointSlice` targets and traffic, and only then retire
+the independent Gateway according to the approved rollback. Do not change SQL
+routes, model approvals or storage to perform either direction. Both directions
+can interrupt traffic during selector convergence or singleton restarts.
+
+### Separated runtime qualification
+
+Use the actual Production-shaped private bundle in an explicitly approved
+disposable namespace with CSI storage, real dependencies and pinned images.
+Capture Control and Gateway Pod UIDs and ServiceAccounts, ready Service targets,
+and redacted authenticated results for an approved, active native generation.
+
+- With no concurrent route changes, gracefully scale only Control to zero.
+  Confirm actual Pod removal and stop evidence before counting predictions.
+  During that absence, verify multiple bounded authenticated predictions, the
+  same Gateway and Serving Pod UIDs, and unchanged SQL route revision,
+  generation and binding. Restore the singleton and verify reconciliation
+  and predictions again.
+- Restart only Gateway normally. Verify its new UID and readiness, stable
+  Control and Serving UIDs, continuing Control reconciliation, stable route
+  revision and generation, and a successful authenticated prediction. Measure
+  any interruption from the Gateway singleton restart.
+- Exercise existing unhealthy Serving, wrong identity/Pod UID, route-change,
+  rollout and rollback cases. Inspect actual Pod mounts and effective named
+  ServiceAccount RBAC where authorized. Retain failures and sanitized evidence.
+
+The separated topology is covered by Kustomize, preflight and application
+regression tests. Live lifecycle, effective RBAC, CNI and CSI qualification
+require approved infrastructure. The combined-Pod reference acceptance
+suite cannot establish independent runtime behavior.
+
 Before site release, run the [synthetic CSI qualification](kubernetes-storage-contracts.md#target-csi-qualification)
 with different writer/reader nodes, verify role mounts and readiness in an
 isolated deployment, then execute the applicable existing
 [governed lifecycle](kubernetes-acceptance.md). Verify the selected topology,
 real dependency access and failure envelope. Preserve SQL ownership,
-DeploymentSpec, retained PVCs and application identity. Container
-separation, selective HA and production lifecycle/security qualification have
-their own engineering gates.
+DeploymentSpec, retained PVCs and application identity. Selective HA,
+production lifecycle and security qualification have separate gates.

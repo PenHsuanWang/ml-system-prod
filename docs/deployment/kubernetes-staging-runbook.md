@@ -154,7 +154,7 @@ queues and confirmed messages after a normal restart before adopting any
 identity change.
 
 - Fixed two global serving reservations, with rollout headroom required.
-- Control/Gateway share networking and files; shared networking does not share PID namespaces.
+- In this reference profile Control/Gateway share a Pod, networking and files, with separate PID namespaces. The [Production profile](kubernetes-production-foundation.md) uses independent Deployments.
 - The idle-role smoke does not exercise native Serving or cross-Pod Training recovery. Use the corresponding runtime procedures.
 - Secret/CA init copies are snapshots. Rotation needs coordinated upstream
   changes and affected Pod recreation; no hot reload is promised. MLflow auth

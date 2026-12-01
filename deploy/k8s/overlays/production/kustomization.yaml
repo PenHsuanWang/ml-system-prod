@@ -4,12 +4,21 @@ namespace: ml-production-template
 resources:
 - ../../base
 - ../../dataset-build
+- gateway.yaml
 components:
 - ../../components/native-serving
 - ../../components/pod-training
 patches:
 - path: external-storage-and-network.yaml
 - path: mounts.yaml
+- target:
+    kind: Service
+    name: ml-gateway
+  patch: |-
+    - op: replace
+      path: /spec/selector
+      value:
+        app.kubernetes.io/name: ml-gateway
 configMapGenerator:
 - name: ml-runtime
   behavior: merge

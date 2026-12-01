@@ -34,7 +34,7 @@ from scripts.k8s_foundation import NAMESPACES, ROOT, private_write
 PROFILE = ROOT / "deploy/k8s/overlays/production"
 PRIVATE_ROOT = ROOT / "var"
 ROLES = tuple(role for role in REQUIRED if role != "operator")
-WORKLOADS = {"ml-" + role for role in ROLES if role not in {"serving", "gateway", "migrate"}}
+WORKLOADS = {"ml-" + role for role in ROLES if role not in {"serving", "migrate"}}
 SCOPE = {"sql", "rabbitmq", "redis", "mongo", "mlflow", "kubernetes_api"}
 PLACEHOLDER = re.compile(
     r"REPLACE_WITH|APPROVED_|UNCONFIGURED|\b(?:REPLACE|CHANGEME)\b|\$[{(]|<[^>]+>", re.I
@@ -456,6 +456,148 @@ def check_workload_references(stages):
             )
 
 
+def check_runtime_separation(stages, namespace):
+    workloads = {doc["metadata"]["name"]: doc["spec"] for doc in stages["workloads"]}
+    common = {(doc["kind"], doc["metadata"]["name"]): doc for doc in stages["common"]}
+    pods = {}
+    for role in ("control", "gateway"):
+        name = "ml-" + role
+        spec = workloads[name]
+        template = spec["template"]
+        pod = template["spec"]
+        labels = template["metadata"]["labels"]
+        require(
+            spec["replicas"] == 1
+            and spec["strategy"]["type"] == "Recreate"
+            and spec["selector"] == {"matchLabels": {"app.kubernetes.io/name": name}}
+            and labels.get("app.kubernetes.io/name") == name
+            and labels.get("app.kubernetes.io/part-of") == "ml-system"
+            and [item["name"] for item in pod["initContainers"]] == ["prepare-" + role]
+            and [item["name"] for item in pod["containers"]] == [role],
+            f"Production {role.capitalize()} must have an independent singleton Pod template",
+        )
+        require(
+            pod["serviceAccountName"] == name
+            and pod["automountServiceAccountToken"] is False
+            and common.get(("ServiceAccount", name), {}).get("automountServiceAccountToken")
+            is False,
+            f"Production {role.capitalize()} requires its dedicated ServiceAccount "
+            "with token automount disabled",
+        )
+        pods[role] = pod
+
+    service = common.get(("Service", "ml-gateway"), {}).get("spec", {})
+    require(
+        service.get("selector") == {"app.kubernetes.io/name": "ml-gateway"}
+        and service.get("type", "ClusterIP") == "ClusterIP"
+        and service.get("ports") == [{"name": "http", "port": 8001, "targetPort": 8001}],
+        "Production Gateway Service must select the independent Gateway on port 8001",
+    )
+    bindings = {name: doc for (kind, name), doc in common.items() if kind == "RoleBinding"}
+    expected = {
+        "ml-serving-controller": {"ml-control"},
+        "ml-training-observer": {"ml-control", "ml-supervisor"},
+    }
+    require(
+        bindings.keys() == expected.keys()
+        and all(
+            binding["roleRef"]
+            == {"kind": "Role", "name": name, "apiGroup": "rbac.authorization.k8s.io"}
+            and {(s["kind"], s["name"], s.get("namespace")) for s in binding["subjects"]}
+            == {("ServiceAccount", account, namespace) for account in expected[name]}
+            for name, binding in bindings.items()
+        ),
+        "Production controller RoleBindings must preserve Control and Supervisor authority only",
+    )
+
+    gateway = pods["gateway"]
+    volumes = {
+        v["name"]: {k: value for k, value in v.items() if k != "name"} for v in gateway["volumes"]
+    }
+    require(
+        volumes
+        == {
+            "foundation": {"configMap": {"name": "ml-foundation-files", "defaultMode": 292}},
+            "ca-source": {"configMap": {"name": "mlflow-ca", "defaultMode": 292}},
+            "gateway-source": {"secret": {"secretName": "ml-runtime-gateway", "defaultMode": 292}},
+            "gateway-private": {"emptyDir": {"medium": "Memory", "sizeLimit": "2Mi"}},
+            "gateway-tmp": {"emptyDir": {"sizeLimit": "256Mi"}},
+        },
+        "Production Gateway volumes must contain only its role configuration and bounded scratch",
+    )
+    init, application = gateway["initContainers"][0], gateway["containers"][0]
+    for container, is_init in ((init, True), (application, False)):
+        require(
+            container.get("envFrom") == [{"configMapRef": {"name": "ml-runtime"}}]
+            and container.get("env")
+            == [{"name": "ML_RUNTIME_ROLE", "value": "gateway"}]
+            + ([{"name": "ML_WAIT_FOR_SCHEMA", "value": "true"}] if is_init else []),
+            "Production Gateway environment must use its own runtime role",
+        )
+        mounts = {
+            m["name"]: (m["mountPath"], m.get("readOnly", False)) for m in container["volumeMounts"]
+        }
+        expected_mounts = {
+            "gateway-private": ("/run/private", not is_init),
+            "gateway-tmp": ("/tmp", False),
+        }
+        if is_init:
+            expected_mounts.update(
+                {
+                    "foundation": ("/foundation", True),
+                    "ca-source": ("/projected/ca", True),
+                    "gateway-source": ("/projected/role", True),
+                }
+            )
+        require(mounts == expected_mounts, "Production Gateway must mount only its role paths")
+
+    control = pods["control"]
+    container = control["containers"][0]
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    volumes = {v["name"]: v for v in control["volumes"]}
+    require(
+        not any(name.startswith("gateway-") for name in volumes)
+        and {v["secret"]["secretName"] for v in volumes.values() if "secret" in v}
+        == {"ml-runtime-control"}
+        and volumes.get("control-source", {}).get("secret", {}).get("secretName")
+        == "ml-runtime-control"
+        and mounts.get("/run/private")
+        == {"name": "control-private", "mountPath": "/run/private", "readOnly": True}
+        and volumes.get("runtime", {}).get("persistentVolumeClaim", {}).get("claimName")
+        == "ml-runtime"
+        and mounts.get("/app/var/datasets")
+        == {
+            "name": "runtime",
+            "mountPath": "/app/var/datasets",
+            "subPath": "datasets",
+            "readOnly": True,
+        }
+        and mounts.get("/app/var/executions")
+        == {"name": "runtime", "mountPath": "/app/var/executions", "subPath": "executions"},
+        "Production Control must retain its own configuration and Dataset/Execution mounts",
+    )
+    sources = volumes.get("kubernetes-api", {}).get("projected", {}).get("sources", [])
+    require(
+        mounts.get("/run/kubernetes")
+        == {"name": "kubernetes-api", "mountPath": "/run/kubernetes", "readOnly": True}
+        and any(item.get("serviceAccountToken", {}).get("path") == "token" for item in sources)
+        and any(item.get("configMap", {}).get("name") == "kube-root-ca.crt" for item in sources),
+        "Production Control must retain its projected Kubernetes API token and CA",
+    )
+    env = {item["name"]: item for item in container["env"]}
+    require(
+        env.get("ML_TRAINING_CONTAINER", {}).get("value") == "control"
+        and all(
+            env.get(key, {}).get("valueFrom", {}).get("fieldRef", {}).get("fieldPath") == field
+            for key, field in (
+                ("ML_TRAINING_POD_NAME", "metadata.name"),
+                ("ML_TRAINING_POD_UID", "metadata.uid"),
+            )
+        ),
+        "Production Control must retain Pod Training identity",
+    )
+
+
 def role_secret(role, values, namespace):
     data = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
     require(len(data) <= 65536, "Rendered role configuration exceeds the runtime size limit")
@@ -536,6 +678,10 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         raise PreflightError("The approved MLflow CA must be a PEM certificate bundle") from None
     rendered = list(yaml.safe_load_all(kubectl("kustomize", str(PROFILE))))
     namespace = site["namespace"]
+    require(
+        len({(doc["kind"], doc["metadata"]["name"]) for doc in rendered}) == len(rendered),
+        "Duplicate identity in Production template",
+    )
     operations = {doc["metadata"]["name"] for doc in rendered if doc["kind"] == "Deployment"}
     require(
         operations == WORKLOADS
@@ -618,6 +764,7 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         }
     )
     check_workload_references(stages)
+    check_runtime_separation(stages, namespace)
     live = live_preflight(site, context) if context is not None else "NOT_RUN"
     output.mkdir(mode=0o700, exist_ok=False)
     for name, docs in stages.items():

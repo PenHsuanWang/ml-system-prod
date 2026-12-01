@@ -12,7 +12,7 @@ cluster before drawing operational conclusions.
 | Management | Deployment with a role config init and Management container. The Management Service routes to this Pod. |
 | Relay | Independent Deployment, role config init and confirmed Outbox Relay process. |
 | Supervisor | Independent Deployment with role init and Taskiq consumer. Pod-aware training adds guardian and compute children inside the existing Supervisor Pod. |
-| Control and Gateway | Two role containers and two role initialization containers in one Pod. The Gateway Service selects Control Pods and targets Gateway. Local Serving can run as a Control child on Pod loopback. |
+| Control and Gateway | Production uses two singleton Deployments with dedicated ServiceAccounts. The Gateway Service selects Gateway Pods. Reference profiles keep both roles in one Pod and retain the Control Pod selector and loopback access. |
 | Ingestion | Separate base Deployment with role init and SQL polling worker. Source admission and credentials depend on the profile. |
 | Migration | One-shot Job with role config init. Complete the migration before starting roles requiring the new schema. |
 | Native Serving | Opt-in Control adapter provisions Deployment and Service per generation; verifies resource ownership and Pod identity before activation and routing. |
@@ -26,7 +26,7 @@ MLflow use distinct logical databases.
 
 The independent [Production foundation](kubernetes-production-foundation.md)
 uses the same base and shared Native Serving/Pod Training components. It
-includes Dataset Build, keeps Control/Gateway in one Pod, and references
+includes Dataset Build, separates Control from Gateway, and references
 site-managed dependencies and an enrolled CSI RWX claim. Minikube resources
 and synthetic acceptance limits are absent from that configuration.
 
@@ -46,7 +46,9 @@ The base NetworkPolicy constrains namespace traffic and permits DNS. Overlay
 permissions are scoped to runtime roles. The native Serving controller has
 resource-specific CRUD and observation grants. Pod Training uses scoped Pod
 observation with permissions and projected API credentials in participating
-roles. Gateway does not need the Controller's Kubernetes API credentials.
+roles. The Production Gateway has no projected token or shared claim and
+resolves fixed-generation Serving Services using Kubernetes DNS and SQL
+route identity. Its readiness requires SQL and Identity connectivity.
 ServiceAccount, Secrets and role mounts are defined in the manifests. Trusted
 approved workloads run with non-root and restricted runtime settings. These
 controls do not constitute a sandbox for arbitrary code.

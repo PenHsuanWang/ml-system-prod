@@ -14,8 +14,8 @@ PVC, old execution or publication, and is not an upgrade/rollback controller.
 
 ### Runtime topology
 
-Management, relay, supervisor and ingestion each have one Pod. Control and
-Gateway share one Pod/network and `/app/var`, preserving loopback serving.
+Management, relay, supervisor and ingestion each have one Pod. In reference
+profiles Control and Gateway share one Pod/network and `/app/var`, preserving loopback serving.
 They do not share a PID namespace. Training remains a child of the separate
 supervisor; Pod-aware recovery in the Training overlay observes the guardian and durable runtime identity.
 Singleton Deployments use `Recreate`, with no HPA. These settings do not prove
@@ -76,8 +76,10 @@ Deployments are not an HA or backup design.
 
 The independent [Production foundation](../deployment/kubernetes-production-foundation.md)
 reuses both native runtime components with site-owned services and a bound
-CSI RWX claim. It retains the shared Control/Gateway Pod and singleton
-ownership. Its separate preflight is read-only and generates a private phased
+CSI RWX claim. It places Control and Gateway in separate singleton Deployments
+with dedicated ServiceAccounts. The existing Gateway Service selects Gateway.
+Gateway resolves generated Native Serving Service DNS from the SQL route and
+has no shared claim or projected API credentials. Its preflight is read-only and generates a private phased
 plan. The Minikube helper remains scoped to its disposable contexts and
 namespaces.
 
