@@ -11,7 +11,7 @@ describes actual workloads, network, storage, and RBAC. The
 | `overlays/minikube-serving/` | Native fixed-version Serving, ACTIVE reconstruction and identity-checked routing; local Training | [Serving Runtime](../../docs/deployment/kubernetes-serving-runtime.md) |
 | `overlays/minikube-training/` | Native Serving plus Pod-aware Training, guardian, Worker/Control ownership and manual ACK | [Training Runtime](../../docs/deployment/kubernetes-training-runtime.md) |
 | `overlays/minikube-acceptance/` | Combined governed lifecycle and bounded synthetic fault qualification | [Acceptance](../../docs/deployment/kubernetes-acceptance.md) |
-| `overlays/production/` | Independent Control and Gateway Deployments with native Serving, Pod Training, Dataset Build and a site-enrolled RWX claim | [Production Foundation](../../docs/deployment/kubernetes-production-foundation.md) |
+| `overlays/production/` | Independent Control and Gateway Deployments with native Serving, Pod Training, Dataset Build and a site-enrolled RWX claim | [Foundation](../../docs/deployment/kubernetes-production-foundation.md) and [Operations](../../docs/deployment/kubernetes-production-operations.md) |
 | `examples/` | Public input schemas with deliberately invalid release placeholders | [Configuration reference](../../docs/configuration-reference.md) |
 
 The Minikube Foundation helper prepares each reference profile in its own fresh qualification
@@ -21,7 +21,10 @@ Durable application paths remain on `ml-runtime`; artifact caches use bounded
 per-Pod `emptyDir` volumes. Follow each runbook's storage and retention rules.
 Production preparation has a separate offline command and optional read-only
 cluster checks. It emits a private staged plan and references site-owned storage
-and external services. It performs no installation.
+and external services. It generates deny-by-default role policies, a separately
+managed Native Serving admission policy, a release-specific migration Job,
+and optional two-replica Management or Gateway workloads. It performs no
+installation.
 
 Do not apply public overlays directly. Build from a committed source, lock actual
 image manifest digests and prepare a private overlay with role Secrets and CA.

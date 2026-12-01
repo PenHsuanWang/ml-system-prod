@@ -168,3 +168,13 @@ identity change.
 
 Retain the namespace/PVCs after verification for review. Cleanup requires an
 explicit decision about local data; this helper provides no automatic deletion.
+
+
+## Reference MLflow listener
+
+The Kubernetes-only command binds MLflow to `127.0.0.1:5000`. The backend
+readiness probe checks `/health` over the Pod loopback interface. The same-Pod
+TLS proxy connects to that listener and exposes the approved `mlflow:8443`
+Service. The shared image entrypoint keeps its Compose behavior. The
+`/auth-data` PVC and existing authentication configuration remain the authority
+for reference MLflow credentials across Pod recreation.

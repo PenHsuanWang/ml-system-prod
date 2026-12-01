@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1160" height="885" viewBox="0 0 1160 885" role="img" aria-labelledby="title description">
 <title id="title">Kubernetes deployment</title>
-<desc id="description">Kubernetes workload placement and storage. Production uses separate Control and Gateway Deployments and site-enrolled storage. Reference profiles keep a shared Control and Gateway Pod.</desc>
+<desc id="description">Kubernetes workload placement and storage. Production uses separate Control and Gateway Deployments and site-enrolled storage, role policies, administrator-managed Serving admission, and optional dual-replica Management and Gateway. Reference profiles keep a shared Control and Gateway Pod.</desc>
 <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#526a72"/></marker></defs>
 <style>
     text { font-family: 'DejaVu Sans', sans-serif; fill: #26383f; }
@@ -18,10 +18,10 @@
 <rect x="34" y="109" width="1092" height="176" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="132" class="group">Base application workloads</text>
 <rect x="48" y="147" width="255" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
-<text x="60" y="171" class="name">Management Pod</text>
-<text x="60" y="194" class="body">Init prepares role config and</text>
-<text x="60" y="213" class="body">runtime paths; Management</text>
-<text x="60" y="232" class="body">Service exposes API</text>
+<text x="60" y="171" class="name">Management Deployment</text>
+<text x="60" y="194" class="body">Service exposes API on :8000</text>
+<text x="60" y="213" class="body">One replica by default</text>
+<text x="60" y="232" class="body">Two replicas by qualified opt-in</text>
 <rect x="317" y="147" width="255" height="109" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="329" y="171" class="name">Relay Pod</text>
 <text x="329" y="194" class="body">Role init plus outbox publisher</text>
@@ -40,10 +40,12 @@
 <rect x="407" y="339" width="345" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="419" y="363" class="name">Gateway Deployment</text>
 <text x="419" y="386" class="body">Gateway Service selects these Pods on :8001</text>
-<text x="419" y="405" class="body">Own ServiceAccount, no token or runtime PVC</text>
+<text x="419" y="404" class="body">Own identity, no API token or runtime PVC</text>
+<text x="419" y="420" class="source">One replica by default; two by qualified opt-in</text>
 <rect x="766" y="339" width="345" height="90" rx="5" fill="#e4ecef" stroke="#bac5c8"/>
 <text x="778" y="363" class="name">Migration Job</text>
-<text x="778" y="386" class="body">Role init plus application database migration</text>
+<text x="778" y="386" class="body">Release-specific Job and application migration</text>
+<text x="778" y="405" class="body">Verify Job, image and schema before rollout</text>
 <text x="48" y="447" class="source">Reference profiles keep both Control and Gateway in one Pod.</text>
 <rect x="34" y="474" width="1092" height="176" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="497" class="group">Execution options</text>
@@ -55,7 +57,7 @@
 <text x="329" y="536" class="name">Native Serving</text>
 <text x="329" y="559" class="body">Control creates and owns</text>
 <text x="329" y="578" class="body">per-generation Deployment and</text>
-<text x="329" y="597" class="body">Service</text>
+<text x="329" y="597" class="body">Service; one replica per generation</text>
 <rect x="586" y="512" width="255" height="109" rx="5" fill="#ede8ef" stroke="#bac5c8"/>
 <text x="598" y="536" class="name">Pod-aware Training</text>
 <text x="598" y="559" class="body">Guardian and compute stay in the</text>
@@ -76,9 +78,9 @@
 <text x="419" y="751" class="body">Role-private configuration, local caches</text>
 <text x="419" y="770" class="body">and ephemeral Production homes</text>
 <rect x="766" y="704" width="345" height="109" rx="5" fill="#f5eee8" stroke="#bac5c8"/>
-<text x="778" y="728" class="name">ServiceAccounts and NetworkPolicy</text>
-<text x="778" y="751" class="body">Namespace boundary, DNS and API RBAC</text>
-<text x="778" y="770" class="body">Production adds scoped egress to</text>
-<text x="778" y="789" class="body">site-managed dependencies</text>
+<text x="778" y="728" class="name">Production network and admission</text>
+<text x="778" y="751" class="body">Default deny, role traffic and scoped API RBAC</text>
+<text x="778" y="770" class="body">Administrator enrolls Serving admission</text>
+<text x="778" y="789" class="body">Site verifies admission and CNI enforcement</text>
 <text x="34" y="865" class="source">Sources: deploy/k8s/{base,components,dataset-build,overlays}/; scripts/k8s_production.py</text>
 </svg>

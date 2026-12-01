@@ -244,7 +244,7 @@ Gateway and Serving probes continue to use direct HTTP.
 | MLflow helper | HTTP request 5 s maximum; 12 s metadata and history observation, 30 s artifact and metric/parameter batch writes | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
 | SQL runtime engine | 5 s pool/connect/lock; 15 s statement and TCP user timeout | Limits apply to individual actions. Multi-step readiness and transactions have multiple actions. |
 | Gateway HTTP and Local readiness | 10 s HTTPX; 2 s local probe | HTTP client operation timeouts. Route and runtime ownership checks still apply. |
-| Production Kubernetes Gateway drain | 30 s Uvicorn graceful shutdown; 45 s Pod termination grace | Independent singleton Deployment. The wait applies to in-flight HTTP tasks and is separate from per-operation dependency timeouts. |
+| Production Kubernetes Gateway drain | 30 s Uvicorn graceful shutdown; 45 s Pod termination grace | Independent Deployment, singleton by default. The wait applies to in-flight HTTP tasks and is separate from per-operation dependency timeouts. |
 | Serving inference | `ML_PREDICTION_TIMEOUT_SECONDS` 5 s | Finite positive timeout checked before model loading. Physical capacity remains owned until the work finishes. |
 | Serving rollout | Local startup 60 s; Kubernetes Deployment progress 180 s | Observation or rollout expiry invokes existing fencing. Capacity release requires verified stop. |
 | Orchestrator grace | Compose Worker 40 s, Control 45 s; K8s base 360 s; generated Serving 40 s | Grace begins at termination. Forced process exit remains a fallback under PR-D recovery. Preserve outbox, journal and ownership evidence. |
@@ -273,3 +273,14 @@ ownership at stage boundaries. Numeric operations can run between checkpoints.
 The SQL lease/deadline fence and current authorization still govern catalog
 publication. Use bounded source predicates to partition at complete Lot
 boundaries.
+
+
+## Kubernetes Production site inputs
+
+The private Production site schema requires explicit ingress and DNS peers
+in `network`, target dependency peers and TCP ports in `egress`,
+`admission.images` for approved immutable Serving releases, and a unique
+`migration_execution`. The optional `ha` settings allow one or two replicas
+for Management and Gateway. See the
+[Production foundation procedure](deployment/kubernetes-production-foundation.md)
+and [Production Operations](deployment/kubernetes-production-operations.md).

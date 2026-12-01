@@ -4,9 +4,10 @@ The [Production overlay](../../deploy/k8s/overlays/production/) composes the
 [application base](../../deploy/k8s/base/), [Dataset Build worker](../../deploy/k8s/dataset-build/),
 and the shared [Native Serving](../../deploy/k8s/components/native-serving/) and
 [Pod Training](../../deploy/k8s/components/pod-training/) components. The
-prepared profile includes one instance of each application role and requires
-the application schema migration. Control and Gateway run as independent
-singleton Deployments in Production. Serving
+prepared profile defaults to one replica of each application role and requires
+an explicit release-specific migration. Control and Gateway run as independent
+Deployments. Management and Gateway can each opt into two replicas after
+site qualification. Serving
 is an independently created runtime per approved deployment generation.
 Management and Gateway retain ClusterIP Services on ports 8000 and 8001.
 The site manages all infrastructure and the runtime claim.
@@ -41,16 +42,23 @@ before application resources can be installed.
    Serving container and init budget explicitly. It must match the sample
    Serving budget until an independently qualified adapter change adjusts it.
    Size Control and Gateway as separate workloads.
-5. Supply site-approved TCP CIDRs and ports for application SQL, RabbitMQ,
-   Redis, MongoDB, MLflow and the Kubernetes API. Use bounded destinations
-   consistent with the target CNI's Service address translation. The
-   namespace-local and DNS policy stays in effect. Production adds destination-
-   scoped dependency egress and an API rule for Control and Supervisor.
-   The policy models IPs, not hostname identity. For external DNS, SRV replica
-   targets, additional approved ingestion sources or remote callers, qualify
-   the corresponding DNS, routing and site-managed policies. This is a
-   namespace foundation, with role-based traffic segmentation qualified
-   separately.
+5. Enroll explicit `network.dns` and `network.ingress` peers, and supply
+   site-approved TCP ports and destination peers for PostgreSQL, RabbitMQ,
+   Redis, MongoDB, MLflow and the Kubernetes API. Optional approved
+   source egress targets Management and Ingestion only. The shipped runtime
+   configuration keeps Databricks disabled; source enrollment still needs
+   its separately approved adapter configuration. No broad namespace allow
+   policy is inherited.
+6. Set `admission.images` to the exact current image and any reviewed
+   retained Serving image digests from the same registry repository.
+   An administrator reviews the generated policies separately from the
+   runtime plan. Set a unique `migration_execution` of 8–24 lowercase
+   alphanumeric characters for the new Job. During preparation the checked
+   out migrations must match the target commit.
+7. Leave `ha` absent or specify one or two replicas per eligible role.
+   Only Management and Gateway accept this setting. Review Pod placement,
+   surge capacity, shared storage and actual concurrent traffic before
+   opting into two replicas.
 
 Run the offline and read-only checks separately. Both output paths must be new.
 
@@ -191,13 +199,16 @@ Document the service owners' availability and backup/restore approvals.
 
 ## Startup sequence and stop gates
 
-The private output separates `common.yaml`, `migration.yaml` and
-`workloads.yaml`. After approved site qualification, review common resources
-first, then apply the migration Job and wait for completion, then start
-workloads. Existing schema-wait contracts remain an additional startup guard.
-A failed migration or mismatched storage/role contract blocks workload
-rollout. Keep failed evidence and coordinate any further change. The tool
-provides neither automatic apply nor upgrade/rollback management.
+The private output separates `admission.yaml`, `common.yaml`,
+`migration.yaml`, `workloads.yaml` and `preflight.json`.
+A cluster administrator reviews and enrolls the admission policy and
+Deny bindings before a runtime release. Apply approved common resources,
+explicitly create and verify the unique migration execution, then start
+compatible workloads. Use the
+[Production Operations runbook](kubernetes-production-operations.md)
+for enrollment, transition from older policies, migration verification,
+drain, rollback and rotation. The tool performs offline preparation and
+optional read-only verification. It never applies resources.
 
 ### Existing-installation topology cutover
 

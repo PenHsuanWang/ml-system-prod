@@ -14,8 +14,8 @@ PVC, old execution or publication, and is not an upgrade/rollback controller.
 
 ### Runtime topology
 
-Management, relay, supervisor and ingestion each have one Pod. In reference
-profiles Control and Gateway share one Pod/network and `/app/var`, preserving loopback serving.
+Management, relay, supervisor and ingestion each have one Pod in reference
+profiles. In these profiles Control and Gateway share one Pod/network and `/app/var`, preserving loopback serving.
 They do not share a PID namespace. Training remains a child of the separate
 supervisor; Pod-aware recovery in the Training overlay observes the guardian and durable runtime identity.
 Singleton Deployments use `Recreate`, with no HPA. These settings do not prove
@@ -36,7 +36,7 @@ validation. The production entrypoint and its no-symlink, ownership, role
 allowlist, HTTPS and release checks remain unchanged.
 
 Base ServiceAccounts disable token automount. Native Serving and Pod Training overlays grant narrow resource access and project API credentials only where used. Control and Gateway in one Pod mount separate role configuration.
-A namespace NetworkPolicy allows namespace-local traffic and cluster DNS only;
+The reference namespace policy allows namespace-local traffic and cluster DNS;
 its enforcement requires a supporting CNI and is not certified by Minikube kindnet.
 All Services are ClusterIP. Access for smoke checks uses explicit port-forward
 or exec; JWT identity is retained and no user/admin account is seeded.
@@ -98,3 +98,9 @@ See [deployment profiles](../../deploy/k8s/README.md).
 - [Process namespaces](https://kubernetes.io/docs/tasks/configure-pod-container/share-process-namespace/)
 - [Force deletion and physical execution uncertainty](https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/)
 - [Deployment runbook](../deployment/kubernetes-staging-runbook.md)
+
+
+Prepared Production uses site-approved role NetworkPolicies and separate
+administrator admission. Management and Gateway default to one replica and
+can enroll a qualified second replica. See
+[Production Operations](../deployment/kubernetes-production-operations.md).
