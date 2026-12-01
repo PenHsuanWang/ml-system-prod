@@ -649,8 +649,8 @@
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 59851,
-      "sha256": "69d60891a2f66932b96938539a0706ec110e8b1f7e5c023e610c51743f8ddb16"
+      "bytes": 59891,
+      "sha256": "b957f16a5b440c7bf949bad196950fa712744bd9b4fdcca2fb9ccce964eb4885"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -1169,13 +1169,13 @@
     },
     {
       "path": "src/api/catalog/routers.py",
-      "bytes": 3497,
-      "sha256": "fe56fa09c72b46ba96594571d0f99cbe0ebec0ee9ea37f996a4243d695863ab8"
+      "bytes": 9206,
+      "sha256": "e284bd65163b517d03578378efbb5b7e1dbd37493087fec18b81a169a85b32b3"
     },
     {
       "path": "src/api/catalog/schemas.py",
-      "bytes": 1609,
-      "sha256": "425a0aa776ab2cabb15aae66e3c2ed5dbc92f3f29587786f1a83ef41961a8c6f"
+      "bytes": 4511,
+      "sha256": "70ae639d749b788ac241741f60c7f03aa218b11bf25d2cac0d294f72c21cd077"
     },
     {
       "path": "src/api/collection_schemas.py",
@@ -1304,28 +1304,28 @@
     },
     {
       "path": "src/api/ingestion/discovery_schemas.py",
-      "bytes": 2242,
-      "sha256": "b846eaad1fb8b421cacdcf8afe736f43d84d0b87d3f155aaf58dbc5cb8be7adf"
+      "bytes": 5288,
+      "sha256": "1dbb986280f5ac46912d0f4d71a7228252c0a8a43ff52369b14a3e98412c2019"
     },
     {
       "path": "src/api/ingestion/routers.py",
-      "bytes": 7455,
-      "sha256": "6d6de15868e6e8bafa81b582ecf82b7607a92bebd25497c54e226f49098e2417"
+      "bytes": 19902,
+      "sha256": "4f2ed98cc1e7f37cbf9288fe28598a0a91344ac749dd396d65b7c24929d325a6"
     },
     {
       "path": "src/api/ingestion/schemas.py",
-      "bytes": 1435,
-      "sha256": "b10f64e34a44cb53577fbee2939f27607073a9eca686bbbcc6bced66294d6d76"
+      "bytes": 3585,
+      "sha256": "a6da406d1f20fa790d60e2cab6565daab18806a5cf655174621e88c6a0513def"
     },
     {
       "path": "src/api/ingestion/source_routers.py",
-      "bytes": 4388,
-      "sha256": "908052fc7818896b198c0dbb125b079afcc42323b75c8965cc17cfbbe198ce71"
+      "bytes": 17241,
+      "sha256": "c286e66b7c7a6bee553f2b819799959bd53ee329a6583a93bd0ebc044bb7cde1"
     },
     {
       "path": "src/api/ingestion/source_schemas.py",
-      "bytes": 2438,
-      "sha256": "549ab77b04403b9cfa7ae51cd3f0057654c09c7ca4ece772dc44ea40020971c3"
+      "bytes": 6860,
+      "sha256": "f875486df5a1d042d6d3faf4c283adebaca83822ef3b738087d246b46a04a670"
     },
     {
       "path": "src/api/jobs/__init__.py",
@@ -1364,8 +1364,8 @@
     },
     {
       "path": "src/api/ml_error_schemas.py",
-      "bytes": 7844,
-      "sha256": "31d1223184eeba168af599af92bd13ee5fd67bfb0f5414255e028adfa542ed4f"
+      "bytes": 8221,
+      "sha256": "1f537f2807d121d9370ba6467d3c704035353a3332816744220ef4382e06079a"
     },
     {
       "path": "src/api/ml_http.py",
@@ -2936,6 +2936,11 @@
       "path": "tests/ml/test_checkpoint.py",
       "bytes": 1222,
       "sha256": "fd3da9c2ccef5c4e0cb053db57ff43bd0661f1923f2fb4d5fd8fb94f467a2040"
+    },
+    {
+      "path": "tests/ml/test_data_api_contract.py",
+      "bytes": 32996,
+      "sha256": "bf5392dc91b2e02fe47ea1f2165a2f535334bb2bef861017b83c07e8446b706a"
     },
     {
       "path": "tests/ml/test_datasets.py",

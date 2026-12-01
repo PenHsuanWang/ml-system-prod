@@ -12,33 +12,107 @@ class StrictSourceModel(BaseModel):
 
 
 class ColumnRequest(StrictSourceModel):
-    name: str = Field(min_length=1, max_length=128)
-    type: Literal["boolean", "integer", "float", "decimal", "string", "date", "timestamp", "binary"]
+    name: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Column name in the approved table projection (1–128 characters).",
+    )
+    type: Literal[
+        "boolean", "integer", "float", "decimal", "string", "date", "timestamp", "binary"
+    ] = Field(description="Approved ingestion column type matching the table schema.")
 
 
 class PredicateRequest(StrictSourceModel):
-    column: str = Field(min_length=1, max_length=128)
-    operator: Literal["eq", "ge", "gt", "le", "lt", "is_null"]
-    value: str | bool | int | float | None = None
+    column: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Projected or approved table column constrained by this predicate.",
+    )
+    operator: Literal["eq", "ge", "gt", "le", "lt", "is_null"] = Field(
+        description="Structured predicate operator combined with AND (arbitrary SQL is forbidden)."
+    )
+    value: str | bool | int | float | None = Field(
+        default=None,
+        description="Typed comparison operand (omit or null when operator is 'is_null').",
+    )
 
 
 class LimitsRequest(StrictSourceModel):
-    max_bytes: int = Field(default=16 * 1024 * 1024, ge=1, le=128 * 1024 * 1024)
-    max_records: int = Field(default=100000, ge=1, le=1000000)
-    max_line_bytes: int = Field(default=1024 * 1024, ge=1, le=4 * 1024 * 1024)
-    timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    max_bytes: int = Field(
+        default=16 * 1024 * 1024,
+        ge=1,
+        le=128 * 1024 * 1024,
+        description="Maximum raw payload size in bytes (1 B–128 MiB, default 16 MiB).",
+    )
+    max_records: int = Field(
+        default=100000,
+        ge=1,
+        le=1000000,
+        description="Maximum extracted record count (1–1,000,000, default 100,000).",
+    )
+    max_line_bytes: int = Field(
+        default=1024 * 1024,
+        ge=1,
+        le=4 * 1024 * 1024,
+        description="Maximum single JSONL line size in bytes (1 B–4 MiB, default 1 MiB).",
+    )
+    timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        le=300,
+        description="Maximum extraction execution timeout in seconds in (0, 300] (default 30.0).",
+    )
 
 
 class SourceVersionRequest(StrictSourceModel):
-    version: SourceIdentifier
-    adapter_type: Literal["databricks-sql"] = "databricks-sql"
-    connection_ref: SourceIdentifier
-    table: list[str] = Field(min_length=3, max_length=3)
-    delta_version: int = Field(ge=0, lt=2**63)
-    projection: list[ColumnRequest] = Field(min_length=1, max_length=128)
-    predicates: list[PredicateRequest] = Field(default_factory=list, max_length=32)
-    limits: LimitsRequest = Field(default_factory=LimitsRequest)
-    allowed_actor_ids: list[SourceIdentifier] = Field(min_length=1, max_length=256)
+    version: SourceIdentifier = Field(
+        description="Immutable source version identifier unique within (tenant, source_id)."
+    )
+    adapter_type: Literal["databricks-sql"] = Field(
+        default="databricks-sql",
+        description="Approved runtime source adapter type (currently only 'databricks-sql').",
+    )
+    connection_ref: SourceIdentifier = Field(
+        description=(
+            "Backend-owned connection reference from GET /api/v1/ingestion/connections "
+            "(credentials and hostnames are never supplied by callers)."
+        )
+    )
+    table: list[str] = Field(
+        min_length=3,
+        max_length=3,
+        description="Three-part table identity: [catalog, schema, table] within approved scope.",
+    )
+    delta_version: int = Field(
+        ge=0,
+        lt=2**63,
+        description=(
+            "Explicit fixed nonnegative Delta table history version. Must be chosen by the "
+            "caller; Catalog Discovery does not provide automatic Delta version selection."
+        ),
+    )
+    projection: list[ColumnRequest] = Field(
+        min_length=1,
+        max_length=128,
+        description="Ordered list of typed columns to extract (1–128 columns, subset of policy).",
+    )
+    predicates: list[PredicateRequest] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Structured AND predicates (0–32) meeting or narrowing policy predicates.",
+    )
+    limits: LimitsRequest = Field(
+        default_factory=LimitsRequest,
+        description="Approved extraction limits bounded by the deployment access policy.",
+    )
+    allowed_actor_ids: list[SourceIdentifier] = Field(
+        min_length=1,
+        max_length=256,
+        description=(
+            "Non-empty list of unique actor IDs permitted to ingest this source version "
+            "(must be a subset of the deployment policy grant's actor_ids)."
+        ),
+    )
 
     def configuration(self) -> dict[str, object]:
         return self.model_dump(
@@ -47,27 +121,61 @@ class SourceVersionRequest(StrictSourceModel):
 
 
 class SourceRegisterRequest(SourceVersionRequest):
-    source_id: SourceIdentifier
+    source_id: SourceIdentifier = Field(
+        description="Tenant-scoped source family identifier to register."
+    )
 
 
 class SourceResponse(StrictSourceModel):
-    source_id: str
-    version: str
-    adapter_type: str
-    configuration_digest: str
-    configuration: dict[str, object]
-    limits: LimitsRequest
-    allowed_actor_ids: list[str]
-    enabled: bool
-    external_qualification: Literal["not_verified"] = "not_verified"
+    source_id: str = Field(description="Tenant-scoped source family identifier.")
+    version: str = Field(description="Immutable registered source version identifier.")
+    adapter_type: str = Field(description="Approved source adapter type.")
+    configuration_digest: str = Field(
+        description="Server-computed SHA-256 hex digest of the canonical immutable definition."
+    )
+    configuration: dict[str, object] = Field(
+        description=(
+            "Approved typed table template (connection_ref, table, delta_version, projection, "
+            "predicates). Connection endpoints and credentials are excluded."
+        )
+    )
+    limits: LimitsRequest = Field(description="Approved extraction limits for this source version.")
+    allowed_actor_ids: list[str] = Field(
+        description="Actor IDs authorized to submit ingestion jobs for this source version."
+    )
+    enabled: bool = Field(
+        description=(
+            "Current ingestion eligibility toggle. Enabled does not imply live external "
+            "connectivity or qualification; disabled versions remain readable to managers."
+        )
+    )
+    external_qualification: Literal["not_verified"] = Field(
+        default="not_verified",
+        description=(
+            "Always 'not_verified' at registration/read time. Structural and policy checks do "
+            "not verify live warehouse connectivity, schema compatibility, or Delta history."
+        ),
+    )
 
 
 class SourcePage(StrictSourceModel):
-    items: list[SourceResponse]
-    limit: int
-    offset: int
-    next_offset: int
+    items: list[SourceResponse] = Field(
+        description=(
+            "Authorized source versions visible in this page after policy filtering. May be "
+            "empty even when additional pages remain before the offset ceiling."
+        )
+    )
+    limit: int = Field(description="Requested SQL page size (1–100, default 50).")
+    offset: int = Field(description="Requested zero-based SQL offset (0–10,000, default 0).")
+    next_offset: int = Field(
+        description=(
+            "Next SQL offset to query (always offset + limit; this legacy contract has no "
+            "has_more flag). Advance until reaching the offset ceiling (10,000) or desired bound."
+        )
+    )
 
 
 class ConnectionResponse(StrictSourceModel):
-    connection_ref: str
+    connection_ref: str = Field(
+        description="Backend-owned connection reference permitted by deployment access policy."
+    )
