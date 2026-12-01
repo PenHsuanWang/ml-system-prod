@@ -70,7 +70,7 @@ python -m scripts.verify_k8s_production_acceptance observe \
 Expect `observation.json` with the enrolled fingerprints, observed migration, bound CSI
 contract, Deployment and Pod UIDs, node digests, Service accounts and ready endpoint sets. The
 collector checks controller owner references, manifest/runtime image identity, declared native
-configuration and prepared policies. Deployment templates and running Pods accept an omitted
+configuration and prepared policies, ServiceAccounts and HA PodDisruptionBudgets. Deployment templates and running Pods accept an omitted
 empty argument list and canonical API spellings of the approved container resource quantities
 (for example, `1000m` becomes `1` and `1024Mi` becomes `1Gi`). For a failed observation preserve
 `failure.json` and stop promotion at the named phase. Check runtime, site and permission details
@@ -78,15 +78,11 @@ through the approved private operator channels, resolve the issue and enroll a f
 snapshot can race with workload turnover. Observe a steady release. Effective policy, dependency
 connectivity, image provenance and recovery require the independent checks below.
 
-The stock Production plan disables the optional Databricks source integration and starts with
-no approved file input roots. Qualifying ingestion requires a separately approved source and a
-disposable test enrollment with the corresponding existing role configuration and read-only
-input access. The file adapter accepts bounded JSONL from an approved
-[`ML_INGESTION_FILE_ROOTS_JSON` root](../data-ingress-implementation.md), with an optional pinned
-file digest. Keep fixture setup separate from ingestion evidence. Record any disposable-only
-configuration in the enrolled plan before fingerprinting. The Production preparation validator
-excludes the Minikube EBM quality policy. Record the actual approved policy version/digest and
-the evaluation result, including rejection, when testing EBM.
+Production preparation leaves Databricks and file input roots disabled and omits an EBM quality
+policy. Source/Evaluation-specific scenarios stay blocked until the final effective plan can be
+validated with an owner-approved enrollment. Keep fixture setup separate from actual ingestion
+evidence and record the approved policy version/digest when evaluating EBM. A fingerprint identifies
+the plan bytes. See [enrollment limits](kubernetes-day1-deployment.md#source-and-workload-enrollment-limits).
 
 ## Execute live scenarios
 
@@ -190,8 +186,16 @@ python -m scripts.verify_k8s_production_acceptance review \
   --output "$EVIDENCE_DIR"
 ```
 
-Review validates identity, inventory completeness and referenced artifact digests. Independent
-reviewers verify the underlying execution and external claims. Keep private bundles and credentials,
+Review validates identity, inventory completeness and referenced artifact digests. A collector receipt
+must match the enrolled declaration inventory, bound CSI result, prepared migration schema and role
+replica counts, contain valid distinct runtime UIDs, and report ready Service endpoints matching the
+observed Pods. Regenerate older receipts without the ServiceAccount/PDB inventory. Observing a
+ServiceAccount or PDB declaration establishes a configuration match. Effective RBAC, CNI, admission
+enforcement and eviction outcomes require actual independent checks. At the site inventory all policies
+in the namespace, compare with the prepared inventory, and review unexpected additive policies with the
+network owner before testing approved and denied paths. Operator-provided SQL, tools identity and
+external scenario evidence keep their stated provenance. Independent reviewers verify the underlying
+execution and external claims. Keep private bundles and credentials,
 raw logs, infrastructure/customer identifiers, environment dumps and SQL connection strings out
 of evidence uploads. Publish bounded status, times, correlation references and safe error codes.
 

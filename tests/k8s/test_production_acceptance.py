@@ -228,6 +228,8 @@ def test_real_render_observation_has_only_safe_read_requests_and_evidence(releas
     assert len(observed["workloads"]["ml-control"]["pods"]) == 1
     assert len(observed["services"]["ml-gateway"]["ready_pod_uids"]) == 2
     assert len({p["node_digest"] for p in observed["workloads"]["ml-gateway"]["pods"]}) == 2
+    assert "PodDisruptionBudget/ml-gateway" in observed["support_declarations_matched"]
+    assert "ServiceAccount/ml-gateway" in observed["support_declarations_matched"]
     serialized = json.dumps(observed)
     for private in ("registry.example.test", "private-node", "sql.example", "fixture-approval"):
         assert private not in serialized
@@ -253,6 +255,50 @@ def test_observer_accepts_api_serialization_of_rendered_workloads(release, live)
                 container["resources"]["limits"].update(cpu="1", memory="1Gi")
     acceptance.observe(args)
     assert (args.output / "observation.json").is_file()
+
+
+@pytest.mark.parametrize("kind", ["PodDisruptionBudget", "ServiceAccount"])
+def test_observer_rejects_unapproved_support_declarations(release, live, kind):
+    args, _, _, _ = release
+    objects, _ = live
+    obj = objects[kind, "ml-gateway"]
+    if kind == "PodDisruptionBudget":
+        obj["spec"]["minAvailable"] = 0
+    else:
+        obj["automountServiceAccountToken"] = True
+    with pytest.raises(production.PreflightError, match="policies_and_config"):
+        acceptance.observe(args)
+
+
+@pytest.mark.parametrize(
+    "field", ["storage", "schema", "workloads", "pods", "uid", "node", "service", "support"]
+)
+def test_collector_rejects_incomplete_or_inconsistent_receipts(release, live, field):
+    args, _, _, _ = release
+    acceptance.observe(args)
+    receipt = acceptance.private_json(args.output / "observation.json")
+    files = acceptance.plan_files(args.plan)
+    workloads = acceptance.prepared_workloads(files)
+    acceptance.validate_collector(receipt, workloads, files)
+    workload = receipt["workloads"]["ml-gateway"]
+    if field == "storage":
+        receipt["storage"] = "NOT_RUN"
+    elif field == "schema":
+        receipt["migration"]["schema"] = "wrong"
+    elif field == "workloads":
+        del receipt["workloads"]["ml-control"]
+    elif field == "pods":
+        workload["pods"] = []
+    elif field == "uid":
+        workload["pods"][0]["uid"] = workload["pods"][1]["uid"]
+    elif field == "node":
+        workload["pods"][0]["node_digest"] = "unverified"
+    elif field == "service":
+        receipt["services"]["ml-gateway"]["ready_pod_uids"] = [uid(1)]
+    else:
+        receipt["support_declarations_matched"] = []
+    with pytest.raises(production.PreflightError, match="[Cc]ollector"):
+        acceptance.validate_collector(receipt, workloads, files)
 
 
 def test_resource_quantity_matches_api_decimal_and_binary_scaling():

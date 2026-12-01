@@ -15,7 +15,7 @@
 | 本機 demo | `MLSettings` 的 dev 預設；SQLite／local tracker；不是 release 資格 |
 | 參考 Compose | [compose.ml.yaml](../compose.ml.yaml)；明確設定 dev、內建 DB／MLflow／broker；[產生器](../scripts/create_ml_env.py) 只產生此 profile 的私有環境檔 |
 | 外部服務 VM | 獨立 [production Compose](../compose.ml.external-mlflow.yaml) 與 [.env 範例](../.env.ml.production.example)；[Day-1 手冊](deployment/day1-deployment-runbook.md) 定義 public host paths／ports／資源及 private role JSON |
-| K8s | [profile 索引](../deploy/k8s/README.md)、[共用 ConfigMap](../deploy/k8s/base/configmap.yaml) 與各 overlay；helper 渲染私有 Secret／CA／source／image pins；Pod identity 由 Downward API 注入 |
+| K8s | [profile 索引](../deploy/k8s/README.md)、[共用 ConfigMap](../deploy/k8s/base/configmap.yaml) 與各 overlay；[Kubernetes Day-1](deployment/kubernetes-day1-deployment.md) 定義 Production 私有輸入、準備流程及資料來源／EBM policy 的驗證限制；Pod identity 由 Downward API 注入 |
 
 `production` image 的 [entrypoint](../bootstrap/deployment_entrypoint.py) 要求
 `ML_RUNTIME_ROLE`、絕對路徑 `ML_RUNTIME_CONFIG_FILE`，並在 exec 前載入每個 role

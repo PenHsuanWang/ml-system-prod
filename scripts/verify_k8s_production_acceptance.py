@@ -28,6 +28,7 @@ STATUSES = {"PASSED", "FAILED", "BLOCKED", "NOT_RUN", "NOT_APPLICABLE"}
 CRITERIA = {f"D-AC{number:02d}" for number in range(1, 37)}
 HA_CRITERIA = {"D-AC31", "D-AC32"}
 HA_ROLES = {"management", "gateway"}
+SERVICE_PORTS = {"ml-management": 8000, "ml-gateway": 8001}
 IDENTITY_KEYS = {
     "level",
     "release_revision",
@@ -333,7 +334,7 @@ def workload_evidence(get, files, scope):
 def service_evidence(get, common, workloads):
     checks = {}
     expected_services = {doc["metadata"]["name"]: doc for doc in common if doc["kind"] == "Service"}
-    for name, port in (("ml-management", 8000), ("ml-gateway", 8001)):
+    for name, port in SERVICE_PORTS.items():
         service = get("service", name)
         require(
             _contains(service["spec"], expected_services[name]["spec"])
@@ -377,6 +378,15 @@ def policy_matches(live, declared):
         }
     if kind == "ValidatingAdmissionPolicyBinding":
         return live["spec"] == declared["spec"]
+    if kind == "PodDisruptionBudget":
+        spec = dict(live["spec"])
+        if spec.get("unhealthyPodEvictionPolicy") == "IfHealthyBudget":
+            del spec["unhealthyPodEvictionPolicy"]
+        return spec == declared["spec"]
+    if kind == "ServiceAccount":
+        return live.get("automountServiceAccountToken") is False and not any(
+            live.get(key) for key in ("secrets", "imagePullSecrets")
+        )
     if kind == "ValidatingAdmissionPolicy":
         expected = declared["spec"]
         observed = live["spec"]
@@ -394,6 +404,14 @@ def policy_matches(live, declared):
             and _contains(observed, expected)
         )
     return _contains(live, declared)
+
+
+def supporting_declarations(common):
+    return [doc for doc in common if doc["kind"] in {"ServiceAccount", "PodDisruptionBudget"}]
+
+
+def declaration_names(documents):
+    return sorted(f"{doc['kind']}/{doc['metadata']['name']}" for doc in documents)
 
 
 def observe(args):
@@ -426,14 +444,15 @@ def observe(args):
             doc for doc in common if doc["kind"] in {"NetworkPolicy", "Role", "RoleBinding"}
         ]
         policies.extend(yaml.safe_load_all(files["admission.yaml"]))
-        for doc in policies:
+        supporting = supporting_declarations(common)
+        for doc in policies + supporting:
             live = get(doc["kind"], doc["metadata"]["name"])
             require(
                 live["metadata"]["name"] == doc["metadata"]["name"]
                 and live["metadata"].get("namespace") == doc["metadata"].get("namespace")
                 and not live["metadata"].get("deletionTimestamp")
                 and policy_matches(live, doc),
-                "An enrolled policy declaration differs from the live object",
+                "An enrolled policy or support declaration differs from the live object",
             )
         config = next(
             d["data"]
@@ -487,6 +506,7 @@ def observe(args):
             "workloads": workloads,
             "services": services,
             "policy_declarations_matched": len(policies),
+            "support_declarations_matched": declaration_names(supporting),
         },
     )
 
@@ -502,6 +522,78 @@ def as_time(value):
     result = datetime.fromisoformat(value)
     require(result.utcoffset() == UTC.utcoffset(result), "Evidence timestamps must be UTC")
     return result
+
+
+def validate_collector(artifact, workloads, files):
+    """Check the release-bound receipt. Effective enforcement requires separate evidence."""
+    common = list(yaml.safe_load_all(files["common.yaml"]))
+    plan = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
+    require(
+        artifact.get("storage") == "BOUND_CSI_CONTRACT_MATCHED"
+        and as_time(artifact.get("started_at")) <= as_time(artifact.get("ended_at"))
+        and artifact.get("schema_provenance") == "operator_read_only_sql"
+        and artifact.get("tools_digest_provenance") == "operator_enrolled"
+        and type(artifact.get("policy_declarations_matched")) is int
+        and artifact["policy_declarations_matched"]
+        == len(list(yaml.safe_load_all(files["admission.yaml"])))
+        + sum(doc["kind"] in {"NetworkPolicy", "Role", "RoleBinding"} for doc in common)
+        and artifact.get("support_declarations_matched")
+        == declaration_names(supporting_declarations(common)),
+        "Collector receipt is missing validated storage, provenance or declaration evidence",
+    )
+    migration = production.object_keys(
+        artifact.get("migration"), {"job_uid", "pod_uid", "schema"}, "collector migration evidence"
+    )
+    require(
+        migration["schema"] == plan["migration"]["expected_schema"],
+        "Collector migration schema differs from the prepared head",
+    )
+    identities = [migration["job_uid"], migration["pod_uid"]]
+    observed = production.object_keys(
+        artifact.get("workloads"), workloads.keys(), "collector workload inventory"
+    )
+    service_pods = {}
+    for name, expected in workloads.items():
+        item = production.object_keys(
+            observed[name], {"uid", "service_account", "pods"}, "collector workload evidence"
+        )
+        require(
+            item["service_account"] == expected["template"]["spec"]["serviceAccountName"]
+            and isinstance(item["pods"], list)
+            and len(item["pods"]) == expected["replicas"],
+            "Collector workload identity or replica count differs from the prepared release",
+        )
+        identities.append(item["uid"])
+        for pod in item["pods"]:
+            production.object_keys(pod, {"uid", "node_digest"}, "collector Pod evidence")
+            require(
+                matches(pod["node_digest"], DIGEST), "Collector Pod placement evidence is invalid"
+            )
+            identities.append(pod["uid"])
+        if name in SERVICE_PORTS:
+            service_pods[name] = [pod["uid"] for pod in item["pods"]]
+    require(
+        all(
+            matches(uid, UID) and uid != "00000000-0000-0000-0000-000000000000"
+            for uid in identities
+        )
+        and len(identities) == len(set(identities)),
+        "Collector runtime UIDs are invalid or repeated",
+    )
+    services = production.object_keys(
+        artifact.get("services"), SERVICE_PORTS.keys(), "collector Service inventory"
+    )
+    for name, port in SERVICE_PORTS.items():
+        service = production.object_keys(
+            services[name], {"port", "ready_pod_uids"}, "collector Service evidence"
+        )
+        require(
+            service["port"] == port
+            and isinstance(service["ready_pod_uids"], list)
+            and all(matches(uid, UID) for uid in service["ready_pod_uids"])
+            and sorted(service["ready_pod_uids"]) == sorted(service_pods[name]),
+            "Collector Service routing does not match the observed ready Pods",
+        )
 
 
 def review(directory, identity, files):
@@ -634,9 +726,10 @@ def review(directory, identity, files):
                 require(
                     key in {"D-AC04", "D-AC05", "D-AC06"}
                     and name == "observation.json"
-                    and {"workloads", "migration", "services", "storage"} <= artifact.keys(),
+                    and status == "PASSED",
                     "Collector evidence only covers deployment and storage observations",
                 )
+                validate_collector(artifact, workloads, files)
                 observed_at = artifact["ended_at"]
             else:
                 observations = artifact.get("observations")

@@ -344,8 +344,8 @@
     },
     {
       "path": "deploy/k8s/README.md",
-      "bytes": 4675,
-      "sha256": "c6cea8aa537ed939e095404c5150eb3779911f7c51486a314fdfc7e33832beb6"
+      "bytes": 4751,
+      "sha256": "b8718f61e2f6278b251d59283822a2e36b1787a428eb1a4e8da5aa9baf5f1b54"
     },
     {
       "path": "deploy/k8s/base/configmap.yaml",
@@ -559,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3367,
-      "sha256": "9c72cf5ad7c3592bd67d7ae7582c926db8c27e062a9011295b6cf9bb45403d84"
+      "bytes": 3529,
+      "sha256": "aef5513a30b5c7e6f64966567c7a5225613a36a265ba181f2d8dfe2c3b1dae13"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -629,13 +629,13 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 11066,
-      "sha256": "1dc66686f7bcd96fe43e57e59ff1774fea2e3f9f949aef490b8ca67d2457413c"
+      "bytes": 11254,
+      "sha256": "037cae93885c9252c35d4be3dac9592be384dc513a4b3ba3261eea429302344e"
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 23834,
-      "sha256": "cacfbe85891954fd8f050b4e76a6ccd6d617f0d091ada5208c31846c29eec9b0"
+      "bytes": 23931,
+      "sha256": "6aded7028d1b56047f45edd5b9c086a6f1d2c80f058b0c62d831dc8c73f28c8e"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -669,23 +669,28 @@
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
-      "bytes": 4706,
-      "sha256": "8c95c9c990a92360b4b8117bf64670b991030580c2a77cb6bf101b15c0da4597"
+      "bytes": 5068,
+      "sha256": "44245e6d3e30cdff953b5eba2b1f36ef1a98fc4723d08dac21084d4877ae7997"
+    },
+    {
+      "path": "docs/deployment/kubernetes-day1-deployment.md",
+      "bytes": 22544,
+      "sha256": "b5733b3bf06c3c981d7a04af4001b2d478febd22f3aa400afb4bb140d81d0475"
     },
     {
       "path": "docs/deployment/kubernetes-production-acceptance.md",
-      "bytes": 22332,
-      "sha256": "e625ec482161f7d9e68b7d2a5ece52c00d18151c8c43fb31f42132b694984ae2"
+      "bytes": 22860,
+      "sha256": "a27ea39b64ce321055f323ff9d44a96a9c7b2fb37eca042c90110fcc5f90645c"
     },
     {
       "path": "docs/deployment/kubernetes-production-foundation.md",
-      "bytes": 19262,
-      "sha256": "6ba836ce9c729be02531dc58eedc281820f4bed18753d084aa8248ae8bf52b33"
+      "bytes": 19413,
+      "sha256": "3ad90616828ad010e5bf2ab26366d5dbc89ffe8fd9e5c14e363c52e8a5faee04"
     },
     {
       "path": "docs/deployment/kubernetes-production-operations.md",
-      "bytes": 16586,
-      "sha256": "abff2dac02b10c14f57a828165abf249b865795d5490e2034ca475b634aba62f"
+      "bytes": 22149,
+      "sha256": "0f8fbabc029160377d2205b3b4ad86adca0b0da6d9630d20908a61cd5cc85894"
     },
     {
       "path": "docs/deployment/kubernetes-serving-runtime.md",
@@ -814,8 +819,8 @@
     },
     {
       "path": "docs/implementation-status.md",
-      "bytes": 4298,
-      "sha256": "76a782139d4b0a8823212594c9f24eb266e015f1b15a20df6d46ccb1d08d4a8b"
+      "bytes": 4677,
+      "sha256": "21edd1e0cce30339a4868cb1384ecb679168fddbce152e48312ec48f4d6d114f"
     },
     {
       "path": "docs/microservice-contracts.md",
@@ -1239,8 +1244,8 @@
     },
     {
       "path": "scripts/k8s_production.py",
-      "bytes": 47101,
-      "sha256": "023c6ad5fef1b5299cf178c076c88306e73cf17f255af8d03ce03b93aeef4a1f"
+      "bytes": 47180,
+      "sha256": "1c38c57b6e0e9c1d68f38f3b53cf50f10ac4badf9a93b4e0678bfc9f14e21797"
     },
     {
       "path": "scripts/k8s_serving_admission.py",
@@ -1309,8 +1314,8 @@
     },
     {
       "path": "scripts/verify_k8s_production_acceptance.py",
-      "bytes": 30276,
-      "sha256": "9262cb48e75244e47fdbc19683f96b32f47ea4bfeff8751649c349514bb2d6eb"
+      "bytes": 34643,
+      "sha256": "698647bcdb36870b16dba1ecc85cde53b5ea25710c168342dc4591fd32559754"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -2779,8 +2784,8 @@
     },
     {
       "path": "tests/k8s/test_production_acceptance.py",
-      "bytes": 20944,
-      "sha256": "e09bda74484e735a9fc1ef28100a558257ebdf28cc72e03f5b6dd7c086472bd4"
+      "bytes": 22911,
+      "sha256": "700515a47b8e70d1cd7c4bfd04b5599da5857a82ef55074e82afee15f0d8b722"
     },
     {
       "path": "tests/k8s/test_production_admission.py",
@@ -2789,8 +2794,8 @@
     },
     {
       "path": "tests/k8s/test_production_foundation.py",
-      "bytes": 37938,
-      "sha256": "fdf39a91835c2d9eb741859b43ed4050af37b6811e23bdb0db7f22e58e5f6057"
+      "bytes": 38104,
+      "sha256": "da28c31fe69133faf80666595235eb74c14d0b49a641bdc25d52bc6ffbb482ae"
     },
     {
       "path": "tests/ml/__init__.py",

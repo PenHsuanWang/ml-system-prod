@@ -59,6 +59,11 @@ peers and ports, and role-scoped east-west traffic to Native Serving.
 Verify target CNI and admission enforcement separately. See
 [Production Operations](kubernetes-production-operations.md).
 
+Start site deployment with the [Kubernetes Day-1 runbook](kubernetes-day1-deployment.md).
+The local/Compose Frontend integration adds no workload to the current Kubernetes profile.
+The Management and Gateway Services are the backend integration points for a future
+site Ingress and Frontend. [Frontend boundary](kubernetes-day1-deployment.md#frontend-boundary)
+
 ## Qualification
 
 Use the [Foundation](kubernetes-staging-runbook.md),

@@ -940,6 +940,7 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         and config.get("ML_TRAINING_BACKEND") == "pod"
         and config.get("ML_RUNTIME_HOME_ROOT") == "/tmp"
         and config.get("ML_DATABRICKS_ENABLED") == "false"
+        and json.loads(config.get("ML_INGESTION_FILE_ROOTS_JSON", "{}")) == {}
         and "ML_EBM_QUALITY_POLICY_JSON" not in config,
         "Production template must select the native release profile",
     )
