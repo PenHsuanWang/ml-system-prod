@@ -19,8 +19,8 @@
     },
     {
       "path": ".env.ml.production.example",
-      "bytes": 2561,
-      "sha256": "2e09e443f3f9fbdc5554f7cbc68fa49b2d743fbafcf24646c6dd899263d35ba8"
+      "bytes": 2799,
+      "sha256": "7690a00b64f558e5d08689531302ab9136b277c199e0d68e43d308b431eff606"
     },
     {
       "path": ".github/workflows/documentation.yml",
@@ -69,8 +69,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 3740,
-      "sha256": "361f1f8dc916e72b0a3ca66969a4947537908d6e2ec13ccdbb67f400d79e6044"
+      "bytes": 4120,
+      "sha256": "985f9205f8c13ab4b9b2c33157bb2f1ddbc7773510e40124e79eb8429cc5ea15"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -129,13 +129,13 @@
     },
     {
       "path": "bootstrap/deployment_cli.py",
-      "bytes": 28686,
-      "sha256": "615eb368002554b50bd05422bf76f90fe22035318bf253d8a260c4454f2221d9"
+      "bytes": 28776,
+      "sha256": "4e631ab76a61aed22afc4fc4b9d12ec5297725aa2525baf843b0713431b9b85a"
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
-      "bytes": 8532,
-      "sha256": "d6ef5485a86ec488154e9a5f4b55d3f2ab23a4273c4e9df2af9d52452781502a"
+      "bytes": 13106,
+      "sha256": "4f9711f732020c8fb77b1a62a173618286bda1bc95ebce93e2c907f2e2f75f95"
     },
     {
       "path": "bootstrap/ebm_cli.py",
@@ -179,18 +179,18 @@
     },
     {
       "path": "bootstrap/ml_api.py",
-      "bytes": 9477,
-      "sha256": "bb19b42cdc130e450ef0f76a742b2d02d275785a750758088abbe87a2ef93d7d"
+      "bytes": 9918,
+      "sha256": "c64bef033bdef88b7b147844bdfb64ecb5611d782ce51591e21ef9df08acb061"
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 13850,
-      "sha256": "8ffcd6f3c79b0d7cff666712e0f1a12bcea6880cb296324def7bc35e9f45b9eb"
+      "bytes": 14274,
+      "sha256": "d6a13e2cc91e4a956919757fc125d5b072634b6f3f85d8a6dec7c7b11e3188e0"
     },
     {
       "path": "bootstrap/ml_config.py",
-      "bytes": 6012,
-      "sha256": "79e073c8e29e7c4f30d53cfddcb43ea3f6f0e8cbaf3c42a010b5fdf4031a4b43"
+      "bytes": 9613,
+      "sha256": "7fefb404d8fc5176d2cdf0b792b3c15c1996a9bd1c1816e177875dc987332d3b"
     },
     {
       "path": "bootstrap/ml_control_lanes.py",
@@ -204,13 +204,13 @@
     },
     {
       "path": "bootstrap/ml_gateway.py",
-      "bytes": 12996,
-      "sha256": "4cee946a9e5049ca2738d31007902826aadb0cc5108c35b1847cca8ad12e51f5"
+      "bytes": 13246,
+      "sha256": "4b6fdd58aff530882c485dfe4f6e413732c49101c52dfd4441843b2b24e020ac"
     },
     {
       "path": "bootstrap/ml_serving.py",
-      "bytes": 11542,
-      "sha256": "78c56cdd23bd8b9a5ccc32c6bb2089b2e5b9a992962fe06bc3682093f7a304f9"
+      "bytes": 11559,
+      "sha256": "f9c419d3a5a1304a5a87b6ae6656c90aa1552bcfa3707a9cf81e6c860ba30b4e"
     },
     {
       "path": "bootstrap/ml_serving_wiring.py",
@@ -219,8 +219,8 @@
     },
     {
       "path": "bootstrap/ml_telemetry.py",
-      "bytes": 1505,
-      "sha256": "982ad59ac58acc8187d36eddee2c04aa9219299eb2c723d0356c22a33ad7b28e"
+      "bytes": 1593,
+      "sha256": "a3b70b850cd9f395f1a2c7aba917c9a18f849e9404fd5212fbf1facdcce0871e"
     },
     {
       "path": "bootstrap/ml_training_guardian.py",
@@ -239,8 +239,8 @@
     },
     {
       "path": "bootstrap/ml_wiring.py",
-      "bytes": 6950,
-      "sha256": "429ccfdd29770741b12e437b2335557c392eaa890f8dec69d526844846219e99"
+      "bytes": 7074,
+      "sha256": "5749a68c25f15b49a660d0da53977599ea102a9beb34e8e3033154eba9e2e63c"
     },
     {
       "path": "bootstrap/ml_worker.py",
@@ -269,8 +269,8 @@
     },
     {
       "path": "bootstrap/runtime_logging.py",
-      "bytes": 2107,
-      "sha256": "d076300d4040c0bdb06e7be3ec44ad2de5bafc93eba6dde8b0e237fa80b17763"
+      "bytes": 2028,
+      "sha256": "c3321f2d7c89ff5eccfb68d16a76311f5f5b521e75b1762647b23e4dab576c6b"
     },
     {
       "path": "bootstrap/wiring.py",
@@ -284,8 +284,8 @@
     },
     {
       "path": "compose.ml.acceptance.yaml",
-      "bytes": 3009,
-      "sha256": "9286533f1206d4d8018bfc7eeaaaa3a82c77ece27fc15f52c906a38e61c1cb0d"
+      "bytes": 3052,
+      "sha256": "4fdee5ccd5209b4bc6c8b00eae414f42852b994b5835f6ed3980eda9aaa5e298"
     },
     {
       "path": "compose.ml.catalog.yaml",
@@ -309,8 +309,8 @@
     },
     {
       "path": "compose.ml.external-mlflow.yaml",
-      "bytes": 10198,
-      "sha256": "4e726e0192b168747d342ff232d5c89da319e0b3b5a92b53d3309f4f20082d0c"
+      "bytes": 10447,
+      "sha256": "56767fd4ea614ffc8e798f77d5aac2157c930822ae3974c14e71960fc1c47bba"
     },
     {
       "path": "compose.ml.ingestion.yaml",
@@ -319,8 +319,8 @@
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 5998,
-      "sha256": "ecda977d80d677eb7bc72dea7ff3e453ffffa3f11acb695f669f654ffea61587"
+      "bytes": 6060,
+      "sha256": "6b3454e01c72315eb71b1dc63493938ab691a6b200df92ea1757a987626671b1"
     },
     {
       "path": "compose.validation.yaml",
@@ -340,12 +340,12 @@
     {
       "path": "deploy/k8s/base/configmap.yaml",
       "bytes": 1496,
-      "sha256": "20936008a450573feeeeb6da65ab43b6c377f41727d92e690f0cb4b8834e049f"
+      "sha256": "4f809ce870960928b30c793bf7f5708a9629aec3af2755cf066115be872fc5ab"
     },
     {
       "path": "deploy/k8s/base/files/prepare_runtime.py",
-      "bytes": 3064,
-      "sha256": "baae6d943c5327ef605cea47bcbc2626ad8ca486d30f4af0b68fcac08427af47"
+      "bytes": 3184,
+      "sha256": "4a541e6cef76981bdb653b25b73ffafafd8fa5b089d76c3797f2ec494ae75dc1"
     },
     {
       "path": "deploy/k8s/base/kustomization.yaml",
@@ -589,8 +589,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 13240,
-      "sha256": "9158560da70cfd93e92bd542a2fe2a112d1195a098890920c79f1cd47cba4d1f"
+      "bytes": 21651,
+      "sha256": "616e0645c07df96feada6b701206b217c2a9bbf1014acd344d6c45eda40239a4"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -604,13 +604,13 @@
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 8775,
-      "sha256": "ecf12356172bf2eb7eb1034c707ae205b56c3cc4365a5f4c16f0820b8b60ea27"
+      "bytes": 9114,
+      "sha256": "a206284385a379dd901b38ef763d3cd97479796e06f5e5f9f369d980353887e0"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 28640,
-      "sha256": "b92155e3faf6f384265bf8199e2ffc12bdd92c65f43bcd6bb7e733b036edd38a"
+      "bytes": 29017,
+      "sha256": "2f186cb4b87c1ac2fecfc05a692fbbb69c20fbc076e80d763bd1b0ccc71e8eee"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -634,8 +634,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-staging-runbook.md",
-      "bytes": 7990,
-      "sha256": "d7c6376c964e92ea3683f3ebc12229cff1063da0da82fcc790ec0db88be12cac"
+      "bytes": 8353,
+      "sha256": "a0cfca8696a00cea46cb2a95c59b746c55dd345504a2023f6e290ada4cf8f600"
     },
     {
       "path": "docs/deployment/kubernetes-storage-contracts.md",
@@ -784,8 +784,8 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 18566,
-      "sha256": "532706d357f2bc348cf9a604cd179891594528b28a6156ce16b0bfebd6b8f38f"
+      "bytes": 19192,
+      "sha256": "7f0c703195bd1c99d3119ff36032de6d451361cee3d9d308b5c56ab31fe646d2"
     },
     {
       "path": "docs/runtime-source-management.md",
@@ -1079,8 +1079,8 @@
     },
     {
       "path": "scripts/verify_deployment_image.py",
-      "bytes": 4668,
-      "sha256": "77360421cd66ded160079429b4911bbcf3996eaec4816f8e8cfc1868e2d2c787"
+      "bytes": 9400,
+      "sha256": "514f55fe452e07a982a72f8367545d21a6f343fadda974f2a3506d082ff11ddf"
     },
     {
       "path": "scripts/verify_docker.py",
@@ -1994,8 +1994,8 @@
     },
     {
       "path": "src/infrastructure/deployment/local_serving.py",
-      "bytes": 21622,
-      "sha256": "cda79a5792a2671ded3bac048e32447f64724eec556e59e23a4ea954731d0032"
+      "bytes": 21704,
+      "sha256": "d2dcc634fb39707783d42e5b0b8b0967fc535f29823f9f92bed7e77a4a40758f"
     },
     {
       "path": "src/infrastructure/downstream/__init__.py",
@@ -2183,6 +2183,11 @@
       "sha256": "7234ecf695d53865de5f6fae485fd680ba5b27e39bec3edc7d240d5e348cf9ae"
     },
     {
+      "path": "src/infrastructure/mlflow/environment.py",
+      "bytes": 3225,
+      "sha256": "cb720d2ec2021bdd937091184beeb16172c9266123cf4d044f72455475eaf997"
+    },
+    {
       "path": "src/infrastructure/mlflow/finalization.py",
       "bytes": 5100,
       "sha256": "7dc84ab037845bdcf4056dd4bdfea1e148c901d598de0cb962c025966f0c7a1f"
@@ -2194,8 +2199,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
-      "bytes": 10104,
-      "sha256": "136833d72af9af0b343c619f64d4e8fb71b269cfc201bc9a237959cdcd74ec0f"
+      "bytes": 10516,
+      "sha256": "6a7fd1a3a54279b308e7ab3a038c2e85e6e1280218e89332662440697e8f1c3b"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -2324,8 +2329,8 @@
     },
     {
       "path": "src/infrastructure/serving/materializer.py",
-      "bytes": 2944,
-      "sha256": "1088e84c9e86f9431e031476ed1bce05d885974eea2ca75df6043f0c02513aff"
+      "bytes": 3206,
+      "sha256": "e0f20b9d29e4df8c098e84e5113954be867f943c59f712bb0c794ff4b6b39ce2"
     },
     {
       "path": "src/infrastructure/serving/pytorch_runtime.py",
@@ -2334,8 +2339,8 @@
     },
     {
       "path": "src/infrastructure/storage_errors.py",
-      "bytes": 828,
-      "sha256": "0781ef4c73dadba5de433df59e79b9dff1540cdf53c5b522a10a6acb7222b280"
+      "bytes": 1530,
+      "sha256": "97e9db37a86e86057d5b8d070d31453147d5df213fb5fee8b03d9ab80f340af3"
     },
     {
       "path": "src/plugins/__init__.py",
@@ -2844,8 +2849,8 @@
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
-      "bytes": 24222,
-      "sha256": "d73e1ba55fc127b5e29b70bfddaea7a67467f598ea3815d06cb89a1f8aec18a9"
+      "bytes": 27394,
+      "sha256": "5eebc97693da183d51600c7236b73443054c88935634b4ff0cfb6b96c074ea8c"
     },
     {
       "path": "tests/ml/k8s/__init__.py",
@@ -2859,8 +2864,8 @@
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
-      "bytes": 10095,
-      "sha256": "ec36c1fd61d17b59b1b6d8630750dcb77ca06063392615283e05a3c9f15b691d"
+      "bytes": 10576,
+      "sha256": "ccf0b814ad267b0819d3c69bef14aeae6aa2faa78f6c6396d5e207db3a649d5d"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
@@ -2909,13 +2914,13 @@
     },
     {
       "path": "tests/ml/test_deployment_entrypoint.py",
-      "bytes": 11659,
-      "sha256": "a7a0c827ff4a3a42d819eefda9e3211368faaeabf2493c3543b4d92ab50483b7"
+      "bytes": 15827,
+      "sha256": "4283f9af252ee2ae3a82d9883405fdc790c784da8bc0ce1df843e6ee87009499"
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",
-      "bytes": 21037,
-      "sha256": "46bd952ea239d626c95f2d9c9f6d69a7a9e1b4539f00359f8aec5f054a302c42"
+      "bytes": 22484,
+      "sha256": "5998c8c64acc224bd88afd3cc759975187093af878c88b90b65dd06035e0b490"
     },
     {
       "path": "tests/ml/test_governance_discovery.py",
@@ -2928,9 +2933,14 @@
       "sha256": "8cc155b3624d7b432bf7ad623208afc9ac5a656139eb4190f5c8e35b9a4456b5"
     },
     {
+      "path": "tests/ml/test_mlflow_network_contract.py",
+      "bytes": 12650,
+      "sha256": "adc2aa83a43c8e980f2e226a8d9a5e5a778b78fcdf90c4d03230f985baa966e6"
+    },
+    {
       "path": "tests/ml/test_mlflow_recovery.py",
-      "bytes": 35866,
-      "sha256": "b505e8bdac89155221c55f0df4734e665fbb41b59e7c441662445d9b3b3a15dd"
+      "bytes": 36074,
+      "sha256": "f96ea98715a2031b5e199c65c0dbfa83ee9864c17128478e2d040bd47af4c283"
     },
     {
       "path": "tests/ml/test_model_governance.py",
@@ -2964,8 +2974,8 @@
     },
     {
       "path": "tests/ml/test_pytorch_e2e.py",
-      "bytes": 4059,
-      "sha256": "44deaa45195b7dfedeb54428b2357a15865d68ccfb2194e200b5b58680e11c25"
+      "bytes": 4318,
+      "sha256": "8af2a5e84fbd20289e4defba0d17a6753c1d02bd1e53390dd727631d981de660"
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",

@@ -90,6 +90,7 @@ def build_components(settings: MLSettings) -> Components:
     settings.validate()
     database = Database(
         settings.database_url, runtime_bounds=settings.role in {"control", "supervisor", "relay"}
+        or (settings.environment != "dev" and settings.role in {"management", "gateway"})
     )
     training = SQLTrainingRepository(database, retention=settings.retention_seconds,
                                      max_pending=settings.max_pending, queue_timeout=settings.queue_timeout,
@@ -100,7 +101,7 @@ def build_components(settings: MLSettings) -> Components:
                                            serving_code=settings.code_revision)
     catalog = SQLDatasetCatalog(database, settings.dataset_root)
     policy = None
-    if settings.ebm_quality_policy_json:
+    if settings.role == "management" and settings.ebm_quality_policy_json:
         if len(settings.ebm_quality_policy_json.encode()) > 8192:
             raise ValueError("EBM quality policy configuration is too large")
         policy = EBMQualityPolicy.from_dict(json.loads(settings.ebm_quality_policy_json)).to_dict()

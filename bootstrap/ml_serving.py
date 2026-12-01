@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 
-from bootstrap.ml_config import MLSettings
+from bootstrap.ml_config import MLSettings, positive_seconds
 from bootstrap.ml_telemetry import configure_telemetry
 from src.api.ebm_schemas import EBMPredictionRequest
 from src.api.ml_http import ActorDependency, install_errors
@@ -50,6 +50,7 @@ def create_app(
     runtime_factory: object | None = None,
     runtime_id: str | None = None,
 ) -> FastAPI:
+    timeout = positive_seconds(os.environ, "ML_PREDICTION_TIMEOUT_SECONDS", "5")
     path = spec_path or Path(os.environ["ML_DEPLOYMENT_SPEC_PATH"])
     trusted_digest = expected_digest or os.environ["ML_DEPLOYMENT_SPEC_DIGEST"]
     settings = MLSettings.from_env()
@@ -105,7 +106,6 @@ def create_app(
                     build_mlp,
                     expected_code_digest=settings.code_revision,
                 )
-            timeout = float(os.environ.get("ML_PREDICTION_TIMEOUT_SECONDS", "5"))
             executor = (
                 BoundedEBMPredictionExecutor(
                     runtime, latent_dim=runtime.mapping["latent_dim"], capacity=2, timeout=timeout

@@ -12,10 +12,19 @@ import time
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from src.domain.ml import Unavailable
 from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
+from src.infrastructure.mlflow.environment import (
+    AUTH_KEYS,
+    PROCESS_KEYS,
+    http_timeout,
+    network_environment,
+    proxied_artifact,
+)
+from src.infrastructure.mlflow.environment import (
+    tracking_endpoint as tracking_endpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,24 +48,6 @@ class NotDispatched(RemoteFailure):
     """The local helper could not have issued a request."""
 
 
-def tracking_endpoint(uri: str) -> str:
-    parsed = urlsplit(uri)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or any(char.isspace() for char in uri)
-    ):
-        raise ValueError(
-            "MLflow requires an explicit HTTP(S) tracking endpoint without credentials"
-        )
-    _ = parsed.port
-    return uri.rstrip("/")
-
-
 class MLflowTransport:
     def __init__(self, uri: str) -> None:
         self.uri = tracking_endpoint(uri)
@@ -64,12 +55,9 @@ class MLflowTransport:
     @staticmethod
     def validate_local_configuration() -> int:
         try:
-            timeout = min(5, int(os.environ.get("MLFLOW_HTTP_REQUEST_TIMEOUT", "5")))
+            return http_timeout(os.environ)
         except ValueError:
             raise NotDispatched("LOCAL_CONFIGURATION_INVALID") from None
-        if timeout < 1:
-            raise NotDispatched("LOCAL_CONFIGURATION_INVALID")
-        return timeout
 
     def call(
         self, operation: str, *args: Any, deadline: float | None = None, **identity: str
@@ -120,7 +108,17 @@ class MLflowTransport:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     env={
-                        **os.environ,
+                        **{
+                            key: os.environ[key]
+                            for key in (*PROCESS_KEYS, *AUTH_KEYS, "ML_MODEL_ENVIRONMENT")
+                            if key in os.environ
+                        },
+                        **network_environment(os.environ),
+                        "HOME": directory,
+                        "NETRC": os.devnull,
+                        "AWS_EC2_METADATA_DISABLED": "true",
+                        "MLFLOW_ENABLE_SYSTEM_METRICS_LOGGING": "false",
+                        "MLFLOW_TRACKING_INSECURE_TLS": "false",
                         # Older SDK artifact repositories read the child-local settings.
                         "MLFLOW_TRACKING_URI": self.uri,
                         "MLFLOW_REGISTRY_URI": self.uri,
@@ -223,6 +221,12 @@ def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
     if operation == "registered_model.create":
         client.create_registered_model(args[0])
         return None
+    if (
+        operation in {"upload", "artifact.download"}
+        and os.environ.get("ML_MODEL_ENVIRONMENT") == "prod"
+    ):
+        if not proxied_artifact(client.get_run(args[0]).info.artifact_uri):
+            raise ValueError("Production requires artifacts proxied through the tracking endpoint")
     if operation == "upload":
         client.log_artifacts(args[0], args[1], artifact_path="bundle")
         return None

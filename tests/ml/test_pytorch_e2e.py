@@ -5,6 +5,7 @@ import time
 import httpx
 import pytest
 
+from src.domain.training.execution import ExecutionHandle
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 
 
@@ -68,15 +69,19 @@ def test_cancel_terminates_physical_training_process(components, actor, intent):
     thread.start()
     deadline = time.monotonic()+15
     while time.monotonic() < deadline:
-        if components.training.attempts(job.job_id)[0].execution_ref:
-            break
+        reference = components.training.attempts(job.job_id)[0].execution_ref
+        if reference:
+            handle = ExecutionHandle(**json.loads(reference))
+            if supervisor.executor.inspect(handle).state == "RUNNING":
+                break
         time.sleep(0.02)
+    else:
+        pytest.fail("The real training process did not publish its running identity")
     components.services.training.cancel(actor, job.job_id)
     thread.join(timeout=20)
     assert not thread.is_alive()
     assert not errors
     assert components.training.get(job.job_id).state == "CANCELLED"
     attempt = components.training.attempts(job.job_id)[0]
-    from src.domain.training.execution import ExecutionHandle
     handle = ExecutionHandle(**json.loads(attempt.execution_ref))
     assert supervisor.executor.inspect(handle).state == "STOPPED"

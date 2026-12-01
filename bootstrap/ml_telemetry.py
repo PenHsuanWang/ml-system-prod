@@ -10,8 +10,7 @@ from src.utils.logging import configure_logging
 _configured = False
 
 
-def configure_telemetry(role: str) -> None:
-    global _configured
+def configure_runtime_logging(role: str) -> None:
     configure_logging(
         os.environ.get("ML_LOG_LEVEL", os.environ.get("APP_LOG_LEVEL", "INFO")),
         service_name="ml-" + role,
@@ -23,6 +22,11 @@ def configure_telemetry(role: str) -> None:
                 handler.setFormatter(MLJsonFormatter(role))
                 if isinstance(handler, logging.StreamHandler):
                     handler.setStream(sys.stderr)
+
+
+def configure_telemetry(role: str) -> None:
+    global _configured
+    configure_runtime_logging(role)
     if _configured:
         return
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
