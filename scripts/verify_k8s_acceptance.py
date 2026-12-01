@@ -13,16 +13,26 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from scripts.k8s_acceptance_contract import validate, validate_checkpoint
+from scripts.k8s_acceptance_contract import (
+    CHECKS,
+    LINEAGE_PHASES,
+    parse_lineage_failure,
+    validate,
+    validate_checkpoint,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMESPACE = "ml-k8s-acceptance"
 KUBECTL = ["kubectl", "--context=minikube", "--namespace=" + NAMESPACE]
 
 
+class AcceptanceFailure(ValueError):
+    """A gate assertion with a locally assigned diagnostic code."""
+
+
 def require(condition, code):
     if not condition:
-        raise ValueError(code)
+        raise AcceptanceFailure(code)
 
 
 def run(*arguments, **kwargs):
@@ -79,20 +89,17 @@ def create_operator(native, image):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tools-image", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--resume-after-recovery", type=Path)
-    args = parser.parse_args()
-    output = args.output.absolute()
-    require(
-        ROOT / "var" in output.parents
-        and not any(p.is_symlink() for p in (output, *output.parents)),
-        "NEW_PRIVATE_OUTPUT_REQUIRED",
-    )
-    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+def verify(args, output, progress):
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, text=True, capture_output=True
+    ).stdout.strip()
+    if re.fullmatch(r"[a-f0-9]{40}", revision):
+        progress["qualification_revision"] = revision
+    progress["phase"] = "bootstrap.runtime_config"
     settings = json.loads(run("get", "configmap/ml-runtime", "-o", "json"))["data"]
+    source = settings.get("ML_CODE_REVISION", "")
+    if isinstance(source, str) and re.fullmatch(r"[a-f0-9]{40}", source):
+        progress["source_revision"] = source
     require(
         settings.get("ML_TRAINING_NAMESPACE") == NAMESPACE
         and settings.get("ML_SERVING_NAMESPACE") == NAMESPACE
@@ -106,9 +113,7 @@ def main():
         "source_revision": settings["ML_CODE_REVISION"],
         "runtime_image_digest": settings["ML_IMAGE_DIGEST"],
         "tools_image": args.tools_image,
-        "qualification_revision": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip(),
+        "qualification_revision": revision,
         "production_accepted": False,
         "cross_node_qualified": False,
         "checks": [],
@@ -117,6 +122,7 @@ def main():
     }
 
     if args.resume_after_recovery:
+        progress["phase"] = "bootstrap.resume_checkpoint"
         prior = args.resume_after_recovery.absolute()
         require(
             ROOT / "var" in prior.parents
@@ -130,12 +136,22 @@ def main():
         previous["continuation_revision"] = report["qualification_revision"]
         report = previous
 
+    def next_scenario():
+        count = len(report["checks"])
+        progress.update(
+            scenario=CHECKS[count] if count < len(CHECKS) else "finalize",
+            operation="scenario",
+            phase="runner",
+        )
+
     def record(name):
         report["checks"].append(name)
         (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
         print("PASS " + name, flush=True)
+        next_scenario()
 
-    def operator(*arguments):
+    def operator(operation, *arguments):
+        progress.update(operation=operation, phase="operator.invoke")
         result = run(
             "exec",
             "pod/governed-acceptance-operator",
@@ -148,15 +164,26 @@ def main():
             "python",
             "-m",
             "scripts.k8s_acceptance_fixture",
+            operation,
             *arguments,
         )
-        return json.loads(result.strip().splitlines()[-1])
+        progress["phase"] = "operator.response"
+        value = json.loads(result.strip().splitlines()[-1])
+        if operation == "lineage":
+            progress["phase"] = "lineage.producer_job"
+        else:
+            progress.update(operation="scenario", phase="runner")
+        return value
 
     def request(method, path, body=None, *, expected=200, account="reviewer"):
         value = operator("request-as", account, method, path, json.dumps(body))
+        if value["status"] != expected:
+            progress.update(operation="request-as", phase="operator.response")
+            if type(status := value["status"]) is int and 100 <= status <= 599:
+                progress["http_status"] = status
         require(
             value["status"] == expected,
-            "HTTP_STATUS_" + str(value["status"]) + "_EXPECTED_" + str(expected),
+            "HTTP_STATUS_MISMATCH",
         )
         return value["body"]
 
@@ -286,6 +313,7 @@ def main():
         run("scale", "deployment/ml-" + role, "--replicas=1")
         run("rollout", "status", "deployment/ml-" + role, "--timeout=180s")
 
+    next_scenario()
     try:
         if args.resume_after_recovery:
             existing = json.loads(run("get", "pod/governed-acceptance-operator", "-o", "json"))[
@@ -494,6 +522,8 @@ def main():
             report["ebm_lineage"]["producer_job_id"] == ebm_job["job_id"],
             "EBM_JOB_LINEAGE_MISMATCH",
         )
+        report["ebm_lineage_completed_phases"] = [*LINEAGE_PHASES, "lineage.producer_job"]
+        progress.update(operation="scenario", phase="runner")
         ebm = create(approval(ebm_job), "ebm-quality")
         active(ebm)
         report["ebm_prediction"] = predict(ebm, "ebm", "ebm-quality")
@@ -513,6 +543,7 @@ def main():
         record("two_global_serving_reservations_remain_enforced")
 
         # Same immutable runtime, all roles active, no direct fit or SQL mutation.
+        progress["operation"] = "training_faults"
         subprocess.run(
             [
                 sys.executable,
@@ -523,6 +554,8 @@ def main():
                 str(output / "training.json"),
             ],
             check=True,
+            text=True,
+            capture_output=True,
             timeout=1200,
         )
         training = json.loads((output / "training.json").read_text())
@@ -552,18 +585,84 @@ def main():
         ]
         report["status"] = "K8S_ENGINEERING_ACCEPTANCE_PASSED"
         validate(report)
-    except Exception as error:
+    except Exception:
         report["status"] = "INCOMPLETE"
-        if isinstance(error, subprocess.CalledProcessError):
-            (output / "private-operation-error.log").write_text(
-                (error.stderr or "") + (error.stdout or "")
-            )
         raise
     finally:
         path = output / "result.json"
         path.write_text(json.dumps(report, indent=2) + "\n")
         os.chmod(path, 0o600)
     print(json.dumps({"status": report["status"], "checks": len(report["checks"])}))
+
+
+def write_failure(output, progress, error):
+    failure = {
+        **{
+            key: progress[key]
+            for key in (
+                "scenario",
+                "operation",
+                "phase",
+                "qualification_revision",
+                "source_revision",
+                "http_status",
+            )
+            if key in progress
+        },
+        "exception_category": "unexpected",
+        "error_code": "UNEXPECTED_ERROR",
+        "exit_code": 1,
+    }
+    if isinstance(error, subprocess.CalledProcessError):
+        private = output / "private-operation-error.log"
+        private.write_text((error.stderr or "") + (error.stdout or ""))
+        os.chmod(private, 0o600)
+        failure.update(
+            exception_category="subprocess_exit",
+            error_code="SUBPROCESS_FAILED",
+            exit_code=error.returncode,
+        )
+        if progress["operation"] == "lineage" and progress["phase"] == "operator.invoke":
+            failure.update(parse_lineage_failure(error.stderr) or {})
+    elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        failure.update(exception_category="timeout", error_code="DEADLINE_EXCEEDED")
+    elif isinstance(error, AcceptanceFailure):
+        failure.update(exception_category="validation", error_code=error.args[0])
+    elif isinstance(error, (ValueError, KeyError, IndexError)):
+        failure.update(exception_category="validation", error_code="INVALID_ACCEPTANCE_EVIDENCE")
+    if failure["operation"] == "lineage":
+        phase = failure["phase"]
+        completed = LINEAGE_PHASES[: LINEAGE_PHASES.index(phase)] if phase in LINEAGE_PHASES else ()
+        if phase == "lineage.producer_job":
+            completed = LINEAGE_PHASES
+        failure["completed_phases"] = list(completed)
+    path = output / "failure.json"
+    path.write_text(json.dumps(failure, indent=2) + "\n")
+    os.chmod(path, 0o600)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tools-image", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resume-after-recovery", type=Path)
+    args = parser.parse_args()
+    output = args.output.absolute()
+    try:
+        require(
+            ROOT / "var" in output.parents
+            and not any(p.is_symlink() for p in (output, *output.parents)),
+            "NEW_PRIVATE_OUTPUT_REQUIRED",
+        )
+        output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    except (ValueError, OSError):
+        raise SystemExit("Acceptance requires a new private output directory.") from None
+    progress = {"scenario": "bootstrap", "operation": "setup", "phase": "bootstrap.source_revision"}
+    try:
+        verify(args, output, progress)
+    except Exception as error:
+        write_failure(output, progress, error)
+        raise SystemExit("Governed acceptance failed. See failure.json.") from None
 
 
 if __name__ == "__main__":

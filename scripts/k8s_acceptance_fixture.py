@@ -15,7 +15,8 @@ import httpx
 
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_wiring import build_components
-from src.domain.ml import Actor, canonical_json
+from scripts.k8s_acceptance_contract import LINEAGE_ASSERTIONS, LINEAGE_CODES, LINEAGE_DIAGNOSTIC
+from src.domain.ml import Actor, MLError, canonical_json
 
 NAMESPACE = "ml-k8s-acceptance"
 
@@ -104,7 +105,61 @@ def build_dataset(account, references):
         }
 
 
-def main():
+def lineage_failure(phase, error):
+    from mlflow.exceptions import MlflowException
+    from requests.exceptions import RequestException
+    from urllib3.exceptions import HTTPError
+
+    from src.infrastructure.mlflow.diagnostics import error_code
+    from src.infrastructure.mlflow.transport import RemoteFailure
+
+    diagnostic = {
+        "phase": phase,
+        "exception_category": "unexpected",
+        "error_code": "UNEXPECTED_ERROR",
+    }
+    if isinstance(error, RemoteFailure):
+        diagnostic.update(exception_category="mlflow_transport", error_code=error.code)
+        diagnostic["retryable"] = error.retryable
+    elif isinstance(error, MlflowException):
+        diagnostic.update(exception_category="mlflow_sdk", error_code=error_code(error))
+    elif isinstance(error, (RequestException, HTTPError)):
+        diagnostic.update(exception_category="mlflow_transport", error_code=error_code(error))
+    elif isinstance(error, TimeoutError):
+        diagnostic.update(exception_category="timeout", error_code="DEPENDENCY_TIMEOUT")
+    elif phase == "artifact.verify" and isinstance(error, (MLError, ValueError, OSError)):
+        diagnostic.update(
+            exception_category="artifact_error", error_code="ARTIFACT_VERIFICATION_FAILURE"
+        )
+    elif isinstance(error, MLError):
+        diagnostic.update(exception_category="domain_error", error_code=error.code)
+    elif isinstance(error, KeyError):
+        diagnostic.update(exception_category="key_error", error_code="MISSING_LINEAGE_FIELD")
+    elif isinstance(error, ValueError):
+        code = LINEAGE_ASSERTIONS.get(phase)
+        diagnostic.update(
+            exception_category="validation",
+            error_code=code if code is not None and error.args == (code,) else "INVALID_VALUE",
+        )
+    elif isinstance(error, OSError):
+        diagnostic["exception_category"] = "io_error"
+    if diagnostic["error_code"] not in LINEAGE_CODES:
+        diagnostic["error_code"] = "UNEXPECTED_ERROR"
+
+    current = error
+    for _ in range(8):
+        response = getattr(current, "response", None)
+        status = getattr(current, "mlflow_http_status", getattr(response, "status_code", None))
+        if type(status) is int and 400 <= status <= 599:
+            diagnostic["http_status"] = status
+            break
+        current = current.__cause__ or current.__context__
+        if current is None:
+            break
+    return diagnostic
+
+
+def operate(mode, arguments, progress):
     require(os.environ.get("ML_TRAINING_NAMESPACE") == NAMESPACE, "ISOLATED_NAMESPACE_REQUIRED")
     settings = MLSettings.from_env()
     policy = json.loads(settings.ebm_quality_policy_json or "{}")
@@ -116,7 +171,6 @@ def main():
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     fixture = root / "fixture.json"
     components = build_components(settings)
-    mode, *arguments = sys.argv[1:]
     try:
         if mode == "init":
             require(not fixture.exists(), "RETAIN_EXISTING_FIXTURE")
@@ -232,7 +286,9 @@ def main():
 
             from src.infrastructure.serving.materializer import BundleMaterializer, verify_bundle
 
+            progress["phase"] = "registry.binding_lookup"
             binding = components.registry.get_model(actor, arguments[0])
+            progress["phase"] = "tracking.run_lookup"
             client = MlflowClient(
                 tracking_uri=settings.tracking_uri, registry_uri=settings.tracking_uri
             )
@@ -240,31 +296,39 @@ def main():
             # MLflow 3.6 with psycopg's typed parameters cannot compare its
             # integer version column with GetModelVersion's string parameter.
             # Match the exact immutable version from the supported search API.
+            progress["phase"] = "registry.version_search"
             (version,) = [
                 item
                 for item in client.search_model_versions(f"name = '{binding.registered_name}'")
                 if str(item.version) == binding.version
             ]
+            progress["phase"] = "artifact.materialize"
             bundle = BundleMaterializer(settings.artifact_root, settings.tracking_uri).materialize(
                 binding.artifact_ref, binding.manifest_digest
             )
+            progress["phase"] = "artifact.verify"
             manifest = verify_bundle(bundle, binding.manifest_digest)
+            progress["phase"] = "lineage.run_identity"
             require(
                 run.info.status == "FINISHED" and version.run_id == binding.run_id,
                 "TRACKER_LINEAGE_MISMATCH",
             )
+            progress["phase"] = "lineage.manifest_digest"
             require(
                 version.tags["manifest_digest"] == binding.manifest_digest,
                 "TRACKER_MANIFEST_MISMATCH",
             )
+            progress["phase"] = "lineage.bundle_dataset_digest"
             require(
                 manifest["lineage"]["dataset_digest"] == value["ebm_reference"]["content_digest"],
                 "BUNDLE_DATASET_MISMATCH",
             )
+            progress["phase"] = "lineage.tracking_dataset_digest"
             require(
                 run.data.tags["dataset_digest"] == value["ebm_reference"]["content_digest"],
                 "TRACKER_DATASET_MISMATCH",
             )
+            progress["phase"] = "operator.result"
             print(
                 json.dumps(
                     {
@@ -277,6 +341,7 @@ def main():
                     }
                 )
             )
+            progress["phase"] = "operator.cleanup"
             return
 
         account_name = arguments.pop(0) if mode == "request-as" else "reviewer"
@@ -377,6 +442,18 @@ def main():
             print(json.dumps({"status": response.status_code, "body": body}))
     finally:
         components.database.close()
+
+
+def main():
+    mode, *arguments = sys.argv[1:]
+    progress = {"phase": "operator.initialize"}
+    try:
+        operate(mode, arguments, progress)
+    except Exception as error:
+        if mode == "lineage":
+            diagnostic = lineage_failure(progress["phase"], error)
+            print(LINEAGE_DIAGNOSTIC + json.dumps(diagnostic), file=sys.stderr, flush=True)
+        raise
 
 
 if __name__ == "__main__":

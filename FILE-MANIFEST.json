@@ -29,8 +29,8 @@
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 5142,
-      "sha256": "549dda57ff83b12a69571ef94cca4022fe2922bd9d867d8b38b5a6198b5439bb"
+      "bytes": 5195,
+      "sha256": "3ea22ec1b7c6fbf0e7491aae936aea9f30572755359a7670ab4635abd290631b"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
@@ -654,8 +654,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 7001,
-      "sha256": "0297ac3f3500f13ba768e9517d209fe7980c744d5b9d0254cfbb61d7a7c3dc76"
+      "bytes": 7411,
+      "sha256": "c9ff0448acde876bd65bb4c5881ce75d4b3256e897117e7648f50c318258a9ea"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
@@ -1079,13 +1079,13 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 5872,
-      "sha256": "b9b7b972617df54adc8637470c800e72d114fb5aa2f66169397864262c65a3ff"
+      "bytes": 8473,
+      "sha256": "6bb8eaf9a0c75aa96ebb42b3ee7bf6484a1f6748106bf6f7b86f2634ca034943"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
-      "bytes": 16453,
-      "sha256": "370aa278bed8996c5b4d94bccfdf101b458e32fa00931b6a758f6713bc2b69b3"
+      "bytes": 19984,
+      "sha256": "c3a32f5f5d47aea356d39a9a0f328c37ad5b18e1a72923769e64d3d873866629"
     },
     {
       "path": "scripts/k8s_foundation.py",
@@ -1164,8 +1164,8 @@
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
-      "bytes": 21580,
-      "sha256": "d71652ace6f1d06aafe3cd478efb54a66dcf19856dd3b139a7b8125f19b3906f"
+      "bytes": 25493,
+      "sha256": "704368c961d234092529cc8ce931b305f77851ce49e17cc2dbf197b0910e8352"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -2964,8 +2964,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 9769,
-      "sha256": "6525f1103d4f6ec322ce243a29da85d0f391e16e32c07d4e05a8fcbe711d9a8a"
+      "bytes": 13857,
+      "sha256": "a3cd498ebef3610f7ccdfb225851f8bb9dc09c66ef2bddbab7f534172989d18e"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",

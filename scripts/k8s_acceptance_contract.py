@@ -1,5 +1,6 @@
 """Fail closed on incomplete or mixed-source engineering acceptance evidence."""
 
+import json
 import re
 
 CHECKS = (
@@ -25,6 +26,88 @@ TRAINING_CHECKS = (
     "redis_outage_preserves_terminal_sql_and_deferred_delivery",
     "normal_supervisor_pod_drain_confirms_stop_and_new_pod_identity",
 )
+LINEAGE_ASSERTIONS = {
+    "lineage.run_identity": "TRACKER_LINEAGE_MISMATCH",
+    "lineage.manifest_digest": "TRACKER_MANIFEST_MISMATCH",
+    "lineage.bundle_dataset_digest": "BUNDLE_DATASET_MISMATCH",
+    "lineage.tracking_dataset_digest": "TRACKER_DATASET_MISMATCH",
+}
+LINEAGE_PHASES = (
+    "operator.initialize",
+    "registry.binding_lookup",
+    "tracking.run_lookup",
+    "registry.version_search",
+    "artifact.materialize",
+    "artifact.verify",
+    *LINEAGE_ASSERTIONS,
+    "operator.result",
+    "operator.cleanup",
+)
+LINEAGE_DIAGNOSTIC = "K8S_ACCEPTANCE_LINEAGE_FAILURE "
+LINEAGE_CATEGORIES = {
+    "artifact_error",
+    "domain_error",
+    "io_error",
+    "key_error",
+    "mlflow_sdk",
+    "mlflow_transport",
+    "timeout",
+    "unexpected",
+    "validation",
+}
+LINEAGE_CODES = {
+    *LINEAGE_ASSERTIONS.values(),
+    "ARTIFACT_VERIFICATION_FAILURE",
+    "AUTHENTICATION_FAILURE",
+    "AUTHORIZATION_FAILURE",
+    "CONNECTION_FAILURE",
+    "DEPENDENCY_TIMEOUT",
+    "DEPENDENCY_UNAVAILABLE",
+    "FORBIDDEN",
+    "INVALID_REQUEST",
+    "INVALID_VALUE",
+    "LOCAL_CONFIGURATION_INVALID",
+    "LOCAL_EXEC_FAILED",
+    "LOCAL_PREFLIGHT_FAILED",
+    "MISSING_LINEAGE_FIELD",
+    "NOT_FOUND",
+    "RATE_LIMITED",
+    "REGISTRATION_CONFLICT",
+    "REMOTE_ALREADY_EXISTS",
+    "REMOTE_NOT_FOUND",
+    "REQUEST_REJECTED",
+    "UNEXPECTED_ERROR",
+}
+
+
+def parse_lineage_failure(stderr):
+    """Accept only fixed, typed fields from the bounded operator marker."""
+    for line in reversed((stderr or "")[-65536:].splitlines()):
+        if not line.startswith(LINEAGE_DIAGNOSTIC):
+            continue
+        payload = line[len(LINEAGE_DIAGNOSTIC) :]
+        if len(payload) > 512:
+            return None
+        try:
+            value = json.loads(payload)
+        except (ValueError, RecursionError):
+            return None
+        if (
+            not isinstance(value, dict)
+            or value.get("phase") not in LINEAGE_PHASES
+            or not isinstance(value.get("exception_category"), str)
+            or value["exception_category"] not in LINEAGE_CATEGORIES
+            or not isinstance(value.get("error_code"), str)
+            or value["error_code"] not in LINEAGE_CODES
+        ):
+            return None
+        safe = {key: value[key] for key in ("phase", "exception_category", "error_code")}
+        if type(status := value.get("http_status")) is int and 400 <= status <= 599:
+            safe["http_status"] = status
+        if type(retryable := value.get("retryable")) is bool:
+            safe["retryable"] = retryable
+        return safe
+    return None
 
 
 def validate_checkpoint(previous, current):
