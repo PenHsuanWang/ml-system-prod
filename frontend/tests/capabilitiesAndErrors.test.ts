@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ApiError, AuthClient } from "../auth-client";
 import { ManagementApiClient } from "../src/api/management/client";
 import { PredictionApiClient } from "../src/api/prediction/client";
 import { fetchJson, TransportError } from "../src/api/transport/httpClient";
@@ -279,6 +280,111 @@ describe("FE02-V20 / V25 / V26 / V27: Shared error adapter, request-ID precedenc
       expect(failure.outcome).toBe("unknown");
       expect(failure.message).not.toContain("10.99.0.5");
       expect(failure.requestId).toBeNull();
+    }
+  });
+
+  it("F06: legacy AuthClient handles null, array, malformed, and unexpected error payloads safely without raw leakage", async () => {
+    const cases: Array<{
+      readonly name: string;
+      readonly response: () => Response;
+      readonly expectedStatus: number;
+      readonly expectedCode: string;
+      readonly expectedRequestId: string | null;
+      readonly forbiddenSubstring: string;
+    }> = [
+      {
+        name: "null JSON body",
+        response: () =>
+          new Response("null", {
+            status: 500,
+            headers: { "Content-Type": "application/json", "X-Request-ID": "hdr-null" },
+          }),
+        expectedStatus: 500,
+        expectedCode: "http_error",
+        expectedRequestId: "hdr-null",
+        forbiddenSubstring: "TypeError",
+      },
+      {
+        name: "JSON array body",
+        response: () =>
+          new Response(JSON.stringify([{ msg: "internal secret trace" }]), {
+            status: 422,
+            headers: { "Content-Type": "application/json", "X-Request-ID": "hdr-arr" },
+          }),
+        expectedStatus: 422,
+        expectedCode: "http_error",
+        expectedRequestId: "hdr-arr",
+        forbiddenSubstring: "internal secret trace",
+      },
+      {
+        name: "malformed HTML intermediary body",
+        response: () =>
+          new Response("<html><body>upstream 10.1.2.3 failed</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          }),
+        expectedStatus: 502,
+        expectedCode: "http_error",
+        expectedRequestId: null,
+        forbiddenSubstring: "10.1.2.3",
+      },
+      {
+        name: "unexpected nested field types and arbitrary exception text",
+        response: () =>
+          new Response(
+            JSON.stringify({
+              error: "not-an-object",
+              code: "AUTH_DENIED",
+              message: "Traceback: sqlalchemy.exc.OperationalError",
+              request_id: "body-req-1",
+            }),
+            {
+              status: 403,
+              headers: { "Content-Type": "application/json", "X-Request-ID": "hdr-req-1" },
+            },
+          ),
+        expectedStatus: 403,
+        expectedCode: "AUTH_DENIED",
+        expectedRequestId: "hdr-req-1",
+        forbiddenSubstring: "sqlalchemy",
+      },
+      {
+        name: "422 without X-Request-ID does not fall back to independent body request_id",
+        response: () =>
+          new Response(
+            JSON.stringify({
+              code: "VALIDATION_ERROR",
+              detail: [{ loc: ["body"], msg: "raw detail" }],
+              request_id: "body-422-id",
+            }),
+            {
+              status: 422,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        expectedStatus: 422,
+        expectedCode: "VALIDATION_ERROR",
+        expectedRequestId: null,
+        forbiddenSubstring: "raw detail",
+      },
+    ];
+
+    for (const tc of cases) {
+      const client = new AuthClient("/api/v1", undefined, {
+        fetchImpl: async () => tc.response(),
+      });
+      let caught: unknown;
+      try {
+        await client.login({ tenant_id: "t1", username: "u1", password: "synthetic-password-123" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught, tc.name).toBeInstanceOf(ApiError);
+      const apiErr = caught as ApiError;
+      expect(apiErr.status, tc.name).toBe(tc.expectedStatus);
+      expect(apiErr.code, tc.name).toBe(tc.expectedCode);
+      expect(apiErr.requestId, tc.name).toBe(tc.expectedRequestId);
+      expect(apiErr.message, tc.name).not.toContain(tc.forbiddenSubstring);
     }
   });
 });

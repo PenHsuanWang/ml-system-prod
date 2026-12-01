@@ -26,7 +26,7 @@ import {
   resolveTrustedIdentityActionUrl,
   UrlResolutionError,
 } from "../../api/transport/urlResolver";
-import { combineAbortSignals } from "./cancellation";
+import { combineAbortSignals, composeAbortSignal } from "./cancellation";
 
 export type SessionStatus = "anonymous" | "authenticating" | "authenticated" | "signing-out";
 
@@ -47,6 +47,7 @@ export type SessionEndReason =
   | "unauthorized_401"
   | "expired"
   | "account_switch"
+  | "identity_mismatch"
   | "disposed";
 
 export type LogoutOutcome = "revoked" | "already_invalid" | "local_only_unconfirmed";
@@ -79,6 +80,8 @@ export interface SessionManagerOptions {
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
   readonly timeoutMs?: number;
+  /** When true (default in the SPA runtime), login requires validated Management Identity discovery. */
+  readonly requireDiscoveredIdentity?: boolean;
 }
 
 /**
@@ -177,6 +180,7 @@ function defaultIdentityLinks(
 function validatePrincipalPayload(
   principal: unknown,
   expectedTenantId?: string,
+  expectedUserId?: string,
 ): SessionPrincipal {
   if (typeof principal !== "object" || principal === null || Array.isArray(principal)) {
     throw new TransportError({
@@ -218,6 +222,16 @@ function validatePrincipalPayload(
       errorCode: "TENANT_MISMATCH",
     });
   }
+  if (expectedUserId !== undefined && p["user_id"] !== expectedUserId) {
+    throw new TransportError({
+      kind: "invalid_response",
+      message: "Identity principal user does not match authenticated user",
+      status: null,
+      requestId: null,
+      contentType: null,
+      errorCode: "PRINCIPAL_IDENTITY_MISMATCH",
+    });
+  }
   return {
     user_id: p["user_id"],
     tenant_id: p["tenant_id"],
@@ -226,17 +240,113 @@ function validatePrincipalPayload(
   };
 }
 
+/**
+ * Wrap a streaming Response body without buffering so session/caller cancellation continues
+ * to terminate stream consumption after response headers have arrived, and detach listeners
+ * cleanly when the stream ends, errors, or is cancelled.
+ */
+function bindResponseStreamToSignal(response: Response, signal: AbortSignal): Response {
+  const sourceBody = response.body;
+  if (sourceBody === null) {
+    return response;
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const detach = (): void => {
+    if (onAbort !== null) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort = null;
+    }
+  };
+
+  const makeAbortError = (): Error => {
+    const err = new Error("Response stream cancelled");
+    err.name = "AbortError";
+    return err;
+  };
+
+  const cancellableStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      reader = sourceBody.getReader();
+      if (signal.aborted) {
+        const err = makeAbortError();
+        void reader.cancel(err).catch(() => undefined);
+        controller.error(err);
+        return;
+      }
+      onAbort = () => {
+        detach();
+        const err = makeAbortError();
+        void reader?.cancel(err).catch(() => undefined);
+        try {
+          controller.error(err);
+        } catch {
+          // Stream may already be closed or errored.
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    },
+    async pull(controller) {
+      if (signal.aborted) {
+        detach();
+        const err = makeAbortError();
+        await reader?.cancel(err).catch(() => undefined);
+        controller.error(err);
+        return;
+      }
+      if (!reader) {
+        detach();
+        controller.close();
+        return;
+      }
+      try {
+        const result = await reader.read();
+        if (signal.aborted) {
+          detach();
+          const err = makeAbortError();
+          await reader.cancel(err).catch(() => undefined);
+          controller.error(err);
+          return;
+        }
+        if (result.done) {
+          detach();
+          controller.close();
+          return;
+        }
+        controller.enqueue(result.value);
+      } catch (error) {
+        detach();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      detach();
+      await reader?.cancel(reason).catch(() => undefined);
+    },
+  });
+
+  return new Response(cancellableStream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 export class SessionManager {
   readonly #config: PublicServicesConfig;
   readonly #origin: string;
   readonly #fetchImpl: typeof fetch | undefined;
   readonly #now: () => number;
   readonly #timeoutMs: number;
+  readonly #requireDiscoveredIdentity: boolean;
 
   // Volatile in-memory secret; never included in snapshots, logs, or storage.
   #accessToken: string | null = null;
   #principal: SessionPrincipal | null = null;
   #expiresAtMs: number | null = null;
+  #activeSessionLinks: ValidatedIdentityLinks | null = null;
   #status: SessionStatus = "anonymous";
   #epoch = 0;
   #loginAttemptSeq = 0;
@@ -259,6 +369,7 @@ export class SessionManager {
     this.#fetchImpl = options.fetchImpl;
     this.#now = options.now ?? (() => Date.now());
     this.#timeoutMs = options.timeoutMs ?? 10_000;
+    this.#requireDiscoveredIdentity = options.requireDiscoveredIdentity ?? false;
     this.#cachedSnapshot = this.#buildSnapshot();
   }
 
@@ -327,6 +438,13 @@ export class SessionManager {
     this.#emit();
   }
 
+  /** Reset pending discovery state before a fresh public discovery probe begins. */
+  resetIdentityDiscovery(): void {
+    this.#identityLinks = null;
+    this.#identityDiscoveryError = null;
+    this.#emit();
+  }
+
   /**
    * Perform credential login + principal establishment.
    * Never automatically retried; superseded login attempts cannot overwrite newer sessions.
@@ -346,9 +464,11 @@ export class SessionManager {
       });
     }
 
+    const requireDiscovery = options.requireDiscoveredIdentity ?? this.#requireDiscoveredIdentity;
+    // Never fall back to default Identity URLs when discovery failed/conflicted or is required.
     const links =
       this.#identityLinks ??
-      (options.requireDiscoveredIdentity === true
+      (requireDiscovery || this.#identityDiscoveryError !== null
         ? null
         : defaultIdentityLinks(this.#config, this.#origin));
     if (!links) {
@@ -462,6 +582,7 @@ export class SessionManager {
       acquiredToken = null;
       this.#principal = principal;
       this.#expiresAtMs = expiresAtMs;
+      this.#activeSessionLinks = links;
       this.#status = "authenticated";
       this.#lastInvalidationReason = null;
       this.#lastLogoutOutcome = null;
@@ -490,10 +611,23 @@ export class SessionManager {
   /**
    * Re-read current Identity principal from GET /identity/me under the active session.
    * A transient 503/network error does not log the user out.
+   * Verifies tenant_id and user_id against the initiating principal and discards obsolete epochs.
    */
   async refreshPrincipal(options: { readonly signal?: AbortSignal } = {}): Promise<SessionPrincipal> {
-    const links = this.#identityLinks ?? defaultIdentityLinks(this.#config, this.#origin);
+    const links =
+      this.#activeSessionLinks ?? this.#identityLinks ?? defaultIdentityLinks(this.#config, this.#origin);
     const ctx = this.authorizeRequest("management", links.meUrl);
+    const initiatingPrincipal = this.#principal;
+    if (initiatingPrincipal === null) {
+      throw new TransportError({
+        kind: "http_error",
+        message: "Authentication required",
+        status: 401,
+        requestId: null,
+        contentType: null,
+        errorCode: "NOT_AUTHENTICATED",
+      });
+    }
     const combined = combineAbortSignals([ctx.signal, options.signal]);
     try {
       const response = await fetchJson<SessionPrincipal>(links.meUrl, {
@@ -505,11 +639,48 @@ export class SessionManager {
         onStatusObserved: ctx.onStatusObserved,
         fetchImpl: this.#fetchImpl,
       });
-      const validated = validatePrincipalPayload(response.data);
-      if (ctx.isStillCurrent()) {
-        this.#principal = validated;
-        this.#emit();
+      if (!ctx.isStillCurrent()) {
+        throw new TransportError({
+          kind: "aborted",
+          message: "Principal refresh discarded because initiating session ended",
+          status: null,
+          requestId: response.requestId,
+          contentType: null,
+          errorCode: "SESSION_SUPERSEDED",
+        });
       }
+      let validated: SessionPrincipal;
+      try {
+        validated = validatePrincipalPayload(
+          response.data,
+          initiatingPrincipal.tenant_id,
+          initiatingPrincipal.user_id,
+        );
+      } catch (error) {
+        if (
+          error instanceof TransportError &&
+          (error.errorCode === "TENANT_MISMATCH" ||
+            error.errorCode === "PRINCIPAL_IDENTITY_MISMATCH") &&
+          ctx.isStillCurrent()
+        ) {
+          this.#teardownActiveSession("identity_mismatch", "anonymous");
+          this.#lastInvalidationReason = "identity_mismatch";
+          this.#emit();
+        }
+        throw error;
+      }
+      if (!ctx.isStillCurrent()) {
+        throw new TransportError({
+          kind: "aborted",
+          message: "Principal refresh discarded because initiating session ended",
+          status: null,
+          requestId: response.requestId,
+          contentType: null,
+          errorCode: "SESSION_SUPERSEDED",
+        });
+      }
+      this.#principal = validated;
+      this.#emit();
       return validated;
     } finally {
       combined.dispose();
@@ -522,7 +693,8 @@ export class SessionManager {
    */
   async logout(): Promise<LogoutOutcome> {
     const endingToken = this.#accessToken;
-    const links = this.#identityLinks ?? defaultIdentityLinks(this.#config, this.#origin);
+    const links =
+      this.#activeSessionLinks ?? this.#identityLinks ?? defaultIdentityLinks(this.#config, this.#origin);
 
     // Advance login sequence so any in-flight login started before logout cannot commit.
     this.#loginAttemptSeq += 1;
@@ -643,7 +815,8 @@ export class SessionManager {
 
   /**
    * Execute a raw authenticated Fetch (for streaming legacy AuthClient.authorizedFetch compatibility)
-   * using the single shared token store and single-flight 401 invalidation.
+   * using the single shared token store, single-flight 401 invalidation, obsolete-session fencing,
+   * and full-stream-lifetime AbortSignal propagation.
    */
   async authorizedRawFetch(
     service: ServiceKey,
@@ -651,23 +824,72 @@ export class SessionManager {
     init: RequestInit = {},
   ): Promise<Response> {
     const ctx = this.authorizeRequest(service, resolvedUrl);
+    if (init.signal?.aborted) {
+      throw new TransportError({
+        kind: "aborted",
+        message: "Request cancelled by caller",
+        status: null,
+        requestId: null,
+        contentType: null,
+        errorCode: "REQUEST_ABORTED",
+      });
+    }
     const headers = new Headers(init.headers);
     headers.set("Authorization", ctx.headers["Authorization"] ?? "");
-    const combined = combineAbortSignals([ctx.signal, init.signal ?? undefined]);
+    const streamSignal = composeAbortSignal([ctx.signal, init.signal ?? undefined]) ?? ctx.signal;
     const fetchImpl = this.#fetchImpl ?? globalThis.fetch;
-    try {
-      const response = await fetchImpl(resolvedUrl, {
-        ...init,
-        headers,
-        credentials: "omit",
-        redirect: "error",
-        signal: combined.signal,
+
+    const response = await fetchImpl(resolvedUrl, {
+      ...init,
+      headers,
+      credentials: "omit",
+      redirect: "error",
+      signal: streamSignal,
+    });
+
+    if (!ctx.isStillCurrent()) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new TransportError({
+        kind: "aborted",
+        message: "Response discarded because initiating session ended",
+        status: null,
+        requestId: response.headers.get("X-Request-ID"),
+        contentType: null,
+        errorCode: "SESSION_SUPERSEDED",
       });
-      ctx.onStatusObserved(response.status, response.headers);
-      return response;
-    } finally {
-      combined.dispose();
     }
+
+    ctx.onStatusObserved(response.status, response.headers);
+
+    if (init.signal?.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new TransportError({
+        kind: "aborted",
+        message: "Request cancelled by caller",
+        status: null,
+        requestId: response.headers.get("X-Request-ID"),
+        contentType: null,
+        errorCode: "REQUEST_ABORTED",
+      });
+    }
+
+    if (response.status === 401) {
+      return response;
+    }
+
+    if (!ctx.isStillCurrent()) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new TransportError({
+        kind: "aborted",
+        message: "Response discarded because initiating session ended",
+        status: null,
+        requestId: response.headers.get("X-Request-ID"),
+        contentType: null,
+        errorCode: "SESSION_SUPERSEDED",
+      });
+    }
+
+    return bindResponseStreamToSignal(response, streamSignal);
   }
 
   dispose(): void {
@@ -722,6 +944,7 @@ export class SessionManager {
     this.#accessToken = null;
     this.#principal = null;
     this.#expiresAtMs = null;
+    this.#activeSessionLinks = null;
     this.#status = nextStatus;
 
     oldController?.abort(reason);

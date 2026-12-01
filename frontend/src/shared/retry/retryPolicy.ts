@@ -7,6 +7,8 @@
  */
 
 import type { ServiceKey } from "../../api/config";
+import { TransportError } from "../../api/transport/httpClient";
+import { combineAbortSignals } from "../auth/cancellation";
 import { normalizeApiFailure, type ApiFailure } from "../errors/apiFailure";
 
 export type IdempotentSubmissionOperation =
@@ -177,6 +179,12 @@ export const OPERATION_RETRY_POLICIES: Readonly<Record<ManagedOperation, Operati
     },
   });
 
+export interface ReadAttemptContext {
+  readonly signal: AbortSignal;
+  readonly remainingMs: number;
+  readonly deadlineAtMs: number;
+}
+
 export interface ReadRetryOptions {
   readonly service: ServiceKey;
   readonly maxAttempts?: number;
@@ -191,6 +199,9 @@ export interface ReadRetryOptions {
 const RETRYABLE_READ_STATUSES = new Set([429, 503, 504]);
 
 export function isReadFailureRetryable(failure: ApiFailure): boolean {
+  if (failure.retryable === false) {
+    return false;
+  }
   if (
     failure.causeKind === "aborted" ||
     failure.causeKind === "url_security" ||
@@ -222,12 +233,64 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function makeRetryAbortError(message: string): TransportError {
+  return new TransportError({
+    kind: "aborted",
+    message,
+    status: null,
+    requestId: null,
+    contentType: null,
+    errorCode: "REQUEST_ABORTED",
+  });
+}
+
+function makeRetryTimeoutError(maxTotalElapsedMs: number): TransportError {
+  return new TransportError({
+    kind: "timeout",
+    message: `Read retry total deadline exceeded (${maxTotalElapsedMs}ms)`,
+    status: null,
+    requestId: null,
+    contentType: null,
+    errorCode: "RETRY_DEADLINE_EXCEEDED",
+  });
+}
+
+function raceAttemptWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    return Promise.reject(err);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (reason: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(reason);
+      },
+    );
+  });
+}
+
 /**
  * Single retry owner for bounded read-only GET operations.
- * Honors Retry-After (capped by remaining time budget) and stops immediately on abort or non-retryable failure.
+ * Enforces a real total deadline across all HTTP attempts and backoff waits,
+ * passes the remaining budget and AbortSignal into each attempt, never retries earlier
+ * than an applicable Retry-After header, respects explicit retryable=false metadata,
+ * and stops immediately on cancellation or budget exhaustion.
  */
 export async function executeReadWithRetry<T>(
-  operation: (attempt: number) => Promise<T>,
+  operation: (attempt: number, context: ReadAttemptContext) => Promise<T>,
   options: ReadRetryOptions,
 ): Promise<T> {
   const maxAttempts = options.maxAttempts ?? 3;
@@ -237,22 +300,55 @@ export async function executeReadWithRetry<T>(
   const now = options.now ?? (() => Date.now());
   const sleep = options.sleep ?? defaultSleep;
   const startedAt = now();
+  const deadlineAt = startedAt + maxTotalElapsedMs;
 
   let attempt = 1;
+  let lastError: unknown = null;
   while (true) {
+    if (options.signal?.aborted) {
+      throw makeRetryAbortError("Read operation cancelled before starting attempt");
+    }
+
+    const remainingBeforeAttempt = deadlineAt - now();
+    if (remainingBeforeAttempt <= 0) {
+      throw lastError ?? makeRetryTimeoutError(maxTotalElapsedMs);
+    }
+
+    const deadlineController = new AbortController();
+    let deadlineExceeded = false;
+    const deadlineTimer = setTimeout(() => {
+      deadlineExceeded = true;
+      deadlineController.abort("RETRY_DEADLINE_EXCEEDED");
+    }, remainingBeforeAttempt);
+    const combined = combineAbortSignals([options.signal, deadlineController.signal]);
+
     try {
-      return await operation(attempt);
+      return await raceAttemptWithSignal(
+        operation(attempt, {
+          signal: combined.signal,
+          remainingMs: remainingBeforeAttempt,
+          deadlineAtMs: deadlineAt,
+        }),
+        combined.signal,
+      );
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw makeRetryAbortError("Read operation cancelled");
+      }
+      if (deadlineExceeded) {
+        throw makeRetryTimeoutError(maxTotalElapsedMs);
+      }
+
+      lastError = error;
       const failure = normalizeApiFailure(error, {
         service: options.service,
         operationKind: "read",
       });
-      if (attempt >= maxAttempts || options.signal?.aborted || !isReadFailureRetryable(failure)) {
+      if (attempt >= maxAttempts || !isReadFailureRetryable(failure)) {
         throw error;
       }
 
-      const elapsed = now() - startedAt;
-      const remaining = maxTotalElapsedMs - elapsed;
+      const remaining = deadlineAt - now();
       if (remaining <= 0) {
         throw error;
       }
@@ -260,19 +356,42 @@ export async function executeReadWithRetry<T>(
       const exponentialDelay = Math.min(baseDelayMs * 2 ** (attempt - 1), maxDelayMs);
       const retryAfterMs =
         failure.retryAfterSeconds !== null ? failure.retryAfterSeconds * 1000 : null;
-      const desiredDelay =
-        retryAfterMs !== null ? Math.min(Math.max(retryAfterMs, exponentialDelay), maxDelayMs) : exponentialDelay;
-      const boundedDelay = Math.min(desiredDelay, remaining);
-      if (boundedDelay <= 0) {
+
+      let waitMs: number;
+      if (retryAfterMs !== null) {
+        // Never retry earlier than Retry-After; stop automatic retry if it exceeds the waiting budget.
+        if (retryAfterMs > maxDelayMs || retryAfterMs >= remaining) {
+          throw error;
+        }
+        waitMs = Math.max(retryAfterMs, exponentialDelay);
+      } else {
+        waitMs = exponentialDelay;
+      }
+
+      if (waitMs <= 0 || waitMs >= remaining) {
         throw error;
       }
 
       try {
-        await sleep(boundedDelay, options.signal);
+        await sleep(waitMs, options.signal);
       } catch {
+        if (options.signal?.aborted) {
+          throw makeRetryAbortError("Read retry cancelled during backoff");
+        }
         throw error;
       }
+
+      if (options.signal?.aborted) {
+        throw makeRetryAbortError("Read retry cancelled after backoff");
+      }
+      if (deadlineAt - now() <= 0) {
+        throw error;
+      }
+
       attempt += 1;
+    } finally {
+      clearTimeout(deadlineTimer);
+      combined.dispose();
     }
   }
 }

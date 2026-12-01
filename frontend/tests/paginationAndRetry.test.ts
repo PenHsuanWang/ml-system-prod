@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fetchJson, TransportError } from "../src/api/transport/httpClient";
 import { normalizeApiFailure } from "../src/shared/errors/apiFailure";
@@ -289,5 +289,222 @@ describe("FE02-V34 to V38: Operation-specific retry and mutation recovery policy
     expect(OPERATION_RETRY_POLICIES["training.submit"].usesIdempotencyKey).toBe(true);
     expect(OPERATION_RETRY_POLICIES["ingestion.submit"].usesIdempotencyKey).toBe(true);
     expect(OPERATION_RETRY_POLICIES["dataset_build.submit"].usesIdempotencyKey).toBe(true);
+  });
+});
+
+describe("F04 & F07 targeted retry deadline and filtered pagination ceiling regressions", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("F04: enforces real total deadline on attempt 1, backoff budget exhaustion, Retry-After bounds, retryable=false, and cancellation", async () => {
+    vi.useFakeTimers();
+
+    // 1. First attempt exceeding total deadline is aborted and never retried
+    let attemptCount1 = 0;
+    let attemptSignalAborted = false;
+    const p1 = executeReadWithRetry(
+      async (_attempt, ctx) => {
+        attemptCount1 += 1;
+        return new Promise<string>((_resolve, reject) => {
+          ctx.signal.addEventListener("abort", () => {
+            attemptSignalAborted = true;
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      },
+      { service: "management", maxAttempts: 3, maxTotalElapsedMs: 500 },
+    );
+    const p1Expect = expect(p1).rejects.toMatchObject({
+      kind: "timeout",
+      errorCode: "RETRY_DEADLINE_EXCEEDED",
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await p1Expect;
+    expect(attemptCount1).toBe(1);
+    expect(attemptSignalAborted).toBe(true);
+
+    // 2. Backoff consuming remaining budget stops before starting another attempt
+    let clock = 1_000;
+    let attemptCount2 = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          attemptCount2 += 1;
+          clock += 450; // Leaves 50ms of 500ms budget; baseDelayMs=200ms exceeds remaining
+          throw new TransportError({
+            kind: "http_error",
+            message: "Unavailable",
+            status: 503,
+            requestId: "r-budget",
+            contentType: "application/json",
+            errorCode: "DEPENDENCY_UNAVAILABLE",
+            retryable: true,
+          });
+        },
+        {
+          service: "management",
+          maxAttempts: 3,
+          baseDelayMs: 200,
+          maxTotalElapsedMs: 500,
+          now: () => clock,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(attemptCount2).toBe(1);
+
+    // 3. Cancellation before attempt 1 starts executes 0 attempts
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let attemptCount3 = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          attemptCount3 += 1;
+          return "never";
+        },
+        { service: "management", signal: preAborted.signal },
+      ),
+    ).rejects.toMatchObject({ kind: "aborted" });
+    expect(attemptCount3).toBe(0);
+
+    // 4. Cancellation during backoff (e.g. session logout) stops immediately without attempt 2
+    const duringBackoff = new AbortController();
+    let attemptCount4 = 0;
+    const p4 = executeReadWithRetry(
+      async () => {
+        attemptCount4 += 1;
+        throw new TransportError({
+          kind: "http_error",
+          message: "Unavailable",
+          status: 503,
+          requestId: "r-cancel",
+          contentType: "application/json",
+          errorCode: "DEPENDENCY_UNAVAILABLE",
+          retryable: true,
+        });
+      },
+      {
+        service: "management",
+        maxAttempts: 3,
+        baseDelayMs: 500,
+        maxTotalElapsedMs: 5_000,
+        signal: duringBackoff.signal,
+      },
+    );
+    const p4Expect = expect(p4).rejects.toMatchObject({ kind: "aborted" });
+    await vi.advanceTimersByTimeAsync(100);
+    duringBackoff.abort("logout");
+    await p4Expect;
+    expect(attemptCount4).toBe(1);
+
+    // 5. Retry-After exceeding allowed budget/maxDelayMs does NOT retry early — stops immediately
+    let attemptCount5 = 0;
+    let sleptMs = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          attemptCount5 += 1;
+          throw new TransportError({
+            kind: "http_error",
+            message: "Rate limited",
+            status: 429,
+            requestId: "r-ra",
+            contentType: "application/json",
+            errorCode: "CAPACITY_EXCEEDED",
+            retryable: true,
+            retryAfterSeconds: 10, // 10,000ms > maxDelayMs 2,000ms & maxTotalElapsedMs 5,000ms
+          });
+        },
+        {
+          service: "management",
+          maxAttempts: 3,
+          maxDelayMs: 2_000,
+          maxTotalElapsedMs: 5_000,
+          sleep: async (ms) => {
+            sleptMs += ms;
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 429 });
+    expect(attemptCount5).toBe(1);
+    expect(sleptMs).toBe(0);
+
+    // 6. Explicit retryable=false on 503 stops automatic retry on attempt 1
+    let attemptCount6 = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          attemptCount6 += 1;
+          throw new TransportError({
+            kind: "http_error",
+            message: "Non-retryable unavailable",
+            status: 503,
+            requestId: "r-nonretry",
+            contentType: "application/json",
+            errorCode: "BACKEND_DISABLED",
+            retryable: false,
+          });
+        },
+        { service: "management", maxAttempts: 3, sleep: async () => undefined },
+      ),
+    ).rejects.toMatchObject({ status: 503, retryable: false });
+    expect(attemptCount6).toBe(1);
+  });
+
+  it("F07: preserves valid filtered offset page items at ceiling while rejecting contradictory, malformed, and non-progressing offsets", () => {
+    // Valid page whose next_offset exceeds legal query ceiling -> preserves items & stops cleanly
+    const ceilingPage = interpretFilteredOffsetPage(
+      {
+        items: ["conn-1", "conn-2"],
+        limit: 100,
+        has_more: true,
+        next_offset: MAX_METADATA_OFFSET + 50,
+      },
+      MAX_METADATA_OFFSET - 50,
+    );
+    expect(ceilingPage.items).toEqual(["conn-1", "conn-2"]);
+    expect(ceilingPage.continuation).toEqual({ kind: "none", ceilingReached: true });
+
+    // Valid page with next_offset exactly equal to maxOffset still allows one more legal page
+    const atBoundary = interpretFilteredOffsetPage(
+      {
+        items: ["conn-0"],
+        limit: 50,
+        has_more: true,
+        next_offset: MAX_METADATA_OFFSET,
+      },
+      MAX_METADATA_OFFSET - 50,
+    );
+    expect(atBoundary.continuation).toEqual({ kind: "offset", nextOffset: MAX_METADATA_OFFSET });
+
+    // Non-progressing offset rejected
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: true, next_offset: 50 }, 50),
+    ).toThrow(PaginationContractError);
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: true, next_offset: 25 }, 50),
+    ).toThrow(PaginationContractError);
+
+    // Malformed negative / non-integer offset rejected
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: true, next_offset: -1 }, 0),
+    ).toThrow(PaginationContractError);
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: true, next_offset: 12.5 }, 0),
+    ).toThrow(PaginationContractError);
+
+    // Contradictory continuation metadata rejected
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: true, next_offset: null }, 0),
+    ).toThrow(PaginationContractError);
+    expect(() =>
+      interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: false, next_offset: 50 }, 0),
+    ).toThrow(PaginationContractError);
   });
 });

@@ -86,9 +86,15 @@ function createVolatileQueryClient(): QueryClient {
 
 export type QueryCacheListener = (client: QueryClient, epoch: number) => void;
 
+export interface QueryCacheSnapshot {
+  readonly client: QueryClient;
+  readonly epoch: number;
+}
+
 export class SessionQueryCacheManager {
   #activeEpoch: number;
   #client: QueryClient;
+  #snapshot: QueryCacheSnapshot;
   readonly #fencedEpochs = new Set<number>();
   readonly #listeners = new Set<QueryCacheListener>();
   readonly #unsubscribeEnd: () => void;
@@ -97,6 +103,7 @@ export class SessionQueryCacheManager {
   constructor(sessionManager: SessionManager) {
     this.#activeEpoch = sessionManager.getSnapshot().epoch;
     this.#client = createVolatileQueryClient();
+    this.#snapshot = Object.freeze({ client: this.#client, epoch: this.#activeEpoch });
 
     this.#unsubscribeEnd = sessionManager.onSessionEnd((endingEpoch) => {
       this.fenceAndRotate(endingEpoch, sessionManager.getSnapshot().epoch);
@@ -115,6 +122,11 @@ export class SessionQueryCacheManager {
 
   get activeEpoch(): number {
     return this.#activeEpoch;
+  }
+
+  /** Referentially stable snapshot for atomic React QueryClientProvider epoch binding. */
+  getSnapshot(): QueryCacheSnapshot {
+    return this.#snapshot;
   }
 
   isEpochFenced(epoch: number): boolean {
@@ -146,6 +158,7 @@ export class SessionQueryCacheManager {
     // Install a completely fresh QueryClient BEFORE notifying listeners so no stale cache is visible.
     this.#activeEpoch = nextEpoch;
     this.#client = createVolatileQueryClient();
+    this.#snapshot = Object.freeze({ client: this.#client, epoch: this.#activeEpoch });
 
     void oldClient.cancelQueries().finally(() => {
       oldClient.clear();

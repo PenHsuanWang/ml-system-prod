@@ -14,7 +14,7 @@ export type PageContinuation =
   | { readonly kind: "offset"; readonly nextOffset: number }
   | { readonly kind: "cursor"; readonly nextCursor: string; readonly expiresHintAtMs: number }
   | { readonly kind: "unknown"; readonly nextOffset: number }
-  | { readonly kind: "none" };
+  | { readonly kind: "none"; readonly ceilingReached?: boolean };
 
 export interface InterpretedPage<T> {
   readonly items: readonly T[];
@@ -109,6 +109,12 @@ export function interpretFilteredOffsetPage<T>(
   assertPositiveLimit(page.limit);
   assertOffsetBounds(requestedOffset, maxOffset, "requested offset");
 
+  if (typeof page.has_more !== "boolean") {
+    throw new PaginationContractError(
+      "CONTRADICTORY_CONTINUATION",
+      "Filtered page has_more must be a boolean",
+    );
+  }
   if (page.has_more && page.next_offset === null) {
     throw new PaginationContractError(
       "CONTRADICTORY_CONTINUATION",
@@ -131,12 +137,26 @@ export function interpretFilteredOffsetPage<T>(
     };
   }
 
-  assertOffsetBounds(page.next_offset, maxOffset, "next_offset");
+  if (!Number.isInteger(page.next_offset) || page.next_offset < 0) {
+    throw new PaginationContractError(
+      "INVALID_OFFSET",
+      "Filtered page next_offset must be a non-negative integer",
+    );
+  }
   if (page.next_offset <= requestedOffset) {
     throw new PaginationContractError(
       "NON_PROGRESSING_OFFSET",
       "Filtered page next_offset did not strictly advance",
     );
+  }
+  if (page.next_offset > maxOffset) {
+    // Preserve the valid current page items while terminating further requests at the legal ceiling.
+    return {
+      items: page.items,
+      continuation: { kind: "none", ceilingReached: true },
+      observedAt: null,
+      boundedLimit: page.limit,
+    };
   }
 
   // Empty items with has_more === true is explicitly valid after policy filtering.

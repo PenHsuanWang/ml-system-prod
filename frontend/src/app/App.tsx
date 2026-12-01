@@ -25,6 +25,7 @@ import {
   type ValidatedCapability,
 } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
+import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { buildProtectedQueryKeyFromPrincipal } from "../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../shared/retry/retryPolicy";
 import { createFrontendRuntime, type FrontendRuntime } from "./sessionRuntime";
@@ -254,14 +255,11 @@ function CapabilityCard(props: {
 
 function AuthenticatedCapabilitiesSection(props: {
   readonly runtime: FrontendRuntime;
+  readonly session: SessionSnapshot;
   readonly mgmtCapabilitiesUrl: string | undefined;
   readonly gwCapabilitiesUrl: string | undefined;
 }) {
-  const { runtime, mgmtCapabilitiesUrl, gwCapabilitiesUrl } = props;
-  const session = useSyncExternalStore(
-    (cb) => runtime.sessionManager.subscribe(cb),
-    () => runtime.sessionManager.getSnapshot(),
-  );
+  const { runtime, session, mgmtCapabilitiesUrl, gwCapabilitiesUrl } = props;
 
   const isAuthenticated = session.status === "authenticated" && session.principal !== null;
   const principal = session.principal;
@@ -279,9 +277,10 @@ function AuthenticatedCapabilitiesSection(props: {
     enabled: isAuthenticated,
     queryFn: async ({ signal }) =>
       executeReadWithRetry(
-        () =>
+        (_attempt, ctx) =>
           runtime.managementClient.getCapabilities({
-            signal,
+            signal: ctx.signal,
+            timeoutMs: ctx.remainingMs,
             ...(mgmtCapabilitiesUrl ? { advertisedUrl: mgmtCapabilitiesUrl } : {}),
           }),
         { service: "management", signal },
@@ -301,9 +300,10 @@ function AuthenticatedCapabilitiesSection(props: {
     enabled: isAuthenticated,
     queryFn: async ({ signal }) =>
       executeReadWithRetry(
-        () =>
+        (_attempt, ctx) =>
           runtime.predictionClient.getCapabilities({
-            signal,
+            signal: ctx.signal,
+            timeoutMs: ctx.remainingMs,
             ...(gwCapabilitiesUrl ? { advertisedUrl: gwCapabilitiesUrl } : {}),
           }),
         { service: "prediction", signal },
@@ -366,15 +366,25 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
   }
   const runtime = runtimeRef.current;
 
-  const session = useSyncExternalStore(
-    (cb) => runtime.sessionManager.subscribe(cb),
+  const subscribeSession = useCallback(
+    (cb: () => void) => runtime.sessionManager.subscribe(cb),
+    [runtime],
+  );
+  const getSessionSnapshot = useCallback(
     () => runtime.sessionManager.getSnapshot(),
+    [runtime],
+  );
+  const subscribeQueryCache = useCallback(
+    (cb: () => void) => runtime.queryCache.subscribe(cb),
+    [runtime],
+  );
+  const getQueryCacheSnapshot = useCallback(
+    () => runtime.queryCache.getSnapshot(),
+    [runtime],
   );
 
-  const queryClient = useSyncExternalStore(
-    (cb) => runtime.queryCache.subscribe(cb),
-    () => runtime.queryCache.client,
-  );
+  const session = useSyncExternalStore(subscribeSession, getSessionSnapshot);
+  const queryState = useSyncExternalStore(subscribeQueryCache, getQueryCacheSnapshot);
 
   const [management, setManagement] = useState<ServiceProbeState>(INITIAL_PROBE);
   const [prediction, setPrediction] = useState<ServiceProbeState>(INITIAL_PROBE);
@@ -391,19 +401,26 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
   const [restoredRoute, setRestoredRoute] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const authActionSeqRef = useRef(0);
 
   const runDiagnostics = useCallback(() => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
+    runtime.sessionManager.resetIdentityDiscovery();
     setManagement(INITIAL_PROBE);
     setPrediction(INITIAL_PROBE);
 
     let mgmtInfo: ManagementPlatformInfo | null = null;
     let predInfo: PredictionPlatformInfo | null = null;
+    let predConflictReason: string | null = null;
 
     const reconcileIdentity = () => {
+      if (predConflictReason !== null) {
+        runtime.sessionManager.markIdentityUnavailable(predConflictReason);
+        return;
+      }
       if (mgmtInfo) {
         try {
           runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, predInfo);
@@ -454,6 +471,14 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setPrediction(toErrorState(error));
+        if (
+          error instanceof UrlResolutionError ||
+          (error instanceof TransportError && error.kind === "role_mismatch")
+        ) {
+          predConflictReason =
+            "Prediction Gateway advertised conflicting or untrusted discovery links";
+          runtime.sessionManager.markIdentityUnavailable(predConflictReason);
+        }
       });
   }, [runtime]);
 
@@ -466,15 +491,26 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
 
   const handleSignIn = async (event: FormEvent) => {
     event.preventDefault();
+    const actionSeq = ++authActionSeqRef.current;
     setAuthError(null);
     const submittedPassword = password;
     setPassword("");
     try {
-      await runtime.sessionManager.login({
-        tenant_id: tenantId.trim(),
-        username: username.trim(),
-        password: submittedPassword,
-      });
+      await runtime.sessionManager.login(
+        {
+          tenant_id: tenantId.trim(),
+          username: username.trim(),
+          password: submittedPassword,
+        },
+        { requireDiscoveredIdentity: true },
+      );
+      if (authActionSeqRef.current !== actionSeq) {
+        return;
+      }
+      const postLogin = runtime.sessionManager.getSnapshot();
+      if (postLogin.status !== "authenticated") {
+        return;
+      }
       if (pendingReturnTo) {
         const safeTarget = resolveSafeReturnTo(
           pendingReturnTo,
@@ -486,6 +522,9 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
         setPendingReturnTo(null);
       }
     } catch (error) {
+      if (authActionSeqRef.current !== actionSeq) {
+        return;
+      }
       setAuthError(
         normalizeApiFailure(error, { service: "management", operationKind: "mutation" }),
       );
@@ -493,19 +532,28 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
   };
 
   const handleRefreshSession = async () => {
+    const initiatingEpoch = runtime.sessionManager.getSnapshot().epoch;
     setAuthError(null);
     try {
       await runtime.sessionManager.refreshPrincipal();
-      await runtime.queryCache.client.invalidateQueries();
+      await runtime.queryCache.runIfEpochCurrent(initiatingEpoch, (client) =>
+        client.invalidateQueries(),
+      );
     } catch (error) {
-      setAuthError(normalizeApiFailure(error, { service: "management", operationKind: "read" }));
+      if (runtime.sessionManager.getSnapshot().epoch === initiatingEpoch) {
+        setAuthError(normalizeApiFailure(error, { service: "management", operationKind: "read" }));
+      }
     }
   };
 
   const handleSignOut = async () => {
+    const actionSeq = ++authActionSeqRef.current;
     setAuthError(null);
     setRestoredRoute(null);
     await runtime.sessionManager.logout();
+    if (authActionSeqRef.current !== actionSeq) {
+      return;
+    }
   };
 
   const mgmtCapabilitiesUrl =
@@ -514,18 +562,21 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
     prediction.info?.service === "prediction-gateway"
       ? prediction.info.capabilities_url
       : undefined;
+  const canSubmitLogin =
+    session.identityLinks !== null &&
+    session.status !== "authenticating" &&
+    session.status !== "signing-out";
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <main
-        style={{
-          fontFamily: "system-ui, -apple-system, sans-serif",
-          maxWidth: 880,
-          margin: "24px auto",
-          padding: "0 16px",
-          color: "#0f172a",
-        }}
-      >
+    <main
+      style={{
+        fontFamily: "system-ui, -apple-system, sans-serif",
+        maxWidth: 880,
+        margin: "24px auto",
+        padding: "0 16px",
+        color: "#0f172a",
+      }}
+    >
         <header style={{ marginBottom: 20 }}>
           <h1 style={{ marginBottom: 6 }}>
             Enterprise ML Platform — Frontend Integration Diagnostics
@@ -700,7 +751,7 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
               <button
                 type="submit"
                 data-testid="sign-in-button"
-                disabled={session.status === "authenticating" || session.status === "signing-out"}
+                disabled={!canSubmitLogin}
                 style={{
                   marginTop: 10,
                   padding: "6px 14px",
@@ -708,10 +759,15 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
                   border: "1px solid #1e3a8a",
                   backgroundColor: "#eff6ff",
                   color: "#1e3a8a",
-                  cursor: "pointer",
+                  cursor: canSubmitLogin ? "pointer" : "not-allowed",
+                  opacity: canSubmitLogin ? 1 : 0.6,
                 }}
               >
-                {session.status === "authenticating" ? "Signing in..." : "Sign In"}
+                {session.status === "authenticating"
+                  ? "Signing in..."
+                  : session.identityLinks === null
+                    ? "Identity Discovery Required"
+                    : "Sign In"}
               </button>
             </form>
           )}
@@ -739,11 +795,18 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
           )}
         </section>
 
-        <AuthenticatedCapabilitiesSection
-          runtime={runtime}
-          mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
-          gwCapabilitiesUrl={gwCapabilitiesUrl}
-        />
+        <QueryClientProvider key={queryState.epoch} client={queryState.client}>
+          {session.status === "authenticated" &&
+            session.principal !== null &&
+            queryState.epoch === session.epoch && (
+              <AuthenticatedCapabilitiesSection
+                runtime={runtime}
+                session={session}
+                mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
+                gwCapabilitiesUrl={gwCapabilitiesUrl}
+              />
+            )}
+        </QueryClientProvider>
 
         <ServiceCard
           title="Management API"
@@ -807,6 +870,5 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
           </dl>
         </section>
       </main>
-    </QueryClientProvider>
   );
 }

@@ -799,8 +799,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 31700,
-      "sha256": "3e73721e5a37232f22d5a7e56023f91596a92ab8b41e1281914287fb3dc3c6a7"
+      "bytes": 34045,
+      "sha256": "3e439e2df2521a4a3070841be606d1fbd80187aa594d844f06e86f76d7ebf43e"
     },
     {
       "path": "docs/glossary.md",
@@ -904,8 +904,8 @@
     },
     {
       "path": "frontend/auth-client.ts",
-      "bytes": 9710,
-      "sha256": "53326623878cdef64c2771d4c465741c495a4cf4d837616050b28a4a965c5434"
+      "bytes": 9933,
+      "sha256": "d2b351e68dc7436b5638f6d425880df4336edd6ff2d96c6cbe685643657c4027"
     },
     {
       "path": "frontend/index.html",
@@ -964,8 +964,8 @@
     },
     {
       "path": "frontend/src/api/transport/httpClient.ts",
-      "bytes": 14496,
-      "sha256": "c3e4702b3cf9c3cfd4ef1949a9fc2c8cdf0f71557bf5e0831ed598ea5c234f3c"
+      "bytes": 15223,
+      "sha256": "28e194fa578b3099cbfea2aee2d9121c05480a52329a0aaf4930e683f90cf13d"
     },
     {
       "path": "frontend/src/api/transport/urlResolver.ts",
@@ -974,13 +974,13 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 27624,
-      "sha256": "f0d9e9062849e5d96514c45da2dc0fd64f6e12acfecf0340745d13dfe07ad7be"
+      "bytes": 30024,
+      "sha256": "e44fec4f6a1db891e2c5336e0868194fbfd7a5f4f2b6538006c0444c103a1f5d"
     },
     {
       "path": "frontend/src/app/sessionRuntime.ts",
-      "bytes": 1945,
-      "sha256": "dc3c5941c5f8d3124c16d933f1f92e6d46833c2b7ef575f1746c15261c0f298c"
+      "bytes": 1982,
+      "sha256": "bd835dd1e74ec922e6fb15a078d3fab0dd7966f3574483c1232ec75cfd89b7b3"
     },
     {
       "path": "frontend/src/main.tsx",
@@ -989,8 +989,8 @@
     },
     {
       "path": "frontend/src/shared/auth/cancellation.ts",
-      "bytes": 1305,
-      "sha256": "f81e87dee7d6e3f07e1de347e1f3fa3c1f3e0c210bba635cb8ae445c6c2b91f6"
+      "bytes": 1988,
+      "sha256": "427906e67c85806576f8d7b8d099daaf5d2805a9937a59b3d05eaad407d86fcf"
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
@@ -999,8 +999,8 @@
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
-      "bytes": 25146,
-      "sha256": "db349643d1ff337f1664ebad5a649596072a7a715c41e11aa182e236a707c270"
+      "bytes": 32207,
+      "sha256": "32c79eb5af20efc5b383ae326c94db54ff06b90b14527222c3b085b8f13f1064"
     },
     {
       "path": "frontend/src/shared/capabilities/capabilities.ts",
@@ -1009,28 +1009,28 @@
     },
     {
       "path": "frontend/src/shared/errors/apiFailure.ts",
-      "bytes": 7979,
-      "sha256": "4017929c034bfa5af1318d2298f1e7f450516ec47670465ead178a99dc945556"
+      "bytes": 8247,
+      "sha256": "0302ced33df78ad3d4234c93db15ee6ee5a8ed03d75fef2aa30f81b686d36733"
     },
     {
       "path": "frontend/src/shared/pagination/pagination.ts",
-      "bytes": 10017,
-      "sha256": "ead9149f1ea9014b1542235d9a027e9236efbf8223bf4be1b548a50098586470"
+      "bytes": 10680,
+      "sha256": "02c47bab41b04e5d60a8fbd8e26571f15caa7a08abe7888669ce47691294ab20"
     },
     {
       "path": "frontend/src/shared/query/sessionQueryCache.ts",
-      "bytes": 5178,
-      "sha256": "c84bd84416e66a3c49f85febdefea30c6a066707856f766176612213a3ef5200"
+      "bytes": 5647,
+      "sha256": "18caaae7b531d56a7688e3cc1c037ab3f6acf177f8736d861f65c684b361c567"
     },
     {
       "path": "frontend/src/shared/retry/retryPolicy.ts",
-      "bytes": 12653,
-      "sha256": "93632f884fb55df976c73d775895ae252e08a75f47a884ec2a26397d348bc714"
+      "bytes": 16157,
+      "sha256": "9f6f9589647ecd27ffbb3b92f26d9f049812175bbdb7fb7d1e7cbb7b49c7f91d"
     },
     {
       "path": "frontend/tests/capabilitiesAndErrors.test.ts",
-      "bytes": 10469,
-      "sha256": "899f1132a12de657b5155e5198d468f80519ef03b040fe128a086aecc2f4f8db"
+      "bytes": 14166,
+      "sha256": "2e780b9a2021786b9bd65540f861388c3a283bc46ebe7ee1b3778e4eb9f75e47"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
@@ -1039,8 +1039,8 @@
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
-      "bytes": 11179,
-      "sha256": "9e96edf8fa0ba7c518558c8cec704bb730614b547eb81b5c3f02ca893636aba7"
+      "bytes": 18636,
+      "sha256": "e8e35eabb0f096419e5df32e12f2c5df324ec88a85ed0a8e39cf98d20cc2dec0"
     },
     {
       "path": "frontend/tests/returnTo.test.ts",
@@ -1049,8 +1049,8 @@
     },
     {
       "path": "frontend/tests/session.test.ts",
-      "bytes": 27860,
-      "sha256": "659670b8f046241e746b0d2b61df586978779900486a0b37d79991fed76453e9"
+      "bytes": 49315,
+      "sha256": "07a0f96d6f5321ef072eca546e6fa2dc58241118db15ab501824ef4e2e434268"
     },
     {
       "path": "frontend/tests/transport.test.ts",

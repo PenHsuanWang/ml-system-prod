@@ -25,6 +25,7 @@ export function createFrontendRuntime(
   const config = options.config ?? DEFAULT_PUBLIC_SERVICES_CONFIG;
   const sessionManager = new SessionManager({
     config,
+    requireDiscoveredIdentity: true,
     ...(options.origin ? { origin: options.origin } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });

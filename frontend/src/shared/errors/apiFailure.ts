@@ -30,19 +30,31 @@ export interface FailureContext {
   readonly operationKind: OperationKind;
 }
 
-function resolveAuthoritativeRequestId(error: TransportError): string | null {
+export function resolveAuthoritativeRequestIdFromParts(
+  status: number | null,
+  headerRequestId: string | null,
+  bodyRequestId: string | null,
+): string | null {
   // Precedence: 1. X-Request-ID header; 2. valid body request_id (except 422 where header
   // is authoritative and 413 where body omits request_id); 3. null (never fabricated).
-  if (error.requestId && error.requestId.trim().length > 0) {
-    return error.requestId.trim();
+  if (headerRequestId && headerRequestId.trim().length > 0) {
+    return headerRequestId.trim();
   }
-  if (error.status === 422 || error.status === 413) {
+  if (status === 422 || status === 413) {
     return null;
   }
-  return error.bodyRequestId;
+  return bodyRequestId;
 }
 
-function controlledStatusMessage(status: number, code: string | null, isCursorError: boolean): string {
+function resolveAuthoritativeRequestId(error: TransportError): string | null {
+  return resolveAuthoritativeRequestIdFromParts(error.status, error.requestId, error.bodyRequestId);
+}
+
+export function controlledStatusMessage(
+  status: number,
+  code: string | null,
+  isCursorError: boolean,
+): string {
   if (isCursorError) {
     return "Pagination cursor is invalid or expired; restart from the first page.";
   }

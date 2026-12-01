@@ -6,6 +6,27 @@ export interface CombinedAbortSignal {
 }
 
 /**
+ * Compose multiple optional AbortSignals using native `AbortSignal.any` when available,
+ * preserving cancellation links for the full lifetime of a streaming response without
+ * requiring premature listener detachment after headers arrive.
+ */
+export function composeAbortSignal(
+  signals: readonly (AbortSignal | undefined)[],
+): AbortSignal | undefined {
+  const active = signals.filter((s): s is AbortSignal => s !== undefined);
+  if (active.length === 0) {
+    return undefined;
+  }
+  if (active.length === 1) {
+    return active[0];
+  }
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(active);
+  }
+  return combineAbortSignals(active).signal;
+}
+
+/**
  * Combine multiple optional AbortSignals into a single child AbortSignal.
  * Always call `dispose()` in a `finally` block to detach listeners cleanly.
  */

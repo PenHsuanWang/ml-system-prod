@@ -9,8 +9,13 @@
  *   with hardened path validation.
  */
 
-import { TransportError } from "./src/api/transport/httpClient";
+import { extractSafeErrorMetadata, TransportError } from "./src/api/transport/httpClient";
 import type { SessionManager } from "./src/shared/auth/sessionManager";
+import {
+  controlledStatusMessage,
+  normalizeApiFailure,
+  resolveAuthoritativeRequestIdFromParts,
+} from "./src/shared/errors/apiFailure";
 
 export interface Principal {
   user_id: string;
@@ -45,14 +50,6 @@ interface TokenResponse {
   access_token: string;
   token_type: "bearer";
   expires_in: number;
-}
-
-interface ErrorEnvelope {
-  error?: { code?: string; message?: string };
-  code?: string;
-  message?: string;
-  detail?: string;
-  request_id?: string;
 }
 
 export interface AuthClientOptions {
@@ -118,14 +115,15 @@ function toApiError(error: unknown): ApiError {
     return error;
   }
   if (error instanceof TransportError) {
+    const failure = normalizeApiFailure(error, { service: "management", operationKind: "mutation" });
     return new ApiError(
-      error.status ?? 0,
-      error.errorCode ?? error.kind,
-      error.message,
-      error.requestId,
+      failure.status ?? 0,
+      failure.code ?? failure.causeKind,
+      failure.message,
+      failure.requestId,
     );
   }
-  return new ApiError(0, "network_error", error instanceof Error ? error.message : "Request failed", null);
+  return new ApiError(0, "network_error", "Request failed", null);
 }
 
 export class AuthClient {
@@ -313,18 +311,23 @@ export class AuthClient {
   }
 
   private async readApiError(response: Response): Promise<ApiError> {
-    let body: ErrorEnvelope = {};
+    let parsedBody: unknown = null;
     try {
-      body = (await response.json()) as ErrorEnvelope;
+      parsedBody = await response.json();
     } catch {
-      // Intermediaries can return non-JSON errors.
+      // Intermediaries can return non-JSON or malformed errors.
     }
-    const headerRequestId = response.headers.get("X-Request-ID");
+    const metadata = extractSafeErrorMetadata(parsedBody, response.status);
+    const requestId = resolveAuthoritativeRequestIdFromParts(
+      response.status,
+      response.headers.get("X-Request-ID"),
+      metadata.bodyRequestId,
+    );
     return new ApiError(
       response.status,
-      body.error?.code ?? body.code ?? "http_error",
-      body.error?.message ?? body.message ?? body.detail ?? `HTTP ${response.status}`,
-      headerRequestId ?? body.request_id ?? null,
+      metadata.errorCode ?? "http_error",
+      controlledStatusMessage(response.status, metadata.errorCode, metadata.isCursorError),
+      requestId,
     );
   }
 }

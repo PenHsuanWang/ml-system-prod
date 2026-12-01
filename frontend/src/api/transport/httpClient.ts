@@ -110,14 +110,14 @@ function parseRetryAfterSeconds(headerValue: string | null): number | null {
   return null;
 }
 
-interface ParsedErrorMetadata {
+export interface ParsedErrorMetadata {
   readonly errorCode: string | null;
   readonly bodyRequestId: string | null;
   readonly retryable: boolean | null;
   readonly isCursorError: boolean;
 }
 
-function extractSafeErrorMetadata(body: unknown, status: number): ParsedErrorMetadata {
+export function extractSafeErrorMetadata(body: unknown, status: number): ParsedErrorMetadata {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return { errorCode: null, bodyRequestId: null, retryable: null, isCursorError: false };
   }
@@ -295,13 +295,16 @@ async function executeFetchWithLifecycle<R>(
       });
     }
 
+    const requestId = response.headers.get("X-Request-ID");
+    const contentType = response.headers.get("Content-Type");
+    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("Retry-After"));
+    const wasCallerAbortedBeforeObserve = callerAborted;
+
     // Observe HTTP status immediately before error-body consumption so 401 invalidation
     // is never lost when an error body stalls, is malformed, or is cancelled.
     options.onStatusObserved?.(response.status, response.headers);
 
-    const requestId = response.headers.get("X-Request-ID");
-    const contentType = response.headers.get("Content-Type");
-    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("Retry-After"));
+    const abortedByStatusObserver = !wasCallerAbortedBeforeObserve && callerAborted;
 
     if (
       response.type === "opaqueredirect" ||
@@ -325,7 +328,11 @@ async function executeFetchWithLifecycle<R>(
         retryable: null,
         isCursorError: false,
       };
-      if (isJsonContentType(contentType)) {
+      // If early 401 observation triggered session invalidation, do not wait on a potentially
+      // stalled body and do not overwrite the observed HTTP 401 / X-Request-ID with an abort error.
+      if (response.status === 401 && abortedByStatusObserver) {
+        void response.body?.cancel().catch(() => undefined);
+      } else if (isJsonContentType(contentType)) {
         let text: string;
         try {
           text = await raceWithSignal(response.text(), controller.signal);
@@ -335,9 +342,15 @@ async function executeFetchWithLifecycle<R>(
             callerAborted ||
             (error instanceof Error && error.name === "AbortError")
           ) {
-            throw classifyAbort();
+            if (response.status === 401 && options.signal?.reason === "unauthorized_401") {
+              void response.body?.cancel().catch(() => undefined);
+              text = "";
+            } else {
+              throw classifyAbort();
+            }
+          } else {
+            text = "";
           }
-          text = "";
         }
         if (text) {
           try {

@@ -1,3 +1,4 @@
+import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuthClient } from "../auth-client";
@@ -5,12 +6,14 @@ import { ManagementApiClient } from "../src/api/management/client";
 import { PredictionApiClient } from "../src/api/prediction/client";
 import { TransportError } from "../src/api/transport/httpClient";
 import { UrlResolutionError } from "../src/api/transport/urlResolver";
+import { createFrontendRuntime } from "../src/app/sessionRuntime";
 import {
   SessionManager,
   validateIdentityDiscovery,
   type ManagementPlatformInfo,
   type PredictionPlatformInfo,
 } from "../src/shared/auth/sessionManager";
+import { normalizeApiFailure } from "../src/shared/errors/apiFailure";
 import {
   buildProtectedQueryKeyFromPrincipal,
   SessionQueryCacheManager,
@@ -616,6 +619,525 @@ describe("FE02-V21 / V40: Session-scoped TanStack Query isolation and zero crede
     expect(JSON.stringify(bobKey)).not.toContain("tok-");
 
     queryCache.dispose();
+    session.dispose();
+  });
+});
+
+describe("F01–F03 & F05 targeted session, streaming, epoch, and 401 safety regressions", () => {
+  it("F01: blocks application login when Identity discovery is absent, failed, or conflicting, while allowing login when optional Gateway is unavailable", async () => {
+    let loginPosts = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        loginPosts += 1;
+        return jsonRes({ access_token: "tok-f01", token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/me")) {
+        return jsonRes(makePrincipal("t1", "alice"));
+      }
+      return new Response(null, { status: 204 });
+    };
+
+    const runtime = createFrontendRuntime({ origin: ORIGIN, fetchImpl: mockFetch });
+
+    // 1. Absent discovery -> rejected with zero credential submission
+    await expect(
+      runtime.sessionManager.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" }),
+    ).rejects.toMatchObject({ errorCode: "IDENTITY_UNAVAILABLE" });
+    expect(loginPosts).toBe(0);
+
+    // 2. Failed Management discovery -> rejected with zero fallback POST
+    runtime.sessionManager.markIdentityUnavailable("Management platform discovery failed");
+    await expect(
+      runtime.sessionManager.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" }),
+    ).rejects.toMatchObject({ errorCode: "IDENTITY_UNAVAILABLE" });
+    expect(loginPosts).toBe(0);
+
+    // 3. Conflicting Management vs Gateway identity links -> clears links and blocks login
+    const mgmtInfo: ManagementPlatformInfo = {
+      service: "management",
+      swagger_url: "/mgmt/docs",
+      redoc_url: "/mgmt/redoc",
+      openapi_url: "/mgmt/openapi.json",
+      capabilities_url: "/mgmt/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/mgmt/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "test",
+    };
+    const conflictingGw: PredictionPlatformInfo = {
+      service: "prediction-gateway",
+      swagger_url: "/gateway/docs",
+      redoc_url: "/gateway/redoc",
+      openapi_url: "/gateway/openapi.json",
+      capabilities_url: "/gateway/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/gateway/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "test",
+    };
+    expect(() => runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, conflictingGw)).toThrow(
+      UrlResolutionError,
+    );
+    await expect(
+      runtime.sessionManager.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" }),
+    ).rejects.toMatchObject({ errorCode: "IDENTITY_UNAVAILABLE" });
+    expect(loginPosts).toBe(0);
+
+    // 4. Even standalone SessionManager refuses fallback once discovery reported an error
+    const standalone = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+    standalone.markIdentityUnavailable("Identity disabled");
+    await expect(
+      standalone.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" }),
+    ).rejects.toMatchObject({ errorCode: "IDENTITY_UNAVAILABLE" });
+    expect(loginPosts).toBe(0);
+    standalone.dispose();
+
+    // 5. Valid Management discovery succeeds even when optional Gateway is unavailable (predInfo=null)
+    runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, null);
+    const principal = await runtime.sessionManager.login({
+      tenant_id: "t1",
+      username: "alice",
+      password: "synthetic-password-123",
+    });
+    expect(principal.username).toBe("alice");
+    expect(loginPosts).toBe(1);
+    runtime.dispose();
+  });
+
+  it("F02: cancels active raw streaming responses on logout, expiry, caller abort, and rejects obsolete responses", async () => {
+    vi.useFakeTimers();
+    let activeStreamCancelCount = 0;
+    let mode: "stream" | "delayed-obsolete" = "stream";
+    let delayedRes: Deferred<Response> | null = null;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        return jsonRes({ access_token: "tok-stream", token_type: "bearer", expires_in: 10 });
+      }
+      if (url.endsWith("/me")) {
+        return jsonRes(makePrincipal("t1", "alice"));
+      }
+      if (url.endsWith("/logout")) {
+        return new Response(null, { status: 204 });
+      }
+      if (mode === "delayed-obsolete") {
+        delayedRes = deferred<Response>();
+        return delayedRes.promise;
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+          controller.enqueue(new TextEncoder().encode("chunk-1\n"));
+        },
+        cancel() {
+          activeStreamCancelCount += 1;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "text/plain" } });
+    };
+
+    const session = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+
+    // Case 1: Session logout after headers arrive cancels active response stream
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+    const res1 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export");
+    const reader1 = res1.body!.getReader();
+    const firstChunk = await reader1.read();
+    expect(new TextDecoder().decode(firstChunk.value)).toBe("chunk-1\n");
+
+    const nextRead1 = expect(reader1.read()).rejects.toMatchObject({ name: "AbortError" });
+    await session.logout();
+    await nextRead1;
+    expect(activeStreamCancelCount).toBe(1);
+
+    // Case 2: Session expiration after headers arrive cancels active response stream
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+    const res2 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export");
+    const reader2 = res2.body!.getReader();
+    await reader2.read();
+    const nextRead2 = expect(reader2.read()).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await nextRead2;
+    expect(activeStreamCancelCount).toBe(2);
+
+    // Case 3: Caller cancellation after headers arrive cancels active response stream
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+    const callerAbort = new AbortController();
+    const res3 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export", {
+      signal: callerAbort.signal,
+    });
+    const reader3 = res3.body!.getReader();
+    await reader3.read();
+    const nextRead3 = expect(reader3.read()).rejects.toMatchObject({ name: "AbortError" });
+    callerAbort.abort();
+    await nextRead3;
+    expect(activeStreamCancelCount).toBe(3);
+    expect(streamController).not.toBeNull();
+
+    // Case 4: Obsolete-session response arriving after logout is rejected before returning
+    mode = "delayed-obsolete";
+    const pendingRaw = session.authorizedRawFetch("management", "/mgmt/api/v1/export");
+    const pendingExpect = expect(pendingRaw).rejects.toMatchObject({
+      kind: "aborted",
+      errorCode: "SESSION_SUPERSEDED",
+    });
+    await session.logout();
+    let obsoleteBodyCancelled = false;
+    delayedRes!.resolve(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            obsoleteBodyCancelled = true;
+          },
+        }),
+        { status: 200, headers: { "X-Request-ID": "req-obsolete" } },
+      ),
+    );
+    await pendingExpect;
+    expect(obsoleteBodyCancelled).toBe(true);
+
+    session.dispose();
+  });
+
+  it("F03-A: replaces mounted query observers on epoch rotation so delayed Account A responses cannot populate Account B", async () => {
+    const delayedAlice = deferred<Response>();
+    let loginSeq = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        loginSeq += 1;
+        return jsonRes({ access_token: `tok-obs-${loginSeq}`, token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/me")) {
+        const auth = new Headers(init?.headers).get("Authorization");
+        return jsonRes(
+          makePrincipal(
+            auth === "Bearer tok-obs-1" ? "tenant-a" : "tenant-b",
+            auth === "Bearer tok-obs-1" ? "alice" : "bob",
+          ),
+        );
+      }
+      if (url.endsWith("/logout")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/datasets")) {
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (auth === "Bearer tok-obs-1") {
+          return delayedAlice.promise;
+        }
+        return jsonRes({ items: [{ dataset_id: "bob-ds" }], limit: 25, offset: 0, next_offset: null });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const runtime = createFrontendRuntime({ origin: ORIGIN, fetchImpl: mockFetch });
+    runtime.sessionManager.applyIdentityDiscovery({
+      service: "management",
+      swagger_url: "/mgmt/docs",
+      redoc_url: "/mgmt/redoc",
+      openapi_url: "/mgmt/openapi.json",
+      capabilities_url: "/mgmt/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/mgmt/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "test",
+    });
+
+    const alice = await runtime.sessionManager.login({
+      tenant_id: "tenant-a",
+      username: "alice",
+      password: "synthetic-password-123",
+    });
+    const aliceSnap = runtime.queryCache.getSnapshot();
+    expect(aliceSnap.epoch).toBe(runtime.sessionManager.getSnapshot().epoch);
+
+    const aliceObserved: unknown[] = [];
+    const aliceKey = buildProtectedQueryKeyFromPrincipal("local-dev", aliceSnap.epoch, alice, "management", "datasets");
+    const aliceObserver = new QueryObserver(aliceSnap.client, {
+      queryKey: aliceKey,
+      queryFn: ({ signal }) => runtime.managementClient.listDatasets({}, { signal }),
+    });
+    const unsubAlice = aliceObserver.subscribe((res) => {
+      if (res.data) aliceObserved.push(res.data);
+    });
+
+    // Switch accounts to Bob while Alice's request is still pending
+    const bob = await runtime.sessionManager.login({
+      tenant_id: "tenant-b",
+      username: "bob",
+      password: "synthetic-password-123",
+    });
+    // Epoch-keyed boundary unmounts old observer and mounts fresh observer on new QueryClient
+    unsubAlice();
+    const bobSnap = runtime.queryCache.getSnapshot();
+    expect(bobSnap.epoch).toBeGreaterThan(aliceSnap.epoch);
+    expect(bobSnap.client).not.toBe(aliceSnap.client);
+
+    const bobObserved = deferred<unknown>();
+    const bobKey = buildProtectedQueryKeyFromPrincipal("local-dev", bobSnap.epoch, bob, "management", "datasets");
+    const bobObserver = new QueryObserver(bobSnap.client, {
+      queryKey: bobKey,
+      queryFn: ({ signal }) => runtime.managementClient.listDatasets({}, { signal }),
+    });
+    const unsubBob = bobObserver.subscribe((res) => {
+      if (res.data) bobObserved.resolve(res.data);
+    });
+
+    // Resolve Alice's delayed response AFTER Bob is active
+    delayedAlice.resolve(
+      jsonRes({ items: [{ dataset_id: "alice-secret-ds" }], limit: 25, offset: 0, next_offset: null }),
+    );
+    const bobData = (await bobObserved.promise) as { data: { items: Array<{ dataset_id: string }> } };
+
+    expect(bobData.data.items).toEqual([{ dataset_id: "bob-ds" }]);
+    expect(bobSnap.client.getQueryData(aliceKey)).toBeUndefined();
+    expect(aliceObserved).toHaveLength(0);
+
+    unsubBob();
+    runtime.dispose();
+  });
+
+  it("F03-B & F03-C: validates refreshPrincipal identity, permits permission changes, rejects stale refreshes, and fences async invalidations", async () => {
+    let meMode: "initial" | "perm-change" | "wrong-tenant" | "wrong-user" | "delayed-stale" = "initial";
+    let delayedStaleMe: Deferred<Response> | null = null;
+    let loginCount = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        loginCount += 1;
+        return jsonRes({ access_token: `tok-r-${loginCount}`, token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/logout")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/me")) {
+        if (meMode === "initial") {
+          const auth = new Headers(init?.headers).get("Authorization");
+          return jsonRes(
+            auth === "Bearer tok-r-1"
+              ? { user_id: "u-alice", tenant_id: "tenant-a", username: "alice", permissions: ["ml.predict"] }
+              : { user_id: "u-bob", tenant_id: "tenant-b", username: "bob", permissions: ["ml.train"] },
+          );
+        }
+        if (meMode === "perm-change") {
+          return jsonRes({
+            user_id: "u-alice",
+            tenant_id: "tenant-a",
+            username: "alice",
+            permissions: ["ml.predict", "ml.dataset.read"],
+          });
+        }
+        if (meMode === "wrong-tenant") {
+          return jsonRes({
+            user_id: "u-bob",
+            tenant_id: "tenant-a",
+            username: "bob",
+            permissions: ["ml.train"],
+          });
+        }
+        if (meMode === "wrong-user") {
+          return jsonRes({
+            user_id: "u-impostor",
+            tenant_id: "tenant-b",
+            username: "impostor",
+            permissions: ["ml.admin"],
+          });
+        }
+        delayedStaleMe = deferred<Response>();
+        return delayedStaleMe.promise;
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const session = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+    const queryCache = new SessionQueryCacheManager(session);
+
+    await session.login({ tenant_id: "tenant-a", username: "alice", password: "synthetic-password-123" });
+    const epoch1 = session.getSnapshot().epoch;
+
+    // Legitimate permission change under same tenant_id + user_id succeeds
+    meMode = "perm-change";
+    const refreshed = await session.refreshPrincipal();
+    expect(refreshed.permissions).toEqual(["ml.predict", "ml.dataset.read"]);
+    expect(session.getSnapshot().epoch).toBe(epoch1);
+
+    // Stale refresh cancelled by account switch rejects cleanly and cannot publish obsolete principal
+    meMode = "delayed-stale";
+    const staleRefresh = session.refreshPrincipal();
+    const staleExpect = expect(staleRefresh).rejects.toMatchObject({ kind: "aborted" });
+    meMode = "initial";
+    await session.login({ tenant_id: "tenant-b", username: "bob", password: "synthetic-password-123" });
+    const epoch2 = session.getSnapshot().epoch;
+    delayedStaleMe!.resolve(
+      jsonRes({ user_id: "u-alice", tenant_id: "tenant-a", username: "alice", permissions: ["ml.predict"] }),
+    );
+    await staleExpect;
+    expect(session.getSnapshot().principal?.user_id).toBe("u-bob");
+
+    // Even if a response finishes reading right as the session ends, refreshPrincipal rejects with SESSION_SUPERSEDED
+    const racingSession = new SessionManager({
+      origin: ORIGIN,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/login")) {
+          return jsonRes({ access_token: "tok-race", token_type: "bearer", expires_in: 900 });
+        }
+        if (url.endsWith("/logout")) {
+          return new Response(null, { status: 204 });
+        }
+        if (url.endsWith("/me") && racingSession.getSnapshot().status === "authenticated") {
+          const res = jsonRes({
+            user_id: "u-race",
+            tenant_id: "tenant-r",
+            username: "racer",
+            permissions: ["ml.predict"],
+          });
+          // Trigger logout after fetchJson's finally detaches abort listeners, right before refreshPrincipal resumes
+          const origText = res.text.bind(res);
+          res.text = async () => {
+            const txt = await origText();
+            queueMicrotask(() => {
+              queueMicrotask(() => {
+                queueMicrotask(() => {
+                  void racingSession.logout();
+                });
+              });
+            });
+            return txt;
+          };
+          return res;
+        }
+        return jsonRes({
+          user_id: "u-race",
+          tenant_id: "tenant-r",
+          username: "racer",
+          permissions: ["ml.predict"],
+        });
+      },
+    });
+    await racingSession.login({ tenant_id: "tenant-r", username: "racer", password: "synthetic-password-123" });
+    await expect(racingSession.refreshPrincipal()).rejects.toMatchObject({
+      kind: "aborted",
+      errorCode: "SESSION_SUPERSEDED",
+    });
+    expect(racingSession.getSnapshot().principal).toBeNull();
+    racingSession.dispose();
+
+    // F03-C: Epoch-fenced callback from epoch1 does not touch epoch2's QueryClient
+    let invalidatedEpoch2 = false;
+    queryCache.runIfEpochCurrent(epoch1, () => {
+      invalidatedEpoch2 = true;
+    });
+    expect(invalidatedEpoch2).toBe(false);
+    expect(queryCache.activeEpoch).toBe(epoch2);
+
+    // Tenant mismatch under active session tears down safely instead of silently switching principal
+    meMode = "wrong-tenant";
+    await expect(session.refreshPrincipal()).rejects.toMatchObject({
+      kind: "invalid_response",
+      errorCode: "TENANT_MISMATCH",
+    });
+    expect(session.getSnapshot().status).toBe("anonymous");
+    expect(session.getSnapshot().lastInvalidationReason).toBe("identity_mismatch");
+
+    // Same-tenant user_id mismatch also tears down safely
+    meMode = "initial";
+    await session.login({ tenant_id: "tenant-b", username: "bob", password: "synthetic-password-123" });
+    meMode = "wrong-user";
+    await expect(session.refreshPrincipal()).rejects.toMatchObject({
+      kind: "invalid_response",
+      errorCode: "PRINCIPAL_IDENTITY_MISMATCH",
+    });
+    expect(session.getSnapshot().status).toBe("anonymous");
+    expect(session.getSnapshot().lastInvalidationReason).toBe("identity_mismatch");
+
+    queryCache.dispose();
+    session.dispose();
+  });
+
+  it("F05: preserves observed HTTP 401 status and X-Request-ID when early invalidation interrupts a stalled or malformed error body", async () => {
+    let bodyMode: "stalled" | "malformed" = "stalled";
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        return jsonRes({ access_token: "tok-401", token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/me")) {
+        return jsonRes(makePrincipal("t1", "alice"));
+      }
+      if (bodyMode === "stalled") {
+        const stalled = new ReadableStream<Uint8Array>({
+          start() {
+            // Never closes or emits
+          },
+        });
+        return new Response(stalled, {
+          status: 401,
+          headers: { "Content-Type": "application/json", "X-Request-ID": "req-401-stalled" },
+        });
+      }
+      return new Response("{malformed-json", {
+        status: 401,
+        headers: { "Content-Type": "application/json", "X-Request-ID": "req-401-malformed" },
+      });
+    };
+
+    const session = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+    const mgmt = new ManagementApiClient({ origin: ORIGIN, sessionManager: session, fetchImpl: mockFetch });
+
+    // Stalled 401 body: immediately invalidates AND preserves status 401 + X-Request-ID
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+    let stalledErr: unknown;
+    try {
+      await mgmt.getCapabilities();
+    } catch (e) {
+      stalledErr = e;
+    }
+    expect(session.getSnapshot().status).toBe("anonymous");
+    expect(session.getSnapshot().lastInvalidationReason).toBe("unauthorized_401");
+    expect(stalledErr).toBeInstanceOf(TransportError);
+    expect(stalledErr).toMatchObject({
+      kind: "http_error",
+      status: 401,
+      requestId: "req-401-stalled",
+    });
+    const normalizedStalled = normalizeApiFailure(stalledErr, { service: "management", operationKind: "read" });
+    expect(normalizedStalled.status).toBe(401);
+    expect(normalizedStalled.requestId).toBe("req-401-stalled");
+    expect(normalizedStalled.causeKind).toBe("http_error");
+    expect(normalizedStalled.outcome).toBe("rejected");
+
+    // Malformed 401 body: invalidates AND preserves status 401 + X-Request-ID
+    bodyMode = "malformed";
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+    let malformedErr: unknown;
+    try {
+      await mgmt.getCapabilities();
+    } catch (e) {
+      malformedErr = e;
+    }
+    expect(session.getSnapshot().status).toBe("anonymous");
+    expect(malformedErr).toMatchObject({
+      kind: "http_error",
+      status: 401,
+      requestId: "req-401-malformed",
+    });
+    const normalizedMalformed = normalizeApiFailure(malformedErr, { service: "management", operationKind: "read" });
+    expect(normalizedMalformed.status).toBe(401);
+    expect(normalizedMalformed.requestId).toBe("req-401-malformed");
+
     session.dispose();
   });
 });
