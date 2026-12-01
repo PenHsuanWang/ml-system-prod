@@ -23,6 +23,10 @@ in [source management](runtime-source-management.md) and
 [`DatasetBuildService` and `DatasetBuildWorker`](../src/application/datasets/build_jobs.py)
 separate HTTP admission from compute. SQL stores the request, lease and result.
 Worker execution rechecks the original actor and referenced input snapshots.
+The [native transformer](../src/plugins/features/ebm_canonical_transform_v1.py)
+runs only for builder 2.0.0 after verified reads. It sends derived canonical
+records to the same feature and split code as 1.0.0. Its v2 receipt preserves the
+original source references and separately binds derived content and counts.
 The builder publishes immutable files with a receipt. The [SQL catalog](../src/infrastructure/persistence/ml_datasets.py)
 verifies registration and binds dataset version, lineage and successful job
 publication through the live lease. Removed permissions, lease loss and deadlines

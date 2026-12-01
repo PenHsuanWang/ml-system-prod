@@ -20,6 +20,7 @@ from src.infrastructure.storage_errors import (
     classify_storage_errors,
     raise_if_transient_storage_error,
 )
+from src.plugins.features.ebm_canonical_transform_v1 import EBMNativeDatasetBuilder
 from src.plugins.features.ebm_dataset_builder_v1 import EBMDatasetBuilderV1
 
 
@@ -38,6 +39,7 @@ def build_preparation(
         ),
         EBMDatasetBuilderV1(),
         LocalEBMDatasetPublisher(catalog, settings.execution_root / "dataset-builder"),
+        native_transformer=EBMNativeDatasetBuilder(),
     )
 
 

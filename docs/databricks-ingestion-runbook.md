@@ -289,3 +289,62 @@ Workers resolve exact SQL catalog definitions at execution. Legacy templates
 and worker-only credentials retain their existing contracts.
 See [runtime source management](runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
+
+## Native EBM dataset builds
+
+Publish the scalar JSONL through a governed source whose pinned Delta version
+exposes the fixed logical fields below. Approve the logical projection and
+bounded predicates using the existing source workflow. A view must support the
+existing pinned-version extraction contract before it qualifies. Use a governed
+versioned table when the approved view cannot support that contract.
+
+| Role | Required native fields | Validation and canonical mapping |
+| --- | --- | --- |
+| `fdc` | `lot_id`, `recipe_id`, `segment_id`, `signal`, `pad`, `observed_at`, `value` | Each row is one observation. Group by Lot, recipe, segment, approved signal and Pad. Convert `observed_at` to UTC and order by time. Each normalized timestamp must be unique within its trace. |
+| `wafer` | `sample_id`, `lot_id`, `recipe_id`, `segment_id`, `wafer_id`, `event_time`, `available_at`, `cdf_target` | Preserve identity and normalize the timestamps. Availability can be null and otherwise must be at or after the event. CDF must already carry the approved target meaning and be in [0,1]. |
+
+Identifiers and segments follow the canonical EBM rules. Native timestamps use
+ISO dates with `T`, seconds, up to six fractional digits, and `Z` or an explicit
+numeric offset. Values, targets, and Pad counts accept finite JSON numbers or
+the codec's bounded fixed-point Decimal strings. The transformer checks the
+source numeric range before binary conversion. FDC values and Pad counts must
+fit finite float32. Feature computation uses binary floating point.
+
+The optional wafer fields `pad_count_1`, `pad_count_2`, `pad_count_3`,
+and `pad_count_4` form one ordered group. An omitted group or four nulls
+represent an unavailable optional value. Four finite nonnegative values map to
+canonical `pad_counts`. Partial field sets and mixed null groups are rejected.
+The approved training recipe can still require counts when its rank loss is
+enabled.
+
+Submit through the existing Dataset Build Job API. This request uses synthetic
+published references and explicitly selects the native builder.
+
+```json
+{
+  "builder_id": "ebm-dataset-builder",
+  "builder_version": "2.0.0",
+  "dataset_id": "synthetic-ebm",
+  "version": "example-v1",
+  "inputs": [
+    {"role": "fdc", "snapshot_id": "example-fdc", "manifest_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"role": "wafer", "snapshot_id": "example-wafer", "manifest_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  ],
+  "configuration": {"recipe_id": "example-recipe", "segment_id": 1, "split_seed": 43, "log1p": true}
+}
+```
+
+The worker validates source identity and the original bytes, then transforms
+`ebm-native-row-v1` to canonical `ebm-raw-input-v1` in memory. It reuses the
+canonical builder's trace grid, common UTC interval, STFT, target timing and
+Lot split checks. For build 2.0.0, the SQL lineage receipt binds original source
+counts and digests, executed transformation version, derived canonical digest,
+selected trace, observation, Lot and wafer counts, and published dataset
+digest. The canonical digest hashes a versioned header and ordered,
+newline-framed canonical JSON records using SHA-256. Original snapshot evidence
+and the canonical digest describe distinct content.
+
+See the [worker limits](configuration-reference.md#native-ebm-build-profile).
+These checks govern retrospective data construction. Qualify the approved
+source projection, Delta version and warehouse separately in the target
+environment.

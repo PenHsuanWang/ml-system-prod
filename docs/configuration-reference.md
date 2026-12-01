@@ -245,3 +245,24 @@ Gateway and Serving probes continue to use direct HTTP.
 
 Use [lifecycle diagnostics](runtime-observability.md) to distinguish managed
 drain from interrupted shutdown. Application deadlines do not extend on restart.
+
+## Native EBM build profile
+
+| Budget | Builder 2.0.0 |
+| --- | ---: |
+| Aggregate raw input | 16 MiB, 50,000 rows, 32 snapshots |
+| Exact native JSONL line including newline | 4,096 bytes |
+| FDC trace groups, selected Lots | 280 groups, 10 Lots |
+| Observations per trace | 1,024, within the aggregate row budget |
+| Native wafer rows | 512 |
+| Canonical serialized records and version header | 8 MiB |
+| Materialized feature array | 15,998,976 bytes at 512 samples |
+| Cooperative build window | 120 seconds |
+
+These fixed budgets apply after ingestion and to the explicit native version.
+Builder 1.0.0 retains its canonical-record budget. The worker deployment
+continues to use its existing 2 GiB limit. The native worker checks time and
+ownership at stage boundaries. Numeric operations can run between checkpoints.
+The SQL lease/deadline fence and current authorization still govern catalog
+publication. Use bounded source predicates to partition at complete Lot
+boundaries.

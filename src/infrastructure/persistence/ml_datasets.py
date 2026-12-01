@@ -138,7 +138,8 @@ class SQLDatasetCatalog:
 
     def register_ebm(self, actor: Actor, dataset_id: str, version: str,
                      metadata_path: Path, npz_path: Path, *,
-                     build_receipt: DatasetBuildReceipt | None = None) -> DatasetVersion:
+                     build_receipt: DatasetBuildReceipt | None = None,
+                     authorize_publication: Callable[[], Actor] | None = None) -> DatasetVersion:
         """Import operator-selected files into an immutable, tenant-scoped snapshot."""
         actor.require("ml:dataset:manage")
         if self.complete_build is not None and build_receipt is None:
@@ -165,6 +166,12 @@ class SQLDatasetCatalog:
             reference = store.import_files(staging / "metadata.json", staging / "spectrograms.npz")
         snapshot = store.load(reference)
         metadata = snapshot.metadata
+        transformation = None if build_receipt is None else build_receipt.document().get("transformation")
+        if transformation is not None and (
+            transformation["selected_wafers"] != len(metadata.samples)
+            or transformation["selected_lots"] != len({sample.lot_id for sample in metadata.samples})
+        ):
+            raise Conflict("Dataset metadata disagrees with transformation counts")
         summary = canonical_json({"dataset_schema_version": EBM_DATASET_SCHEMA,
             "feature_schema_version": "ebm-spectrogram-input-v1",
             "feature_shape": [7, 4, 9, 31], "signal_order": metadata.signal_order,
@@ -175,6 +182,12 @@ class SQLDatasetCatalog:
                         "test": len(metadata.test)}})
         result = DatasetVersion(dataset_id, version, actor.tenant_id, reference["content_digest"],
                                 reference["snapshot_ref"], summary)
+        if authorize_publication is not None:
+            current = authorize_publication()
+            if (current.tenant_id, current.actor_id) != (actor.tenant_id, actor.actor_id):
+                raise Forbidden("DatasetBuilder principal changed")
+            current.require("ml:dataset:manage")
+            actor = current
         with self.database.transaction() as connection:
             lock_tenant(connection, actor.tenant_id)
             existing = connection.execute(select(datasets).where(

@@ -10,7 +10,9 @@ from pathlib import Path
 from bootstrap.dataset_build_wiring import build_preparation
 from bootstrap.ml_config import MLSettings
 from src.application.datasets.builder import EBMDatasetPreparationService
+from src.domain.datasets.build_jobs import BUILDER_VERSIONS
 from src.domain.datasets.ebm_builder import (
+    EBM_DATASET_BUILDER_VERSION,
     EBMDatasetBuilderConfig,
     EBMRawSnapshotReference,
 )
@@ -28,6 +30,9 @@ def main() -> None:
     parser.add_argument("--tenant-id", required=True)
     parser.add_argument("--dataset-id", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--builder-version", choices=BUILDER_VERSIONS, default=EBM_DATASET_BUILDER_VERSION
+    )
     parser.add_argument("--recipe-id", required=True)
     parser.add_argument("--segment-id", type=int, required=True)
     parser.add_argument("--split-seed", type=int, default=43)
@@ -61,6 +66,7 @@ def main() -> None:
                 args.segment_id,
                 split_seed=args.split_seed,
             ),
+            builder_version=args.builder_version,
         )
         print(
             json.dumps(

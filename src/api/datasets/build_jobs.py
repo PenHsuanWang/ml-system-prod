@@ -17,6 +17,7 @@ from src.api.ml_schemas import StrictModel
 from src.application.datasets.build_jobs import DatasetBuildService
 from src.application.ml_services import MLServices
 from src.domain.datasets.build_jobs import (
+    BUILDER_VERSIONS,
     MAX_INPUT_BYTES,
     MAX_INPUT_RECORDS,
     MAX_INPUT_SNAPSHOTS,
@@ -31,6 +32,19 @@ from src.domain.datasets.ebm_builder import (
     EBM_RAW_INPUT_SCHEMA,
     EBMDatasetBuilderConfig,
     EBMRawSnapshotReference,
+)
+from src.domain.datasets.ebm_native import (
+    EBM_NATIVE_BUILDER_VERSION,
+    EBM_NATIVE_INPUT_SCHEMA,
+    NATIVE_BUILD_SECONDS,
+    NATIVE_CANONICAL_BYTES,
+    NATIVE_FEATURE_BYTES,
+    NATIVE_LINE_BYTES,
+    NATIVE_LOTS,
+    NATIVE_ROWS,
+    NATIVE_TRACE_OBSERVATIONS,
+    NATIVE_TRACES,
+    NATIVE_WAFERS,
 )
 from src.domain.ml import Conflict, NotFound, Unavailable
 
@@ -80,7 +94,7 @@ class BuilderConfiguration(StrictModel):
 
 class BuildRequest(StrictModel):
     builder_id: Literal["ebm-dataset-builder"] = EBM_DATASET_BUILDER_ID
-    builder_version: Literal["1.0.0"] = EBM_DATASET_BUILDER_VERSION
+    builder_version: Literal["1.0.0", "2.0.0"] = EBM_DATASET_BUILDER_VERSION
     dataset_id: DatasetKey
     version: DatasetKey
     inputs: list[SnapshotInput] = Field(min_length=2, max_length=MAX_INPUT_SNAPSHOTS)
@@ -112,6 +126,7 @@ class BuilderDetail(BuilderSummary):
     max_input_records: int
     request_schema: dict[str, Any]
     submit_example: BuildRequest
+    native_limits: dict[str, int] | None = None
 
 
 class BuildJobPageQuery(CollectionQuery):
@@ -169,12 +184,19 @@ def _public(job: DatasetBuildJob, request: Request) -> BuildJobView:
 )
 def builders(actor: ActorDependency) -> list[BuilderSummary]:
     actor.require("ml:dataset:manage")
-    return [BuilderSummary()]
+    return [
+        BuilderSummary(),
+        BuilderSummary(
+            builder_version=EBM_NATIVE_BUILDER_VERSION,
+            input_schema_version=EBM_NATIVE_INPUT_SCHEMA,
+        ),
+    ]
 
 
 @router.get(
     "/builders/{builder_id}/versions/{version}",
     response_model=BuilderDetail,
+    response_model_exclude_none=True,
     operation_id="get_dataset_builder_version",
     responses=NOT_FOUND,
     summary="Read builder input, configuration and output contracts",
@@ -184,16 +206,38 @@ def builders(actor: ActorDependency) -> list[BuilderSummary]:
 )
 def builder(builder_id: Key128, version: DatasetKey, actor: ActorDependency) -> BuilderDetail:
     actor.require("ml:dataset:manage")
-    if (builder_id, version) != (EBM_DATASET_BUILDER_ID, EBM_DATASET_BUILDER_VERSION):
+    if builder_id != EBM_DATASET_BUILDER_ID or version not in BUILDER_VERSIONS:
         raise NotFound("DatasetBuilder version not found")
+    native = version == EBM_NATIVE_BUILDER_VERSION
+    request_schema = BuildRequest.model_json_schema()
+    request_schema["properties"]["builder_version"] = {"type": "string", "const": version}
+    if native:
+        request_schema["required"].append("builder_version")
+    else:
+        request_schema["properties"]["builder_version"]["default"] = EBM_DATASET_BUILDER_VERSION
     return BuilderDetail(
+        builder_version=version,
+        input_schema_version=EBM_NATIVE_INPUT_SCHEMA if native else EBM_RAW_INPUT_SCHEMA,
         input_roles=["fdc", "wafer"],
         feature_shape=list(EBM_FEATURE_SHAPE),
         max_input_snapshots=MAX_INPUT_SNAPSHOTS,
         max_input_bytes=MAX_INPUT_BYTES,
-        max_input_records=MAX_INPUT_RECORDS,
-        request_schema=BuildRequest.model_json_schema(),
+        max_input_records=NATIVE_ROWS if native else MAX_INPUT_RECORDS,
+        native_limits={
+            "row_bytes": NATIVE_LINE_BYTES,
+            "trace_groups": NATIVE_TRACES,
+            "selected_lots": NATIVE_LOTS,
+            "observations_per_trace": NATIVE_TRACE_OBSERVATIONS,
+            "wafer_rows": NATIVE_WAFERS,
+            "canonical_bytes": NATIVE_CANONICAL_BYTES,
+            "feature_array_bytes": NATIVE_FEATURE_BYTES,
+            "build_seconds": NATIVE_BUILD_SECONDS,
+        }
+        if native
+        else None,
+        request_schema=request_schema,
         submit_example=BuildRequest(
+            builder_version=EBM_NATIVE_BUILDER_VERSION if native else EBM_DATASET_BUILDER_VERSION,
             dataset_id="example-ebm",
             version="v1",
             inputs=[
