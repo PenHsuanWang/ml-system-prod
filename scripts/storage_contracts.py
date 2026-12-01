@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import multiprocessing as mp
@@ -588,6 +589,84 @@ def recover_pod(root: Path) -> None:
     atomic_json(root / "pod-recovered.json", asdict(snapshot))
 
 
+def verify_readonly(root: Path) -> None:
+    try:
+        with (root / ".read-only-probe").open("xb"):
+            pass
+    except OSError as error:
+        require(error.errno == errno.EROFS, "Reader mount did not enforce read-only filesystem")
+    else:
+        raise RuntimeError("Reader could write to the qualification mount")
+
+
+def wait_for(path: Path) -> Path:
+    deadline = time.monotonic() + 60
+    while not path.is_file():
+        require(time.monotonic() < deadline, "Timed out awaiting the concurrent storage peer")
+        time.sleep(0.1)
+    return path
+
+
+def concurrent_suite(root: Path, side: str) -> dict:
+    """Two independent Pods rendezvous on the real publication primitive."""
+    peer = "b" if side == "a" else "a"
+    root = root / "multi-node"
+    root.mkdir(mode=0o700, exist_ok=True)
+    outcomes = {}
+    original = raw._rename_exclusive
+    for scenario in ("identical", "conflict"):
+        case = root / scenario
+        payload = (
+            b'{"synthetic":2}\n' if scenario == "conflict" and side == "b" else b'{"synthetic":1}\n'
+        )
+        store, intent = intent_for(case, payload, attempt="attempt-" + side)
+
+        def rendezvous(*arguments, case=case):
+            atomic_json(case / (side + ".ready"), {"at_rename": True})
+            wait_for(case / (peer + ".ready"))
+            original(*arguments)
+
+        try:
+            with patch.object(raw, "_rename_exclusive", rendezvous):
+                snapshot = store.publish(intent)
+            require(store.verify(snapshot) == snapshot, "Concurrent winner failed verification")
+            result = {"outcome": "published", "digest": snapshot.content_digest}
+        except SnapshotConflict:
+            result = {"outcome": "conflict"}
+        atomic_json(case / (side + ".json"), result)
+        other = json.loads(wait_for(case / (peer + ".json")).read_text())
+        if scenario == "identical":
+            require(
+                result == other and result["outcome"] == "published",
+                "Identical publishers disagree",
+            )
+        else:
+            require(
+                {result["outcome"], other["outcome"]} == {"published", "conflict"},
+                "Conflicting publishers did not preserve a single winner",
+            )
+        outcomes[scenario] = result
+
+    with (root / "shared.lock").open("ab") as stream:
+        if side == "a":
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            atomic_json(root / "lock-held.json", {"held": True})
+            wait_for(root / "lock-denied.json")
+            fcntl.flock(stream, fcntl.LOCK_UN)
+            atomic_json(root / "lock-released.json", {"released": True})
+        else:
+            wait_for(root / "lock-held.json")
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                atomic_json(root / "lock-denied.json", {"contended": True})
+            else:
+                raise RuntimeError("The concurrent peer acquired an already-held filesystem lock")
+            wait_for(root / "lock-released.json")
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return {"side": side, "outcomes": outcomes, "lock_exclusion_verified": True}
+
+
 def verify_suite(root: Path, cache: Path) -> dict:
     import shutil
 
@@ -656,9 +735,11 @@ def verify_suite(root: Path, cache: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("write", "recover", "verify"))
+    parser.add_argument("operation", choices=("write", "recover", "verify", "concurrent"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=Path("/cache"))
+    parser.add_argument("--side", choices=("a", "b"))
+    parser.add_argument("--require-readonly", action="store_true")
     args = parser.parse_args()
     require(
         args.root.is_absolute() and ".." not in args.root.parts,
@@ -670,7 +751,12 @@ def main() -> None:
     elif args.operation == "recover":
         recover_pod(args.root)
         print("POD_RECOVERED", flush=True)
+    elif args.operation == "concurrent":
+        require(args.side is not None, "Concurrent qualification requires a peer side")
+        print(json.dumps(concurrent_suite(args.root, args.side)), flush=True)
     else:
+        if args.require_readonly:
+            verify_readonly(args.root)
         print(json.dumps(verify_suite(args.root, args.cache)), flush=True)
 
 

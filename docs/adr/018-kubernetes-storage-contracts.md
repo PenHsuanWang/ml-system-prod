@@ -20,10 +20,10 @@ The application mount map is:
 | `/run/private` | Existing memory-backed role volume | Private role/CA copies; unchanged bootstrap ownership/mode checks. |
 | `/tmp` | Existing per-Pod `emptyDir` | Disposable temporary work. |
 
-The parent `/app/var` mount remains writable for existing role initialization.
-This PR defines data persistence and cache separation; it does not claim
-role-level filesystem isolation on the shared parent. Fine-grained read-only
-application mounts need a separately reviewed ownership/bootstrap design.
+The reference profiles retain the writable parent `/app/var` mount. The
+[Production mount map](../deployment/kubernetes-production-foundation.md#role-filesystem-access)
+uses explicit subpaths on a site-owned CSI RWX claim. It isolates runtime
+homes on scratch and preserves writable Management raw layout initialization.
 Qualification's final reader mounts the **entire data PVC read-only**, with a
 separate writable cache, and proves the same stored references remain readable.
 
@@ -87,8 +87,10 @@ Record the actual manifest image digest, PVC/StorageClass, PV UID/CSI driver,
 writer/recovery/reader Pod UIDs, actual node placement, checks and scope limits.
 A different reader-node selector may be requested for an approved RWX/CSI
 environment. `cross_node_qualified` is false unless distinct nodes were actually
-observed. This sequential cross-node read/recovery test does not certify
-concurrent multi-node writers or storage failover.
+observed. The opt-in concurrent phase records two distinct active Pod nodes,
+both the identical and conflicting RawSnapshot publication outcomes, and
+shared filesystem lock contention and handoff. This evidence covers the
+tested CSI operations. Storage failover and node failure require separate tests.
 
 Unsupported rename/hard-link/fsync, failed Pods, missing evidence, changed hashes,
 unknown subprocess state or a timeout all fail qualification. Preserve failures;

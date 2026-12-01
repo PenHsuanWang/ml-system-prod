@@ -167,6 +167,12 @@ remain unchanged and missing SQL provenance stays incomplete. See
 
 ## Role startup and operation dependencies
 
+The production entrypoint supports `ML_RUNTIME_HOME_ROOT` as an absolute,
+owned, nonsymlink root for its `runtime-homes/<role>` directory. The default is
+`ML_EXECUTION_ROOT`. The independent Production Kubernetes profile sets it to
+`/tmp` and retains the durable execution root. See its [private preparation
+and operator inputs](deployment/kubernetes-production-foundation.md#prepare-privately).
+
 Production reads credentials from the role's private JSON. The process checks
 its built source revision and creates an owned mode-0700 HOME under the approved
 execution root before executing the role command. Existing dataset and execution

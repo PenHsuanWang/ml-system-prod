@@ -1,0 +1,447 @@
+"""Production rendering, site boundaries and read-only operator preflight."""
+
+import base64
+import json
+import stat
+import subprocess
+from pathlib import Path
+
+import certifi
+import pytest
+import yaml
+from redis.asyncio import Redis
+
+from scripts import k8s_production as production
+from tests.ml import test_serving_runtime
+
+serving_deployment = test_serving_runtime.deployment
+
+
+@pytest.fixture
+def site_inputs(tmp_path, monkeypatch):
+    root = tmp_path / "var"
+    root.mkdir()
+    monkeypatch.setattr(production, "PRIVATE_ROOT", root)
+    inputs = root / "input"
+    inputs.mkdir(mode=0o700)
+    output = root / "output"
+    site = json.loads(
+        (production.ROOT / "deploy/k8s/examples/production-site.example.json").read_text()
+    )
+    site.update(
+        namespace="release-fixture",
+        context="approved-disposable-context",
+        image="registry.example.test/ml/runtime@sha256:" + "a" * 64,
+        revision=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=production.ROOT, text=True
+        ).strip(),
+    )
+    site["storage"].update({"class": "fixture-csi", "driver": "fixture.csi.example.test"})
+
+    def write(name, value):
+        path = inputs / name
+        path.write_text(value)
+        path.chmod(0o600)
+
+    write("site.json", json.dumps(site))
+    cert = Path(certifi.where()).read_text().split("-----BEGIN CERTIFICATE-----", 1)[1]
+    cert = cert.split("-----END CERTIFICATE-----", 1)[0]
+    write("mlflow-ca.crt", "-----BEGIN CERTIFICATE-----" + cert + "-----END CERTIFICATE-----\n")
+    for role in production.ROLES:
+        sql_user = "schema-owner" if role == "migrate" else "runtime-dml"
+        values = {
+            "ML_DATABASE_URL": f"postgresql+psycopg://{sql_user}:test@sql.example.test/ml",
+            "ML_RABBITMQ_URL": "amqps://queue-user:test@broker.example.test/vhost",
+            "ML_REDIS_URL": "rediss://worker:test@cache.example.test/0",
+            "APP_MONGO_URI": "mongodb://test:test@mongo.example.test/identity",
+            "APP_JWT_SECRET": "synthetic-fixture-" * 3,
+        }
+        private = {key: values[key] for key in production.REQUIRED[role]}
+        if role in {"supervisor", "control"}:
+            private["MLFLOW_TRACKING_TOKEN"] = "synthetic-writer"
+        if role in {"control", "serving"}:
+            private["ML_SERVING_MLFLOW_TOKEN"] = "synthetic-reader"
+        write(role + ".json", json.dumps(private))
+
+    return site, inputs, output, write
+
+
+def test_actual_kustomize_production_preflight(site_inputs):
+    site, inputs, output, _ = site_inputs
+    status = production.prepare(inputs, output)
+    assert status == {"offline": "PASSED", "live_storage": "NOT_RUN", "production_accepted": False}
+    documents = {
+        (doc["kind"], doc["metadata"]["name"]): doc
+        for phase in ("common", "migration", "workloads")
+        for doc in yaml.safe_load_all((output / (phase + ".yaml")).read_text())
+    }
+    for path in output.iterdir():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(output.stat().st_mode) == 0o700
+    assert all(doc["metadata"]["namespace"] == site["namespace"] for doc in documents.values())
+    assert not {"Namespace", "StorageClass", "PersistentVolumeClaim"} & {
+        kind for kind, _ in documents
+    }
+    for name in production.ROLES:
+        secret = documents["Secret", "ml-runtime-" + name]["data"]["runtime.json"]
+        assert json.loads(base64.b64decode(secret)) == json.loads(
+            (inputs / (name + ".json")).read_text()
+        )
+        assert ("ServiceAccount", "ml-" + ("control" if name == "gateway" else name)) in documents
+    config = documents["ConfigMap", "ml-runtime"]["data"]
+    assert config["ML_SERVING_BACKEND"] == "kubernetes"
+    assert config["ML_TRAINING_BACKEND"] == "pod"
+    assert config["ML_TRACKING_URI"] == config["MLFLOW_TRACKING_URI"] == site["tracking_uri"]
+    assert config["ML_SERVING_NAMESPACE"] == config["ML_TRAINING_NAMESPACE"] == site["namespace"]
+    assert config["ML_RUNTIME_HOME_ROOT"] == "/tmp"
+    assert "ML_EBM_QUALITY_POLICY_JSON" not in config
+    assert not config.keys() & production.REQUIRED["management"]
+    paths = {
+        "management": {("raw-snapshots", False)},
+        "relay": set(),
+        "gateway": set(),
+        "migrate": set(),
+        "supervisor": {("datasets", True), ("executions", False)},
+        "control": {("datasets", True), ("executions", False)},
+        "ingestion-worker": {("raw-snapshots", False)},
+        "dataset-build-worker": {
+            ("raw-snapshots", True),
+            ("datasets", False),
+            ("executions/dataset-builder", False),
+        },
+    }
+    for (kind, _), doc in documents.items():
+        if kind not in {"Job", "Deployment"}:
+            continue
+        if kind == "Deployment":
+            assert doc["spec"]["replicas"] == 1
+            assert doc["spec"]["strategy"]["type"] == "Recreate"
+        pod = doc["spec"]["template"]["spec"]
+        assert pod["automountServiceAccountToken"] is False
+        assert pod["securityContext"]["runAsNonRoot"]
+        assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+        assert not pod.get("shareProcessNamespace")
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        for container in pod["initContainers"] + pod["containers"]:
+            name = container["name"]
+            init = name.startswith("prepare-")
+            assert container["image"] == site["image"]
+            assert container["resources"] == site["resources"]["init" if init else name]
+            assert container["securityContext"] == {
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+            }
+            mounts = {mount["mountPath"]: mount for mount in container["volumeMounts"]}
+            assert all(mount["name"] in volumes for mount in mounts.values())
+            assert mounts["/run/private"].get("readOnly", False) is not init
+            assert volumes[mounts["/run/private"]["name"]]["emptyDir"]["medium"] == "Memory"
+            assert ("/projected/role" in mounts) is init
+            assert ("/run/kubernetes" in mounts) == (name in {"control", "supervisor"})
+            assert ("/app/var/artifacts" in mounts) == (name in {"control", "supervisor"})
+            actual = set()
+            for path, mount in mounts.items():
+                if mount["name"] == "runtime":
+                    assert path == "/app/var/" + mount["subPath"]
+                    actual.add((mount["subPath"], mount.get("readOnly", False)))
+                    assert volumes["runtime"]["persistentVolumeClaim"]["claimName"] == "ml-runtime"
+            assert actual == (set() if init else paths[name])
+    control = documents["Deployment", "ml-control"]["spec"]["template"]["spec"]
+    assert {container["name"] for container in control["containers"]} == {"control", "gateway"}
+    assert documents["Service", "ml-management"]["spec"]["ports"][0]["port"] == 8000
+    gateway = documents["Service", "ml-gateway"]["spec"]
+    assert gateway["ports"][0]["port"] == 8001
+    assert gateway["selector"] == {"app.kubernetes.io/name": "ml-control"}
+    assert {"serving-controller-api", "training-supervisor-api"}.isdisjoint(
+        name for kind, name in documents if kind == "NetworkPolicy"
+    )
+    assert len(list(yaml.safe_load_all((output / "migration.yaml").read_text()))) == 1
+    assert all(
+        doc["kind"] == "Deployment"
+        for doc in yaml.safe_load_all((output / "workloads.yaml").read_text())
+    )
+    with pytest.raises(production.PreflightError, match="new private output"):
+        production.prepare(inputs, output)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (("namespace", ""), "dedicated Production namespace"),
+        (("namespace", "ml-k8s-storage-contracts"), "dedicated Production namespace"),
+        (("context", "minikube"), "approved target context"),
+        (("image", "example.test/runtime:latest"), "manifest digest"),
+        (("revision", "a" * 40), "source commit is unavailable"),
+        (("tracking_uri", "http://tracking.example.test:8443"), "private configuration"),
+        (("context", "REPLACE_WITH_TARGET"), "Unresolved"),
+        (("mongo_database", ""), "approved MongoDB"),
+    ],
+)
+def test_rejects_invalid_site_inputs(site_inputs, change, reason):
+    site, inputs, output, write = site_inputs
+    site[change[0]] = change[1]
+    write("site.json", json.dumps(site))
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["rwo", "missing-class", "no-ca", "unsafe-mode", "writer", "sql", "egress"]
+)
+def test_rejects_unqualified_contracts(site_inputs, case):
+    site, inputs, output, write = site_inputs
+    if case == "rwo":
+        site["storage"]["mode"] = "ReadWriteOnce"
+    elif case == "missing-class":
+        site["storage"]["class"] = ""
+    elif case == "no-ca":
+        (inputs / "mlflow-ca.crt").unlink()
+    elif case == "unsafe-mode":
+        (inputs / "management.json").chmod(0o644)
+    elif case == "writer":
+        write("supervisor.json", json.dumps({"MLFLOW_TRACKING_TOKEN": "missing connections"}))
+    elif case == "sql":
+        write(
+            "migrate.json",
+            (inputs / "relay.json").read_text().split(', "ML_RABBITMQ_URL"')[0] + "}",
+        )
+    else:
+        site["egress"]["sql"]["cidrs"] = ["0.0.0.0/0"]
+    write("site.json", json.dumps(site))
+    with pytest.raises((production.PreflightError, FileNotFoundError)):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def update_role(site_inputs, role, **settings):
+    _, inputs, _, write = site_inputs
+    name = role + ".json"
+    config = json.loads((inputs / name).read_text())
+    write(name, json.dumps({**config, **settings}))
+
+
+def test_sql_authority_allows_distinct_principals_default_port_and_client_options(site_inputs):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL=(
+            "postgresql+psycopg://schema-owner:fixture@SQL.EXAMPLE.TEST:5432/ml"
+            "?sslmode=verify-full&connect_timeout=5&application_name=fixture-migrate"
+        ),
+    )
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+
+
+@pytest.mark.parametrize(
+    ("destination", "reason"),
+    [
+        ("other.example.test/ml", "one approved application database endpoint"),
+        ("sql.example.test:5433/ml", "one approved application database endpoint"),
+        ("sql.example.test/other", "one approved application database endpoint"),
+        ("sql.example.test,other.example.test/ml", "single PostgreSQL TCP endpoint"),
+        ("sql.example.test/ml?host=other.example.test", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?hostaddr=192.0.2.50", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?port=5433", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?dbname=other", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?service=private-redirect", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?user=runtime-dml", "PostgreSQL destination overrides"),
+    ],
+)
+def test_sql_authority_rejects_unqualified_destinations(site_inputs, destination, reason):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL="postgresql+psycopg://schema-owner:fixture@" + destination,
+    )
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def test_sql_authority_cli_never_displays_private_connection_values(
+    site_inputs, monkeypatch, capsys
+):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL="postgresql+psycopg://private-user:private-password@private-db.test/ml",
+    )
+    monkeypatch.setattr("sys.argv", ["preflight", "--input", str(inputs), "--output", str(output)])
+    with pytest.raises(SystemExit) as error:
+        production.main()
+    assert error.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "one approved application database endpoint" in result.err
+    assert "private-" not in result.err and "postgresql" not in result.err
+
+
+@pytest.mark.parametrize("destination", ["other.example.test/vhost", "broker.example.test/other"])
+def test_broker_authority_rejects_different_endpoint_or_vhost(site_inputs, destination):
+    _, inputs, output, _ = site_inputs
+    update_role(site_inputs, "relay", ML_RABBITMQ_URL="amqps://publisher:fixture@" + destination)
+    with pytest.raises(
+        production.PreflightError, match="same approved RabbitMQ endpoint and vhost"
+    ):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def test_broker_authority_accepts_equivalent_vhost_and_separate_users(site_inputs):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs, "relay", ML_RABBITMQ_URL="amqps://publisher:fixture@broker.example.test"
+    )
+    update_role(
+        site_inputs,
+        "supervisor",
+        ML_RABBITMQ_URL="amqps://consumer:fixture@broker.example.test:5671/%2F?heartbeat=60",
+    )
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "effective_port"),
+    [("/0", 6379), (":6379/0", 6379), (":6380/0", 6380), ("/0?port=6382", 6382)],
+)
+def test_redis_tls_policy_allows_effective_client_port(site_inputs, endpoint, effective_port):
+    site, inputs, output, write = site_inputs
+    url = "rediss://worker:fixture@cache.example.test" + endpoint
+    update_role(site_inputs, "supervisor", ML_REDIS_URL=url)
+    pool = Redis.from_url(url).connection_pool
+    assert pool.connection_class(**pool.connection_kwargs).port == effective_port
+
+    site["egress"]["redis"]["ports"] = [effective_port]
+    write("site.json", json.dumps(site))
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+    policy = next(
+        doc
+        for doc in yaml.safe_load_all((output / "common.yaml").read_text())
+        if doc["metadata"]["name"] == "production-dependency-egress"
+    )
+    redis_cidrs = site["egress"]["redis"]["cidrs"]
+    (rule,) = [
+        rule
+        for rule in policy["spec"]["egress"]
+        if [target["ipBlock"]["cidr"] for target in rule["to"]] == redis_cidrs
+    ]
+    assert rule["ports"] == [{"protocol": "TCP", "port": effective_port}]
+
+
+def test_redis_tls_policy_rejects_6380_only_if_default_client_port_omitted(site_inputs):
+    site, inputs, output, write = site_inputs
+    site["egress"]["redis"]["ports"] = [6380]
+    write("site.json", json.dumps(site))
+    with pytest.raises(production.PreflightError, match="Egress omits a configured endpoint port"):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("case", ["adapter", "infrastructure"])
+def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
+    _, inputs, output, _ = site_inputs
+    rendered = list(yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE))))
+    if case == "adapter":
+        config = next(doc["data"] for doc in rendered if doc["metadata"]["name"] == "ml-runtime")
+        config["ML_SERVING_BACKEND"] = "local"
+        reason = "native release profile"
+    else:
+        rendered.append({"kind": "Deployment", "metadata": {"name": "postgres"}})
+        reason = "Unexpected resource"
+    monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_live_storage_inspection_is_read_only_and_checks_claim_uid(
+    site_inputs, monkeypatch, invalid
+):
+    site, _, _, _ = site_inputs
+    storage = site["storage"]
+    replies = {
+        "namespace": {"metadata": {}, "status": {"phase": "Active"}},
+        "storageclass": {"provisioner": storage["driver"], "reclaimPolicy": "Retain"},
+        "pvc": {
+            "metadata": {"uid": "bound-pvc"},
+            "spec": {
+                "storageClassName": storage["class"],
+                "accessModes": ["ReadWriteMany"],
+                "volumeName": "synthetic-volume",
+                "resources": {"requests": {"storage": "64Gi"}},
+            },
+            "status": {
+                "phase": "Bound",
+                "accessModes": ["ReadWriteMany"],
+                "capacity": {"storage": "64Gi"},
+            },
+        },
+        "pv": {
+            "metadata": {},
+            "spec": {
+                "accessModes": ["ReadWriteMany"],
+                "storageClassName": storage["class"],
+                "persistentVolumeReclaimPolicy": "Retain",
+                "csi": {"driver": storage["driver"]},
+                "claimRef": {
+                    "namespace": site["namespace"],
+                    "name": "ml-runtime",
+                    "uid": "another-pvc" if invalid else "bound-pvc",
+                },
+            },
+            "status": {"phase": "Bound"},
+        },
+    }
+
+    def read(*arguments):
+        ctx, namespace, operation, kind, *_ = arguments
+        assert ctx == "--context=" + site["context"]
+        assert namespace == "--namespace=" + site["namespace"]
+        assert operation == "get"
+        return json.dumps(replies[kind])
+
+    monkeypatch.setattr(production, "kubectl", read)
+    with pytest.raises(production.PreflightError, match="does not match the approved target"):
+        production.live_preflight(site, "different-context")
+    if invalid:
+        with pytest.raises(production.PreflightError, match="does not match the enrolled claim"):
+            production.live_preflight(site, site["context"])
+    else:
+        assert production.live_preflight(site, site["context"]) == "BOUND_CSI_CONTRACT_MATCHED"
+
+
+def test_fixed_serving_resources_are_an_explicit_profile_input(serving_deployment):
+    from src.infrastructure.deployment.kubernetes_serving import KubernetesServingExecutor
+
+    executor = KubernetesServingExecutor(None, "serving-fixture", "registry.example.test/app")
+    template = executor.resources(serving_deployment)["deployments"]["spec"]["template"]["spec"]
+    for container in template["initContainers"] + template["containers"]:
+        assert container["resources"] == production.SERVING_RESOURCES
+    assert all("persistentVolumeClaim" not in volume for volume in template["volumes"])
+
+
+def test_ca_file_cannot_publish_private_keys_as_a_configmap(site_inputs):
+    _, inputs, output, write = site_inputs
+    write(
+        "mlflow-ca.crt",
+        (inputs / "mlflow-ca.crt").read_text()
+        + "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\n",
+    )
+    with pytest.raises(production.PreflightError, match="certificates only"):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def test_generated_role_secret_preserves_utf8_and_runtime_size_limit():
+    value = {"MLFLOW_TRACKING_TOKEN": "é" * 8000}
+    secret = production.role_secret("supervisor", value, "fixture")
+    payload = base64.b64decode(secret["data"]["runtime.json"])
+    assert json.loads(payload) == value
+    assert len(payload) < 17_000
+    with pytest.raises(production.PreflightError, match="runtime size limit"):
+        production.role_secret("supervisor", {"MLFLOW_TRACKING_TOKEN": "é" * 32768}, "fixture")

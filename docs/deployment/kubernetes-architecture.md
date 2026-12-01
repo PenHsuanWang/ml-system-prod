@@ -24,6 +24,12 @@ Redis, application SQL and tracking services use configured endpoints.
 Disposable Minikube provides reference dependencies; application and
 MLflow use distinct logical databases.
 
+The independent [Production foundation](kubernetes-production-foundation.md)
+uses the same base and shared Native Serving/Pod Training components. It
+includes Dataset Build, keeps Control/Gateway in one Pod, and references
+site-managed dependencies and an enrolled CSI RWX claim. Minikube resources
+and synthetic acceptance limits are absent from that configuration.
+
 ## Storage and trust
 
 The runtime PVC holds qualified shared data and execution paths. Role init
@@ -33,6 +39,8 @@ ephemeral volumes in the applicable roles. Qualify the actual CSI and
 modes before relying on durability, locking, atomic publication or
 retirement across node and container failures. See
 [storage contracts](kubernetes-storage-contracts.md).
+The Production profile mounts shared paths by role, uses isolated ephemeral
+homes, and leaves Namespace/StorageClass/PV/PVC ownership at the site boundary.
 
 The base NetworkPolicy constrains namespace traffic and permits DNS. Overlay
 permissions are scoped to runtime roles. The native Serving controller has
@@ -42,6 +50,8 @@ roles. Gateway does not need the Controller's Kubernetes API credentials.
 ServiceAccount, Secrets and role mounts are defined in the manifests. Trusted
 approved workloads run with non-root and restricted runtime settings. These
 controls do not constitute a sandbox for arbitrary code.
+Production adds site-supplied destination CIDRs and ports. Verify actual
+network-policy enforcement with the target CNI.
 
 ## Qualification
 

@@ -10,7 +10,7 @@
 | Model governance | Fixed model version, exact-bundle evaluation, explicit approval and fixed-generation rollout, rollback or ACTIVE runtime repair. [Architecture](architecture.md) |
 | Prediction | Authorized endpoint discovery and forwarding, bounded inference, response provenance and final SQL route check. [Prediction contract](prediction-contract.md) |
 | Dependency recovery | Journaled MLflow mutations and durable FINISH intent, safe local Serving replacement, structured correlation. [Dependency recovery](dependency-recovery.md), [Serving recovery](serving-runtime-recovery.md) |
-| Deployment | Local/VM subprocesses, bundled and external-service Compose, Kubernetes overlays for native Serving and Pod-aware Training. [Runtime placement](architecture.md#deployment-placement) |
+| Deployment | Local/VM subprocesses, bundled and external-service Compose, Kubernetes overlays for native Serving and Pod-aware Training, and a site-configured Production foundation. [Runtime placement](architecture.md#deployment-placement) · [Production qualification boundary](deployment/kubernetes-production-foundation.md) |
 
 ## Limits and qualification
 

@@ -215,6 +215,7 @@ spec:
     - scripts/storage_contracts.py
     args:
     - verify
+    - --require-readonly
     - --root
     - /app/var/qualification
     - --cache
