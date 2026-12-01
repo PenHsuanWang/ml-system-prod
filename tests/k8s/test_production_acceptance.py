@@ -45,9 +45,11 @@ def container_status(spec, key, completed):
 
 
 @pytest.fixture
-def release(site_inputs):
+def release(site_inputs, request):
     site, inputs, plan, write = site_inputs
-    site["ha"] = {"management": 2, "gateway": 2}
+    site["ha"] = getattr(request, "param", {"management": 2, "gateway": 2})
+    # The API serializes these allowed input spellings in canonical units.
+    site["resources"]["init"]["limits"].update(cpu="1000m", memory="1024Mi")
     write("site.json", json.dumps(site))
     preflight = production.prepare(inputs, plan)
     scope = {
@@ -234,6 +236,76 @@ def test_real_render_observation_has_only_safe_read_requests_and_evidence(releas
         acceptance.observe(args)
 
 
+def test_observer_accepts_api_serialization_of_rendered_workloads(release, live):
+    args, _, _, _ = release
+    objects, _ = live
+    for key, obj in objects.items():
+        if key[0] == "deployment":
+            specs = [obj["spec"]["template"]["spec"]]
+        elif key[0] == "pods" and key[-1].startswith("app.kubernetes.io/name="):
+            specs = [pod["spec"] for pod in obj["items"]]
+        else:
+            continue
+        for spec in specs:
+            for container in spec["initContainers"]:
+                if container.get("args") == []:
+                    del container["args"]
+                container["resources"]["limits"].update(cpu="1", memory="1Gi")
+    acceptance.observe(args)
+    assert (args.output / "observation.json").is_file()
+
+
+def test_resource_quantity_matches_api_decimal_and_binary_scaling():
+    approved = {"limits": {"cpu": "1000000m", "ephemeral-storage": "1024Gi", "memory": "1024Mi"}}
+    observed = {"limits": {"cpu": "1k", "ephemeral-storage": "1Ti", "memory": "1Gi"}}
+    assert acceptance.resources_match(observed, approved)
+    observed["limits"]["cpu"] = "1M"
+    assert not acceptance.resources_match(observed, approved)
+
+
+@pytest.mark.parametrize("location", ["template", "pod"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "args",
+        "missing_args",
+        "command",
+        "env",
+        "envFrom",
+        "volumeMounts",
+        "volumes",
+        "serviceAccountName",
+        "resources",
+        "image",
+        "securityContext",
+    ],
+)
+def test_observer_rejects_actual_workload_mutations(release, live, location, field):
+    args, _, _, _ = release
+    objects, _ = live
+    if location == "template":
+        spec = objects["deployment", "ml-gateway"]["spec"]["template"]["spec"]
+    else:
+        spec = objects["pods", "-l", "app.kubernetes.io/name=ml-gateway"]["items"][0]["spec"]
+    container = spec["initContainers"][0]
+    if field == "securityContext":
+        spec["containers"][0][field]["privileged"] = True
+    elif field == "missing_args":
+        del spec["containers"][0]["args"]
+    elif field == "volumes":
+        spec[field].append({"name": "unexpected", "secret": {"secretName": "unexpected"}})
+    elif field == "serviceAccountName":
+        spec[field] = "unexpected"
+    elif field == "resources":
+        container[field]["limits"]["memory"] = "1025Mi"
+    elif field == "image":
+        container[field] = "unexpected.invalid/ml/app:tag"
+    else:
+        container[field] = [] if field != "args" else ["unexpected"]
+    with pytest.raises(production.PreflightError, match="workload_readiness"):
+        acceptance.observe(args)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -301,32 +373,40 @@ def test_nonzero_sanitized_failure_receipt(release, live, mismatch, phase):
         assert {call[0] for call in calls} <= {"namespace", "pvc"}
 
 
+def initial_report(identity):
+    return {
+        "schema_version": acceptance.SCHEMA,
+        **identity,
+        "scenarios": [
+            {
+                "id": key,
+                "status": "BLOCKED",
+                "procedure": "See runbook",
+                "expected": "Observed result",
+                "observed": "Unavailable",
+                "prerequisites": "Approved cluster",
+                "started_at": None,
+                "ended_at": None,
+                "owner": "test-operator",
+                "reviewer": None,
+                "restoration": "NOT_RUN",
+                "limitations": "Synthetic fixture",
+                "artifacts": [],
+            }
+            for key in sorted(acceptance.CRITERIA)
+        ],
+    }
+
+
 def test_review_validates_criteria_and_rejects_unverified_pass(release, live):
     args, _, _, _ = release
     acceptance.observe(args)
-    _, _, identity, _ = acceptance.enrolled(args.input, args.plan, args.context)
-    rows = [
-        {
-            "id": key,
-            "status": "BLOCKED",
-            "procedure": "See runbook",
-            "expected": "Observed result",
-            "observed": "Unavailable",
-            "prerequisites": "Approved cluster",
-            "started_at": None,
-            "ended_at": None,
-            "owner": "test-operator",
-            "reviewer": None,
-            "restoration": "NOT_RUN",
-            "limitations": "Synthetic fixture",
-            "artifacts": [],
-        }
-        for key in sorted(acceptance.CRITERIA)
-    ]
-    report = {"schema_version": acceptance.SCHEMA, **identity, "scenarios": rows}
+    _, _, identity, files = acceptance.enrolled(args.input, args.plan, args.context)
+    report = initial_report(identity)
+    rows = report["scenarios"]
     path = args.output / "qualification-report.json"
     acceptance.write_report(path, report)
-    assert acceptance.review(args.output, identity)["production_accepted"] is False
+    assert acceptance.review(args.output, identity, files)["production_accepted"] is False
     artifact = args.output / "observation.json"
     observation = acceptance.private_json(artifact)
     rows[3].update(
@@ -338,7 +418,7 @@ def test_review_validates_criteria_and_rejects_unverified_pass(release, live):
     )
     path.write_text(json.dumps(report))
     with pytest.raises(production.PreflightError, match="real evidence"):
-        acceptance.review(args.output, identity)
+        acceptance.review(args.output, identity, files)
     rows[3]["artifacts"].append(
         {
             "file": artifact.name,
@@ -347,20 +427,99 @@ def test_review_validates_criteria_and_rejects_unverified_pass(release, live):
         }
     )
     path.write_text(json.dumps(report))
-    assert acceptance.review(args.output, identity)["criteria"]["D-AC04"] == "PASSED"
+    assert acceptance.review(args.output, identity, files)["criteria"]["D-AC04"] == "PASSED"
     rows[3]["started_at"] = rows[3]["ended_at"]
     path.write_text(json.dumps(report))
     with pytest.raises(production.PreflightError, match="observation interval"):
-        acceptance.review(args.output, identity)
+        acceptance.review(args.output, identity, files)
     rows[3]["started_at"] = observation["started_at"]
     for edit in ({"target_digest": "different"}, {"scenarios": rows[:-1] + [rows[0]]}):
         path.write_text(json.dumps({**report, **edit}))
         with pytest.raises(production.PreflightError):
-            acceptance.review(args.output, identity)
+            acceptance.review(args.output, identity, files)
     path.write_text(json.dumps(report))
     artifact.write_text("{}")
     with pytest.raises(production.PreflightError, match="artifact digest"):
-        acceptance.review(args.output, identity)
+        acceptance.review(args.output, identity, files)
+
+
+@pytest.mark.parametrize(
+    "release",
+    [{}, {"management": 2}, {"gateway": 2}, {"management": 2, "gateway": 2}],
+    indirect=True,
+)
+@pytest.mark.parametrize("criterion", ["D-AC31", "D-AC32"])
+def test_ha_review_requires_every_enabled_role_and_restoration(release, criterion):
+    args, site, _, _ = release
+    enabled = sorted(site["ha"])
+    _, _, identity, files = acceptance.enrolled(args.input, args.plan, args.context)
+    report = initial_report(identity)
+    row = next(row for row in report["scenarios"] if row["id"] == criterion)
+    args.output.mkdir(mode=0o700)
+    report_path = args.output / "qualification-report.json"
+    acceptance.write_report(report_path, report)
+
+    def review_status():
+        report_path.write_text(json.dumps(report))
+        return acceptance.review(args.output, identity, files)["criteria"][criterion]
+
+    assert review_status() == "BLOCKED"
+    row["status"] = "NOT_RUN"
+    assert review_status() == "NOT_RUN"
+    row.update(status="NOT_APPLICABLE", limitations="HA is omitted in the qualification plan")
+    if not enabled:
+        assert review_status() == "NOT_APPLICABLE"
+        row["limitations"] = " "
+        with pytest.raises(production.PreflightError, match="documented HA omissions"):
+            review_status()
+        return
+    with pytest.raises(production.PreflightError, match="documented HA omissions"):
+        review_status()
+
+    observed_at = datetime.now(UTC).isoformat()
+    row.update(
+        status="PASSED",
+        started_at=observed_at,
+        ended_at=observed_at,
+        reviewer="second-operator",
+        restoration="READ_ONLY",
+    )
+    artifact_path = args.output / "ha.json"
+    evidence = {
+        "schema_version": acceptance.SCHEMA,
+        **identity,
+        "criterion": criterion,
+        "status": "PASSED",
+        "provenance": "operator_observed",
+        "observed_at": observed_at,
+        "observations": ["Captured the applicable synthetic HA case"],
+    }
+    acceptance.write_report(artifact_path, evidence)
+
+    def attach(roles):
+        evidence["ha_roles"] = roles
+        artifact_path.write_text(json.dumps(evidence))
+        row["artifacts"] = [
+            {
+                "file": artifact_path.name,
+                "digest": acceptance.digest(artifact_path.read_bytes()),
+                "provenance": "operator_observed",
+            }
+        ]
+
+    attach(enabled)
+    if criterion == "D-AC32" or "management" in enabled:
+        with pytest.raises(production.PreflightError, match="verified restoration"):
+            review_status()
+        row["restoration"] = "VERIFIED"
+    assert review_status() == "PASSED"
+    attach(["other-role"])
+    with pytest.raises(production.PreflightError, match="enrolled role scope"):
+        review_status()
+    if len(enabled) == 2:
+        attach(enabled[:1])
+        with pytest.raises(production.PreflightError, match="every enabled HA role"):
+            review_status()
 
 
 def test_policy_defaults_do_not_admit_narrowed_match_constraints():

@@ -70,9 +70,11 @@ python -m scripts.verify_k8s_production_acceptance observe \
 Expect `observation.json` with the enrolled fingerprints, observed migration, bound CSI
 contract, Deployment and Pod UIDs, node digests, Service accounts and ready endpoint sets. The
 collector checks controller owner references, manifest/runtime image identity, declared native
-configuration and prepared policies. For a failed observation preserve `failure.json` and stop
-promotion at the named phase. Check runtime, site and permission details through the approved
-private operator channels, resolve the issue and enroll a fresh evidence directory. A single
+configuration and prepared policies. Deployment templates and running Pods accept an omitted
+empty argument list and canonical API spellings of the approved container resource quantities
+(for example, `1000m` becomes `1` and `1024Mi` becomes `1Gi`). For a failed observation preserve
+`failure.json` and stop promotion at the named phase. Check runtime, site and permission details
+through the approved private operator channels, resolve the issue and enroll a fresh evidence directory. A single
 snapshot can race with workload turnover. Observe a steady release. Effective policy, dependency
 connectivity, image provenance and recovery require the independent checks below.
 
@@ -164,9 +166,10 @@ D-AC36 exactly once with these fields.
 
 - `id`, `status`, `procedure`, `expected`, `observed`, `prerequisites`, `started_at`, `ended_at`,
   `owner`, `reviewer`, `restoration`, `limitations`, `artifacts`.
-- Report `PASSED`, `FAILED`, `BLOCKED`, `NOT_RUN` or `NOT_APPLICABLE`. Reserve the last for
-  explicitly omitted HA scenarios. Use `BLOCKED` for missing prerequisites and name the owner,
-  needed procedure/evidence and release impact. Record UTC timestamps on executed cases.
+- Report `PASSED`, `FAILED`, `BLOCKED`, `NOT_RUN` or `NOT_APPLICABLE`. D-AC31 and D-AC32
+  may use `NOT_APPLICABLE` with the omission documented in `limitations` when the enrolled plan
+  declares one replica for both Management and Gateway. For `BLOCKED`, name the missing
+  prerequisites, owner, required procedure and evidence, and release impact. Record UTC timestamps on executed cases.
 - Each passing criterion requires actual evidence, an independent reviewer and `VERIFIED`
   restoration for mutating exercises or `READ_ONLY` for read-only checks. Each artifact entry has
   `file`, `digest` (`sha256:` plus raw-file digest) and `provenance`. Collector evidence can
@@ -174,6 +177,12 @@ D-AC36 exactly once with these fields.
   same schema/scope plus `criterion`, `status`, `provenance` (`operator_observed` or `ci_run`),
   `observed_at` within the scenario's UTC interval and a nonempty list of `observations` describing
   what actually ran and the retained source evidence location.
+- To pass D-AC31 or D-AC32, each evidence artifact also lists its applicable `ha_roles`
+  (`management`, `gateway`, or both). The artifacts together must cover every role with two
+  replicas in the fingerprinted workload plan. Management concurrency includes mutations and
+  requires `VERIFIED` restoration for D-AC31. Gateway-only prediction concurrency may use
+  `READ_ONLY`. The rolling update and disruption exercises in D-AC32 require `VERIFIED`
+  restoration for either HA role.
 
 ```bash
 python -m scripts.verify_k8s_production_acceptance review \

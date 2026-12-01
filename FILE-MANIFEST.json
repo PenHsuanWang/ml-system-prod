@@ -664,8 +664,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-production-acceptance.md",
-      "bytes": 21519,
-      "sha256": "360435e52b09906574013630cdb0d269910d8d442e90b0a297379c5088e2cc2e"
+      "bytes": 22332,
+      "sha256": "e625ec482161f7d9e68b7d2a5ece52c00d18151c8c43fb31f42132b694984ae2"
     },
     {
       "path": "docs/deployment/kubernetes-production-foundation.md",
@@ -1174,8 +1174,8 @@
     },
     {
       "path": "scripts/verify_k8s_production_acceptance.py",
-      "bytes": 26822,
-      "sha256": "38201ab59d391ae853c2b342da9a02e50e63832d834e451f6d63d1093d7fbafb"
+      "bytes": 30276,
+      "sha256": "9262cb48e75244e47fdbc19683f96b32f47ea4bfeff8751649c349514bb2d6eb"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -2644,8 +2644,8 @@
     },
     {
       "path": "tests/k8s/test_production_acceptance.py",
-      "bytes": 14937,
-      "sha256": "49cf19a69adb2478923124a36a1347f2ba686c4cc33c0f9f290798a1b4486072"
+      "bytes": 20944,
+      "sha256": "e09bda74484e735a9fc1ef28100a558257ebdf28cc72e03f5b6dd7c086472bd4"
     },
     {
       "path": "tests/k8s/test_production_admission.py",

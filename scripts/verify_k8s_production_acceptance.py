@@ -26,6 +26,8 @@ DISPOSABLE = "ml-system/production-qualification"
 LEVELS = {"PRODUCTION_SHAPED", "TARGET_SITE"}
 STATUSES = {"PASSED", "FAILED", "BLOCKED", "NOT_RUN", "NOT_APPLICABLE"}
 CRITERIA = {f"D-AC{number:02d}" for number in range(1, 37)}
+HA_CRITERIA = {"D-AC31", "D-AC32"}
+HA_ROLES = {"management", "gateway"}
 IDENTITY_KEYS = {
     "level",
     "release_revision",
@@ -159,8 +161,41 @@ def owned_by(obj, owner, kind):
     )
 
 
+def canonical_quantity(value, resource):
+    """Return the API spelling of an approved Production resource quantity."""
+    amount = production.amount(value, resource)
+    if resource == "cpu":
+        units = ((10**12, "G"), (10**9, "M"), (10**6, "k"), (1000, ""), (1, "m"))
+    else:
+        units = ((2**60, "Ei"), (2**50, "Pi"), (2**40, "Ti"), (2**30, "Gi"), (2**20, "Mi"))
+    for scale, suffix in units:
+        if amount % scale == 0:
+            return f"{amount // scale}{suffix}"
+    return value
+
+
+def resources_match(actual, expected):
+    return (
+        isinstance(actual, dict)
+        and actual.keys() == expected.keys()
+        and all(
+            isinstance(actual[section], dict)
+            and actual[section].keys() == quantities.keys()
+            and all(
+                actual[section][name] in (value, canonical_quantity(value, name))
+                for name, value in quantities.items()
+            )
+            for section, quantities in expected.items()
+        )
+    )
+
+
 def pod_contract(actual, expected):
-    require(_contains(actual, expected), "Observed Pod contract differs from the prepared release")
+    containers = ("containers", "initContainers")
+    require(
+        _contains(actual, {key: value for key, value in expected.items() if key not in containers}),
+        "Observed Pod contract differs from the prepared release",
+    )
     # Pod defaults may add fields, but must never add these security-sensitive capabilities.
     for key in (
         "hostNetwork",
@@ -170,10 +205,24 @@ def pod_contract(actual, expected):
         "ephemeralContainers",
     ):
         require(not actual.get(key), "Observed Pod has an unapproved execution capability")
-    for key in ("containers", "initContainers"):
+    for key in containers:
+        require(
+            isinstance(actual.get(key), list) and len(actual[key]) == len(expected[key]),
+            "Observed container inventory differs from the prepared release",
+        )
         for running, approved in zip(actual[key], expected[key], strict=True):
+            # The API omits empty args and canonicalizes resource quantities.
             require(
-                not running.get("securityContext", {}).get("privileged")
+                _contains(
+                    running,
+                    {
+                        field: value
+                        for field, value in approved.items()
+                        if field not in {"args", "resources"}
+                    },
+                )
+                and resources_match(running.get("resources"), approved["resources"])
+                and not running.get("securityContext", {}).get("privileged")
                 and not running.get("securityContext", {}).get("capabilities", {}).get("add")
                 and all(
                     _contains(running.get(field, []), approved.get(field, []))
@@ -183,7 +232,7 @@ def pod_contract(actual, expected):
             )
 
 
-def workload_evidence(get, files, scope):
+def prepared_workloads(files):
     docs = list(yaml.safe_load_all(files["workloads.yaml"]))
     require(
         len(docs) == len(production.WORKLOADS)
@@ -191,12 +240,20 @@ def workload_evidence(get, files, scope):
         and all(doc["kind"] == "Deployment" for doc in docs),
         "Prepared workload inventory is incomplete",
     )
+    return {doc["metadata"]["name"]: doc["spec"] for doc in docs}
+
+
+def workload_evidence(get, files, scope):
     results = {}
-    for expected in docs:
-        name = expected["metadata"]["name"]
+    for name, spec in prepared_workloads(files).items():
         deployment = get("deployment", name)
-        status, spec = deployment["status"], expected["spec"]
+        status = deployment["status"]
         count = spec["replicas"]
+        # Both the template's Pod spec and the scheduled Pod use pod_contract.
+        deployment_fields = {
+            **spec,
+            "template": {key: value for key, value in spec["template"].items() if key != "spec"},
+        }
         require(
             matches(deployment["metadata"].get("uid"), UID)
             and deployment["metadata"].get("namespace") == scope["namespace"]
@@ -207,7 +264,7 @@ def workload_evidence(get, files, scope):
                 status.get(key) == count
                 for key in ("replicas", "readyReplicas", "availableReplicas", "updatedReplicas")
             )
-            and _contains(deployment["spec"], spec),
+            and _contains(deployment["spec"], deployment_fields),
             "An expected release Deployment is not current and ready",
         )
         pod_spec = spec["template"]["spec"]
@@ -447,8 +504,15 @@ def as_time(value):
     return result
 
 
-def review(directory, identity):
+def review(directory, identity, files):
     """Check the private evidence inventory. Operator review remains external."""
+    workloads = prepared_workloads(files)
+    replicas = {role: workloads[f"ml-{role}"]["replicas"] for role in HA_ROLES}
+    require(
+        all(type(count) is int and count in (1, 2) for count in replicas.values()),
+        "Invalid replica count in prepared HA workload",
+    )
+    enabled_ha = {role for role, count in replicas.items() if count == 2}
     directory = production.checked_directory(directory, existing=True)
     report = private_json(directory / "qualification-report.json", 256 * 1024)
     production.object_keys(
@@ -505,7 +569,8 @@ def review(directory, identity):
         require(matches(row["owner"], REFERENCE), "Record the responsible operator category")
         if status == "NOT_APPLICABLE":
             require(
-                key in {"D-AC31", "D-AC32"}, "Mandatory criterion cannot be marked out of scope"
+                key in HA_CRITERIA and not enabled_ha and bool(row["limitations"].strip()),
+                "Only documented HA omissions in a singleton plan can be marked out of scope",
             )
         executed = status in {"PASSED", "FAILED"}
         if executed:
@@ -536,7 +601,7 @@ def review(directory, identity):
                 "D-AC30",
                 "D-AC32",
                 "D-AC34",
-            }:
+            } or (key == "D-AC31" and "management" in enabled_ha):
                 require(
                     row["restoration"] == "VERIFIED",
                     "A mutating exercise needs verified restoration",
@@ -546,6 +611,7 @@ def review(directory, identity):
             "Evidence references must be bounded",
         )
         names = set()
+        observed_ha = set()
         for entry in row["artifacts"]:
             production.object_keys(entry, {"file", "digest", "provenance"}, "evidence reference")
             name = entry["file"]
@@ -587,12 +653,27 @@ def review(directory, identity):
                     "Attach evidence from the actual criterion and run",
                 )
                 observed_at = artifact.get("observed_at")
+                if key in HA_CRITERIA and status == "PASSED":
+                    roles = artifact.get("ha_roles")
+                    require(
+                        isinstance(roles, list)
+                        and 0 < len(roles) <= len(enabled_ha)
+                        and all(isinstance(role, str) and role in enabled_ha for role in roles)
+                        and len(set(roles)) == len(roles),
+                        "HA artifacts must identify the enrolled role scope",
+                    )
+                    observed_ha.update(roles)
             if executed:
                 require(
                     as_time(row["started_at"]) <= as_time(observed_at) <= as_time(row["ended_at"]),
                     "Evidence does not belong to the declared observation interval",
                 )
             names.add(name)
+        if key in HA_CRITERIA and status == "PASSED":
+            require(
+                enabled_ha and observed_ha == enabled_ha,
+                "Evidence must cover every enabled HA role",
+            )
         seen[key] = status
     return {
         "status": "EVIDENCE_INVENTORY_VALIDATED",
@@ -635,13 +716,13 @@ def main():
             observe(args)
             print("Production observation recorded")
         else:
-            _, scope, identity, _ = enrolled(args.input, args.plan, args.context)
+            _, scope, identity, files = enrolled(args.input, args.plan, args.context)
             output = production.checked_directory(args.output, existing=True)
             require(
                 output.relative_to(production.PRIVATE_ROOT).as_posix() == scope["output"],
                 "Use the enrolled evidence directory",
             )
-            print(json.dumps(review(output, identity), indent=2))
+            print(json.dumps(review(output, identity, files), indent=2))
     except production.PreflightError as error:
         parser.exit(1, f"Production qualification: {error}\n")
     except (ValueError, OSError, TypeError, KeyError, AttributeError, yaml.YAMLError):
