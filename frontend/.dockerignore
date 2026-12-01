@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src/api/generated/
+tests/
+.git
+.env
+.env.*
+*.log
+.DS_Store

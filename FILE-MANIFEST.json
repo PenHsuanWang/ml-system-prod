@@ -28,6 +28,11 @@
       "sha256": "d6641387f9d69735fef0e6736128e4279fb09748b1748171ff1e9a1a31586fdb"
     },
     {
+      "path": ".github/workflows/frontend-ci.yml",
+      "bytes": 9323,
+      "sha256": "1278da9f4148277320b9e1ab575a6d0c2584ddf9f3806c72190f2dfea14cf1b8"
+    },
+    {
       "path": ".github/workflows/k8s-acceptance.yml",
       "bytes": 5195,
       "sha256": "3ea22ec1b7c6fbf0e7491aae936aea9f30572755359a7670ab4635abd290631b"
@@ -44,8 +49,8 @@
     },
     {
       "path": ".gitignore",
-      "bytes": 1021,
-      "sha256": "ca965a0b84d975acd9c6be1bb9ccea65627a953888276016171805a96521051a"
+      "bytes": 1064,
+      "sha256": "2e9ca2c76dacb644f45088a9ae2d266ef1fa90e324d1a42160ce628df3d2cfda"
     },
     {
       "path": ".gitleaks.toml",
@@ -313,6 +318,11 @@
       "sha256": "56767fd4ea614ffc8e798f77d5aac2157c930822ae3974c14e71960fc1c47bba"
     },
     {
+      "path": "compose.ml.frontend.yaml",
+      "bytes": 2735,
+      "sha256": "b0873c29f4014e16f14bd0b0659bf9fbec0e543b33e913b0f31e6658a83b869d"
+    },
+    {
       "path": "compose.ml.ingestion.yaml",
       "bytes": 1564,
       "sha256": "dbb2b9b5fa7fa4402943a6798d209ace110d93de01799ca75d4560b10d6126e9"
@@ -549,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3141,
-      "sha256": "62c7ac184067b496ca196ce1be3930241a0d750a283f8879d06b176d7823e056"
+      "bytes": 3207,
+      "sha256": "1f3b700a9acac35a1ddb3502e35c44efe6f0e6c6ab8c7cee391e60669c01c9d9"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -784,8 +794,13 @@
     },
     {
       "path": "docs/frontend-integration.md",
-      "bytes": 22237,
-      "sha256": "17ab24332c2f375517caa56dfedea6dcd2b3a12b8e3914fbd78944c18e35b898"
+      "bytes": 22315,
+      "sha256": "7723d16fb88c54a5d9549cd5bb74ae2a4677020147b212e13eed34e24ea8a941"
+    },
+    {
+      "path": "docs/frontend/integration-contract.md",
+      "bytes": 14593,
+      "sha256": "d459f3ead26dd6d416dfff75cce328a78794738b74f69c0187d52321dd1a70d9"
     },
     {
       "path": "docs/glossary.md",
@@ -873,9 +888,119 @@
       "sha256": "f21ef356f4e4c603285f51da60ee94a1d010f91074369677c748232ee1c87b99"
     },
     {
+      "path": "frontend/.dockerignore",
+      "bytes": 79,
+      "sha256": "e0002a541cee024be18019f949c8037ef5ddf4f62baa313a852169cabc3bbf8f"
+    },
+    {
+      "path": "frontend/.nvmrc",
+      "bytes": 3,
+      "sha256": "f14b4987904bcb5814e4459a057ed4d20f58a633152288a761214dcd28780b56"
+    },
+    {
+      "path": "frontend/Dockerfile",
+      "bytes": 1668,
+      "sha256": "5246df93a0ba2b02cc4f36f71871c34d3241a67e2199ebd431b3b01a31de4f11"
+    },
+    {
       "path": "frontend/auth-client.ts",
       "bytes": 5783,
       "sha256": "b7265d07657726ab825a967e6cd3beb96d55c60af63e4811c279bbdb42d971a2"
+    },
+    {
+      "path": "frontend/index.html",
+      "bytes": 346,
+      "sha256": "c842e00dd3ba81c1ce2ad0ddfa780c4f1fbad2d2784afc82cc54e78bbacecbe5"
+    },
+    {
+      "path": "frontend/nginx/default.conf.template",
+      "bytes": 3556,
+      "sha256": "17ee0c995e369cc26f427eda7dfa871aa086f53bf32fad1a6a67dc5ec88c9880"
+    },
+    {
+      "path": "frontend/nginx/nginx.conf",
+      "bytes": 968,
+      "sha256": "04f387321f64bb08f76440750a6cf9330aecbf0b0717c93272fe9137a3b57530"
+    },
+    {
+      "path": "frontend/package-lock.json",
+      "bytes": 54197,
+      "sha256": "c396dbc8d689ffd7345a342bfc279181c46ea4f1bb7e747b77afbd10e19aa2e3"
+    },
+    {
+      "path": "frontend/package.json",
+      "bytes": 779,
+      "sha256": "8209c6d25b0cb0ce1473a1b50ca83c2ae4268dff1e207fbc28f6c579ee7b611a"
+    },
+    {
+      "path": "frontend/scripts/generate-api.mjs",
+      "bytes": 9982,
+      "sha256": "6107cbd196cafe8144bcb0f33889329659f51730c198048e8785e0c3fe00f44e"
+    },
+    {
+      "path": "frontend/src/api/config.ts",
+      "bytes": 3204,
+      "sha256": "bb98b30d1696281386ff8f5345d497ada51274ea5b69a4d3f4a3d1730fef210a"
+    },
+    {
+      "path": "frontend/src/api/contractMetadata.ts",
+      "bytes": 826,
+      "sha256": "c5a6b61d394c2d49443eed91f47fc987105b7ed94d36eeafea20d86289950928"
+    },
+    {
+      "path": "frontend/src/api/management/client.ts",
+      "bytes": 4187,
+      "sha256": "1c204f01aab375bfc7bf1c34fab069841a5e60f0c78325cca37c5bd63fcc51f9"
+    },
+    {
+      "path": "frontend/src/api/prediction/client.ts",
+      "bytes": 5006,
+      "sha256": "5797d3a387726275a7dcf973817b427def47221582c4ad4055cbb66d48cfc0f7"
+    },
+    {
+      "path": "frontend/src/api/transport/httpClient.ts",
+      "bytes": 9160,
+      "sha256": "4c8dc0ef8c21aa7681f1f2bd2d1240d37db9140007a55f402029c915d9d74192"
+    },
+    {
+      "path": "frontend/src/api/transport/urlResolver.ts",
+      "bytes": 7868,
+      "sha256": "b05737f252c630052d0f310c165dc1836bf84fe99a0d1fe27acf65c9933d1543"
+    },
+    {
+      "path": "frontend/src/app/App.tsx",
+      "bytes": 10337,
+      "sha256": "f53810816e3fb66b5f697854db2c9309f1dd287aa161a114c73d85ed7f3e9f95"
+    },
+    {
+      "path": "frontend/src/main.tsx",
+      "bytes": 323,
+      "sha256": "a4e9164555645fdfe453129fc833078fdcf9cf6a2c2abbc5866fde9ab08c172d"
+    },
+    {
+      "path": "frontend/tests/generateApi.test.ts",
+      "bytes": 5256,
+      "sha256": "aa44bd4c6d32aa921b038368ab8f21f642a502f6395481ea227ad8620055fa1f"
+    },
+    {
+      "path": "frontend/tests/transport.test.ts",
+      "bytes": 7877,
+      "sha256": "830c66069d9d72c5cf0b6c8b7f5b6c20ccbef2e1529c21daf4f500c47da0b631"
+    },
+    {
+      "path": "frontend/tests/urlResolver.test.ts",
+      "bytes": 7828,
+      "sha256": "ea0650eadec5f2a2d858f8cadf82805a8057d17b4a33a57887788f8b6fd6501e"
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "bytes": 626,
+      "sha256": "135abdf7c8d8c6b4a4e6019247b327db53598cb80391cfd4520c8f597ae84bd3"
+    },
+    {
+      "path": "frontend/vite.config.ts",
+      "bytes": 8228,
+      "sha256": "93b3d2711406d6f73a88c6bcb508263b11cc4af0b3ad18b2d170547009cb21ee"
     },
     {
       "path": "manage.py",

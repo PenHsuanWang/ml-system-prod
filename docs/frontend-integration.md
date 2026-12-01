@@ -1,6 +1,6 @@
 # Frontend Integration Guide
 
-This guide is the integration entry point for frontend engineers and coding agents consuming the ML platform's public HTTP APIs. Authoritative schemas come from the running Management and Prediction Gateway applications; see the [API standard](standards/api-design-standard.md), [architecture](architecture.md), [implementation status](implementation-status.md), and [prediction contract](prediction-contract.md) for full backend specifications.
+This guide is the integration entry point for frontend engineers and coding agents consuming the ML platform's public HTTP APIs. Authoritative schemas come from the running Management and Prediction Gateway applications; see the [frontend integration foundation contract](frontend/integration-contract.md), [API standard](standards/api-design-standard.md), [architecture](architecture.md), [implementation status](implementation-status.md), and [prediction contract](prediction-contract.md) for full backend specifications.
 
 ## 1. Contract Acquisition and Verification
 

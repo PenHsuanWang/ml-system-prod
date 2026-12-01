@@ -1,0 +1,76 @@
+# Opt-in frontend integration overlay for FE-PR01.
+# Preserves default compose.ml.yaml behavior when omitted.
+# Always use an isolated Compose project name (-p), isolated ML_FRONTEND_VAR_DIR,
+# and a verified OpenAPI contract bundle in ML_FRONTEND_CONTRACTS_DIR.
+#
+# Bootstrap order (no circular dependency):
+#   1. Start backend roles:  docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml -p <project> up -d management gateway
+#   2. Export & verify OpenAPI contracts from those running services into $ML_FRONTEND_CONTRACTS_DIR
+#   3. Build & start frontend: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml -p <project> --profile frontend up --build -d frontend
+services:
+  migrate:
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+  management:
+    ports: !reset []
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+    command:
+      - uvicorn
+      - bootstrap.ml_api:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --root-path
+      - /mgmt
+      - --limit-concurrency
+      - "64"
+  relay:
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+  supervisor:
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+  control:
+    ports: !reset []
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+  gateway:
+    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
+    environment:
+      ML_GATEWAY_IDENTITY_PREFIX: /mgmt/api/v1/identity
+    command:
+      - uvicorn
+      - bootstrap.ml_gateway:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --root-path
+      - /gateway
+      - --limit-concurrency
+      - "64"
+  frontend:
+    profiles: [frontend]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      additional_contexts:
+        contracts: "${ML_FRONTEND_CONTRACTS_DIR:?set verified OpenAPI contracts directory}"
+    environment:
+      ML_MANAGEMENT_UPSTREAM: management:8000
+      # Compose Gateway uses network_mode: service:control, so control:8001 is its upstream.
+      ML_PREDICTION_UPSTREAM: control:8001
+    ports:
+      - "127.0.0.1:${ML_FRONTEND_PORT:-8080}:8080"
+    depends_on:
+      management: {condition: service_started}
+      gateway: {condition: service_started}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
