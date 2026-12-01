@@ -70,10 +70,12 @@ def _container_expression():
         "limits": {"cpu": "1", "memory": "1536Mi", "ephemeral-storage": "2Gi"},
     }
     for category, values in resources.items():
+        # The OpenAPI CEL checker omits the maps whose values are Kubernetes Quantities.
+        quantities = f"dyn(c.resources).{category}"
         clauses.append(
-            f"size(c.resources.{category}) == {len(values)} && "
+            f"size({quantities}) == {len(values)} && "
             + " && ".join(
-                f'quantity(c.resources.{category}["{name}"]).compareTo(quantity("{value}")) == 0'
+                f'quantity({quantities}["{name}"]).compareTo(quantity("{value}")) == 0'
                 for name, value in values.items()
             )
         )
@@ -290,6 +292,21 @@ def serving_admission(namespace, approved_images):
         ("configmaps", "", "v1", [configmap]),
     ):
         policy_name = name + "." + kind
+        owners = (
+            "(!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0)"
+            if kind == "deployments"
+            else """has(object.metadata.ownerReferences) &&
+                 size(object.metadata.ownerReferences) == 1 &&
+                 object.metadata.ownerReferences.all(owner,
+                    owner.apiVersion == "apps/v1" &&
+                    owner.kind == "Deployment" &&
+                    owner.name == object.metadata.name &&
+                    has(owner.uid) &&
+                    owner.uid.matches("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$") &&
+                    owner.uid != "00000000-0000-0000-0000-000000000000" &&
+                    has(owner.controller) && owner.controller &&
+                    has(owner.blockOwnerDeletion) && !owner.blockOwnerDeletion)"""
+        )
         variables = [
             {"name": "target", "expression": 'request.operation == "DELETE" ? oldObject : object'},
         ]
@@ -339,10 +356,9 @@ def serving_admission(namespace, approved_images):
                         "message": "Serving resources are immutable",
                     },
                     {
-                        "expression": """request.operation != "CREATE" ||
+                        "expression": f"""request.operation != "CREATE" ||
                         (size(object.metadata.annotations) == 1 &&
-                         (!has(object.metadata.ownerReferences) ||
-                            size(object.metadata.ownerReferences) == 0) &&
+                         {owners} &&
                          (!has(object.metadata.finalizers) ||
                             size(object.metadata.finalizers) == 0))""",
                         "message": "Unexpected generated Serving metadata",

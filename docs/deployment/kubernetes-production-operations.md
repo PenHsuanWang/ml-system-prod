@@ -53,7 +53,13 @@ A designated cluster administrator owns `admission.yaml`. It contains
 cluster-scoped ValidatingAdmissionPolicies and Deny bindings for the enrolled
 Control ServiceAccount, with fail-closed expression evaluation. It gates
 Deployment, Service and ConfigMap creation against the generated Serving
-identity and prevents updates by Control. Delete checks the stored resource
+identity and prevents updates by Control. The adapter creates the Deployment
+without owner references, then uses the Deployment UID returned by Kubernetes
+to create its same-name ConfigMap and Service. Each child must have exactly
+one `apps/v1` Deployment owner reference with that name, a nonzero UUID,
+`controller: true` and `blockOwnerDeletion: false`. CEL validates only the
+submitted reference. The adapter obtains the live Deployment UID and verifies
+the stored child references against it. Delete checks the stored resource
 identity. Keep the reserved `ml-serve-<32 hex digits>` family dedicated to
 controller-managed resources and audit other cluster principals able to modify
 it. Only the cluster administrator and release security operator should manage
@@ -239,7 +245,8 @@ replicas of other workloads or of Native Serving per generation.
 Keep disposable test manifests and credentials private. Test active admission
 with real adapter payloads using
 `ML_TEST_ADMISSION_KUBECONFIG` and `ML_TEST_ADMISSION_CONTEXT` against an
-explicitly approved disposable API server:
+explicitly approved disposable API server with the admission policy status
+and garbage collector controllers running.
 
 ```sh
 python -m pytest tests/k8s/test_production_admission.py -q
@@ -247,8 +254,10 @@ python -m pytest tests/k8s/test_production_admission.py -q
 
 The test creates two fresh synthetic namespaces and controller-specific
 policies with unique names. Dispose of the test server or clean up only those
-test-owned resources through the approved procedure. The test uses API dry-run
-for Deployment admission and cannot qualify Pod scheduling or CNI isolation.
+test-owned resources through the approved procedure. The test submits real
+adapter prepare and retire requests under the enrolled identity. It checks
+CEL type diagnostics, server dry-run denials and normal foreground cleanup.
+Pod scheduling, model readiness and CNI isolation require separate tests.
 Run separate site scenarios for CNI reachability and denial, effective RBAC,
 storage, MLflow CA and credentials, migration success/failure, credential
 revocation, node placement, request concurrency and rolling replacement.
