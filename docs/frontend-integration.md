@@ -50,8 +50,8 @@ python scripts/export_openapi.py \
 Interpret `manifest.json` fields strictly:
 
 - **`deployment_profile`:** Optional routes depend on server configuration. Do not use a schema exported from one profile (for example, base Management without ingestion) to drive a deployment running a different profile.
-- **`provenance_status` (`VERIFIED` vs. `UNVERIFIED`):** Local exports without build/container evidence are marked `UNVERIFIED` with `source_revision: null`. CI Compose acceptance exports bind the exact checked-out Git revision and running container local Docker image IDs (`local_docker_image_id`, not registry digests) to achieve `VERIFIED`.
-- **Integrity notice:** SHA-256 digests establish byte integrity relative to `manifest.json`; they are not cryptographic supply-chain signatures.
+- **`provenance_status` (`VERIFIED` vs. `UNVERIFIED`):** Local exports without build/container evidence — or self-declared JSON files supplied outside a matching trusted CI run (`GITHUB_ACTIONS=true` with matching `GITHUB_RUN_ID`) — are marked `UNVERIFIED` with `source_revision: null` and cannot satisfy `--require-verified-provenance`. CI Compose acceptance exports bind the exact checked-out Git revision and verify that running container local Docker image IDs match the Compose-built image IDs (`local_docker_image_id`, not registry digests) to achieve `VERIFIED`.
+- **Integrity vs. authenticity:** Offline `--verify-only` checks SHA-256 byte integrity, OpenAPI structure, and internal manifest provenance consistency; it does not provide cryptographic publisher authentication or supply-chain signatures.
 
 ## 2. Frontend Architecture Boundary
 
@@ -134,7 +134,16 @@ Public HTTP routes return one of three established error shapes depending on the
 
 Additional error-contract rules:
 
-- **`413 Payload Too Large`:** Application-wide `BodyLimitMiddleware` enforces 64 KiB on Management routes and 8 MiB on Prediction Gateway. The `413` JSON body (`{"error": {"code": "payload_too_large", "message": "Request body exceeds limit"}}`) omits `request_id`; read `X-Request-ID` from the HTTP response header.
+- **`413 Payload Too Large`:** Application-wide `BodyLimitMiddleware` (`src/api/ml_body_limit.py`) enforces 64 KiB on Management routes and 8 MiB on Prediction Gateway. The `413` JSON body omits `request_id`; read `X-Request-ID` from the HTTP response header:
+
+```json
+{
+  "code": "PAYLOAD_TOO_LARGE",
+  "message": "Request body is too large",
+  "retryable": false
+}
+```
+
 - **`422` correlation authority:** For `422` validation responses, use the `X-Request-ID` response header as the authoritative correlation ID (the shared validation handler may generate an independent body `request_id`).
 - **`frontend/auth-client.ts` limitation:** The existing lightweight client in [auth-client.ts](../frontend/auth-client.ts) only extracts `body.error?.code` and `body.error?.message` (falling back to `"http_error"`). Frontend modules calling ML domain routes must additionally parse top-level `code`, `message`, `retryable`, and FastAPI `detail` without modifying error semantics.
 
@@ -145,7 +154,7 @@ Do not treat `retryable: true` or HTTP `503` as blanket authorization to automat
 | Operation class | Safe retry rule |
 | --- | --- |
 | Read-only `GET` queries | Safe for bounded exponential backoff on transient `503` / `504` / `429`. |
-| `Idempotency-Key` submissions (`POST /api/v1/training/jobs`, `POST /api/v1/ingestion/jobs`, `POST /api/v1/datasets/build-jobs`) | Safe to retry with the **exact same** `Idempotency-Key` and canonical request payload. Reusing a key with a different payload returns `409`. Note that ingestion idempotency keys have no short-term expiry (`ingestion_keys` has no TTL) and are checked before source lookup. |
+| `Idempotency-Key` submissions (`POST /api/v1/training/jobs`, `POST /api/v1/ingestion/jobs`, `POST /api/v1/datasets/build-jobs`) | Safe to retry with the **exact same** `Idempotency-Key` and canonical request payload within each API's retention contract; reusing an active key with a different payload returns `409`. **Retention differs by service:** Training (`POST /api/v1/training/jobs`) has a default **86,400-second (24 h)** retention window — reusing an expired Training key may create a new job. Ingestion (`POST /api/v1/ingestion/jobs`, `ingestion_keys`) and Dataset Build (`POST /api/v1/datasets/build-jobs`, unique `key_digest`) store keys without a short-term TTL expiry (`expires_at` absent); ingestion replay is evaluated before source lookup. |
 | Immutable source version registration (`POST /api/v1/ingestion/sources`, `POST /api/v1/ingestion/sources/{source_id}/versions`) | No `Idempotency-Key` header. Repeating the identical canonical definition returns `201` preserving the current `enabled` flag; different configuration for an existing version returns `409`. Re-read `GET /api/v1/ingestion/sources/{source_id}/versions/{version}` after ambiguous `503`. |
 | State transitions & governance mutations (cancel, enable/disable, approve, deploy, rollback, login, register) | Do **not** blindly retry on ambiguous `503` or network timeout. Re-read durable resource state (`status_url`, bindings, deployments, or user record) before deciding whether to act again. |
 | Prediction (`POST /api/v1/prediction/predict`) | No idempotency-key or replay guarantee. A retry re-executes inference and may hit a newer deployment generation; always inspect returned `provenance`. |
@@ -173,9 +182,12 @@ Key contract details:
 
 - Catalog discovery is read-only and never registers sources, triggers ingestion, or grants permissions. It reports `version_discovery: "unavailable"` and uses Catalog-specific errors (`429 CAPACITY_EXCEEDED`, `503 CATALOG_UNAVAILABLE`, `504 CATALOG_TIMEOUT`).
 - Registered source versions are immutable, pin `delta_version` and extraction budgets, and always return `external_qualification: "not_verified"`. Unknown `connection_ref` returns `403 FORBIDDEN`.
-- Disabling a source version blocks new submissions while preserving in-flight jobs, published snapshots, and idempotent replays.
+- Disabling a source version blocks new submissions **and** queued/retry worker executions that have not yet passed pre-acquisition `for_execution` source validation (`SourceRejected`), while preserving already-published raw snapshots and idempotent replay of existing job metadata.
 - `snapshot_id` is pre-allocated at submission time, but `GET /api/v1/ingestion/jobs/{job_id}/result` returns `409 STALE_REVISION` until `state == "PUBLISHED"`. Corrupted stored snapshot metadata returns `503 DEPENDENCY_UNAVAILABLE`.
-- Pagination differs by route: `GET /api/v1/ingestion/sources` and `/sources/{source_id}/versions` preserve legacy `SourcePage` (`items`, `limit`, `offset`, `next_offset = offset + limit`, no `has_more`, SQL pagination precedes policy filtering), whereas `available-sources`, `jobs`, `snapshots`, and catalog routes use `{items, limit, next_offset, has_more}`.
+- Pagination differs across three established page shapes (do not assume one universal envelope):
+  - **`AvailableSourcePage` and Catalog pages** (`GET /api/v1/ingestion/available-sources`, `/api/v1/catalog/...`): `{items, limit, next_offset, has_more}`.
+  - **`MetadataPage`** (`GET /api/v1/ingestion/jobs`, `/api/v1/ingestion/snapshots`, `/api/v1/datasets`, `/api/v1/datasets/{dataset_id}/versions`, `/api/v1/datasets/build-jobs`, `/api/v1/training/jobs`, `/api/v1/model_registry/...`, `/api/v1/deployments`): `{items, limit, offset, next_offset}` (nullable `next_offset`, no `has_more`).
+  - **Legacy `SourcePage`** (`GET /api/v1/ingestion/sources`, `/api/v1/ingestion/sources/{source_id}/versions`): `{items, limit, offset, next_offset}` where `next_offset = offset + limit` (no `has_more`, SQL pagination precedes policy filtering).
 
 ## 8. Dataset Workflow
 
@@ -187,7 +199,9 @@ Dataset builds are explicit asynchronous operations and are never triggered auto
 3. Submit dataset build:        POST /api/v1/datasets/build-jobs  (Idempotency-Key + raw snapshot IDs & manifest digests)
 4. Poll build job:              GET  /api/v1/datasets/build-jobs/{job_id}
 5. Read build result:           GET  /api/v1/datasets/build-jobs/{job_id}/result
-6. Discover immutable dataset:  GET  /api/v1/datasets, /versions, /versions/{version}, /lineage
+6. Discover immutable dataset:  GET  /api/v1/datasets, /api/v1/datasets/{dataset_id}/versions,
+                                     /api/v1/datasets/{dataset_id}/versions/{version},
+                                     /api/v1/datasets/{dataset_id}/versions/{version}/lineage
 ```
 
 Pass the exact `snapshot_id` and `manifest_digest` returned by published raw snapshot metadata when submitting a dataset build.
@@ -213,12 +227,15 @@ Model promotion requires explicit verification and approval before deployment:
 
 - Discover registered bindings and immutable model versions via `GET /api/v1/model_registry/bindings`, `GET /api/v1/model_registry/models`, and `GET /api/v1/model_registry/models/{name}/versions`.
 - Inspect durable exact-bundle evaluation records (`GET /api/v1/model_registry/bindings/{binding_id}/evaluations`). Legacy `metrics_json` is a serialized JSON string; parse it defensively rather than assuming a normalized JSON object.
-- Submit approvals via `POST /api/v1/model_registry/approvals` matching the binding's immutable evidence and manifest digests for the target environment. Policy failures return explicit domain errors (`400`/`403`/`409`).
+- Submit approvals (requiring `ml:model:approve`) via either supported route:
+  - `POST /api/v1/model_registry/bindings/{binding_id}/approvals`
+  - `POST /api/v1/model_registry/models/{name}/versions/{version}/approvals`
+  Pass `evaluation_id` and target `environment`; the referenced evaluation must be `APPROVED_BY_POLICY` and match the binding's immutable evidence and manifest digest. Policy or evidence mismatches return explicit domain errors (`400`/`403`/`404`/`409`).
 
 ## 11. Deployment and Prediction Workflow
 
 ```text
-1. Request deployment (Management):  POST /api/v1/deployments  (approved binding_id + approval_id)
+1. Request deployment (Management):  POST /api/v1/deployments  (endpoint_id, model_binding_id, approval_id)
 2. Observe rollout (Management):     GET  /api/v1/deployments/{deployment_id}, GET /api/v1/deployments
 3. Roll back if needed (Management): POST /api/v1/deployments/{deployment_id}/rollback
 4. Discover endpoints (Gateway):     GET  /api/v1/prediction/endpoints  (ml:predict)

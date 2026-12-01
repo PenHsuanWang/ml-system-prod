@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib import request as urllib_request
 
 import httpx
@@ -30,10 +31,16 @@ from tests.ml.test_data_api_contract import (
     EXPECTED_DATASET_AUDIT_OPERATION_IDS,
     EXPECTED_PRB_OPERATION_IDS,
 )
+from tests.ml.test_openapi_contract import EXPECTED_CORE_AND_IDENTITY_OPERATION_IDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SYNTHETIC_REV_A = "a" * 40
 SYNTHETIC_REV_B = "b" * 40
+IMG_ID_A = "sha256:" + "1" * 64
+IMG_ID_B = "sha256:" + "2" * 64
+IMG_ID_MISMATCH = "sha256:" + "9" * 64
+REGISTRY_DIGEST_A = "registry.example.invalid/ml-system/app@sha256:" + "3" * 64
+REGISTRY_DIGEST_B = "registry.example.invalid/ml-system/app@sha256:" + "4" * 64
 
 
 def _minimal_openapi(role: str, *, extra_paths: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -69,7 +76,10 @@ def _minimal_openapi(role: str, *, extra_paths: dict[str, Any] | None = None) ->
                 }
             },
             "/api/v1/model_registry/models": {
-                "get": {"operationId": "list_models", "responses": {"200": {"description": "ok"}}}
+                "get": {
+                    "operationId": "list_models",
+                    "responses": {"200": {"description": "ok"}},
+                }
             },
             "/api/v1/deployments": {
                 "get": {
@@ -186,36 +196,44 @@ def _write_provenance(
     *,
     mgmt_url: str = "http://management.local:8000",
     pred_url: str = "http://prediction.local:8001",
+    evidence_type: str = "ci-compose-build",
     checked_out: str | None = SYNTHETIC_REV_A,
+    ci_run_id: str | None = "123456",
     mgmt_rev: str | None = SYNTHETIC_REV_A,
     pred_rev: str | None = SYNTHETIC_REV_A,
-    mgmt_verified: bool = True,
-    pred_verified: bool = True,
+    mgmt_img: str = IMG_ID_A,
+    mgmt_built_img: str | None = IMG_ID_A,
+    pred_img: str = IMG_ID_B,
+    pred_built_img: str | None = IMG_ID_B,
     image_type: str = "local_docker_image_id",
+    evidence_source: str = "ci-single-checkout-docker-compose-build",
+    extra_service_fields: dict[str, Any] | None = None,
 ) -> Path:
+    mgmt_entry: dict[str, Any] = {
+        "endpoint": mgmt_url,
+        "source_revision": mgmt_rev,
+        "image_identity": mgmt_img,
+        "built_image_identity": mgmt_built_img,
+        "image_identity_type": image_type,
+        "evidence_source": evidence_source,
+    }
+    pred_entry: dict[str, Any] = {
+        "endpoint": pred_url,
+        "source_revision": pred_rev,
+        "image_identity": pred_img,
+        "built_image_identity": pred_built_img,
+        "image_identity_type": image_type,
+        "evidence_source": evidence_source,
+    }
+    if extra_service_fields:
+        mgmt_entry.update(extra_service_fields)
+        pred_entry.update(extra_service_fields)
     payload: dict[str, Any] = {
         "provenance_version": 1,
-        "evidence_type": "ci-compose-build",
+        "evidence_type": evidence_type,
         "checked_out_revision": checked_out,
-        "ci_run_id": "123456",
-        "services": {
-            "management": {
-                "endpoint": mgmt_url,
-                "source_revision": mgmt_rev,
-                "revision_verified": mgmt_verified,
-                "image_identity": "sha256:" + "1" * 64,
-                "image_identity_type": image_type,
-                "evidence_source": "ci-single-checkout-docker-compose-build",
-            },
-            "prediction": {
-                "endpoint": pred_url,
-                "source_revision": pred_rev,
-                "revision_verified": pred_verified,
-                "image_identity": "sha256:" + "2" * 64,
-                "image_identity_type": image_type,
-                "evidence_source": "ci-single-checkout-docker-compose-build",
-            },
-        },
+        "ci_run_id": ci_run_id,
+        "services": {"management": mgmt_entry, "prediction": pred_entry},
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
@@ -246,7 +264,6 @@ def test_successful_export_deterministic_hashes_and_unverified_default(tmp_path:
     assert (out_a / PREDICTION_FILE).read_bytes() == (out_b / PREDICTION_FILE).read_bytes()
     assert (out_a / MANIFEST_FILE).read_bytes() == (out_b / MANIFEST_FILE).read_bytes()
 
-    # Exact SHA-256 and untouched semantic fields (servers, array order).
     mgmt_bytes = (out_a / MANAGEMENT_FILE).read_bytes()
     pred_bytes = (out_a / PREDICTION_FILE).read_bytes()
     assert manifest_a["provenance_status"] == "UNVERIFIED"
@@ -266,18 +283,51 @@ def test_successful_export_deterministic_hashes_and_unverified_default(tmp_path:
         verify_bundle(out_a, require_verified_provenance=True)
 
 
-def test_verified_and_mismatched_provenance_semantics(tmp_path: Path) -> None:
+def test_provenance_trust_boundary_rejects_self_declared_files_and_validates_ci_and_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
     transport = _mock_transport(_standard_routes())
-    prov_ok = _write_provenance(tmp_path / "prov-ok.json")
-    out_ok = tmp_path / "verified-bundle"
+    prov_file = _write_provenance(tmp_path / "self-declared.json")
 
+    # Outside a matching trusted CI context, a self-declared JSON cannot satisfy VERIFIED.
+    unverified_manifest = export_contracts(
+        management_url="http://management.local:8000",
+        prediction_url="http://prediction.local:8001",
+        output_dir=tmp_path / "self-declared-out",
+        profile="local-dev",
+        provenance_file=prov_file,
+        transport=transport,
+    )
+    assert unverified_manifest["provenance_status"] == "UNVERIFIED"
+    assert unverified_manifest["source_revision"] is None
+    assert any(
+        "unverified operator declaration" in note for note in unverified_manifest["limitations"]
+    )
+
+    with pytest.raises(ExportError, match="VERIFIED"):
+        export_contracts(
+            management_url="http://management.local:8000",
+            prediction_url="http://prediction.local:8001",
+            output_dir=tmp_path / "self-declared-blocked",
+            profile="local-dev",
+            provenance_file=prov_file,
+            require_verified_provenance=True,
+            transport=transport,
+        )
+    assert not (tmp_path / "self-declared-blocked").exists()
+
+    # Inside a matching trusted CI run with matching built and running image IDs -> VERIFIED.
+    out_ok = tmp_path / "verified-bundle"
     manifest = export_contracts(
         management_url="http://management.local:8000",
         prediction_url="http://prediction.local:8001",
         output_dir=out_ok,
         profile="compose-acceptance",
-        provenance_file=prov_ok,
+        provenance_file=prov_file,
         require_verified_provenance=True,
+        trusted_ci_run_id="123456",
         transport=transport,
     )
     assert manifest["provenance_status"] == "VERIFIED"
@@ -289,39 +339,160 @@ def test_verified_and_mismatched_provenance_semantics(tmp_path: Path) -> None:
         == SYNTHETIC_REV_A
     )
 
-    # Differing service revisions must never receive a shared VERIFIED source_revision.
-    prov_split = _write_provenance(
-        tmp_path / "prov-split.json", mgmt_rev=SYNTHETIC_REV_A, pred_rev=SYNTHETIC_REV_B
+    # Mismatched built vs running container image ID downgrades to UNVERIFIED.
+    prov_img_drift = _write_provenance(
+        tmp_path / "prov-img-drift.json", pred_built_img=IMG_ID_MISMATCH
     )
-    out_split = tmp_path / "split-bundle"
-    split_manifest = export_contracts(
-        management_url="http://management.local:8000",
-        prediction_url="http://prediction.local:8001",
-        output_dir=out_split,
-        profile="compose-acceptance",
-        provenance_file=prov_split,
-        transport=transport,
-    )
-    assert split_manifest["provenance_status"] == "UNVERIFIED"
-    assert split_manifest["source_revision"] is None
-    assert split_manifest["contracts"]["management"]["source_revision"] == SYNTHETIC_REV_A
-    assert split_manifest["contracts"]["prediction"]["source_revision"] == SYNTHETIC_REV_B
-
     with pytest.raises(ExportError, match="VERIFIED"):
         export_contracts(
             management_url="http://management.local:8000",
             prediction_url="http://prediction.local:8001",
-            output_dir=tmp_path / "rejected-split",
+            output_dir=tmp_path / "img-drift-out",
             profile="compose-acceptance",
-            provenance_file=prov_split,
+            provenance_file=prov_img_drift,
             require_verified_provenance=True,
+            trusted_ci_run_id="123456",
             transport=transport,
         )
-    assert not (tmp_path / "rejected-split").exists()
+
+    # Differing service revisions must never receive a shared VERIFIED source_revision.
+    prov_split = _write_provenance(
+        tmp_path / "prov-split.json", mgmt_rev=SYNTHETIC_REV_A, pred_rev=SYNTHETIC_REV_B
+    )
+    split_manifest = export_contracts(
+        management_url="http://management.local:8000",
+        prediction_url="http://prediction.local:8001",
+        output_dir=tmp_path / "split-bundle",
+        profile="compose-acceptance",
+        provenance_file=prov_split,
+        trusted_ci_run_id="123456",
+        transport=transport,
+    )
+    assert split_manifest["provenance_status"] == "UNVERIFIED"
+    assert split_manifest["source_revision"] is None
+
+    # Release-image provenance reuses OCI label + /etc/ml-system-source-revision + registry digest.
+    prov_release = _write_provenance(
+        tmp_path / "prov-release.json",
+        evidence_type="release-image-inspect",
+        mgmt_img=REGISTRY_DIGEST_A,
+        mgmt_built_img=REGISTRY_DIGEST_A,
+        pred_img=REGISTRY_DIGEST_B,
+        pred_built_img=REGISTRY_DIGEST_B,
+        image_type="registry_image_digest",
+        evidence_source="oci-label-and-etc-revision",
+        extra_service_fields={
+            "oci_revision_label": SYNTHETIC_REV_A,
+            "etc_source_revision": SYNTHETIC_REV_A,
+        },
+    )
+    release_manifest = export_contracts(
+        management_url="http://management.local:8000",
+        prediction_url="http://prediction.local:8001",
+        output_dir=tmp_path / "release-bundle",
+        profile="production",
+        provenance_file=prov_release,
+        require_verified_provenance=True,
+        trusted_ci_run_id="123456",
+        transport=transport,
+    )
+    assert release_manifest["provenance_status"] == "VERIFIED"
+    assert release_manifest["contracts"]["management"]["image_identity_type"] == (
+        "registry_image_digest"
+    )
+
+    # Mislabeling a local Docker image ID as a registry digest is rejected.
+    prov_mislabeled = _write_provenance(
+        tmp_path / "prov-mislabeled.json",
+        mgmt_img=IMG_ID_A,
+        mgmt_built_img=IMG_ID_A,
+        pred_img=IMG_ID_B,
+        pred_built_img=IMG_ID_B,
+        image_type="registry_image_digest",
+    )
+    with pytest.raises(ExportError, match="registry_image_digest"):
+        export_contracts(
+            management_url="http://management.local:8000",
+            prediction_url="http://prediction.local:8001",
+            output_dir=tmp_path / "mislabeled-out",
+            provenance_file=prov_mislabeled,
+            trusted_ci_run_id="123456",
+            transport=transport,
+        )
 
 
-def test_proxy_prefixed_url_resolution_preserves_prefix_and_rejects_escape(tmp_path: Path) -> None:
-    # Both root_path-prefixed (/management/openapi.json) and unprefixed (/openapi.json) work safely.
+def test_verify_bundle_rejects_forged_or_inconsistent_verified_manifests(tmp_path: Path) -> None:
+    transport = _mock_transport(_standard_routes())
+
+    # 1. Relabeling an UNVERIFIED manifest as VERIFIED must fail verify_bundle().
+    unverified_dir = tmp_path / "relabel"
+    export_contracts(
+        management_url="http://management.local:8000",
+        prediction_url="http://prediction.local:8001",
+        output_dir=unverified_dir,
+        profile="local-dev",
+        transport=transport,
+    )
+    manifest_path = unverified_dir / MANIFEST_FILE
+    relabelled = json.loads(manifest_path.read_text(encoding="utf-8"))
+    relabelled["provenance_status"] = "VERIFIED"
+    manifest_path.write_text(json.dumps(relabelled, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ExportError, match="source_revision"):
+        verify_bundle(unverified_dir)
+
+    # Start from a genuinely valid VERIFIED manifest to test each individual corruption vector.
+    base_dir = tmp_path / "verified-base"
+    prov_file = _write_provenance(tmp_path / "prov.json")
+    export_contracts(
+        management_url="http://management.local:8000",
+        prediction_url="http://prediction.local:8001",
+        output_dir=base_dir,
+        profile="compose-acceptance",
+        provenance_file=prov_file,
+        require_verified_provenance=True,
+        trusted_ci_run_id="123456",
+        transport=transport,
+    )
+    valid_manifest = json.loads((base_dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+
+    def assert_mutation_rejected(mutator: Any, match: str) -> None:
+        mutated = json.loads(json.dumps(valid_manifest))
+        mutator(mutated)
+        (base_dir / MANIFEST_FILE).write_text(
+            json.dumps(mutated, indent=2) + "\n", encoding="utf-8"
+        )
+        with pytest.raises(ExportError, match=match):
+            verify_bundle(base_dir)
+
+    # 2. Missing verified source_revision.
+    assert_mutation_rejected(
+        lambda m: m.__setitem__("source_revision", None), "40-char source_revision"
+    )
+    # 3. Mismatched service revisions.
+    assert_mutation_rejected(
+        lambda m: m["contracts"]["prediction"].__setitem__("source_revision", SYNTHETIC_REV_B),
+        "does not match top-level source_revision",
+    )
+    # 4. Inconsistent per-service provenance_status.
+    assert_mutation_rejected(
+        lambda m: m["contracts"]["management"].__setitem__("provenance_status", "UNVERIFIED"),
+        "requires management provenance_status to be VERIFIED",
+    )
+    # 5. Invalid image identity format.
+    assert_mutation_rejected(
+        lambda m: m["contracts"]["management"].__setitem__("image_identity", "not-a-sha256"),
+        "local_docker_image_id",
+    )
+    # 6. Built image identity mismatch.
+    assert_mutation_rejected(
+        lambda m: m["contracts"]["prediction"].__setitem__("built_image_identity", IMG_ID_MISMATCH),
+        "built_image_identity must match image_identity",
+    )
+
+
+def test_proxy_prefixed_url_resolution_preserves_prefix_and_blocks_dot_segment_escape(
+    tmp_path: Path,
+) -> None:
     assert (
         resolve_openapi_url(
             "https://ml.example.invalid/management", "/management/openapi.json", "management"
@@ -332,24 +503,19 @@ def test_proxy_prefixed_url_resolution_preserves_prefix_and_rejects_escape(tmp_p
         resolve_openapi_url("https://ml.example.invalid/management", "/openapi.json", "management")
         == "https://ml.example.invalid/management/openapi.json"
     )
-    with pytest.raises(ExportError, match="cross-origin"):
-        resolve_openapi_url(
-            "https://ml.example.invalid/management",
-            "https://evil.example.invalid/openapi.json",
-            "management",
-        )
-    with pytest.raises(ExportError, match="protocol-relative"):
-        resolve_openapi_url(
-            "https://ml.example.invalid/management",
-            "//evil.example.invalid/openapi.json",
-            "management",
-        )
-    with pytest.raises(ExportError, match="outside configured base prefix"):
-        resolve_openapi_url(
-            "https://ml.example.invalid/management",
-            "https://ml.example.invalid/other/openapi.json",
-            "management",
-        )
+    for bad_url, match in (
+        ("https://evil.example.invalid/openapi.json", "cross-origin"),
+        ("//evil.example.invalid/openapi.json", "protocol-relative"),
+        ("https://ml.example.invalid/other/openapi.json", "outside configured base prefix"),
+        ("/management/../other/openapi.json", "dot-segment traversal"),
+        ("../other/openapi.json", "dot-segment traversal"),
+        ("/management/./../other/openapi.json", "dot-segment traversal"),
+        ("/management/%2e%2e/other/openapi.json", "dot-segment traversal"),
+        ("https://ml.example.invalid/management/../other/openapi.json", "dot-segment traversal"),
+        ("/management\\..\\other/openapi.json", "invalid path separator"),
+    ):
+        with pytest.raises(ExportError, match=match):
+            resolve_openapi_url("https://ml.example.invalid/management", bad_url, "management")
 
     routes = _standard_routes(
         mgmt_base="https://ml.example.invalid/management",
@@ -569,7 +735,6 @@ def test_exporter_rejects_failure_conditions(
 
 
 def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Path) -> None:
-    # Oversized response rejected cleanly.
     routes = _standard_routes()
     routes["http://management.local:8000/openapi.json"] = httpx.Response(
         200, content=b"{" + b" " * 4096 + b"}"
@@ -583,7 +748,6 @@ def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Pat
             transport=_mock_transport(routes),
         )
 
-    # Embedded credentials in URL rejected.
     with pytest.raises(ExportError, match="embedded credentials"):
         export_contracts(
             management_url="http://user:pass@management.local:8000",
@@ -592,7 +756,6 @@ def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Pat
             transport=_mock_transport(_standard_routes()),
         )
 
-    # Forbidden sensitive key in provenance rejected.
     bad_prov = tmp_path / "bad-prov.json"
     bad_prov.write_text(json.dumps({"provenance_version": 1, "env": {"SECRET": "x"}}))
     with pytest.raises(ExportError, match="forbidden key"):
@@ -604,7 +767,6 @@ def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Pat
             transport=_mock_transport(_standard_routes()),
         )
 
-    # Mismatched provenance endpoint rejected.
     wrong_ep = _write_provenance(tmp_path / "wrong-ep.json", mgmt_url="http://different-host:8000")
     with pytest.raises(ExportError, match="does not match the exported service URL"):
         export_contracts(
@@ -616,7 +778,23 @@ def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Pat
         )
 
 
-def test_atomic_publication_preserves_prior_bundle_and_detects_tampering(tmp_path: Path) -> None:
+def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path) -> None:
+    # 1. Symlink destination must be rejected BEFORE resolving paths.
+    real_target = tmp_path / "real-target"
+    real_target.mkdir()
+    link_dest = tmp_path / "symlink-contracts"
+    link_dest.symlink_to(real_target, target_is_directory=True)
+    with pytest.raises(ExportError, match="symlink destination"):
+        export_contracts(
+            management_url="http://management.local:8000",
+            prediction_url="http://prediction.local:8001",
+            output_dir=link_dest,
+            replace=True,
+            transport=_mock_transport(_standard_routes()),
+        )
+    assert list(real_target.iterdir()) == []
+
+    # 2. Create initial valid bundle.
     dest = tmp_path / "contracts"
     export_contracts(
         management_url="http://management.local:8000",
@@ -654,7 +832,57 @@ def test_atomic_publication_preserves_prior_bundle_and_detects_tampering(tmp_pat
     assert (dest / MANAGEMENT_FILE).read_bytes() == original_mgmt
     assert (dest / MANIFEST_FILE).read_bytes() == original_manifest
 
-    # Refuses to replace a directory with arbitrary non-contract files.
+    # 3. Promotion rename failure restores previous valid bundle automatically.
+    real_rename = os.rename
+    calls = {"count": 0}
+
+    def fail_second_rename(src: Any, dst: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError("simulated promotion failure")
+        real_rename(src, dst)
+
+    with patch("scripts.export_openapi.os.rename", side_effect=fail_second_rename):
+        with pytest.raises(ExportError, match="Failed to promote"):
+            export_contracts(
+                management_url="http://management.local:8000",
+                prediction_url="http://prediction.local:8001",
+                output_dir=dest,
+                profile="failed-promote",
+                replace=True,
+                transport=_mock_transport(_standard_routes()),
+            )
+    assert (dest / MANAGEMENT_FILE).read_bytes() == original_mgmt
+    assert (dest / MANIFEST_FILE).read_bytes() == original_manifest
+
+    # 4. If both promotion AND backup restoration fail, backup is preserved intact on disk.
+    calls_both = {"count": 0}
+
+    def fail_promote_and_restore(src: Any, dst: Any) -> None:
+        calls_both["count"] += 1
+        if calls_both["count"] >= 2:
+            raise OSError("simulated double failure")
+        real_rename(src, dst)
+
+    with patch("scripts.export_openapi.os.rename", side_effect=fail_promote_and_restore):
+        with pytest.raises(ExportError, match="recoverable backup preserved at") as exc_info:
+            export_contracts(
+                management_url="http://management.local:8000",
+                prediction_url="http://prediction.local:8001",
+                output_dir=dest,
+                profile="failed-restore",
+                replace=True,
+                transport=_mock_transport(_standard_routes()),
+            )
+    backup_dirs = list(tmp_path.glob(".contracts.backup-*"))
+    assert len(backup_dirs) == 1
+    assert str(backup_dirs[0]) in str(exc_info.value)
+    assert (backup_dirs[0] / MANAGEMENT_FILE).read_bytes() == original_mgmt
+    assert (backup_dirs[0] / MANIFEST_FILE).read_bytes() == original_manifest
+    # Restore manually for subsequent assertions.
+    real_rename(backup_dirs[0], dest)
+
+    # 5. Refuses to replace a directory with arbitrary non-contract files.
     user_dir = tmp_path / "user-files"
     user_dir.mkdir()
     (user_dir / "keep.txt").write_text("important", encoding="utf-8")
@@ -668,7 +896,7 @@ def test_atomic_publication_preserves_prior_bundle_and_detects_tampering(tmp_pat
         )
     assert (user_dir / "keep.txt").read_text(encoding="utf-8") == "important"
 
-    # Explicit --replace updates contract-only directory cleanly.
+    # 6. Explicit --replace updates contract-only directory cleanly, and tampering is detected.
     replaced = export_contracts(
         management_url="http://management.local:8000",
         prediction_url="http://prediction.local:8001",
@@ -679,7 +907,6 @@ def test_atomic_publication_preserves_prior_bundle_and_detects_tampering(tmp_pat
     )
     assert replaced["deployment_profile"] == "replaced"
 
-    # Tampered artifact is caught by verify_bundle and CLI --verify-only.
     (dest / PREDICTION_FILE).write_bytes(b'{"tampered": true}\n')
     with pytest.raises(ExportError, match="Digest mismatch"):
         verify_bundle(dest)
@@ -717,7 +944,6 @@ def test_live_network_http_export_against_real_management_and_gateway_factories(
     server_script = resolved_tmp / "run_live_pair.py"
     server_script.write_text(
         f"""
-import sys
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -816,6 +1042,8 @@ if __name__ == "__main__":
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT)
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("GITHUB_RUN_ID", None)
     proc = subprocess.Popen(
         [sys.executable, str(server_script)],
         env=env,
@@ -854,7 +1082,6 @@ if __name__ == "__main__":
         assert summary["provenance_status"] == "UNVERIFIED"
         assert summary["source_revision"] is None
 
-        # Verify bundle via CLI --verify-only.
         verify_cli = subprocess.run(
             [
                 sys.executable,
@@ -870,20 +1097,29 @@ if __name__ == "__main__":
         )
         assert verify_cli.returncode == 0, f"Verify failed: {verify_cli.stderr}"
 
-        # Exported schemas preserve PR B and Dataset operation IDs and Gateway routes.
+        # Assert required PR A, PR B, Dataset, and Gateway operation IDs (no brittle path counts).
         mgmt_spec = json.loads((bundle_dir / MANAGEMENT_FILE).read_text(encoding="utf-8"))
         pred_spec = json.loads((bundle_dir / PREDICTION_FILE).read_text(encoding="utf-8"))
-        assert len(mgmt_spec["paths"]) == 67
-        assert len(pred_spec["paths"]) == 7
+
         for (method, path), op_id in {
+            **EXPECTED_CORE_AND_IDENTITY_OPERATION_IDS,
             **EXPECTED_PRB_OPERATION_IDS,
             **EXPECTED_DATASET_AUDIT_OPERATION_IDS,
         }.items():
+            assert path in mgmt_spec["paths"], f"Missing required Management path: {path}"
             assert mgmt_spec["paths"][path][method]["operationId"] == op_id
-        assert (
-            pred_spec["paths"]["/api/v1/prediction/predict"]["post"]["operationId"]
-            == "predict_api_v1_prediction_predict_post"
-        )
+
+        expected_gateway_ops = {
+            ("get", "/api/v1/platform/info"): "get_platform_info",
+            ("get", "/api/v1/platform/capabilities"): "list_platform_capabilities",
+            ("post", "/api/v1/prediction/predict"): "predict_api_v1_prediction_predict_post",
+            ("get", "/api/v1/prediction/endpoints"): "list_prediction_endpoints",
+            ("get", "/health/live"): "live_health_live_get",
+            ("get", "/health/ready"): "ready_health_ready_get",
+        }
+        for (method, path), op_id in expected_gateway_ops.items():
+            assert path in pred_spec["paths"], f"Missing required Gateway path: {path}"
+            assert pred_spec["paths"][path][method]["operationId"] == op_id
     finally:
         proc.terminate()
         try:

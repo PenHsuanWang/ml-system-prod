@@ -266,12 +266,25 @@ jobs:
       - name: Export and verify OpenAPI contract bundle
         if: success()
         run: |
+          set -euo pipefail
+          COMPOSE="docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p ml-acceptance-${GITHUB_RUN_ID}"
           CHECKED_OUT_REV="$(git rev-parse HEAD)"
-          MGMT_CID="$(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -q management)"
-          GW_CID="$(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -q gateway)"
-          MGMT_IMG="$(docker inspect --format '{{.Image}}' "$MGMT_CID")"
-          GW_IMG="$(docker inspect --format '{{.Image}}' "$GW_CID")"
-          CHECKED_OUT_REV="$CHECKED_OUT_REV" MGMT_IMG="$MGMT_IMG" GW_IMG="$GW_IMG" python - <<'PY'
+          EXPECTED_MGMT_REF="$($COMPOSE images -q management | head -n 1)"
+          EXPECTED_GW_REF="$($COMPOSE images -q gateway | head -n 1)"
+          EXPECTED_MGMT_IMG="$(docker image inspect --format '{{.Id}}' "$EXPECTED_MGMT_REF")"
+          EXPECTED_GW_IMG="$(docker image inspect --format '{{.Id}}' "$EXPECTED_GW_REF")"
+          MGMT_CID="$($COMPOSE ps -q management)"
+          GW_CID="$($COMPOSE ps -q gateway)"
+          RUNNING_MGMT_IMG="$(docker inspect --format '{{.Image}}' "$MGMT_CID")"
+          RUNNING_GW_IMG="$(docker inspect --format '{{.Image}}' "$GW_CID")"
+          test -n "$EXPECTED_MGMT_IMG" && test "$EXPECTED_MGMT_IMG" = "$RUNNING_MGMT_IMG"
+          test -n "$EXPECTED_GW_IMG" && test "$EXPECTED_GW_IMG" = "$RUNNING_GW_IMG"
+          CHECKED_OUT_REV="$CHECKED_OUT_REV" \
+            EXPECTED_MGMT_IMG="$EXPECTED_MGMT_IMG" \
+            RUNNING_MGMT_IMG="$RUNNING_MGMT_IMG" \
+            EXPECTED_GW_IMG="$EXPECTED_GW_IMG" \
+            RUNNING_GW_IMG="$RUNNING_GW_IMG" \
+            python - <<'PY'
           import json, os
           from pathlib import Path
 
@@ -285,16 +298,16 @@ jobs:
                   "management": {
                       "endpoint": "http://management:8000",
                       "source_revision": rev,
-                      "revision_verified": True,
-                      "image_identity": os.environ["MGMT_IMG"],
+                      "built_image_identity": os.environ["EXPECTED_MGMT_IMG"],
+                      "image_identity": os.environ["RUNNING_MGMT_IMG"],
                       "image_identity_type": "local_docker_image_id",
                       "evidence_source": "ci-single-checkout-docker-compose-build",
                   },
                   "prediction": {
                       "endpoint": "http://control:8001",
                       "source_revision": rev,
-                      "revision_verified": True,
-                      "image_identity": os.environ["GW_IMG"],
+                      "built_image_identity": os.environ["EXPECTED_GW_IMG"],
+                      "image_identity": os.environ["RUNNING_GW_IMG"],
                       "image_identity_type": "local_docker_image_id",
                       "evidence_source": "ci-single-checkout-docker-compose-build",
                   },
@@ -303,7 +316,10 @@ jobs:
           out = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"]) / "contracts-provenance.json"
           out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
           PY
-          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance \
+          $COMPOSE run --rm --no-deps \
+            -e GITHUB_ACTIONS="${GITHUB_ACTIONS}" \
+            -e GITHUB_RUN_ID="${GITHUB_RUN_ID}" \
+            acceptance \
             python scripts/export_openapi.py \
               --management-url http://management:8000 \
               --prediction-url http://control:8001 \
@@ -311,7 +327,7 @@ jobs:
               --profile compose-acceptance \
               --provenance-file /app/var/contracts-provenance.json \
               --require-verified-provenance
-          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance \
+          $COMPOSE run --rm --no-deps acceptance \
             python scripts/export_openapi.py \
               --verify-only \
               --output-dir /app/var/contracts \
@@ -321,6 +337,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: frontend-api-contracts-compose-acceptance
+          if-no-files-found: error
           retention-days: 14
           path: |
             var/acceptance-stack-data/contracts/management.openapi.json

@@ -5,9 +5,16 @@ Collects OpenAPI schemas directly from running HTTP applications via
 validates application roles and structural integrity, writes deterministic
 JSON artifacts with SHA-256 digests, and publishes an all-or-nothing bundle.
 
-A successful export does not by itself establish verified deployment provenance
-or frontend readiness; provenance is marked ``UNVERIFIED`` unless supported
-build/deployment evidence matching both exported endpoints is validated.
+Trust boundary:
+- HTTP OpenAPI retrieval alone establishes neither runtime source revision nor
+  frontend readiness; exports without trusted CI build-to-container evidence are
+  marked ``UNVERIFIED`` with ``source_revision: null``.
+- Self-declared provenance JSON files supplied outside a matching trusted CI
+  execution context (``GITHUB_ACTIONS=true`` with matching ``GITHUB_RUN_ID``)
+  cannot independently establish ``VERIFIED`` status.
+- Offline ``--verify-only`` checks artifact SHA-256 integrity, OpenAPI
+  structure, and internal manifest consistency; it does not provide
+  cryptographic publisher authentication.
 """
 
 from __future__ import annotations
@@ -16,13 +23,14 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import httpx
 
@@ -42,6 +50,10 @@ HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "options", "h
 PROFILE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 HEX_40_PATTERN = re.compile(r"^[a-f0-9]{40}$")
 HEX_64_PATTERN = re.compile(r"^[a-f0-9]{64}$")
+LOCAL_DOCKER_IMAGE_ID_PATTERN = re.compile(r"^sha256:[a-f0-9]{64}$")
+REGISTRY_IMAGE_DIGEST_PATTERN = re.compile(
+    r"^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+)?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$"
+)
 SAFE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,127}$")
 ALLOWED_EVIDENCE_TYPES = frozenset({"ci-compose-build", "release-image-inspect"})
 ALLOWED_IMAGE_IDENTITY_TYPES = frozenset({"local_docker_image_id", "registry_image_digest"})
@@ -123,6 +135,7 @@ class ServiceProvenance:
     source_revision: str | None
     revision_verified: bool
     image_identity: str | None
+    built_image_identity: str | None
     image_identity_type: str | None
     evidence_source: str | None
 
@@ -138,6 +151,38 @@ class BundleProvenance:
     ci_run_id: str | None
     services: dict[str, ServiceProvenance]
     limitations: tuple[str, ...]
+
+
+def validate_image_identity(
+    image_identity: Any,
+    image_identity_type: Any,
+    label: str,
+) -> tuple[str | None, str | None]:
+    """Validate image identity format strictly against its declared identity type.
+
+    :param image_identity: Image identifier string or ``None``.
+    :param image_identity_type: Declared identity type or ``None``.
+    :param label: Context label for safe error reporting.
+    :return: Validated ``(image_identity, image_identity_type)`` tuple.
+    :raises ExportError: If the identity type is invalid or the value does not match its format.
+    """
+    if image_identity is None:
+        if image_identity_type is not None:
+            raise ExportError(f"{label} image_identity_type requires image_identity")
+        return None, None
+    if not isinstance(image_identity, str) or not image_identity:
+        raise ExportError(f"{label} image_identity must be a non-empty string")
+    if image_identity_type not in ALLOWED_IMAGE_IDENTITY_TYPES:
+        raise ExportError(f"{label} image_identity_type is invalid")
+    if image_identity_type == "local_docker_image_id":
+        if not LOCAL_DOCKER_IMAGE_ID_PATTERN.fullmatch(image_identity):
+            raise ExportError(f"{label} local_docker_image_id must match sha256:<64-hex>")
+    elif image_identity_type == "registry_image_digest":
+        if not REGISTRY_IMAGE_DIGEST_PATTERN.fullmatch(image_identity):
+            raise ExportError(
+                f"{label} registry_image_digest must be a qualified repository@sha256:<64-hex>"
+            )
+    return image_identity, image_identity_type
 
 
 def validate_base_url(raw_url: str, label: str) -> str:
@@ -159,8 +204,29 @@ def validate_base_url(raw_url: str, label: str) -> str:
         raise ExportError(f"{label} URL must include a host")
     if parsed.query or parsed.fragment:
         raise ExportError(f"{label} URL must not contain query parameters or fragments")
+    if "\\" in parsed.path or ".." in unquote(parsed.path).split("/"):
+        raise ExportError(f"{label} URL path contains unsafe segments")
     normalized_path = parsed.path.rstrip("/")
     return urlunsplit((parsed.scheme, parsed.netloc, normalized_path, "", ""))
+
+
+def _validate_and_normalize_path(raw_path: str, base_prefix: str, label: str) -> str:
+    """Normalize a URL path and guarantee it cannot escape ``base_prefix`` via dot segments."""
+    decoded = unquote(raw_path)
+    if "\\" in raw_path or "\\" in decoded:
+        raise ExportError(f"{label} advertised openapi_url with invalid path separator")
+    raw_segments = raw_path.split("/")
+    decoded_segments = decoded.split("/")
+    if any(seg in {".", ".."} for seg in raw_segments) or any(
+        seg in {".", ".."} for seg in decoded_segments
+    ):
+        raise ExportError(f"{label} advertised openapi_url with dot-segment traversal")
+    normalized = posixpath.normpath(raw_path)
+    if not normalized.startswith("/"):
+        normalized = "/" + normalized
+    if base_prefix and not (normalized == base_prefix or normalized.startswith(base_prefix + "/")):
+        raise ExportError(f"{label} advertised openapi_url outside configured base prefix")
+    return normalized
 
 
 def resolve_openapi_url(base_url: str, advertised_url: str, label: str) -> str:
@@ -182,24 +248,20 @@ def resolve_openapi_url(base_url: str, advertised_url: str, label: str) -> str:
     parsed = urlsplit(candidate)
     if parsed.username is not None or parsed.password is not None:
         raise ExportError(f"{label} advertised openapi_url with embedded credentials")
+    if parsed.fragment:
+        raise ExportError(f"{label} advertised openapi_url with fragment")
     if parsed.scheme or parsed.netloc:
         if parsed.scheme != base.scheme or parsed.netloc != base.netloc:
             raise ExportError(f"{label} advertised cross-origin openapi_url")
-        path = parsed.path
-        if base_prefix and not (path == base_prefix or path.startswith(base_prefix + "/")):
-            raise ExportError(f"{label} advertised openapi_url outside configured base prefix")
+        path = _validate_and_normalize_path(parsed.path or "/", base_prefix, label)
         return urlunsplit((base.scheme, base.netloc, path, parsed.query, ""))
-    if parsed.fragment:
-        raise ExportError(f"{label} advertised openapi_url with fragment")
     if candidate.startswith("/"):
-        if base_prefix and not (
-            parsed.path == base_prefix or parsed.path.startswith(base_prefix + "/")
-        ):
-            path = base_prefix + parsed.path
-        else:
-            path = parsed.path
+        raw_path = parsed.path
+        if base_prefix and not (raw_path == base_prefix or raw_path.startswith(base_prefix + "/")):
+            raw_path = base_prefix + raw_path
     else:
-        path = (base_prefix + "/" if base_prefix else "/") + parsed.path.lstrip("/")
+        raw_path = (base_prefix + "/" if base_prefix else "/") + parsed.path.lstrip("/")
+    path = _validate_and_normalize_path(raw_path, base_prefix, label)
     return urlunsplit((base.scheme, base.netloc, path, parsed.query, ""))
 
 
@@ -410,17 +472,31 @@ def _check_no_forbidden_keys(node: Any) -> None:
             _check_no_forbidden_keys(item)
 
 
+def _active_ci_run_id() -> str | None:
+    """Return the trusted GitHub Actions run identifier only inside GitHub Actions."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    return run_id if run_id and SAFE_TOKEN_PATTERN.fullmatch(run_id) else None
+
+
 def load_provenance(
     provenance_file: Path | None,
     *,
     management_url: str,
     prediction_url: str,
+    trusted_ci_run_id: str | None = None,
 ) -> BundleProvenance:
     """Load and validate optional deployment provenance evidence.
+
+    Self-declared operator JSON files supplied outside a matching trusted CI
+    execution context are explicitly downgraded to ``UNVERIFIED`` with
+    ``source_revision=None``.
 
     :param provenance_file: Path to structured provenance JSON, or ``None``.
     :param management_url: Normalized Management base URL actually queried.
     :param prediction_url: Normalized Prediction Gateway base URL actually queried.
+    :param trusted_ci_run_id: Trusted CI run identifier from the execution environment.
     :return: Resolved :class:`BundleProvenance` marking ``VERIFIED`` or ``UNVERIFIED``.
     :raises ExportError: If a supplied provenance file is malformed or violates schema rules.
     """
@@ -432,8 +508,8 @@ def load_provenance(
             checked_out_revision=None,
             ci_run_id=None,
             services={
-                "management": ServiceProvenance(None, False, None, None, None),
-                "prediction": ServiceProvenance(None, False, None, None, None),
+                "management": ServiceProvenance(None, False, None, None, None, None),
+                "prediction": ServiceProvenance(None, False, None, None, None, None),
             },
             limitations=(
                 "Exported without deployment provenance evidence; HTTP OpenAPI retrieval "
@@ -470,9 +546,18 @@ def load_provenance(
     if not isinstance(raw_services, dict) or set(raw_services) != {"management", "prediction"}:
         raise ExportError("Provenance services must define exactly 'management' and 'prediction'")
 
+    ci_context_trusted = (
+        trusted_ci_run_id is not None and ci_run_id is not None and ci_run_id == trusted_ci_run_id
+    )
+
     expected_urls = {"management": management_url, "prediction": prediction_url}
     parsed_services: dict[str, ServiceProvenance] = {}
     limitations: list[str] = []
+    if not ci_context_trusted:
+        limitations.append(
+            "Provenance file is treated as an unverified operator declaration because "
+            "it was not corroborated by a matching trusted CI execution context."
+        )
 
     for key in ("management", "prediction"):
         entry = raw_services[key]
@@ -492,19 +577,15 @@ def load_provenance(
             raise ExportError(
                 f"Provenance source_revision for {key} must be a 40-char lowercase Git SHA"
             )
-        rev_verified = entry.get("revision_verified")
-        if type(rev_verified) is not bool:
-            raise ExportError(f"Provenance revision_verified for {key} must be boolean")
 
-        img_id = entry.get("image_identity")
-        img_type = entry.get("image_identity_type")
-        if img_id is not None:
-            if not isinstance(img_id, str) or not SAFE_TOKEN_PATTERN.fullmatch(img_id):
-                raise ExportError(f"Provenance image_identity for {key} is invalid")
-            if img_type not in ALLOWED_IMAGE_IDENTITY_TYPES:
-                raise ExportError(f"Provenance image_identity_type for {key} is invalid")
-        elif img_type is not None:
-            raise ExportError(f"Provenance image_identity_type for {key} requires image_identity")
+        img_id, img_type = validate_image_identity(
+            entry.get("image_identity"),
+            entry.get("image_identity_type"),
+            f"provenance.{key}",
+        )
+        built_img_id = entry.get("built_image_identity")
+        if built_img_id is not None:
+            validate_image_identity(built_img_id, img_type, f"provenance.{key}.built")
 
         evidence_source = entry.get("evidence_source")
         if evidence_source is not None and (
@@ -512,21 +593,52 @@ def load_provenance(
             or not SAFE_TOKEN_PATTERN.fullmatch(evidence_source)
         ):
             raise ExportError(f"Provenance evidence_source for {key} is invalid")
-        if rev_verified and (rev is None or img_id is None or evidence_source is None):
-            raise ExportError(
-                f"Verified provenance for {key} requires source_revision, image_identity, "
-                "and evidence_source"
+
+        release_evidence_ok = True
+        if evidence_type == "release-image-inspect":
+            oci_label = entry.get("oci_revision_label")
+            etc_rev = entry.get("etc_source_revision")
+            release_evidence_ok = (
+                isinstance(oci_label, str)
+                and isinstance(etc_rev, str)
+                and rev is not None
+                and oci_label == rev
+                and etc_rev == rev
+                and evidence_source == "oci-label-and-etc-revision"
             )
-        if not rev_verified:
-            limitations.append(f"Service '{key}' runtime source revision is unverified.")
+            if not release_evidence_ok:
+                limitations.append(
+                    f"Service '{key}' release-image provenance lacks matching OCI label "
+                    "and /etc/ml-system-source-revision evidence."
+                )
+
+        build_matches_running = (
+            img_id is not None and built_img_id is not None and built_img_id == img_id
+        )
+        if not build_matches_running:
+            limitations.append(
+                f"Service '{key}' running container image identity was not matched against "
+                "an expected built image identity."
+            )
+
+        service_verified = (
+            ci_context_trusted
+            and rev is not None
+            and checked_out is not None
+            and rev == checked_out
+            and build_matches_running
+            and evidence_source is not None
+            and release_evidence_ok
+        )
         if img_type == "local_docker_image_id":
             limitations.append(
                 f"Service '{key}' uses a local Docker image ID (not a published registry digest)."
             )
         parsed_services[key] = ServiceProvenance(
             source_revision=rev,
-            revision_verified=rev_verified,
+            revision_verified=service_verified,
             image_identity=img_id,
+            built_image_identity=built_img_id,
             image_identity_type=img_type,
             evidence_source=evidence_source,
         )
@@ -534,7 +646,8 @@ def load_provenance(
     mgmt = parsed_services["management"]
     pred = parsed_services["prediction"]
     if (
-        checked_out is not None
+        ci_context_trusted
+        and checked_out is not None
         and mgmt.revision_verified
         and pred.revision_verified
         and mgmt.source_revision == checked_out
@@ -547,7 +660,7 @@ def load_provenance(
             checked_out_revision=checked_out,
             ci_run_id=ci_run_id,
             services=parsed_services,
-            limitations=tuple(limitations),
+            limitations=tuple(dict.fromkeys(limitations)),
         )
 
     if mgmt.source_revision != pred.source_revision:
@@ -650,6 +763,8 @@ def build_manifest(
         if svc.image_identity is not None:
             entry["image_identity"] = svc.image_identity
             entry["image_identity_type"] = svc.image_identity_type
+        if svc.built_image_identity is not None:
+            entry["built_image_identity"] = svc.built_image_identity
         if svc.evidence_source is not None:
             entry["evidence_source"] = svc.evidence_source
         return entry
@@ -660,8 +775,8 @@ def build_manifest(
         "provenance_status": provenance.status,
         "source_revision": provenance.source_revision,
         "integrity_notice": (
-            "SHA-256 digests establish artifact integrity relative to this manifest; "
-            "they are not cryptographic signatures."
+            "SHA-256 digests and offline manifest checks establish artifact integrity and "
+            "internal evidence consistency; they are not cryptographic publisher signatures."
         ),
         "contracts": {
             "management": contract_entry(management),
@@ -678,8 +793,93 @@ def build_manifest(
     return manifest
 
 
+def _validate_manifest_provenance(
+    manifest: dict[str, Any], *, require_verified_provenance: bool
+) -> None:
+    """Validate top-level and per-service provenance consistency in a contract manifest."""
+    status = manifest.get("provenance_status")
+    if status not in {"VERIFIED", "UNVERIFIED"}:
+        raise ExportError("Invalid manifest provenance_status")
+    if require_verified_provenance and status != "VERIFIED":
+        raise ExportError("Contract bundle does not have VERIFIED provenance")
+
+    top_rev = manifest.get("source_revision")
+    if top_rev is not None and (
+        not isinstance(top_rev, str) or not HEX_40_PATTERN.fullmatch(top_rev)
+    ):
+        raise ExportError("Manifest source_revision must be a 40-char lowercase Git SHA or null")
+
+    contracts = manifest["contracts"]
+    if status == "UNVERIFIED":
+        if top_rev is not None:
+            raise ExportError("UNVERIFIED manifest must not declare a shared source_revision")
+        for key in ("management", "prediction"):
+            entry = contracts[key]
+            svc_status = entry.get("provenance_status")
+            if svc_status not in {"VERIFIED", "UNVERIFIED"}:
+                raise ExportError(f"Manifest entry for {key} has invalid provenance_status")
+            svc_rev = entry.get("source_revision")
+            if svc_rev is not None and (
+                not isinstance(svc_rev, str) or not HEX_40_PATTERN.fullmatch(svc_rev)
+            ):
+                raise ExportError(f"Manifest entry for {key} has invalid source_revision")
+            img_id, img_type = validate_image_identity(
+                entry.get("image_identity"),
+                entry.get("image_identity_type"),
+                f"manifest.{key}",
+            )
+            if entry.get("built_image_identity") is not None:
+                validate_image_identity(
+                    entry.get("built_image_identity"), img_type, f"manifest.{key}.built"
+                )
+        return
+
+    # status == "VERIFIED": enforce strict internal consistency across all provenance fields.
+    if top_rev is None:
+        raise ExportError("VERIFIED manifest must include a valid 40-char source_revision")
+    evidence_type = manifest.get("provenance_evidence_type")
+    if evidence_type not in ALLOWED_EVIDENCE_TYPES:
+        raise ExportError("VERIFIED manifest is missing valid provenance_evidence_type")
+    checked_out = manifest.get("checked_out_revision")
+    if checked_out != top_rev:
+        raise ExportError("VERIFIED manifest checked_out_revision must match source_revision")
+    ci_run_id = manifest.get("ci_run_id")
+    if not isinstance(ci_run_id, str) or not SAFE_TOKEN_PATTERN.fullmatch(ci_run_id):
+        raise ExportError("VERIFIED manifest is missing valid ci_run_id")
+
+    for key in ("management", "prediction"):
+        entry = contracts[key]
+        if entry.get("provenance_status") != "VERIFIED":
+            raise ExportError(f"VERIFIED manifest requires {key} provenance_status to be VERIFIED")
+        if entry.get("source_revision") != top_rev:
+            raise ExportError(
+                f"VERIFIED manifest {key} source_revision does not match top-level source_revision"
+            )
+        img_id, img_type = validate_image_identity(
+            entry.get("image_identity"),
+            entry.get("image_identity_type"),
+            f"manifest.{key}",
+        )
+        if img_id is None or img_type is None:
+            raise ExportError(f"VERIFIED manifest {key} requires image_identity and type")
+        built_id = entry.get("built_image_identity")
+        validate_image_identity(built_id, img_type, f"manifest.{key}.built")
+        if built_id != img_id:
+            raise ExportError(
+                f"VERIFIED manifest {key} built_image_identity must match image_identity"
+            )
+        evidence_source = entry.get("evidence_source")
+        if not isinstance(evidence_source, str) or not SAFE_TOKEN_PATTERN.fullmatch(
+            evidence_source
+        ):
+            raise ExportError(f"VERIFIED manifest {key} requires valid evidence_source")
+
+
 def verify_bundle(output_dir: Path, *, require_verified_provenance: bool = False) -> dict[str, Any]:
-    """Verify an exported contract bundle's manifest, SHA-256 digests, and OpenAPI structure.
+    """Verify an exported contract bundle's manifest, provenance consistency, digests, and schemas.
+
+    Note: Offline verification confirms byte integrity and internal manifest consistency;
+    it does not cryptographically authenticate the publisher.
 
     :param output_dir: Directory containing ``manifest.json`` and exported OpenAPI files.
     :param require_verified_provenance: Require ``provenance_status == "VERIFIED"``.
@@ -692,15 +892,18 @@ def verify_bundle(output_dir: Path, *, require_verified_provenance: bool = False
     manifest = parse_strict_json_object(manifest_path.read_bytes(), "manifest.json")
     if manifest.get("manifest_version") != MANIFEST_VERSION:
         raise ExportError("Unsupported contract manifest_version")
-    status = manifest.get("provenance_status")
-    if status not in {"VERIFIED", "UNVERIFIED"}:
-        raise ExportError("Invalid manifest provenance_status")
-    if require_verified_provenance and status != "VERIFIED":
-        raise ExportError("Contract bundle does not have VERIFIED provenance")
+    profile = manifest.get("deployment_profile")
+    if not isinstance(profile, str) or not PROFILE_PATTERN.fullmatch(profile):
+        raise ExportError("Manifest deployment_profile is invalid")
 
     contracts = manifest.get("contracts")
     if not isinstance(contracts, dict) or set(contracts) != {"management", "prediction"}:
         raise ExportError("Manifest contracts must contain 'management' and 'prediction'")
+    for key in ("management", "prediction"):
+        if not isinstance(contracts[key], dict):
+            raise ExportError(f"Manifest entry for {key} must be an object")
+
+    _validate_manifest_provenance(manifest, require_verified_provenance=require_verified_provenance)
 
     expected_specs = {
         "management": ("management", MANAGEMENT_FILE),
@@ -708,8 +911,6 @@ def verify_bundle(output_dir: Path, *, require_verified_provenance: bool = False
     }
     for key, (expected_role, expected_filename) in expected_specs.items():
         entry = contracts[key]
-        if not isinstance(entry, dict):
-            raise ExportError(f"Manifest entry for {key} must be an object")
         if entry.get("file") != expected_filename or entry.get("role") != expected_role:
             raise ExportError(f"Manifest entry for {key} has unexpected file or role")
         expected_sha = entry.get("sha256")
@@ -753,6 +954,9 @@ def publish_bundle(
 ) -> None:
     """Publish a validated contract bundle atomically without corrupting existing bundles.
 
+    Checks symbolic-link destinations before resolving paths and preserves
+    recoverable backups if both promotion and restoration fail.
+
     :param output_dir: Destination directory for the contract bundle.
     :param management: Validated Management OpenAPI artifact.
     :param prediction: Validated Prediction Gateway OpenAPI artifact.
@@ -760,14 +964,18 @@ def publish_bundle(
     :param replace: Allow replacing an existing contract-only directory.
     :raises ExportError: If destination validation, writing, or atomic promotion fails.
     """
-    dest = output_dir.resolve()
+    raw_dest = Path(os.path.abspath(output_dir))
+    if raw_dest.is_symlink():
+        raise ExportError(f"Refusing to publish into symlink destination: {raw_dest}")
+    resolved_parent = raw_dest.parent.resolve()
+    dest = resolved_parent / raw_dest.name
     if dest.is_symlink():
         raise ExportError(f"Refusing to publish into symlink destination: {dest}")
     if dest.exists() and not dest.is_dir():
         raise ExportError(f"Destination exists and is not a directory: {dest}")
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.staging-", dir=dest.parent))
+    resolved_parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.staging-", dir=resolved_parent))
     backup: Path | None = None
     promoted = False
     try:
@@ -790,7 +998,7 @@ def publish_bundle(
                         f"Refusing to replace directory containing non-contract entries: "
                         f"{', '.join(sorted(unexpected))}"
                     )
-                backup = Path(tempfile.mkdtemp(prefix=f".{dest.name}.backup-", dir=dest.parent))
+                backup = Path(tempfile.mkdtemp(prefix=f".{dest.name}.backup-", dir=resolved_parent))
                 backup.rmdir()
                 os.rename(dest, backup)
             else:
@@ -801,15 +1009,21 @@ def publish_bundle(
             promoted = True
         except OSError as exc:
             if backup is not None and backup.exists() and not dest.exists():
-                os.rename(backup, dest)
-                backup = None
+                try:
+                    os.rename(backup, dest)
+                    backup = None
+                except OSError as restore_exc:
+                    raise ExportError(
+                        f"Failed to promote contract bundle into {dest} and failed to restore "
+                        f"previous bundle; recoverable backup preserved at {backup}"
+                    ) from restore_exc
             raise ExportError(f"Failed to promote contract bundle into {dest}") from exc
     except OSError as exc:
         raise ExportError(f"Failed to write contract bundle: {exc}") from exc
     finally:
         if not promoted and staging.exists():
             _cleanup_bundle_dir(staging)
-        if backup is not None and backup.exists():
+        if promoted and backup is not None and backup.exists():
             _cleanup_bundle_dir(backup)
 
 
@@ -825,6 +1039,7 @@ def export_contracts(
     require_verified_provenance: bool = False,
     replace: bool = False,
     transport: httpx.BaseTransport | None = None,
+    trusted_ci_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Export, validate, and atomically publish Management and Prediction OpenAPI contracts.
 
@@ -838,6 +1053,7 @@ def export_contracts(
     :param require_verified_provenance: Fail before publication unless provenance is ``VERIFIED``.
     :param replace: Allow atomic replacement of an existing contract-only bundle directory.
     :param transport: Optional ``httpx.BaseTransport`` for unit tests.
+    :param trusted_ci_run_id: Optional override for trusted CI run ID (defaults to GitHub Actions).
     :return: The published manifest dictionary.
     :raises ExportError: On any validation, HTTP, provenance, or publication failure.
     """
@@ -850,10 +1066,14 @@ def export_contracts(
 
     normalized_mgmt = validate_base_url(management_url, "management")
     normalized_pred = validate_base_url(prediction_url, "prediction")
+    effective_ci_run_id = (
+        trusted_ci_run_id if trusted_ci_run_id is not None else _active_ci_run_id()
+    )
     provenance = load_provenance(
         provenance_file,
         management_url=normalized_mgmt,
         prediction_url=normalized_pred,
+        trusted_ci_run_id=effective_ci_run_id,
     )
     if require_verified_provenance and provenance.status != "VERIFIED":
         raise ExportError("Verified deployment provenance is required but resolved to UNVERIFIED")
