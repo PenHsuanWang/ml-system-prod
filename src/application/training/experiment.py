@@ -79,6 +79,8 @@ def experiment_record(
 ) -> ExperimentRecord:
     recipe, model, training = spec["recipe"], spec["model"], spec["training"]
     dataset, split = spec["dataset"], spec["split"]
+    training_fields: tuple[str, ...]
+    model_fields: tuple[str, ...]
     if workload == MLP_WORKLOAD:
         training_fields, model_fields, keys = COMMON_TRAINING, ("hidden_units",), MLP_METRICS
         if any(training.get(key) != value for key, value in MLP_OPTIONS.items()):
