@@ -36,6 +36,8 @@ def site_inputs(tmp_path, monkeypatch):
             ["git", "rev-parse", "HEAD"], cwd=production.ROOT, text=True
         ).strip(),
     )
+    site["admission"]["images"] = [site["image"]]
+    site["migration_execution"] = "syntheticattempt01"
     site["storage"].update({"class": "fixture-csi", "driver": "fixture.csi.example.test"})
 
     def write(name, value):
@@ -69,7 +71,12 @@ def site_inputs(tmp_path, monkeypatch):
 def test_actual_kustomize_production_preflight(site_inputs):
     site, inputs, output, _ = site_inputs
     status = production.prepare(inputs, output)
-    assert status == {"offline": "PASSED", "live_storage": "NOT_RUN", "production_accepted": False}
+    assert status["offline"] == "PASSED"
+    assert status["live_storage"] == status["admission_enforcement"] == "NOT_RUN"
+    assert status["production_accepted"] is False
+    assert status["migration"]["source_revision"] == site["revision"]
+    assert status["migration"]["image"] == site["image"]
+    assert status["migration"]["job"] in (output / "migration.yaml").read_text()
     documents = {
         (doc["kind"], doc["metadata"]["name"]): doc
         for phase in ("common", "migration", "workloads")
@@ -395,13 +402,14 @@ def test_redis_tls_policy_allows_effective_client_port(site_inputs, endpoint, ef
     policy = next(
         doc
         for doc in yaml.safe_load_all((output / "common.yaml").read_text())
-        if doc["metadata"]["name"] == "production-dependency-egress"
+        if doc["metadata"]["name"] == "production-supervisor"
     )
     redis_cidrs = site["egress"]["redis"]["cidrs"]
     (rule,) = [
         rule
         for rule in policy["spec"]["egress"]
-        if [target["ipBlock"]["cidr"] for target in rule["to"]] == redis_cidrs
+        if [target["ipBlock"]["cidr"] for target in rule["to"] if "ipBlock" in target]
+        == redis_cidrs
     ]
     assert rule["ports"] == [{"protocol": "TCP", "port": effective_port}]
 
@@ -436,7 +444,7 @@ def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
     ("case", "reason"),
     [
         ("missing-gateway", "Unexpected resource"),
-        ("combined-pod", "Control must have an independent singleton Pod template"),
+        ("combined-pod", "Control must have an independent Pod template"),
         ("old-selector", "Service must select the independent Gateway"),
         ("wrong-port", "Service must select the independent Gateway"),
         ("control-account", "Gateway requires its dedicated ServiceAccount"),
@@ -446,7 +454,7 @@ def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
         ("control-secret", "Gateway volumes must contain only its role configuration"),
         ("control-env", "Gateway environment must use its own runtime role"),
         ("missing-control-token", "Control must retain its projected Kubernetes API token"),
-        ("missing-volume", "mount references an unknown volume"),
+        ("missing-volume", "must mount only its role paths"),
     ],
 )
 def test_production_preflight_rejects_broken_separation(site_inputs, monkeypatch, case, reason):
@@ -580,3 +588,289 @@ def test_generated_role_secret_preserves_utf8_and_runtime_size_limit():
     assert len(payload) < 17_000
     with pytest.raises(production.PreflightError, match="runtime size limit"):
         production.role_secret("supervisor", {"MLFLOW_TRACKING_TOKEN": "é" * 32768}, "fixture")
+
+
+def test_role_network_policy_enrolls_only_expected_paths(site_inputs):
+    site, inputs, output, write = site_inputs
+    site["egress"]["mongo"] = {
+        "ports": [27017],
+        "pods": [{"namespace": "approved-deps", "labels": {"component": "identity"}}],
+    }
+    write("site.json", json.dumps(site))
+    production.prepare(inputs, output)
+    policies = {
+        doc["metadata"]["name"]: doc["spec"]
+        for doc in yaml.safe_load_all((output / "common.yaml").read_text())
+        if doc["kind"] == "NetworkPolicy"
+    }
+    roles = {
+        "migrate": {"sql"},
+        "management": {"sql", "mongo"},
+        "relay": {"sql", "rabbitmq"},
+        "supervisor": {"sql", "rabbitmq", "redis", "mlflow"},
+        "control": {"sql", "mongo", "mlflow"},
+        "gateway": {"sql", "mongo"},
+        "ingestion-worker": {"sql"},
+        "dataset-build-worker": {"sql", "mongo"},
+        "serving": {"mongo", "mlflow"},
+    }
+    assert set(policies) == {"production-" + r for r in roles} | {
+        "production-default-deny",
+        "production-kubernetes-api",
+    }
+    assert policies["production-default-deny"] == {
+        "podSelector": {},
+        "policyTypes": ["Ingress", "Egress"],
+    }
+    identity = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "approved-deps"}},
+        "podSelector": {"matchLabels": {"component": "identity"}},
+    }
+    dependencies = {cfg["cidrs"][0]: key for key, cfg in site["egress"].items() if "cidrs" in cfg}
+    for role, expected in roles.items():
+        rules = policies["production-" + role]
+        dns, *egress = rules["egress"]
+        assert dns["ports"] == [{"protocol": p, "port": 53} for p in ("TCP", "UDP")]
+        assert "namespaceSelector" in dns["to"][0] and "podSelector" in dns["to"][0]
+        actual = {
+            dependencies[peer["ipBlock"]["cidr"]]
+            for rule in egress
+            for peer in rule["to"]
+            if "ipBlock" in peer
+        }
+        if any(rule["to"] == [identity] for rule in egress):
+            actual.add("mongo")
+        assert actual == expected
+        if role in {"control", "gateway"}:
+            assert egress[-1] == {
+                "to": [
+                    {
+                        "podSelector": {
+                            "matchLabels": {
+                                "app.kubernetes.io/part-of": "ml-system",
+                                "ml-system/stage": "serving",
+                            }
+                        }
+                    }
+                ],
+                "ports": [{"protocol": "TCP", "port": 8001}],
+            }
+        if role in {"management", "gateway"}:
+            assert rules["ingress"][0]["ports"] == [
+                {"protocol": "TCP", "port": 8000 if role == "management" else 8001}
+            ]
+            assert rules["ingress"][0]["from"][0]["namespaceSelector"] == {
+                "matchLabels": {"kubernetes.io/metadata.name": "example-ingress"}
+            }
+        elif role != "serving":
+            assert rules["ingress"] == []
+    assert policies["production-serving"]["ingress"] == [
+        {
+            "from": [
+                {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "ml-" + role}}}
+                for role in ("control", "gateway")
+            ],
+            "ports": [{"protocol": "TCP", "port": 8001}],
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("old-template", "cannot inherit shared"),
+        ("missing-ingress", "Invalid site ingress"),
+        ("wildcard-cidr", "Unrestricted network"),
+        ("missing-dns", "Invalid site network"),
+        ("all-pods", "explicit Pod labels"),
+        ("optional-enabled-in-base", "native release profile"),
+        ("unknown-role", "Invalid network egress"),
+        ("bad-admission", "approved retained immutable"),
+        ("bad-migration", "migration execution ID"),
+    ],
+)
+def test_production_security_preflight_rejects_invalid_enrollment(
+    site_inputs, monkeypatch, case, reason
+):
+    site, inputs, output, write = site_inputs
+    if case == "old-template":
+        rendered = list(
+            yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE)))
+        )
+        rendered.append({"kind": "NetworkPolicy", "metadata": {"name": "namespace-boundary"}})
+        monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
+    elif case == "missing-ingress":
+        del site["network"]["ingress"]["gateway"]
+    elif case == "wildcard-cidr":
+        site["egress"]["sql"]["cidrs"] = ["0.0.0.0/1", "128.0.0.0/1"]
+    elif case == "missing-dns":
+        del site["network"]["dns"]
+    elif case == "all-pods":
+        site["network"]["dns"]["pods"][0]["labels"] = {}
+    elif case == "optional-enabled-in-base":
+        rendered = list(
+            yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE)))
+        )
+        next(doc for doc in rendered if doc["metadata"]["name"] == "ml-runtime")["data"][
+            "ML_DATABRICKS_ENABLED"
+        ] = "true"
+        monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
+    elif case == "unknown-role":
+        site["egress"]["arbitrary"] = {"cidrs": ["192.0.2.19/32"], "ports": [443]}
+    elif case == "bad-admission":
+        site["admission"]["images"] = ["other.example.test/ml/runtime@sha256:" + "a" * 64]
+    elif case == "bad-migration":
+        site["migration_execution"] = "1"
+    write("site.json", json.dumps(site))
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("enabled", [{"management"}, {"gateway"}, {"management", "gateway"}])
+def test_selective_ha_is_independent_and_preserves_other_singletons(site_inputs, enabled):
+    site, inputs, output, write = site_inputs
+    site["ha"] = {role: 2 for role in enabled}
+    write("site.json", json.dumps(site))
+    production.prepare(inputs, output)
+    workloads = list(yaml.safe_load_all((output / "workloads.yaml").read_text()))
+    common = list(yaml.safe_load_all((output / "common.yaml").read_text()))
+    budgets = {
+        doc["metadata"]["name"]: doc["spec"]
+        for doc in common
+        if doc["kind"] == "PodDisruptionBudget"
+    }
+    assert budgets.keys() == {"ml-" + role for role in enabled}
+    for resource in workloads:
+        name, spec = resource["metadata"]["name"], resource["spec"]
+        pod = spec["template"]["spec"]
+        if name not in budgets:
+            assert (spec["replicas"], spec["strategy"]) == (1, {"type": "Recreate"})
+            assert "topologySpreadConstraints" not in pod
+            continue
+        assert spec["replicas"] == 2
+        assert spec["strategy"] == {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
+        }
+        assert spec["minReadySeconds"] == 10
+        assert spec["progressDeadlineSeconds"] == 600
+        assert budgets[name] == {
+            "minAvailable": 1,
+            "selector": {"matchLabels": {"app.kubernetes.io/name": name}},
+        }
+        assert pod["topologySpreadConstraints"] == [
+            {
+                "maxSkew": 1,
+                "minDomains": 2,
+                "topologyKey": "kubernetes.io/hostname",
+                "whenUnsatisfiable": "DoNotSchedule",
+                "nodeTaintsPolicy": "Honor",
+                "labelSelector": budgets[name]["selector"],
+            }
+        ]
+        if name == "ml-gateway":
+            assert not any("projected" in v or "persistentVolumeClaim" in v for v in pod["volumes"])
+
+
+@pytest.mark.parametrize(
+    "ha", [{"control": 2}, {"supervisor": 2}, {"gateway": 3}, {"management": True}]
+)
+def test_preflight_rejects_invalid_replica_enrollment(site_inputs, ha):
+    site, inputs, output, write = site_inputs
+    site["ha"] = ha
+    write("site.json", json.dumps(site))
+    with pytest.raises(production.PreflightError, match="HA accepts one or two replicas"):
+        production.prepare(inputs, output)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "failed",
+        "historical",
+        "wrong-image",
+        "wrong-command",
+        "wrong-revision",
+        "wrong-schema",
+    ],
+)
+def test_release_migration_requires_exact_job_pod_image_and_schema(site_inputs, monkeypatch, case):
+    site, inputs, output, _ = site_inputs
+    plan = production.prepare(inputs, output)
+    schema, name = plan["migration"]["expected_schema"], plan["migration"]["job"]
+    image = plan["migration"]["image"]
+    uid = "cb326d4a-e953-4c17-808e-0a0407a546aa"
+    annotations = {"ml-system/release": site["revision"], "ml-system/schema": schema}
+    job = {
+        "metadata": {
+            "namespace": site["namespace"],
+            "uid": uid,
+            "name": name,
+            "annotations": annotations.copy(),
+        },
+        "status": {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]},
+    }
+    pod = {
+        "metadata": {
+            "namespace": site["namespace"],
+            "uid": "pod-uid",
+            "annotations": annotations.copy(),
+            "ownerReferences": [{"uid": uid, "name": name, "kind": "Job", "controller": True}],
+        },
+        "spec": yaml.safe_load((output / "migration.yaml").read_text())["spec"]["template"]["spec"],
+        "status": {
+            "phase": "Succeeded",
+            "initContainerStatuses": [
+                {
+                    "name": "prepare-migrate",
+                    "imageID": image,
+                    "state": {"terminated": {"exitCode": 0}},
+                }
+            ],
+            "containerStatuses": [
+                {"name": "migrate", "imageID": image, "state": {"terminated": {"exitCode": 0}}}
+            ],
+        },
+    }
+    if case == "failed":
+        job["status"] = {"failed": 1, "conditions": [{"type": "Failed", "status": "True"}]}
+    if case == "historical":
+        job["metadata"]["uid"] = "old-uid"
+    if case == "wrong-image":
+        pod["status"]["containerStatuses"][0]["imageID"] = (
+            image.rsplit("@", 1)[0] + "@sha256:" + "9" * 64
+        )
+    if case == "wrong-command":
+        pod["spec"]["containers"][0]["args"] = ["python", "--version"]
+    if case == "wrong-revision":
+        job["metadata"]["annotations"]["ml-system/release"] = "f" * 40
+    if case == "wrong-schema":
+        schema = "old-schema"
+    calls = []
+
+    def read_only(*args):
+        calls.append(args)
+        assert args[:5] == ("--context", site["context"], "-n", site["namespace"], "get")
+        return json.dumps(job if args[5] == "job" else {"items": [pod]})
+
+    monkeypatch.setattr(production, "kubectl", read_only)
+    if case == "ok":
+        result = production.verify_migration(output, site["context"], uid, schema)
+        assert result["job_uid"] == uid and result["schema"] == schema
+        assert calls[0][5:7] == ("job", name)
+        assert calls[1][5:8] == ("pods", "-l", f"batch.kubernetes.io/controller-uid={uid}")
+    else:
+        with pytest.raises(production.PreflightError):
+            production.verify_migration(output, site["context"], uid, schema)
+
+
+def test_new_migration_attempt_has_distinct_name_with_same_release_identity(site_inputs):
+    site, inputs, output, write = site_inputs
+    first = production.prepare(inputs, output)["migration"]
+    site["migration_execution"] = "syntheticattempt02"
+    write("site.json", json.dumps(site))
+    second = production.prepare(inputs, output.with_name("second-output"))["migration"]
+    assert first.pop("job") != second.pop("job")
+    assert first == second

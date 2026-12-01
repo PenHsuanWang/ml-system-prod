@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from aio_pika.connection import make_url as make_amqp_url
+from alembic.script import ScriptDirectory
 from redis.asyncio.connection import parse_url as parse_redis_url
 from sqlalchemy.engine import make_url as make_sql_url
 from sqlalchemy.exc import ArgumentError
@@ -30,12 +31,26 @@ from bootstrap.deployment_entrypoint import (
 )
 from bootstrap.ml_config import MLSettings
 from scripts.k8s_foundation import NAMESPACES, ROOT, private_write
+from scripts.k8s_serving_admission import serving_admission
 
 PROFILE = ROOT / "deploy/k8s/overlays/production"
 PRIVATE_ROOT = ROOT / "var"
 ROLES = tuple(role for role in REQUIRED if role != "operator")
 WORKLOADS = {"ml-" + role for role in ROLES if role not in {"serving", "migrate"}}
-SCOPE = {"sql", "rabbitmq", "redis", "mongo", "mlflow", "kubernetes_api"}
+APP_NAME = "app.kubernetes.io/name"
+SERVING_SELECTOR = {"app.kubernetes.io/part-of": "ml-system", "ml-system/stage": "serving"}
+ROLE_DEPENDENCIES = {
+    "migrate": {"sql"},
+    "management": {"sql", "mongo"},
+    "relay": {"sql", "rabbitmq"},
+    "supervisor": {"sql", "rabbitmq", "redis", "mlflow", "kubernetes_api"},
+    "control": {"sql", "mongo", "mlflow", "kubernetes_api"},
+    "gateway": {"sql", "mongo"},
+    "ingestion-worker": {"sql"},
+    "dataset-build-worker": {"sql", "mongo"},
+    "serving": {"mongo", "mlflow"},
+}
+SCOPE = set.union(*ROLE_DEPENDENCIES.values())
 PLACEHOLDER = re.compile(
     r"REPLACE_WITH|APPROVED_|UNCONFIGURED|\b(?:REPLACE|CHANGEME)\b|\$[{(]|<[^>]+>", re.I
 )
@@ -316,58 +331,154 @@ def dependency_ports(private, tracking):
     return ports
 
 
-def network_policies(egress, namespace, ports):
-    object_keys(egress, SCOPE, "network egress")
+def approved_peers(value):
+    require(
+        isinstance(value, dict) and value.keys() <= {"cidrs", "pods"},
+        "Invalid network peer fields",
+    )
+    cidrs, pods = value.get("cidrs", []), value.get("pods", [])
+    require(
+        isinstance(cidrs, list)
+        and isinstance(pods, list)
+        and 0 < len(cidrs) + len(pods) <= 32
+        and all(isinstance(cidr, str) for cidr in cidrs),
+        "Network rules require bounded approved peers",
+    )
+    try:
+        networks = [ipaddress.ip_network(cidr) for cidr in cidrs]
+    except ValueError:
+        raise PreflightError("Invalid approved network CIDR") from None
+    require(
+        all(
+            net.prefixlen > 0
+            for version in (4, 6)
+            for net in ipaddress.collapse_addresses(n for n in networks if n.version == version)
+        ),
+        "Unrestricted network peers are forbidden",
+    )
+    peers = [{"ipBlock": {"cidr": str(net)}} for net in networks]
+    for pod in pods:
+        object_keys(pod, {"namespace", "labels"}, "network Pod peer")
+        namespace, labels = pod["namespace"], pod["labels"]
+        require(
+            isinstance(namespace, str)
+            and re.fullmatch(DNS_LABEL, namespace) is not None
+            and isinstance(labels, dict)
+            and 0 < len(labels) <= 16
+            and all(
+                isinstance(key, str)
+                and len(key) <= 317
+                and re.fullmatch(
+                    rf"(?:{DNS_LABEL}(?:\.{DNS_LABEL})*/)?"
+                    r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?",
+                    key,
+                )
+                and isinstance(label, str)
+                and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?", label)
+                for key, label in labels.items()
+            ),
+            "Network Pod peers require a named namespace and explicit Pod labels",
+        )
+        peers.append(
+            {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}},
+                "podSelector": {"matchLabels": labels},
+            }
+        )
+    return peers
+
+
+def network_policies(egress, network, namespace, ports):
+    object_keys(network, {"dns", "ingress"}, "site network")
+    ingress = object_keys(network["ingress"], {"management", "gateway"}, "site ingress")
+    require(
+        isinstance(egress, dict) and SCOPE <= egress.keys() <= SCOPE | {"source"},
+        "Invalid network egress fields",
+    )
     rules = {}
     for name, value in egress.items():
-        object_keys(value, {"cidrs", "ports"}, "network egress")
-        cidrs, selected_ports = value["cidrs"], value["ports"]
         require(
-            isinstance(cidrs, list)
-            and 0 < len(cidrs) <= 32
-            and all(isinstance(cidr, str) for cidr in cidrs)
-            and isinstance(selected_ports, list)
-            and 0 < len(selected_ports) <= 16
-            and all(type(port) is int and 1 <= port <= 65535 for port in selected_ports),
-            "Network egress needs bounded destination CIDRs and TCP ports",
+            isinstance(value, dict) and value.keys() <= {"cidrs", "pods", "ports"},
+            "Invalid network egress fields",
         )
-        networks = [ipaddress.ip_network(cidr) for cidr in cidrs]
-        require(all(net.prefixlen > 0 for net in networks), "Unrestricted egress is forbidden")
+        peers = approved_peers({key: val for key, val in value.items() if key != "ports"})
+        selected = value.get("ports")
         require(
-            ports.get(name, set()) <= set(selected_ports), "Egress omits a configured endpoint port"
+            isinstance(selected, list)
+            and 0 < len(selected) <= 16
+            and all(type(port) is int and 1 <= port <= 65535 for port in selected),
+            "Network egress needs explicit bounded TCP ports",
         )
+        effective = ports.get(name, set())
+        require(effective <= set(selected), "Egress omits a configured endpoint port")
         rules[name] = {
-            "to": [{"ipBlock": {"cidr": str(net)}} for net in networks],
-            "ports": [{"protocol": "TCP", "port": port} for port in sorted(set(selected_ports))],
+            "to": peers,
+            "ports": [
+                {"protocol": "TCP", "port": port}
+                for port in sorted(set(selected) if name == "mongo" else effective or set(selected))
+            ],
         }
-    return [
-        {
-            "apiVersion": "networking.k8s.io/v1",
-            "kind": "NetworkPolicy",
-            "metadata": {"name": name, "namespace": namespace},
-            "spec": {"podSelector": selector, "policyTypes": ["Egress"], "egress": access},
-        }
-        for name, selector, access in (
-            (
-                "production-dependency-egress",
-                {"matchLabels": {"app.kubernetes.io/part-of": "ml-system"}},
-                [rules[key] for key in sorted(SCOPE - {"kubernetes_api"})],
-            ),
-            (
-                "production-kubernetes-api",
-                {
-                    "matchExpressions": [
-                        {
-                            "key": "app.kubernetes.io/name",
-                            "operator": "In",
-                            "values": ["ml-control", "ml-supervisor"],
-                        }
-                    ]
+    dns = {
+        "to": approved_peers(network["dns"]),
+        "ports": [{"protocol": protocol, "port": 53} for protocol in ("TCP", "UDP")],
+    }
+    serving_port = [{"protocol": "TCP", "port": 8001}]
+    policies = []
+
+    def policy(name, selector, **access):
+        policies.append(
+            {
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "NetworkPolicy",
+                "metadata": {"name": name, "namespace": namespace},
+                "spec": {
+                    "podSelector": selector,
+                    "policyTypes": ["Ingress", "Egress"],
+                    **access,
                 },
-                [rules["kubernetes_api"]],
-            ),
+            }
         )
-    ]
+
+    policy("production-default-deny", {})
+    for role, dependencies in ROLE_DEPENDENCIES.items():
+        names = set(dependencies)
+        if role in {"management", "ingestion-worker"} and "source" in rules:
+            names.add("source")
+        out = [dns, *(rules[key] for key in sorted(names - {"kubernetes_api"}))]
+        incoming = []
+        if role in {"control", "gateway"}:
+            out.append(
+                {"to": [{"podSelector": {"matchLabels": SERVING_SELECTOR}}], "ports": serving_port}
+            )
+        if role in ingress:
+            incoming.append(
+                {
+                    "from": approved_peers(ingress[role]),
+                    "ports": [{"protocol": "TCP", "port": 8000 if role == "management" else 8001}],
+                }
+            )
+        if role == "serving":
+            incoming.append(
+                {
+                    "from": [
+                        {"podSelector": {"matchLabels": {APP_NAME: "ml-" + peer}}}
+                        for peer in ("control", "gateway")
+                    ],
+                    "ports": serving_port,
+                }
+            )
+        labels = SERVING_SELECTOR if role == "serving" else {APP_NAME: "ml-" + role}
+        policy("production-" + role, {"matchLabels": labels}, ingress=incoming, egress=out)
+    policy(
+        "production-kubernetes-api",
+        {
+            "matchExpressions": [
+                {"key": APP_NAME, "operator": "In", "values": ["ml-control", "ml-supervisor"]}
+            ]
+        },
+        egress=[rules["kubernetes_api"]],
+    )
+    return policies
 
 
 def live_preflight(site, context):
@@ -436,6 +547,24 @@ def check_workload_references(stages):
             ("ServiceAccount", pod["serviceAccountName"]) in common,
             "Unknown workload ServiceAccount",
         )
+        name = doc["metadata"]["name"]
+        labels = doc["spec"]["template"]["metadata"]["labels"]
+        require(
+            labels.get(APP_NAME) == name
+            and labels.get("ml-system/stage") != "serving"
+            and pod["serviceAccountName"] == name
+            and pod.get("automountServiceAccountToken") is False,
+            "Production workload identity must match its role network boundaries",
+        )
+        has_token = any(
+            "serviceAccountToken" in source
+            for volume in pod["volumes"]
+            for source in volume.get("projected", {}).get("sources", [])
+        )
+        require(
+            has_token == (name in {"ml-control", "ml-supervisor"}),
+            "Only Control and Supervisor may project their required API token",
+        )
         volumes = {volume["name"] for volume in pod["volumes"]}
         for volume in pod["volumes"]:
             sources = volume.get("projected", {}).get("sources", [volume])
@@ -456,7 +585,87 @@ def check_workload_references(stages):
             )
 
 
-def check_runtime_separation(stages, namespace):
+def configure_availability(stages, requested):
+    roles = {"management", "gateway"}
+    require(
+        isinstance(requested, dict)
+        and requested.keys() <= roles
+        and all(type(count) is int and count in {1, 2} for count in requested.values()),
+        "Production HA accepts one or two replicas for Management and Gateway only",
+    )
+    for doc in stages["workloads"]:
+        name = doc["metadata"]["name"]
+        role = name.removeprefix("ml-")
+        spec = doc["spec"]
+        require(
+            spec["replicas"] == 1 and spec["strategy"] == {"type": "Recreate"},
+            "Production template workloads must start as singletons",
+        )
+        if requested.get(role, 1) == 1:
+            continue
+        selector = {"matchLabels": {APP_NAME: name}}
+        spec.update(
+            replicas=2,
+            strategy={
+                "type": "RollingUpdate",
+                "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
+            },
+            minReadySeconds=10,
+            progressDeadlineSeconds=600,
+        )
+        spec["template"]["spec"]["topologySpreadConstraints"] = [
+            {
+                "maxSkew": 1,
+                "minDomains": 2,
+                "topologyKey": "kubernetes.io/hostname",
+                "whenUnsatisfiable": "DoNotSchedule",
+                "nodeTaintsPolicy": "Honor",
+                "labelSelector": selector,
+            }
+        ]
+        stages["common"].append(
+            {
+                "apiVersion": "policy/v1",
+                "kind": "PodDisruptionBudget",
+                "metadata": {"name": name, "namespace": doc["metadata"]["namespace"]},
+                "spec": {"selector": selector, "minAvailable": 1},
+            }
+        )
+
+
+def release_migration(job, revision, image, execution):
+    require(
+        isinstance(execution, str) and re.fullmatch(r"[a-z0-9]{8,24}", execution),
+        "Supply a unique lowercase alphanumeric migration execution ID",
+    )
+    diff = subprocess.run(
+        ["git", "diff", "--quiet", revision, "--", "migrations"],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", "migrations"],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    require(
+        diff.returncode == untracked.returncode == 0 and not untracked.stdout,
+        "Prepare from a checkout matching the release migrations",
+    )
+    schema = ScriptDirectory(str(ROOT / "migrations")).get_current_head()
+    require(bool(schema), "The release must have exactly one Alembic head")
+    name = f"ml-migrate-{revision[:12]}-{execution}"
+    annotations = {"ml-system/release": revision, "ml-system/schema": schema}
+    job["metadata"].update(name=name, annotations=annotations)
+    job["spec"]["template"]["metadata"]["annotations"] = annotations.copy()
+    return {"job": name, "source_revision": revision, "image": image, "expected_schema": schema}
+
+
+def check_runtime_separation(stages, namespace, ha):
     workloads = {doc["metadata"]["name"]: doc["spec"] for doc in stages["workloads"]}
     common = {(doc["kind"], doc["metadata"]["name"]): doc for doc in stages["common"]}
     pods = {}
@@ -467,14 +676,13 @@ def check_runtime_separation(stages, namespace):
         pod = template["spec"]
         labels = template["metadata"]["labels"]
         require(
-            spec["replicas"] == 1
-            and spec["strategy"]["type"] == "Recreate"
+            spec["replicas"] == (ha.get("gateway", 1) if role == "gateway" else 1)
             and spec["selector"] == {"matchLabels": {"app.kubernetes.io/name": name}}
             and labels.get("app.kubernetes.io/name") == name
             and labels.get("app.kubernetes.io/part-of") == "ml-system"
             and [item["name"] for item in pod["initContainers"]] == ["prepare-" + role]
             and [item["name"] for item in pod["containers"]] == [role],
-            f"Production {role.capitalize()} must have an independent singleton Pod template",
+            f"Production {role.capitalize()} must have an independent Pod template",
         )
         require(
             pod["serviceAccountName"] == name
@@ -627,7 +835,11 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
             "storage",
             "resources",
             "egress",
-        },
+            "network",
+            "admission",
+            "migration_execution",
+        }
+        | ({"ha"} if isinstance(site, dict) and "ha" in site else set()),
         "site configuration",
     )
     require(not PLACEHOLDER.search(json.dumps(site)), "Unresolved production setting")
@@ -700,6 +912,22 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         },
         "Unexpected resource in Production template",
     )
+    admission = object_keys(site["admission"], {"images"}, "Serving admission")
+    approved_images = admission["images"]
+    require(
+        isinstance(approved_images, list)
+        and 1 <= len(approved_images) <= 16
+        and all(
+            isinstance(item, str)
+            and item.startswith(match[1] + "@")
+            and re.fullmatch(IMAGE, item)
+            and not item.endswith("sha256:" + "0" * 64)
+            for item in approved_images
+        )
+        and image in approved_images
+        and len(approved_images) == len(set(approved_images)),
+        "Enroll the current and explicitly approved retained immutable Serving images",
+    )
     config = next(
         doc["data"]
         for doc in rendered
@@ -710,6 +938,7 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         and config.get("ML_SERVING_BACKEND") == "kubernetes"
         and config.get("ML_TRAINING_BACKEND") == "pod"
         and config.get("ML_RUNTIME_HOME_ROOT") == "/tmp"
+        and config.get("ML_DATABRICKS_ENABLED") == "false"
         and "ML_EBM_QUALITY_POLICY_JSON" not in config,
         "Production template must select the native release profile",
     )
@@ -726,7 +955,11 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
     private = {role: role_environment(config, directory, role) for role in ROLES}
     ports = validate_principals(private)
     ports.update(dependency_ports(private, site["tracking_uri"]))
-    egress = network_policies(site["egress"], namespace, ports)
+    require(
+        not any(doc["kind"] == "NetworkPolicy" for doc in rendered),
+        "Production template cannot inherit shared network allow rules",
+    )
+    egress = network_policies(site["egress"], site["network"], namespace, ports)
     stages = {"common": egress, "migration": [], "workloads": []}
     for doc in rendered:
         kind, meta = doc["kind"], doc["metadata"]
@@ -763,27 +996,148 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
             "data": {"ca.crt": certificate.decode("ascii")},
         }
     )
+    ha = site.get("ha", {})
+    configure_availability(stages, ha)
+    check_runtime_separation(stages, namespace, ha)
     check_workload_references(stages)
-    check_runtime_separation(stages, namespace)
+    migration = release_migration(
+        stages["migration"][0], revision, image, site["migration_execution"]
+    )
     live = live_preflight(site, context) if context is not None else "NOT_RUN"
     output.mkdir(mode=0o700, exist_ok=False)
     for name, docs in stages.items():
         private_write(output / (name + ".yaml"), yaml.safe_dump_all(docs, sort_keys=False))
-    result = {"offline": "PASSED", "live_storage": live, "production_accepted": False}
+    private_write(
+        output / "admission.yaml",
+        yaml.safe_dump_all(list(serving_admission(namespace, approved_images)), sort_keys=False),
+    )
+    result = {
+        "offline": "PASSED",
+        "live_storage": live,
+        "production_accepted": False,
+        "namespace": namespace,
+        "context": site["context"],
+        "admission_enforcement": "NOT_RUN",
+        "migration": migration,
+    }
     private_write(output / "preflight.json", json.dumps(result, indent=2) + "\n")
     return result
+
+
+def verify_migration(output, context, job_uid, observed_schema):
+    """Read the recorded Job and its Pod; compare an independently observed SQL head."""
+    output = checked_directory(output, existing=True)
+    plan = json.loads(read_site_file(output / "preflight.json", 8192))
+    require(context == plan["context"], "Explicit context does not match the approved target")
+    require(
+        isinstance(job_uid, str)
+        and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", job_uid),
+        "Supply the recorded UID from the newly created migration Job",
+    )
+    namespace, expected = plan["namespace"], plan["migration"]
+    require(
+        observed_schema == expected["expected_schema"],
+        "Observed SQL schema differs from the release head",
+    )
+
+    def get(*args):
+        return json.loads(
+            kubectl("--context", context, "-n", namespace, "get", *args, "-o", "json")
+        )
+
+    job = get("job", expected["job"])
+    annotations = {
+        "ml-system/release": expected["source_revision"],
+        "ml-system/schema": expected["expected_schema"],
+    }
+    status = job.get("status", {})
+    conditions = {item["type"] for item in status.get("conditions", []) if item["status"] == "True"}
+    require(
+        job["metadata"]["name"] == expected["job"]
+        and job["metadata"]["namespace"] == namespace
+        and job["metadata"]["uid"] == job_uid
+        and not job["metadata"].get("deletionTimestamp")
+        and all(job["metadata"].get("annotations", {}).get(k) == v for k, v in annotations.items())
+        and "Complete" in conditions
+        and "Failed" not in conditions
+        and status.get("succeeded") == 1
+        and not status.get("failed"),
+        "Expected migration execution has no exact successful Job evidence",
+    )
+    pods = get("pods", "-l", f"batch.kubernetes.io/controller-uid={job_uid}")["items"]
+    require(len(pods) == 1, "Expected migration execution must have exactly one recorded Pod")
+    pod = pods[0]
+    parents = [p for p in pod["metadata"].get("ownerReferences", []) if p.get("controller")]
+    digest = expected["image"].rsplit("@", 1)[1]
+    manifest = yaml.safe_load(read_site_file(output / "migration.yaml", 32768))
+    template = manifest["spec"]["template"]["spec"]
+
+    def matches_container(spec_key, status_key):
+        declared = template[spec_key]
+        actual = pod["spec"][spec_key]
+        history = pod["status"].get(status_key, [])
+        return (
+            len(declared) == len(actual) == len(history) == 1
+            and history[0]["name"] == actual[0]["name"]
+            and declared[0]["image"] == expected["image"]
+            and all(
+                actual[0].get(key, []) == declared[0].get(key, [])
+                for key in ("name", "image", "command", "args")
+            )
+            and history[0].get("imageID", "").rsplit("@", 1)[-1] == digest
+            and history[0].get("state", {}).get("terminated", {}).get("exitCode") == 0
+        )
+
+    require(
+        manifest["metadata"]["name"] == expected["job"]
+        and pod["metadata"]["namespace"] == namespace
+        and len(parents) == 1
+        and (parents[0]["kind"], parents[0]["name"], parents[0]["uid"])
+        == ("Job", expected["job"], job_uid)
+        and all(pod["metadata"].get("annotations", {}).get(k) == v for k, v in annotations.items())
+        and pod["status"]["phase"] == "Succeeded"
+        and matches_container("initContainers", "initContainerStatuses")
+        and matches_container("containers", "containerStatuses"),
+        "Expected migration execution has no exact successful Pod and image evidence",
+    )
+    return {
+        **expected,
+        "job_uid": job_uid,
+        "pod_uid": pod["metadata"]["uid"],
+        "schema": observed_schema,
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--verify-migration", action="store_true")
+    parser.add_argument("--job-uid", help="UID captured when the new migration Job was created")
+    parser.add_argument(
+        "--observed-schema", help="Head observed by the approved read-only SQL check"
+    )
     parser.add_argument(
         "--live-context", help="Perform read-only checks in exactly the approved context"
     )
     args = parser.parse_args()
     try:
-        result = prepare(args.input, args.output, context=args.live_context)
+        if args.verify_migration:
+            require(
+                bool(args.live_context and args.job_uid and args.observed_schema)
+                and args.output is None,
+                "Migration verification needs an explicit context, "
+                "recorded Job UID and observed SQL head",
+            )
+            result = verify_migration(
+                args.input, args.live_context, args.job_uid, args.observed_schema
+            )
+        else:
+            require(
+                args.output is not None and args.job_uid is None and args.observed_schema is None,
+                "Provide a new private output directory for preparation",
+            )
+            result = prepare(args.input, args.output, context=args.live_context)
     except PreflightError as error:
         parser.exit(2, f"Production preflight rejected: {error}\n")
     except (
@@ -796,7 +1150,7 @@ def main() -> None:
         yaml.YAMLError,
     ):
         parser.exit(2, "Production preflight rejected malformed or inaccessible inputs\n")
-    print(json.dumps(result))
+    print(json.dumps({key: value for key, value in result.items() if key != "context"}))
 
 
 if __name__ == "__main__":

@@ -76,6 +76,7 @@ jobs:
           name: k8s-engineering-acceptance
           path: |
             var/k8s-acceptance-evidence/result.json
+            var/k8s-acceptance-evidence/failure.json
             var/k8s-acceptance-evidence/training.json
             var/k8s-acceptance-evidence/pods.txt
             var/k8s-acceptance-evidence/bootstrap.txt

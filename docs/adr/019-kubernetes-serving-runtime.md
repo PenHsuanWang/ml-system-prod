@@ -104,3 +104,11 @@ to Foundation/Storage data. Qualification prepares real governed model fixtures 
 one explicit operator Pod with queue consumers and Control paused; it then runs
 native Serving recovery/update/rollback. That fixture step does not qualify a
 cross-Pod Training Supervisor, which remains the next engineering PR.
+
+
+Production narrows the controller's existing RBAC with an administrator-owned
+admission boundary. The generated admission policy matches the actual Control
+ServiceAccount and constrains resource creation and deletion to the Serving
+family. Role NetworkPolicies separately govern ingress and egress. Validate
+the exact adapter payloads and installed policies on the target cluster.
+See [Production Operations](../deployment/kubernetes-production-operations.md).

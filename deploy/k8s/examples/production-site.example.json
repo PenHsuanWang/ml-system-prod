@@ -185,5 +185,45 @@
         443
       ]
     }
-  }
+  },
+  "network": {
+    "dns": {
+      "pods": [
+        {
+          "namespace": "kube-system",
+          "labels": {
+            "k8s-app": "kube-dns"
+          }
+        }
+      ]
+    },
+    "ingress": {
+      "management": {
+        "pods": [
+          {
+            "namespace": "example-ingress",
+            "labels": {
+              "app": "approved-ingress"
+            }
+          }
+        ]
+      },
+      "gateway": {
+        "pods": [
+          {
+            "namespace": "example-ingress",
+            "labels": {
+              "app": "approved-ingress"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "admission": {
+    "images": [
+      "registry.example.test/ml/runtime@sha256:REPLACE_WITH_MANIFEST_DIGEST"
+    ]
+  },
+  "migration_execution": "REPLACE_WITH_UNIQUE_MIGRATION_ID"
 }

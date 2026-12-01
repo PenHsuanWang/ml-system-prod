@@ -2,13 +2,119 @@
 
 import copy
 import json
+import stat
+import subprocess
+import sys
 
 import pytest
 import yaml
 
-from scripts.k8s_acceptance_contract import CHECKS, TRAINING_CHECKS, validate, validate_checkpoint
+from scripts import verify_k8s_acceptance as runner
+from scripts.k8s_acceptance_contract import (
+    CHECKS,
+    LINEAGE_DIAGNOSTIC,
+    TRAINING_CHECKS,
+    validate,
+    validate_checkpoint,
+)
 from scripts.k8s_foundation import IMAGES, ROOT, prepare
 from scripts.verify_k8s_acceptance import create_operator
+
+
+def test_failure_before_runtime_configuration_is_safe_and_nonzero(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "var" / "evidence"
+    secret = "Authorization: Bearer synthetic-private-token"
+    revision = "b" * 40
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["verify_k8s_acceptance", "--tools-image", "unused", "--output", str(output)]
+    )
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0, revision)
+    )
+
+    def unavailable(*args):
+        raise subprocess.CalledProcessError(12, args, output=secret, stderr=secret)
+
+    monkeypatch.setattr(runner, "run", unavailable)
+    with pytest.raises(SystemExit, match="See failure.json") as stopped:
+        runner.main()
+    assert stopped.value.code != 0
+    assert secret not in str(stopped.value)
+    assert capsys.readouterr() == ("", "")
+    assert json.loads((output / "failure.json").read_text()) == {
+        "qualification_revision": revision,
+        "scenario": "bootstrap",
+        "operation": "setup",
+        "phase": "bootstrap.runtime_config",
+        "exception_category": "subprocess_exit",
+        "error_code": "SUBPROCESS_FAILED",
+        "exit_code": 12,
+    }
+    raw = output / "private-operation-error.log"
+    assert secret in raw.read_text()
+    assert stat.S_IMODE(raw.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize(
+    "case", ["classified", "invalid", "invalid_metadata", "oversize", "before_entry"]
+)
+def test_lineage_failure_receipt_uses_only_bounded_allowlisted_fields(tmp_path, case):
+    secret = "postgresql://fixture-user:fixture-password@example.invalid/db"
+    progress = {
+        "scenario": CHECKS[9],
+        "operation": "lineage",
+        "phase": "operator.invoke",
+        "source_revision": "b" * 40,
+    }
+    marked = {
+        "phase": "tracking.run_lookup",
+        "exception_category": "mlflow_sdk",
+        "error_code": "AUTHORIZATION_FAILURE",
+        "http_status": 403,
+        "retryable": False,
+        "arbitrary": secret,
+    }
+    if case == "invalid":
+        marked.update(error_code=secret, http_status=True)
+    if case == "invalid_metadata":
+        marked.update(http_status=True, retryable=secret)
+    if case == "oversize":
+        marked["arbitrary"] = secret * 100
+    stderr = secret + "\n"
+    if case != "before_entry":
+        stderr += LINEAGE_DIAGNOSTIC + json.dumps(marked) + "\n"
+    error = subprocess.CalledProcessError(1, ["kubectl", "exec"], output=secret, stderr=stderr)
+    runner.write_failure(tmp_path, {**progress, "arbitrary": secret}, error)
+    receipt = (tmp_path / "failure.json").read_text()
+    assert secret not in receipt
+    assert (tmp_path / "private-operation-error.log").read_text() == stderr + secret
+    expected = {
+        **progress,
+        "exception_category": "subprocess_exit",
+        "error_code": "SUBPROCESS_FAILED",
+        "exit_code": 1,
+        "completed_phases": [],
+    }
+    if case in {"classified", "invalid_metadata"}:
+        expected.update({key: marked[key] for key in ("phase", "exception_category", "error_code")})
+        if case == "classified":
+            expected.update(http_status=403, retryable=False)
+        expected["completed_phases"] = ["operator.initialize", "registry.binding_lookup"]
+    assert json.loads(receipt) == expected
+
+
+def test_workflow_uploads_failure_receipt_and_excludes_private_capture():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/k8s-acceptance.yml").read_text())
+    upload = next(
+        step
+        for step in workflow["jobs"]["governed-lifecycle"]["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    paths = upload["with"]["path"].splitlines()
+    assert upload["if"] == "always()"
+    assert "var/k8s-acceptance-evidence/failure.json" in paths
+    assert all("*" not in path and "private-operation-error.log" not in path for path in paths)
 
 
 def complete_report():

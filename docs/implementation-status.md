@@ -39,3 +39,10 @@ python scripts/verify_ml_acceptance.py --output-dir var/acceptance/local
 Follow the [Compose regression](ml-runbook.md#完整-compose-回歸) and
 [Kubernetes acceptance](deployment/kubernetes-acceptance.md) runbooks for their
 respective dependencies and entry points.
+
+
+Production preparation supports role-scoped networking, a separately enrolled
+Native Serving admission contract, release-specific migrations, and optional
+two-replica Management and Gateway deployments. See
+[Production Operations](deployment/kubernetes-production-operations.md) for
+target admission, CNI, credential, rollout and placement qualification.

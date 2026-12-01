@@ -92,15 +92,21 @@ the same source, runtime/tools images, operator, one completed fit and unchanged
 approved route before continuing. It preserves and hashes the original receipt;
 it neither refits nor repeats approval. Later checkpoints are rejected. A fresh
 CI qualification always starts from zero and does not use this option. Private
-operation-error logs are for local diagnosis and must not be uploaded as evidence.
+subprocess output stays in `private-operation-error.log` for local diagnosis.
+The runner writes `failure.json` on failure. It identifies the checkout and
+known runtime revisions, scenario, operation, phase, safe error code and
+exit status. Lineage failures list the completed phases and report an observed
+HTTP status or explicit retry classification when available. An
+`operator.invoke` failure without a lineage marker means the runner could
+not establish that the fixture entered the lineage operation.
 
 ## Independent Compose regression and CI
 
 The `Kubernetes governed acceptance` workflow builds pinned runtime/tools and
 infrastructure, starts a disposable Minikube, locks actual manifests and runs the
-same complete gate. Public artifacts contain result/training receipts, source/
-image pins, Foundation smoke and bounded Pod status. No private manifests or
-configuration are uploaded. Failure/partial receipts remain incomplete.
+same complete gate. Public artifacts contain result and training receipts,
+sanitized failure evidence, source and image pins, Foundation smoke and
+bounded Pod status. Failure and partial receipts remain incomplete.
 
 `ML contracts and CPU lifecycle` continues to run the entire existing isolated
 real-service Compose Backend acceptance, including reference workload, with zero required-suite

@@ -44,8 +44,16 @@ spec:
       - name: mlflow
         image: ml-system-mlflow:unconfigured
         imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 5000
+        command:
+        - mlflow
+        - server
+        - --host
+        - 127.0.0.1
+        - --port
+        - '5000'
+        - --serve-artifacts
+        - --artifacts-destination
+        - s3://ml-artifacts
         resources:
           requests:
             cpu: 50m
@@ -87,7 +95,7 @@ spec:
         - --app-name
         - basic-auth
         - --allowed-hosts
-        - mlflow:8443,mlflow:5000,localhost:5000,127.0.0.1:5000
+        - mlflow:8443,localhost:5000,127.0.0.1:5000
         - --workers
         - '1'
         volumeMounts:
@@ -97,9 +105,11 @@ spec:
           mountPath: /auth
           readOnly: true
         readinessProbe:
-          httpGet:
-            path: /health
-            port: 5000
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3).close()
           periodSeconds: 5
           timeoutSeconds: 5
           failureThreshold: 12

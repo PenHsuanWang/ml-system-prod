@@ -5,7 +5,13 @@ kind: PersistentVolumeClaim
 metadata:
   name: ml-runtime
 ---
-# The production preflight supplies destination-scoped API and dependency egress.
+# Production preparation supplies the complete role-specific policy set.
+$patch: delete
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: namespace-boundary
+---
 $patch: delete
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
