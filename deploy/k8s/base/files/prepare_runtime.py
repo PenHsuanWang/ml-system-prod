@@ -43,16 +43,21 @@ def copy_private(source: Path, destination: Path, maximum: int = 65536) -> None:
 
 
 def main() -> None:
-    from bootstrap.deployment_entrypoint import configure_runtime_home, load_runtime_environment
+    from bootstrap.deployment_entrypoint import (
+        configure_runtime_home,
+        load_runtime_environment,
+        verify_release_revision,
+    )
 
     copy_private(Path("/projected/role/runtime.json"), Path("/run/private/config/runtime.json"))
     copy_private(Path("/projected/ca/ca.crt"), Path("/run/private/config/mlflow-ca.pem"))
     environment = load_runtime_environment(os.environ)
+    verify_release_revision(environment)
     configure_runtime_home(environment)
     if os.environ.get("ML_WAIT_FOR_SCHEMA") == "true":
         from src.infrastructure.persistence.ml_database import Database
 
-        database = Database(environment["ML_DATABASE_URL"])
+        database = Database(environment["ML_DATABASE_URL"], runtime_bounds=True)
         try:
             deadline = time.monotonic() + 240
             while True:

@@ -12,6 +12,15 @@ import yaml
 from scripts.k8s_foundation import IMAGES, NAMESPACE, ROOT, deploy, image_overrides, prepare
 
 
+def test_runtime_configmap_keeps_settings_out_of_object_meta():
+    config = yaml.safe_load((ROOT / "deploy/k8s/base/configmap.yaml").read_text())
+    assert config["metadata"]["name"] == "ml-runtime"
+    assert not config["metadata"].keys() & config["data"].keys()
+    assert not any(key.startswith(("ML_", "MLFLOW_", "APP_")) for key in config["metadata"])
+    assert config["data"]["ML_LOG_LEVEL"] == "INFO"
+    assert config["data"]["ML_LOG_HEALTH_INTERVAL_SECONDS"] == "60"
+
+
 def load_copy():
     spec = importlib.util.spec_from_file_location(
         "foundation_copy", ROOT / "deploy/k8s/base/files/prepare_runtime.py"

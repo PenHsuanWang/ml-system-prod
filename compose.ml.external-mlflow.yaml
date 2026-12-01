@@ -14,7 +14,7 @@ x-runtime-environment: &runtime-environment
   MLFLOW_TRACKING_SERVER_CERT_PATH: /run/config/mlflow-ca.pem
   MLFLOW_TRACKING_INSECURE_TLS: "false"
   MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
-  MLFLOW_HTTP_REQUEST_MAX_RETRIES: "1"
+  MLFLOW_HTTP_REQUEST_MAX_RETRIES: "0"
   ML_IMAGE_DIGEST: ${ML_IMAGE_DIGEST:?set the digest of ML_RELEASE_IMAGE}
   ML_CODE_REVISION: ${ML_CODE_REVISION:?set approved source revision}
   ML_ARTIFACT_ROOT: /app/var/artifacts
@@ -35,6 +35,12 @@ x-runtime-environment: &runtime-environment
   APP_IDENTITY_ENABLED: "true"
   APP_MONGO_ENABLED: "true"
   APP_MONGO_DATABASE: ${APP_MONGO_DATABASE:?set approved identity database}
+
+x-runtime-proxy: &runtime-proxy
+  HTTP_PROXY: ${ML_EXTERNAL_HTTP_PROXY:-}
+  HTTPS_PROXY: ${ML_EXTERNAL_HTTPS_PROXY:-}
+  ALL_PROXY: ${ML_EXTERNAL_ALL_PROXY:-}
+  NO_PROXY: ${ML_EXTERNAL_NO_PROXY:-}
 
 x-runtime: &runtime
   image: ${ML_RELEASE_IMAGE:?set approved unified image@sha256 reference}
@@ -128,7 +134,7 @@ services:
     mem_limit: ${ML_RELAY_MEMORY:?set approved relay memory limit}
   supervisor:
     <<: *runtime
-    environment: {<<: *runtime-environment, ML_RUNTIME_ROLE: supervisor}
+    environment: {<<: [*runtime-environment, *runtime-proxy], ML_RUNTIME_ROLE: supervisor}
     secrets: [{source: runtime_supervisor, target: runtime.json}]
     command: [taskiq, worker, "bootstrap.ml_worker:broker", --workers, "1", --max-async-tasks, "1", --ack-type, manual, --wait-tasks-timeout, "330"]
     depends_on: {migrate: {condition: service_completed_successfully}}
@@ -137,7 +143,7 @@ services:
     mem_limit: ${ML_SUPERVISOR_MEMORY:?set approved training memory limit}
   control:
     <<: *runtime
-    environment: {<<: *runtime-environment, ML_RUNTIME_ROLE: control}
+    environment: {<<: [*runtime-environment, *runtime-proxy], ML_RUNTIME_ROLE: control}
     secrets: [{source: runtime_control, target: runtime.json}]
     command: [python, -m, bootstrap.ml_cli, control]
     depends_on: {migrate: {condition: service_completed_successfully}}
@@ -186,7 +192,7 @@ services:
     <<: *runtime
     profiles: [ops]
     restart: "no"
-    environment: {<<: [*runtime-environment, *ingestion-environment], ML_RUNTIME_ROLE: operator}
+    environment: {<<: [*runtime-environment, *ingestion-environment, *runtime-proxy], ML_RUNTIME_ROLE: operator}
     secrets: [{source: runtime_operator, target: runtime.json}]
     volumes:
       - type: bind

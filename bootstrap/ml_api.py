@@ -39,6 +39,8 @@ from src.application.ml_services import ActorResolver, MLServices
 from src.domain.ml import Actor
 from src.infrastructure.ml_tracing import MLTraceMiddleware
 
+logger = logging.getLogger(__name__)
+
 
 def _install_portal(
     app: FastAPI,
@@ -216,12 +218,23 @@ def create_app(
 
         try:
             await asyncio.to_thread(components.database.ready)
-            mongo = app.state.runtime.resources.get("mongodb")
-            if mongo is None or not await mongo.is_ready():
-                return JSONResponse(status_code=503, content={"ready": False})
         except Exception:
+            logger.debug(
+                "Management SQL or schema unavailable",
+                extra={"event": "management.readiness.failed", "dependency": "sql"},
+            )
             return JSONResponse(status_code=503, content={"ready": False})
-        return {"ready": True}
+        try:
+            mongo = app.state.runtime.resources.get("mongodb")
+            if mongo is not None and await mongo.is_ready():
+                return {"ready": True}
+        except Exception:
+            pass
+        logger.debug(
+            "Management identity unavailable",
+            extra={"event": "management.readiness.failed", "dependency": "identity"},
+        )
+        return JSONResponse(status_code=503, content={"ready": False})
 
     def metrics(actor: ActorDependency) -> str:
         from src.infrastructure.ml_metrics import SQLMetricsReader

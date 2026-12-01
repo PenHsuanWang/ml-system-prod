@@ -1,0 +1,295 @@
+"""Exercise the real SDK helper through a disposable CONNECT proxy and TLS ingress."""
+
+import base64
+import http.client
+import json
+import os
+import select
+import socket
+import socketserver
+import ssl
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import certifi
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
+from bootstrap.deployment_cli import qualify_mlflow, quiet_sdk
+from bootstrap.ml_wiring import build_components
+from src.infrastructure.mlflow.environment import AUTH_KEYS, NETWORK_KEYS
+from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
+from tests.ml.serving_fixture import disposable_mongo_uri
+from tests.ml.test_mlflow_recovery import predict_with_tracking_outage
+
+HOST = "mlflow.fixture.invalid"
+
+
+def load_test_ca(root: Path) -> tuple[ssl.SSLContext, Path]:
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.now(UTC)
+    authority = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Disposable CA")])
+    endpoint = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, HOST)])
+
+    def certificate(subject, issuer, key):
+        return (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(minutes=10))
+        )
+
+    ca = (
+        certificate(authority, authority, ca_key)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf = (
+        certificate(endpoint, authority, server_key)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path, cert_path, key_path = (root / name for name in ("ca", "leaf", "key"))
+    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    cert_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    key_path.touch(mode=0o600)
+    key_path.write_bytes(
+        server_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert_path, key_path)
+    return tls, ca_path
+
+
+@contextmanager
+def running(server):
+    with server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_address[1]
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_path, monkeypatch):
+    backend = os.getenv("ML_TEST_TRACKING_RECOVERY_URI")
+    required = os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1"
+    backend_uri = urlsplit(backend or "")
+    if backend_uri.scheme != "http":
+        if required:
+            pytest.fail("The proxy fixture needs a disposable HTTP MLflow backend")
+        pytest.skip("Requires disposable HTTP MLflow")
+    disposable_mongo_uri(required=required)
+
+    connections = []
+    non_tracking_loopback = []
+    non_tracking_external = []
+    operations = []
+    reads = []
+    tls, ca = load_test_ca(tmp_path)
+    reader_auth = "Basic " + base64.b64encode(b"reader:fixture").decode()
+    writer_auth = "Bearer fixture-writer"
+
+    class Ingress(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.forward()
+
+        do_POST = do_PATCH = do_PUT = do_GET
+
+        def forward(self):
+            path = urlsplit(self.path).path
+            artifact = "mlflow-artifacts" in path
+            operation = "artifact" if artifact else path.partition("/mlflow/")[2]
+            credential = self.headers.get("Authorization")
+            if credential == reader_auth:
+                principal = "reader"
+            elif credential == writer_auth:
+                principal = "writer"
+            else:
+                principal = "unexpected"
+            operations.append((principal, self.command, operation))
+            reader_mutation = self.command != "GET" and operation != "logged-models/search"
+            if principal == "unexpected" or (principal == "reader" and reader_mutation):
+                payload = b'{"error_code":"PERMISSION_DENIED","message":"Read-only fixture"}'
+                self.respond(403, "application/json", payload)
+                return
+            if principal == "reader" and artifact:
+                reads.append("artifact")
+            client = http.client.HTTPConnection(backend_uri.hostname, backend_uri.port, timeout=5)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
+                client.request(self.command, self.path, self.rfile.read(length), headers)
+                response = client.getresponse()
+                self.respond(
+                    response.status, response.headers.get("Content-Type", ""), response.read()
+                )
+            finally:
+                client.close()
+
+        def respond(self, status, content_type, payload):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_):
+            pass
+
+    with ExitStack() as stack:
+        ingress = ThreadingHTTPServer(("127.0.0.1", 0), Ingress)
+        ingress.socket = tls.wrap_socket(ingress.socket, server_side=True)
+        ingress_port = stack.enter_context(running(ingress))
+
+        class Connect(socketserver.StreamRequestHandler):
+            def handle(self):
+                request = self.rfile.readline(1024)
+                if not request.startswith(f"CONNECT {HOST}:{ingress_port} ".encode()):
+                    fields = request.decode("ascii", errors="replace").split()
+                    if len(fields) > 1:
+                        target = fields[1]
+                        target = "//" + target if fields[0] == "CONNECT" else target
+                        if urlsplit(target).hostname in {"localhost", "127.0.0.1", "::1"}:
+                            non_tracking_loopback.append(True)
+                        else:
+                            non_tracking_external.append(True)
+                    return
+                while self.rfile.readline(1024).strip():
+                    pass
+                connections.append(True)
+                self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                with socket.create_connection(("127.0.0.1", ingress_port), timeout=5) as target:
+                    sockets = [self.connection, target]
+                    while readable := select.select(sockets, [], [], 6)[0]:
+                        for source in readable:
+                            try:
+                                data = source.recv(8192)
+                                if not data:
+                                    return
+                                destination = (
+                                    target if source is self.connection else self.connection
+                                )
+                                destination.sendall(data)
+                            except ConnectionResetError:
+                                return
+
+        proxy_port = stack.enter_context(
+            running(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Connect))
+        )
+        for key in (*NETWORK_KEYS, *AUTH_KEYS, "MLFLOW_TRACKING_AUTH"):
+            monkeypatch.delenv(key, raising=False)
+        uri = f"https://{HOST}:{ingress_port}"
+        proxy = f"http://127.0.0.1:{proxy_port}"
+        for key, value in {
+            "HTTP_PROXY": proxy,
+            "HTTPS_PROXY": proxy,
+            "NO_PROXY": "",
+            "MLFLOW_DISABLE_TELEMETRY": "1",
+            "ML_TRACKING_URI": uri,
+            "MLFLOW_TRACKING_URI": uri,
+            "MLFLOW_REGISTRY_URI": uri,
+            "MLFLOW_TRACKING_TOKEN": "fixture-writer",
+            "ML_SERVING_MLFLOW_USERNAME": "reader",
+            "ML_SERVING_MLFLOW_PASSWORD": "fixture",
+            "MLFLOW_TRACKING_INSECURE_TLS": "false",
+            "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
+            "MLFLOW_TRACKING_SERVER_CERT_PATH": certifi.where(),
+        }.items():
+            monkeypatch.setenv(key, value)
+        with pytest.raises(RemoteFailure):
+            MLflowTransport(uri).call("experiment.lookup", "Default")
+        assert connections and not operations
+        monkeypatch.setenv("MLFLOW_TRACKING_SERVER_CERT_PATH", str(ca))
+
+        with monkeypatch.context() as pinned, quiet_sdk():
+            pinned.setenv("ML_CODE_REVISION", "b" * 40)
+            pinned.setenv("ML_IMAGE_DIGEST", "sha256:" + "a" * 64)
+            qualification = qualify_mlflow("Default", "proxy-" + uuid4().hex)
+        assert (qualification["status"], qualification["stage"]) == (
+            "MLFLOW_DEPENDENCY_QUALIFIED",
+            "complete",
+        ), qualification.get("serving_error_code")
+        assert ("writer", "POST", "runs/create") in operations
+        assert ("writer", "POST", "model-versions/create") in operations
+        assert ("writer", "PUT", "artifact") in operations
+        assert ("reader", "GET", "artifact") in operations
+        assert ("reader", "POST", "runs/log-metric") in operations
+        assert ("reader", "POST", "model-versions/set-tag") in operations
+
+        runtime = build_components(
+            replace(components.settings, tracker_backend="mlflow", tracking_uri=uri)
+        )
+        try:
+            job = runtime.services.training.submit(actor, "proxied-fit", intent)
+            command = SQLOutboxRepository(runtime.database).lease(1)[0].command
+            runtime.supervisor().execute(command)
+            completed = runtime.training.get(job.job_id)
+            assert completed.state == "SUCCEEDED"
+            binding = runtime.registry.get_model(actor, completed.model_binding_id)
+            (evaluation,) = runtime.registry.list_evaluations(binding.binding_id)
+            before_serving = len(operations)
+            reads.clear()
+
+            @contextmanager
+            def tracking():
+                yield uri, reads
+                stack.close()
+
+            outage = predict_with_tracking_outage(
+                runtime,
+                actor,
+                binding,
+                evaluation,
+                monkeypatch,
+                tmp_path,
+                tracking_context=tracking(),
+            )
+            serving_operations = operations[before_serving:]
+            assert ("reader", "GET", "artifact") in serving_operations
+            assert all(principal == "reader" for principal, _, _ in serving_operations)
+            assert outage["gateway_http_before_and_after_outage"] == [200, 200]
+            assert outage["cached_offline_startup_http"] == 200
+        finally:
+            runtime.database.close()
+    assert not non_tracking_loopback
+    assert all(principal in {"writer", "reader"} for principal, _, _ in operations)
+    print(
+        json.dumps(
+            {
+                "proxy_tunnels": len(connections),
+                "internal_proxy_requests": len(non_tracking_loopback),
+                "other_proxy_requests_blocked": len(non_tracking_external),
+                "operations": dict(Counter(" ".join(event) for event in operations)),
+                "local_serving_artifact_requests": serving_operations.count(
+                    ("reader", "GET", "artifact")
+                ),
+                "gateway_http_before_and_after_outage": outage[
+                    "gateway_http_before_and_after_outage"
+                ],
+                "cached_offline_startup_http": outage["cached_offline_startup_http"],
+            },
+            sort_keys=True,
+        )
+    )

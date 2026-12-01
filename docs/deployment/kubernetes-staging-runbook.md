@@ -95,6 +95,11 @@ Private rendered stage files contain credentials: do not attach them to PRs.
 
 ## 4. Verify the foundation boundary
 
+Each init container compares the declared source revision with its image's
+read-only build record and validates the private copy. The image lock and Pod
+status provide separate digest evidence. An init failure prevents application
+startup. See the [role startup and operation dependencies](../configuration-reference.md#role-startup-and-operation-dependencies).
+
 ```sh
 kubectl --context=minikube -n ml-k8s-foundation get jobs,pods,pvc
 kubectl --context=minikube -n ml-k8s-foundation logs job/ml-migrate
