@@ -51,8 +51,8 @@ function sendProxyJson(
   code: string,
   message: string,
 ): void {
-  if (res.headersSent) {
-    res.end();
+  if (res.headersSent || res.writableEnded) {
+    if (!res.writableEnded) res.end();
     return;
   }
   const payload = JSON.stringify({ code, message, source: "proxy" });
@@ -87,33 +87,66 @@ function forwardToUpstream(
 
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  let exceeded = false;
+  let abortedOrRejected = false;
+  let upstreamReq: http.ClientRequest | null = null;
+  let responseFinished = false;
 
-  req.on("data", (chunk: Buffer) => {
+  const cleanupBuffer = (): void => {
+    chunks.length = 0;
+  };
+
+  const onClientClose = (): void => {
+    if (!responseFinished) {
+      abortedOrRejected = true;
+      cleanupBuffer();
+      upstreamReq?.destroy();
+    }
+  };
+
+  res.on("finish", () => {
+    responseFinished = true;
+  });
+  res.on("close", onClientClose);
+  req.on("aborted", onClientClose);
+
+  const onData = (chunk: Buffer): void => {
+    if (abortedOrRejected) {
+      return;
+    }
     totalBytes += chunk.length;
     if (totalBytes > route.maxBodyBytes) {
-      exceeded = true;
+      abortedOrRejected = true;
+      cleanupBuffer();
+      req.off("data", onData);
       sendProxyJson(
         res,
         413,
         "PROXY_PAYLOAD_TOO_LARGE",
         `Request body exceeds ${route.name} proxy limit (${route.maxBodyBytes} bytes)`,
       );
-      req.pause();
+      req.resume();
       return;
     }
     chunks.push(chunk);
-  });
+  };
+
+  req.on("data", onData);
 
   req.on("error", () => {
+    if (abortedOrRejected) return;
+    abortedOrRejected = true;
+    cleanupBuffer();
     sendProxyJson(res, 400, "PROXY_BAD_REQUEST", "Client request stream failed");
   });
 
   req.on("end", () => {
-    if (exceeded || res.writableEnded) {
+    if (abortedOrRejected || res.writableEnded) {
+      cleanupBuffer();
       return;
     }
     const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+    cleanupBuffer();
+
     const outgoingHeaders: http.OutgoingHttpHeaders = {};
     for (const [key, value] of Object.entries(req.headers)) {
       const lower = key.toLowerCase();
@@ -129,8 +162,9 @@ function forwardToUpstream(
       outgoingHeaders["content-length"] = String(body.length);
     }
 
+    let settled = false;
     const transport = route.upstream.protocol === "https:" ? https : http;
-    const upstreamReq = transport.request(
+    upstreamReq = transport.request(
       {
         protocol: route.upstream.protocol,
         hostname: route.upstream.hostname,
@@ -141,6 +175,10 @@ function forwardToUpstream(
         timeout: route.timeoutMs,
       },
       (upstreamRes) => {
+        if (settled || abortedOrRejected) {
+          upstreamRes.resume();
+          return;
+        }
         const responseHeaders: http.OutgoingHttpHeaders = {};
         for (const [key, value] of Object.entries(upstreamRes.headers)) {
           if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase()) && value !== undefined) {
@@ -148,12 +186,20 @@ function forwardToUpstream(
           }
         }
         res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+        upstreamRes.on("error", () => {
+          settled = true;
+          if (!res.writableEnded) {
+            res.destroy();
+          }
+        });
         upstreamRes.pipe(res);
       },
     );
 
     upstreamReq.on("timeout", () => {
-      upstreamReq.destroy();
+      if (settled) return;
+      settled = true;
+      upstreamReq?.destroy();
       sendProxyJson(
         res,
         504,
@@ -163,6 +209,8 @@ function forwardToUpstream(
     });
 
     upstreamReq.on("error", () => {
+      if (settled || abortedOrRejected) return;
+      settled = true;
       sendProxyJson(
         res,
         502,

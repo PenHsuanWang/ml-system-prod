@@ -80,7 +80,7 @@ Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in 
 ## 7. OpenAPI Export, Type Generation, and Clean-Checkout Build Order
 
 1. **Export and verify contracts** using [scripts/export_openapi.py](../../scripts/export_openapi.py) (never hand-author or combine schemas):
-   - Against the local frontend proxy profile:
+   - Against the local Vite proxy profile:
      ```sh
      python scripts/export_openapi.py \
        --management-url http://127.0.0.1:5173/mgmt \
@@ -90,45 +90,58 @@ Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in 
        --replace
      python scripts/export_openapi.py --verify-only --output-dir var/contracts
      ```
-   - Formal release pipelines retain `--verify-only --require-verified-provenance` against CI-verified contract bundles; local development bundles remain `UNVERIFIED` with `source_revision: null`.
-2. **Generated artifact policy:** Generated modules (`frontend/src/api/generated/management.ts`, `prediction.ts`, `contract-metadata.json`) are gitignored and generated fresh by [frontend/scripts/generate-api.mjs](../../frontend/scripts/generate-api.mjs) (`npm run generate:api` / `npm run verify:codegen`). The generator verifies `manifest.json` SHA-256 digests and role anchor paths before invoking `openapi-typescript`, failing closed on missing, corrupted, or role-swapped contracts.
+   - Formal release pipelines MUST run `python scripts/export_openapi.py --verify-only --output-dir var/contracts --require-verified-provenance` as the authoritative verification gate before building; local development bundles remain `UNVERIFIED` with `source_revision: null`.
+2. **Generated artifact policy:** Generated modules (`frontend/src/api/generated/management.ts`, `prediction.ts`, `contract-metadata.json`) are gitignored and generated fresh by [frontend/scripts/generate-api.mjs](../../frontend/scripts/generate-api.mjs) (`npm run generate:api` / `npm run verify:codegen`). The generator performs lightweight SHA-256 digest, role-anchor, manifest consistency, and local-`$ref`-only checks before invoking `openapi-typescript`, and delegates `--require-verified-provenance` directly to [scripts/export_openapi.py](../../scripts/export_openapi.py) (failing closed if unavailable).
 3. **Non-circular clean-checkout build order:**
    1. Start real backend services (`management` and `gateway`).
-   2. Export and verify `var/contracts/` via `scripts/export_openapi.py`.
+   2. Export and verify `var/contracts/` via `scripts/export_openapi.py` (or the Compose `contract-export` service below).
    3. Run `cd frontend && npm ci && npm run verify:codegen && npm run typecheck && npm test && npm run build`.
-   4. Build the independent Web image via BuildKit named context (never copying ignored `var/` implicitly):
+   4. Build the independent Web image via BuildKit named context (never copying ignored `var/` implicitly; run authoritative `export_openapi.py --verify-only` beforehand):
       ```sh
       docker build --build-context contracts=var/contracts -f frontend/Dockerfile -t ml-frontend:local frontend
       ```
-   5. Start the Web server and verify prefixed routes and browser connectivity.
+   5. Start the Web server with read-only rootfs (`--read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true`) and verify prefixed routes and browser connectivity.
 
 ## 8. Opt-in Docker Compose Integration Procedure
 
-Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and verified contract bundle (`ML_FRONTEND_CONTRACTS_DIR`). The overlay clears host port bindings on `management` and `control` (`ports: !reset []`) and overrides bind mounts (`volumes: !override`) so it never collides with default `compose.ml.yaml` ports or `./var`.
+Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and isolated contract output directory (`ML_FRONTEND_CONTRACTS_DIR`). The overlay clears host port bindings on `management` and `control` (`ports: !reset []`), overrides bind mounts (`volumes: !override`), and uses [scripts/export_prefixed_compose_contracts.py](../../scripts/export_prefixed_compose_contracts.py) inside the existing `Dockerfile.ml` `acceptance` target (`contract-export` profile) to export and verify prefixed OpenAPI documents internally without exposing backend host ports.
 
 ```sh
-# 1. Prepare disposable environment and credentials
-python scripts/create_ml_env.py
+# 1. Prepare isolated disposable directory and credentials (never touches repo .env.ml)
+export REPO_ROOT="$(pwd)"
 export ML_FE_PROJECT="ml-fe-dev-$(date +%s)"
-export ML_FRONTEND_VAR_DIR="$(pwd)/var/frontend-isolated-${ML_FE_PROJECT}"
-export ML_FRONTEND_CONTRACTS_DIR="$(pwd)/var/contracts-${ML_FE_PROJECT}"
+export ML_FE_WORK="${REPO_ROOT}/var/frontend-isolated-${ML_FE_PROJECT}"
+export ML_FRONTEND_VAR_DIR="${ML_FE_WORK}/runtime"
+export ML_FRONTEND_CONTRACTS_DIR="${ML_FE_WORK}/contracts"
 export ML_FRONTEND_PORT=18080
-mkdir -p "$ML_FRONTEND_VAR_DIR"
+mkdir -p "$ML_FRONTEND_VAR_DIR" "$ML_FRONTEND_CONTRACTS_DIR"
+(cd "$ML_FE_WORK" && python "${REPO_ROOT}/scripts/create_ml_env.py")
+export ML_FE_ENV="${ML_FE_WORK}/.env.ml"
 
 # 2. Start isolated backend roles first (management + gateway/control + dependencies)
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml \
+docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
   -p "$ML_FE_PROJECT" up --build -d management gateway
 
-# 3. Export & verify OpenAPI contracts from the running backend services into $ML_FRONTEND_CONTRACTS_DIR
-#    (using an isolated contract-export container or approved local proxy profile)
+# 3. Export and verify real prefixed OpenAPI contracts from internal services
+docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
+  -p "$ML_FE_PROJECT" --profile contract-export run --build --rm --no-deps contract-export
 
-# 4. Build and start the independent frontend Web container
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml \
+# 4. Build and start the independent read-only frontend Web container
+docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
   -p "$ML_FE_PROJECT" --profile frontend up --build -d frontend
 
-# 5. Teardown only this disposable project
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml \
-  -p "$ML_FE_PROJECT" --profile frontend down --volumes --remove-orphans
+# 5. Verify prefixed public HTTP contracts through the Nginx Web runtime
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/mgmt/api/v1/platform/info"
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/gateway/api/v1/platform/info"
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/mgmt/openapi.json" >/dev/null
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/gateway/openapi.json" >/dev/null
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/mgmt/health/live"
+curl -fsS "http://127.0.0.1:${ML_FRONTEND_PORT}/gateway/health/live"
+
+# 6. Tear down only this disposable project and its isolated working directory
+docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
+  -p "$ML_FE_PROJECT" --profile frontend --profile contract-export down --volumes --remove-orphans
+rm -rf "$ML_FE_WORK"
 ```
 
 ## 9. Kubernetes Production Compatibility Constraints
@@ -139,8 +152,9 @@ docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml
 
 ## 10. Verification Scope, Limitations, and Deferred Work
 
-- **Verified locally (macOS):** Clean `npm ci`, deterministic codegen (`npm run verify:codegen`), strict `tsc --noEmit`, 57 Vitest unit tests (URL security, transport, codegen fail-closed guards), production `vite build`, live prefixed & unprefixed Uvicorn + Vite proxy HTTP checks (including 64 KiB vs 8 MiB body limits, docs/assets, health probes, and unknown API/asset 404s), real OpenAPI export & `--verify-only`, and real headless Google Chrome browser verification against the built SPA served via `vite preview`.
-- **Blocked locally (requires Docker / Linux CI):** Building and running [frontend/Dockerfile](../../frontend/Dockerfile) (`FE01-V23`) and running live containers for [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) could not execute on the local host because the Docker daemon was not running; Compose resolution (`docker compose config`) was verified offline and [frontend-ci.yml](../../.github/workflows/frontend-ci.yml) covers the Docker image build in CI.
+- **Verified locally (macOS):** Clean `npm ci`, deterministic codegen (`npm run verify:codegen`), strict `tsc --noEmit`, Vitest unit tests (URL security, full-lifecycle transport deadlines/aborts, safe error metadata, codegen fail-closed provenance and external-`$ref` guards), production `vite build`, live prefixed & unprefixed Uvicorn + Vite proxy HTTP checks (including 64 KiB vs 8 MiB body limits, docs/assets, health probes, and unknown API/asset 404s), real OpenAPI export via `scripts/export_prefixed_compose_contracts.py` and `scripts/export_openapi.py --verify-only`, and real headless Google Chrome browser verification against the built SPA served via `vite preview`.
+- **CI test-double-backed Web container smoke test:** [frontend-ci.yml](../../.github/workflows/frontend-ci.yml) builds `frontend/Dockerfile` and runs the hardened read-only Nginx container against loopback test-double-backed prefixed Management/Gateway apps to verify Nginx location precedence, read-only `/tmp` tmpfs startup, docs/OpenAPI/health routes, prefix-lookalike rejection, and 64 KiB vs 8 MiB body limits. This smoke test validates Web runtime behavior and OpenAPI contracts; it does not replace full Compose/Kubernetes backend stack qualification.
+- **Blocked locally (requires Docker / Linux CI):** Building and running [frontend/Dockerfile](../../frontend/Dockerfile) (`FE01-V23`) and running live containers for [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) could not execute on the local macOS host because the Docker daemon was not running; Compose resolution (`docker compose config`) was verified offline.
 - **Deferred scope:**
   - **FE-PR02:** Shared Session Manager, login/logout UI, capability-driven discovery, complete Error/Pagination adapters, authenticated resource-link verification (`status_url`, `detail_url`, `predict_url`).
   - **FE-PR03:** Authenticated browser E2E integration, dynamic Prediction input/schema validation, asynchronous job polling.

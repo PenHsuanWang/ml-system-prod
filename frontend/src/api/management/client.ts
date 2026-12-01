@@ -112,7 +112,6 @@ export class ManagementApiClient {
         requestId: response.requestId,
         contentType: response.contentType,
         errorCode: "ROLE_MISMATCH",
-        rawTextPreview: null,
       });
     }
 

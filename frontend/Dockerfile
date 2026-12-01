@@ -1,6 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # Independent multi-stage Frontend Web image.
-# Requires an explicit verified OpenAPI contract bundle passed via BuildKit named context:
+#
+# Authoritative OpenAPI contract and provenance verification MUST run BEFORE
+# invoking docker build, using the repository's Python exporter:
+#   python scripts/export_openapi.py --verify-only --output-dir var/contracts [--require-verified-provenance]
+#
+# Pass the verified bundle explicitly via BuildKit named context:
 #   docker build --build-context contracts=var/contracts -f frontend/Dockerfile frontend
 
 FROM node:22-alpine AS build
@@ -13,30 +18,29 @@ COPY tsconfig.json vite.config.ts index.html auth-client.ts ./
 COPY scripts ./scripts
 COPY src ./src
 
-# Explicit controlled contract bundle input (fails closed if missing or digest-mismatched).
+# Explicit controlled contract bundle input (fails closed on missing, mismatched,
+# role-swapped, or external-$ref schemas).
 COPY --from=contracts / /contracts
 
-ARG REQUIRE_VERIFIED_PROVENANCE=false
-RUN if [ "$REQUIRE_VERIFIED_PROVENANCE" = "true" ]; then \
-      node scripts/generate-api.mjs --contracts-dir /contracts --verify-determinism --require-verified-provenance; \
-    else \
-      node scripts/generate-api.mjs --contracts-dir /contracts --verify-determinism; \
-    fi \
+RUN node scripts/generate-api.mjs --contracts-dir /contracts --verify-determinism \
  && npm run typecheck \
  && npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 ENV ML_MANAGEMENT_UPSTREAM=management:8000 \
     ML_PREDICTION_UPSTREAM=control:8001 \
-    NGINX_ENVSUBST_OUTPUT_DIR=/tmp/nginx-conf.d
+    NGINX_ENVSUBST_OUTPUT_DIR=/tmp/nginx-conf.d \
+    NGINX_ENVSUBST_FILTER=ML_
 
 COPY nginx/nginx.conf /etc/nginx/nginx.conf
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY nginx/05-ensure-runtime-dirs.sh /docker-entrypoint.d/05-ensure-runtime-dirs.sh
 COPY --from=build /app/dist /usr/share/nginx/html
 
-# Read-only compatible config directory rendered by nginx-unprivileged entrypoint.
 USER root
-RUN mkdir -p /tmp/nginx-conf.d && chown -R 101:101 /tmp/nginx-conf.d /usr/share/nginx/html
+RUN chmod 0755 /docker-entrypoint.d/05-ensure-runtime-dirs.sh \
+ && rm -f /etc/nginx/conf.d/default.conf \
+ && chown -R 101:101 /usr/share/nginx/html
 USER 101
 
 EXPOSE 8080

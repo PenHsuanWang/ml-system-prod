@@ -1,4 +1,4 @@
-/** Thin Native Fetch JSON transport with bounded deadlines and safe error preservation. */
+/** Thin Native Fetch JSON transport with full-lifecycle deadlines and safe error metadata. */
 
 export type TransportErrorKind =
   | "aborted"
@@ -18,7 +18,6 @@ export interface TransportErrorDetails {
   readonly requestId: string | null;
   readonly contentType: string | null;
   readonly errorCode: string | null;
-  readonly rawTextPreview: string | null;
 }
 
 export class TransportError extends Error {
@@ -27,7 +26,6 @@ export class TransportError extends Error {
   readonly requestId: string | null;
   readonly contentType: string | null;
   readonly errorCode: string | null;
-  readonly rawTextPreview: string | null;
 
   constructor(details: TransportErrorDetails) {
     super(details.message);
@@ -37,7 +35,6 @@ export class TransportError extends Error {
     this.requestId = details.requestId;
     this.contentType = details.contentType;
     this.errorCode = details.errorCode;
-    this.rawTextPreview = details.rawTextPreview;
   }
 }
 
@@ -64,7 +61,7 @@ export interface FetchJsonOptions {
 }
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_PREVIEW_CHARS = 200;
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 function isJsonContentType(contentType: string | null): boolean {
   if (!contentType) {
@@ -74,37 +71,52 @@ function isJsonContentType(contentType: string | null): boolean {
   return mediaType === "application/json" || mediaType.endsWith("+json");
 }
 
-function sanitizePreview(text: string): string | null {
-  const collapsed = text.replace(/\s+/g, " ").trim();
-  if (!collapsed) {
+function extractSafeErrorCode(body: unknown): string | null {
+  if (typeof body !== "object" || body === null) {
     return null;
   }
-  return collapsed.slice(0, MAX_PREVIEW_CHARS);
-}
-
-function extractSafeErrorFields(body: unknown): { code: string | null; message: string | null } {
-  if (typeof body !== "object" || body === null) {
-    return { code: null, message: null };
-  }
   const record = body as Record<string, unknown>;
-  if (typeof record["code"] === "string" || typeof record["message"] === "string") {
-    return {
-      code: typeof record["code"] === "string" ? record["code"] : null,
-      message: typeof record["message"] === "string" ? record["message"] : null,
-    };
+  const direct = record["code"];
+  if (typeof direct === "string" && SAFE_ERROR_CODE.test(direct)) {
+    return direct;
   }
   const nested = record["error"];
   if (typeof nested === "object" && nested !== null) {
-    const errObj = nested as Record<string, unknown>;
-    return {
-      code: typeof errObj["code"] === "string" ? errObj["code"] : null,
-      message: typeof errObj["message"] === "string" ? errObj["message"] : null,
+    const nestedCode = (nested as Record<string, unknown>)["code"];
+    if (typeof nestedCode === "string" && SAFE_ERROR_CODE.test(nestedCode)) {
+      return nestedCode;
+    }
+  }
+  return null;
+}
+
+/** Race an async operation (fetch or body consumption) against the shared AbortSignal. */
+function raceWithSignal<R>(promise: Promise<R>, signal: AbortSignal): Promise<R> {
+  if (signal.aborted) {
+    // Suppress unhandled rejection from the abandoned operation.
+    promise.catch(() => undefined);
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    return Promise.reject(err);
+  }
+  return new Promise<R>((resolve, reject) => {
+    const onAbort = (): void => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      reject(err);
     };
-  }
-  if (typeof record["detail"] === "string") {
-    return { code: null, message: record["detail"] };
-  }
-  return { code: null, message: null };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (reason: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(reason);
+      },
+    );
+  });
 }
 
 export async function fetchJson<T>(
@@ -120,7 +132,6 @@ export async function fetchJson<T>(
       requestId: null,
       contentType: null,
       errorCode: null,
-      rawTextPreview: null,
     });
   }
 
@@ -143,7 +154,6 @@ export async function fetchJson<T>(
         requestId: null,
         contentType: null,
         errorCode: null,
-        rawTextPreview: null,
       });
     }
     options.signal.addEventListener("abort", onCallerAbort, { once: true });
@@ -154,24 +164,35 @@ export async function fetchJson<T>(
     controller.abort();
   }, timeoutMs);
 
-  const headers = new Headers(options.headers);
-  if (!headers.has("Accept")) {
-    headers.set("Accept", "application/json");
-  }
-  if (options.body !== undefined && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  if (options.authenticated === true && options.getAuthHeaders) {
-    const authHeaders = options.getAuthHeaders();
-    if (authHeaders) {
-      for (const [key, value] of Object.entries(authHeaders)) {
-        headers.set(key, value);
+  const classifyAbort = (): TransportError =>
+    new TransportError({
+      kind: timedOut ? "timeout" : "aborted",
+      message: timedOut
+        ? `Request timed out after ${timeoutMs}ms`
+        : "Request cancelled by caller",
+      status: null,
+      requestId: null,
+      contentType: null,
+      errorCode: null,
+    });
+
+  try {
+    const headers = new Headers(options.headers);
+    if (!headers.has("Accept")) {
+      headers.set("Accept", "application/json");
+    }
+    if (options.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (options.authenticated === true && options.getAuthHeaders) {
+      const authHeaders = options.getAuthHeaders();
+      if (authHeaders) {
+        for (const [key, value] of Object.entries(authHeaders)) {
+          headers.set(key, value);
+        }
       }
     }
-  }
 
-  let response: Response;
-  try {
     const init: RequestInit = {
       method: options.method ?? "GET",
       headers,
@@ -182,136 +203,140 @@ export async function fetchJson<T>(
     if (options.body !== undefined) {
       init.body = options.body;
     }
-    response = await fetchImpl(url, init);
-  } catch (error) {
-    if (timedOut) {
+
+    let response: Response;
+    try {
+      response = await raceWithSignal(fetchImpl(url, init), controller.signal);
+    } catch (error) {
+      if (timedOut || callerAborted || (error instanceof Error && error.name === "AbortError")) {
+        throw classifyAbort();
+      }
+      const detail = error instanceof Error ? error.message : "";
+      const looksLikeRedirect = /redirect/i.test(detail);
       throw new TransportError({
-        kind: "timeout",
-        message: `Request timed out after ${timeoutMs}ms`,
+        kind: looksLikeRedirect ? "redirect" : "network",
+        message: looksLikeRedirect
+          ? "Unexpected HTTP redirect rejected"
+          : "Network request failed",
         status: null,
         requestId: null,
         contentType: null,
         errorCode: null,
-        rawTextPreview: null,
       });
     }
-    if (callerAborted || (error instanceof Error && error.name === "AbortError")) {
+
+    const requestId = response.headers.get("X-Request-ID");
+    const contentType = response.headers.get("Content-Type");
+
+    if (
+      response.type === "opaqueredirect" ||
+      response.redirected ||
+      (response.status >= 300 && response.status < 400)
+    ) {
       throw new TransportError({
-        kind: "aborted",
-        message: "Request cancelled by caller",
-        status: null,
-        requestId: null,
-        contentType: null,
+        kind: "redirect",
+        message: `Unexpected HTTP redirect (${response.status}) rejected`,
+        status: response.status,
+        requestId,
+        contentType,
         errorCode: null,
-        rawTextPreview: null,
       });
     }
-    const detail = error instanceof Error ? error.message : "Network request failed";
-    const looksLikeRedirect = /redirect/i.test(detail);
-    throw new TransportError({
-      kind: looksLikeRedirect ? "redirect" : "network",
-      message: looksLikeRedirect ? "Unexpected HTTP redirect rejected" : detail,
-      status: null,
-      requestId: null,
-      contentType: null,
-      errorCode: null,
-      rawTextPreview: null,
-    });
+
+    if (!response.ok) {
+      let errorCode: string | null = null;
+      if (isJsonContentType(contentType)) {
+        let text: string;
+        try {
+          text = await raceWithSignal(response.text(), controller.signal);
+        } catch (error) {
+          if (
+            timedOut ||
+            callerAborted ||
+            (error instanceof Error && error.name === "AbortError")
+          ) {
+            throw classifyAbort();
+          }
+          text = "";
+        }
+        if (text) {
+          try {
+            errorCode = extractSafeErrorCode(JSON.parse(text));
+          } catch {
+            // Invalid JSON error payload; preserve HTTP status and request ID safely.
+          }
+        }
+      }
+
+      const safeMessage = isJsonContentType(contentType)
+        ? errorCode
+          ? `Request failed with HTTP ${response.status} (${errorCode})`
+          : `Request failed with HTTP ${response.status}`
+        : `Unexpected non-JSON error response (HTTP ${response.status})`;
+
+      throw new TransportError({
+        kind: "http_error",
+        message: safeMessage,
+        status: response.status,
+        requestId,
+        contentType,
+        errorCode,
+      });
+    }
+
+    if (!isJsonContentType(contentType)) {
+      const mediaType = (contentType?.split(";", 1)[0] ?? "unknown").trim() || "unknown";
+      throw new TransportError({
+        kind: "invalid_content_type",
+        message: `Expected JSON response, received '${mediaType}'`,
+        status: response.status,
+        requestId,
+        contentType,
+        errorCode: null,
+      });
+    }
+
+    let rawJsonText: string;
+    try {
+      rawJsonText = await raceWithSignal(response.text(), controller.signal);
+    } catch (error) {
+      if (timedOut || callerAborted || (error instanceof Error && error.name === "AbortError")) {
+        throw classifyAbort();
+      }
+      throw new TransportError({
+        kind: "network",
+        message: "Failed while reading JSON response body",
+        status: response.status,
+        requestId,
+        contentType,
+        errorCode: null,
+      });
+    }
+
+    let data: T;
+    try {
+      data = JSON.parse(rawJsonText) as T;
+    } catch {
+      throw new TransportError({
+        kind: "invalid_json",
+        message: "Response declared JSON content type but could not be parsed",
+        status: response.status,
+        requestId,
+        contentType,
+        errorCode: null,
+      });
+    }
+
+    return {
+      data,
+      status: response.status,
+      requestId,
+      contentType: contentType ?? "application/json",
+    };
   } finally {
     clearTimeout(timer);
     if (options.signal) {
       options.signal.removeEventListener("abort", onCallerAbort);
     }
   }
-
-  const requestId = response.headers.get("X-Request-ID");
-  const contentType = response.headers.get("Content-Type");
-
-  if (
-    response.type === "opaqueredirect" ||
-    response.redirected ||
-    (response.status >= 300 && response.status < 400)
-  ) {
-    throw new TransportError({
-      kind: "redirect",
-      message: `Unexpected HTTP redirect (${response.status}) rejected`,
-      status: response.status,
-      requestId,
-      contentType,
-      errorCode: null,
-      rawTextPreview: null,
-    });
-  }
-
-  if (!response.ok) {
-    let errorCode: string | null = null;
-    let errorMessage = `HTTP ${response.status}`;
-    let rawTextPreview: string | null = null;
-
-    try {
-      const text = await response.text();
-      if (isJsonContentType(contentType)) {
-        const parsed: unknown = JSON.parse(text);
-        const extracted = extractSafeErrorFields(parsed);
-        errorCode = extracted.code;
-        if (extracted.message) {
-          errorMessage = extracted.message;
-        }
-      } else {
-        rawTextPreview = sanitizePreview(text);
-      }
-    } catch {
-      // Preserve HTTP status and request ID even if error body cannot be read or parsed.
-    }
-
-    throw new TransportError({
-      kind: "http_error",
-      message: errorMessage,
-      status: response.status,
-      requestId,
-      contentType,
-      errorCode,
-      rawTextPreview,
-    });
-  }
-
-  if (!isJsonContentType(contentType)) {
-    let preview: string | null = null;
-    try {
-      preview = sanitizePreview(await response.text());
-    } catch {
-      // Ignore secondary body read error.
-    }
-    throw new TransportError({
-      kind: "invalid_content_type",
-      message: `Expected JSON response, received '${contentType ?? "unknown"}'`,
-      status: response.status,
-      requestId,
-      contentType,
-      errorCode: null,
-      rawTextPreview: preview,
-    });
-  }
-
-  let data: T;
-  try {
-    data = (await response.json()) as T;
-  } catch {
-    throw new TransportError({
-      kind: "invalid_json",
-      message: "Response declared JSON content type but could not be parsed",
-      status: response.status,
-      requestId,
-      contentType,
-      errorCode: null,
-      rawTextPreview: null,
-    });
-  }
-
-  return {
-    data,
-    status: response.status,
-    requestId,
-    contentType: contentType ?? "application/json",
-  };
 }

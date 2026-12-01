@@ -16,6 +16,7 @@ interface ServiceProbeState {
   readonly info: PlatformInfo | null;
   readonly errorMessage: string | null;
   readonly errorKind: string | null;
+  readonly errorCode: string | null;
 }
 
 const INITIAL_STATE: ServiceProbeState = {
@@ -25,6 +26,7 @@ const INITIAL_STATE: ServiceProbeState = {
   info: null,
   errorMessage: null,
   errorKind: null,
+  errorCode: null,
 };
 
 function toErrorState(error: unknown): ServiceProbeState {
@@ -36,6 +38,7 @@ function toErrorState(error: unknown): ServiceProbeState {
       info: null,
       errorMessage: error.message,
       errorKind: error.kind,
+      errorCode: error.errorCode,
     };
   }
   if (error instanceof UrlResolutionError) {
@@ -46,6 +49,7 @@ function toErrorState(error: unknown): ServiceProbeState {
       info: null,
       errorMessage: error.message,
       errorKind: error.code,
+      errorCode: error.code,
     };
   }
   return {
@@ -53,8 +57,9 @@ function toErrorState(error: unknown): ServiceProbeState {
     httpStatus: null,
     requestId: null,
     info: null,
-    errorMessage: error instanceof Error ? error.message : "Unknown error",
+    errorMessage: "Unexpected client error",
     errorKind: "unknown",
+    errorCode: null,
   };
 }
 
@@ -155,7 +160,11 @@ function ServiceCard(props: {
             color: "#991b1b",
           }}
         >
-          <strong>Safe Error ({probe.errorKind}):</strong> {probe.errorMessage}
+          <strong>
+            Error ({probe.errorKind}
+            {probe.errorCode ? ` / ${probe.errorCode}` : ""}):
+          </strong>{" "}
+          {probe.errorMessage}
         </div>
       )}
     </section>
@@ -189,6 +198,7 @@ export function App() {
           info: res.data,
           errorMessage: null,
           errorKind: null,
+          errorCode: null,
         });
       })
       .catch((error: unknown) => {
@@ -207,6 +217,7 @@ export function App() {
           info: res.data,
           errorMessage: null,
           errorKind: null,
+          errorCode: null,
         });
       })
       .catch((error: unknown) => {

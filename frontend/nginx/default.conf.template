@@ -1,7 +1,14 @@
 # Same-origin reverse proxy for FE-PR01 development/Compose integration.
-# Upstream host:port values are injected at container startup via envsubst:
+# Upstream host:port values are injected at container startup via envsubst (NGINX_ENVSUBST_FILTER=ML_):
 #   ML_MANAGEMENT_UPSTREAM (e.g. management:8000)
 #   ML_PREDICTION_UPSTREAM (e.g. control:8001 in Compose; independent Gateway Service in K8s)
+#
+# Precedence rules:
+#   - Exact (=) and specific prefix (^~ /mgmt/api/v1/, ^~ /mgmt/docs/, etc.) locations
+#     match allowlisted routes deterministically without regex shadowing.
+#   - Catch-all (= /mgmt, ^~ /mgmt/, = /gateway, ^~ /gateway/, = /api, ^~ /api/)
+#     reject unknown API paths with JSON 404 while never matching prefix lookalikes
+#     such as /mgmt-other or /gateway-other.
 server {
     listen 8080;
     server_name _;
@@ -30,7 +37,7 @@ server {
         proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
     }
 
-    location ~ ^/mgmt/health/(live|ready)$ {
+    location = /mgmt/health/live {
         client_max_body_size 64k;
         proxy_connect_timeout 5s;
         proxy_send_timeout 10s;
@@ -39,7 +46,16 @@ server {
         proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
     }
 
-    location ~ ^/mgmt/(docs(/.*)?|redoc|openapi\.json)$ {
+    location = /mgmt/health/ready {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 10s;
+        proxy_read_timeout 10s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
+    location = /mgmt/openapi.json {
         client_max_body_size 64k;
         proxy_connect_timeout 5s;
         proxy_send_timeout 15s;
@@ -48,7 +64,39 @@ server {
         proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
     }
 
-    location ^~ /mgmt {
+    location = /mgmt/docs {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
+    location ^~ /mgmt/docs/ {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
+    location = /mgmt/redoc {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
+    location = /mgmt {
+        default_type application/json;
+        return 404 '{"code":"NOT_FOUND","message":"Unknown management route","source":"proxy"}';
+    }
+
+    location ^~ /mgmt/ {
         default_type application/json;
         return 404 '{"code":"NOT_FOUND","message":"Unknown management route","source":"proxy"}';
     }
@@ -63,7 +111,7 @@ server {
         proxy_pass http://${ML_PREDICTION_UPSTREAM};
     }
 
-    location ~ ^/gateway/health/(live|ready)$ {
+    location = /gateway/health/live {
         client_max_body_size 64k;
         proxy_connect_timeout 5s;
         proxy_send_timeout 10s;
@@ -72,7 +120,16 @@ server {
         proxy_pass http://${ML_PREDICTION_UPSTREAM};
     }
 
-    location ~ ^/gateway/(docs(/.*)?|redoc|openapi\.json)$ {
+    location = /gateway/health/ready {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 10s;
+        proxy_read_timeout 10s;
+        rewrite ^/gateway(/.*)$ $1 break;
+        proxy_pass http://${ML_PREDICTION_UPSTREAM};
+    }
+
+    location = /gateway/openapi.json {
         client_max_body_size 64k;
         proxy_connect_timeout 5s;
         proxy_send_timeout 15s;
@@ -81,13 +138,50 @@ server {
         proxy_pass http://${ML_PREDICTION_UPSTREAM};
     }
 
-    location ^~ /gateway {
+    location = /gateway/docs {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/gateway(/.*)$ $1 break;
+        proxy_pass http://${ML_PREDICTION_UPSTREAM};
+    }
+
+    location ^~ /gateway/docs/ {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/gateway(/.*)$ $1 break;
+        proxy_pass http://${ML_PREDICTION_UPSTREAM};
+    }
+
+    location = /gateway/redoc {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 15s;
+        proxy_read_timeout 15s;
+        rewrite ^/gateway(/.*)$ $1 break;
+        proxy_pass http://${ML_PREDICTION_UPSTREAM};
+    }
+
+    location = /gateway {
+        default_type application/json;
+        return 404 '{"code":"NOT_FOUND","message":"Unknown prediction gateway route","source":"proxy"}';
+    }
+
+    location ^~ /gateway/ {
         default_type application/json;
         return 404 '{"code":"NOT_FOUND","message":"Unknown prediction gateway route","source":"proxy"}';
     }
 
     # Unprefixed /api paths must never fall back to SPA HTML.
-    location ^~ /api {
+    location = /api {
+        default_type application/json;
+        return 404 '{"code":"NOT_FOUND","message":"Unprefixed API routes are not served","source":"proxy"}';
+    }
+
+    location ^~ /api/ {
         default_type application/json;
         return 404 '{"code":"NOT_FOUND","message":"Unprefixed API routes are not served","source":"proxy"}';
     }

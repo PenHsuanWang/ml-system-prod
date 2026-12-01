@@ -3,7 +3,13 @@
  * Deterministically generate separate Management and Prediction Gateway TypeScript
  * API modules from an exported, digest-verified OpenAPI contract bundle.
  *
- * Fails closed on missing, corrupt, role-swapped, or digest-mismatched inputs.
+ * Lightweight local checks verify file presence, SHA-256 digests, role anchors,
+ * manifest provenance consistency, and reject external $ref pointers.
+ *
+ * Authoritative contract & provenance verification belongs to
+ * `scripts/export_openapi.py --verify-only [--require-verified-provenance]`.
+ * Passing `--require-verified-provenance` here delegates directly to that Python
+ * verifier and fails closed if it is unavailable.
  */
 
 import { execFileSync } from "node:child_process";
@@ -24,10 +30,14 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(FRONTEND_DIR, "..");
+const PYTHON_EXPORTER = resolve(REPO_ROOT, "scripts/export_openapi.py");
 const DEFAULT_CONTRACTS_DIR = process.env.ML_CONTRACTS_DIR
   ? resolve(process.env.ML_CONTRACTS_DIR)
   : resolve(REPO_ROOT, "var/contracts");
 const DEFAULT_OUTPUT_DIR = resolve(FRONTEND_DIR, "src/api/generated");
+
+const HEX_40 = /^[a-f0-9]{40}$/;
+const HEX_64 = /^[a-f0-9]{64}$/;
 
 const REQUIRED_CONTRACTS = [
   {
@@ -60,6 +70,7 @@ function parseArgs(argv) {
   let outputDir = DEFAULT_OUTPUT_DIR;
   let verifyDeterminism = false;
   let requireVerifiedProvenance = false;
+  let pythonBin = process.env.ML_PYTHON_BIN || "python3";
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -77,11 +88,16 @@ function parseArgs(argv) {
       verifyDeterminism = true;
     } else if (arg === "--require-verified-provenance") {
       requireVerifiedProvenance = true;
+    } else if (arg === "--python") {
+      const value = argv[i + 1];
+      if (!value) fail("--python requires an executable path");
+      pythonBin = value;
+      i += 1;
     } else {
       fail(`Unsupported argument: ${arg}`);
     }
   }
-  return { contractsDir, outputDir, verifyDeterminism, requireVerifiedProvenance };
+  return { contractsDir, outputDir, verifyDeterminism, requireVerifiedProvenance, pythonBin };
 }
 
 function readRegularJson(filePath, label) {
@@ -105,7 +121,63 @@ function readRegularJson(filePath, label) {
   }
 }
 
-function verifyContractBundle(contractsDir, requireVerifiedProvenance) {
+/** Reject any non-local $ref pointer so codegen never dereferences external files or URLs. */
+function assertLocalRefsOnly(node, label) {
+  const stack = [node];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (item && typeof item === "object") stack.push(item);
+      }
+      continue;
+    }
+    if (current && typeof current === "object") {
+      for (const [key, value] of Object.entries(current)) {
+        if (key === "$ref") {
+          if (typeof value !== "string" || !value.startsWith("#/")) {
+            fail(`${label} contains unsupported external or non-local $ref: ${String(value)}`);
+          }
+        } else if (value && typeof value === "object") {
+          stack.push(value);
+        }
+      }
+    }
+  }
+}
+
+/** Authoritative Python exporter verification (required when strict provenance is requested). */
+function runAuthoritativePythonVerify(contractsDir, pythonBin, requireVerifiedProvenance) {
+  if (!existsSync(PYTHON_EXPORTER)) {
+    fail(
+      `Authoritative verifier ${PYTHON_EXPORTER} is unavailable. Run 'python scripts/export_openapi.py --verify-only --require-verified-provenance' before building.`,
+    );
+  }
+  const args = [PYTHON_EXPORTER, "--verify-only", "--output-dir", contractsDir];
+  if (requireVerifiedProvenance) {
+    args.push("--require-verified-provenance");
+  }
+  try {
+    execFileSync(pythonBin, args, {
+      cwd: REPO_ROOT,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error ? String(error.stderr).trim() : "";
+    fail(
+      `Authoritative export_openapi.py verification failed: ${stderr || (error instanceof Error ? error.message : String(error))}`,
+    );
+  }
+}
+
+/** Lightweight consistency checks for manifest digests, roles, provenance shape, and local $refs. */
+function verifyContractBundle(contractsDir, pythonBin, requireVerifiedProvenance) {
+  if (requireVerifiedProvenance) {
+    runAuthoritativePythonVerify(contractsDir, pythonBin, true);
+  }
+
   const manifestPath = join(contractsDir, "manifest.json");
   const manifest = readRegularJson(manifestPath, "contract manifest.json");
 
@@ -118,8 +190,13 @@ function verifyContractBundle(contractsDir, requireVerifiedProvenance) {
   if (manifest.provenance_status !== "VERIFIED" && manifest.provenance_status !== "UNVERIFIED") {
     fail(`Invalid provenance_status in manifest.json: ${String(manifest.provenance_status)}`);
   }
-  if (requireVerifiedProvenance && manifest.provenance_status !== "VERIFIED") {
-    fail("Contract bundle provenance_status is UNVERIFIED but --require-verified-provenance was set");
+  if (manifest.provenance_status === "UNVERIFIED" && manifest.source_revision !== null) {
+    fail("UNVERIFIED manifest.json must declare source_revision: null");
+  }
+  if (manifest.provenance_status === "VERIFIED") {
+    if (typeof manifest.source_revision !== "string" || !HEX_40.test(manifest.source_revision)) {
+      fail("VERIFIED manifest.json must declare a 40-hex source_revision");
+    }
   }
   if (typeof manifest.contracts !== "object" || manifest.contracts === null) {
     fail("manifest.json is missing contracts mapping");
@@ -141,8 +218,20 @@ function verifyContractBundle(contractsDir, requireVerifiedProvenance) {
         `Role mismatch for ${spec.key}: expected '${spec.expectedRole}', got '${String(entry.role)}'`,
       );
     }
-    if (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
+    if (typeof entry.sha256 !== "string" || !HEX_64.test(entry.sha256)) {
       fail(`Invalid sha256 digest in manifest.json for ${spec.key}`);
+    }
+    if (manifest.provenance_status === "VERIFIED") {
+      if (entry.source_revision !== manifest.source_revision) {
+        fail(`VERIFIED manifest.json contracts.${spec.key}.source_revision is inconsistent`);
+      }
+      if (
+        typeof entry.image_identity !== "string" ||
+        !entry.image_identity ||
+        entry.built_image_identity !== entry.image_identity
+      ) {
+        fail(`VERIFIED manifest.json contracts.${spec.key} lacks matching built/running image_identity`);
+      }
     }
 
     const schemaPath = join(contractsDir, spec.expectedFile);
@@ -162,6 +251,7 @@ function verifyContractBundle(contractsDir, requireVerifiedProvenance) {
         `${spec.expectedFile} is missing expected ${spec.expectedRole} anchor path '${spec.anchorPath}' (possible role swap)`,
       );
     }
+    assertLocalRefsOnly(doc, spec.expectedFile);
 
     verified[spec.key] = {
       file: spec.expectedFile,
@@ -191,7 +281,7 @@ function getObservedGitRevision() {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    return /^[a-f0-9]{40}$/.test(rev) ? rev : null;
+    return HEX_40.test(rev) ? rev : null;
   } catch {
     return null;
   }
@@ -249,10 +339,13 @@ function generateInto(targetDir, manifest, verified, generatorVersion, observedG
 }
 
 function main() {
-  const { contractsDir, outputDir, verifyDeterminism, requireVerifiedProvenance } = parseArgs(
-    process.argv.slice(2),
+  const { contractsDir, outputDir, verifyDeterminism, requireVerifiedProvenance, pythonBin } =
+    parseArgs(process.argv.slice(2));
+  const { manifest, verified } = verifyContractBundle(
+    contractsDir,
+    pythonBin,
+    requireVerifiedProvenance,
   );
-  const { manifest, verified } = verifyContractBundle(contractsDir, requireVerifiedProvenance);
   const generatorVersion = getGeneratorVersion();
   const observedGitRev = getObservedGitRevision();
 

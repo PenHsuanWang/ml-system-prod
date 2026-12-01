@@ -1,12 +1,18 @@
 # Opt-in frontend integration overlay for FE-PR01.
 # Preserves default compose.ml.yaml behavior when omitted.
-# Always use an isolated Compose project name (-p), isolated ML_FRONTEND_VAR_DIR,
-# and a verified OpenAPI contract bundle in ML_FRONTEND_CONTRACTS_DIR.
+# Always use an isolated Compose project name (-p), isolated disposable env file,
+# isolated ML_FRONTEND_VAR_DIR, and isolated ML_FRONTEND_CONTRACTS_DIR.
 #
-# Bootstrap order (no circular dependency):
-#   1. Start backend roles:  docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml -p <project> up -d management gateway
-#   2. Export & verify OpenAPI contracts from those running services into $ML_FRONTEND_CONTRACTS_DIR
-#   3. Build & start frontend: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.frontend.yaml -p <project> --profile frontend up --build -d frontend
+# Executable non-circular bootstrap order (see docs/frontend/integration-contract.md):
+#   1. Start backend roles:
+#        docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
+#          -p "$ML_FE_PROJECT" up --build -d management gateway
+#   2. Export & verify OpenAPI contracts from internal prefixed services (no host ports needed):
+#        docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
+#          -p "$ML_FE_PROJECT" --profile contract-export run --build --rm --no-deps contract-export
+#   3. Build & start independent frontend Web runtime:
+#        docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
+#          -p "$ML_FE_PROJECT" --profile frontend up --build -d frontend
 services:
   migrate:
     volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
@@ -48,6 +54,30 @@ services:
       - /gateway
       - --limit-concurrency
       - "64"
+  contract-export:
+    profiles: [contract-export]
+    build: {context: ., dockerfile: Dockerfile.ml, target: acceptance}
+    user: ${ML_UID:-1000}:${ML_GID:-1000}
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - "${ML_FRONTEND_CONTRACTS_DIR:?set isolated ML_FRONTEND_CONTRACTS_DIR}:/app/contracts"
+    command:
+      - python
+      - scripts/export_prefixed_compose_contracts.py
+      - --management-upstream
+      - http://management:8000
+      - --prediction-upstream
+      - http://control:8001
+      - --output-dir
+      - /app/contracts
+      - --profile
+      - compose-frontend-dev
+      - --replace
+    depends_on:
+      management: {condition: service_started}
+      gateway: {condition: service_started}
   frontend:
     profiles: [frontend]
     build:
@@ -68,7 +98,7 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp:size=32m,mode=1777
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 128m
