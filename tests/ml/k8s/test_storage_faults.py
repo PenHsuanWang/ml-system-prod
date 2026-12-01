@@ -1,8 +1,11 @@
 """Real Linux filesystem/process tests, also executed on the qualification PVC."""
 
 import errno
+import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +31,40 @@ def test_separate_publishers_preserve_one_immutable_winner(tmp_path, conflict):
 
 def test_raw_retry_does_not_acknowledge_failed_directory_sync(tmp_path):
     contracts.raw_sync_failure(tmp_path / "raw")
+
+
+def test_concurrent_storage_protocol_exercises_real_independent_publishers(tmp_path):
+    processes = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "scripts.storage_contracts",
+                "concurrent",
+                "--root",
+                str(tmp_path),
+                "--side",
+                side,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for side in ("a", "b")
+    ]
+    try:
+        for side, process in zip(("a", "b"), processes, strict=True):
+            output, errors = process.communicate(timeout=45)
+            assert process.returncode == 0, errors
+            evidence = json.loads(output)
+            assert evidence["side"] == side
+            assert evidence["outcomes"]["identical"]["outcome"] == "published"
+            assert evidence["lock_exclusion_verified"] is True
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
 
 
 @pytest.mark.parametrize("filename", ["progress.json", "result.json"])

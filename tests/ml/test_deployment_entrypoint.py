@@ -87,6 +87,21 @@ def test_role_secret_file_rejects_different_owner(deployment_environment, monkey
         entrypoint.load_runtime_environment(deployment_environment)
 
 
+def test_ephemeral_runtime_home_preserves_durable_execution_root(deployment_environment, tmp_path):
+    scratch = tmp_path / "scratch"
+    environment = {**deployment_environment, "ML_RUNTIME_HOME_ROOT": str(scratch)}
+    entrypoint.configure_runtime_home(environment)
+    home = Path(environment["HOME"])
+    assert home == scratch / "runtime-homes/operator"
+    assert stat.S_IMODE(home.stat().st_mode) == 0o700
+    assert environment["ML_EXECUTION_ROOT"] == deployment_environment["ML_EXECUTION_ROOT"]
+    assert not Path(environment["ML_EXECUTION_ROOT"]).exists()
+    link = tmp_path / "link"
+    link.symlink_to(scratch, target_is_directory=True)
+    with pytest.raises(ValueError, match="links are forbidden"):
+        entrypoint.configure_runtime_home({**environment, "ML_RUNTIME_HOME_ROOT": str(link)})
+
+
 @pytest.mark.parametrize("kind", ["link", "fifo", "directory", "oversize"])
 def test_role_secret_special_files_fail_before_parsing(deployment_environment, tmp_path, kind):
     target = tmp_path / "invalid-config"

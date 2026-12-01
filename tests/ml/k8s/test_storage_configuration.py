@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from scripts.k8s_foundation import ROOT
-from scripts.verify_k8s_storage import declarations, run
+from scripts.verify_k8s_storage import concurrent_pods, declarations, run, verify_concurrent
 
 
 def test_cache_is_disposable_and_durable_absolute_paths_are_preserved():
@@ -86,3 +86,15 @@ def test_existing_qualification_namespace_is_never_reused(tmp_path, monkeypatch)
     )
     with pytest.raises(ValueError, match="already exists"):
         run(args)
+
+
+def test_concurrent_qualification_requires_observed_distinct_nodes():
+    template = next(doc for doc in qualification() if doc["metadata"]["name"] == "storage-recovery")
+    pods = concurrent_pods(template, "node-a", "node-b")
+    assert [pod["spec"]["nodeSelector"] for pod in pods] == [
+        {"kubernetes.io/hostname": "node-a"},
+        {"kubernetes.io/hostname": "node-b"},
+    ]
+    evidence = [{"uid": "pod-a", "node": "actual-a"}, {"uid": "pod-b", "node": "actual-a"}]
+    with pytest.raises(RuntimeError, match="actual distinct-node"):
+        verify_concurrent(evidence, [{}, {}])

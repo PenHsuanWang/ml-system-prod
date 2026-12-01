@@ -18,6 +18,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Day-1](deployment/day1-deployment-runbook.md), [interactive setup](deployment/interactive-setup.md), [runtime operations](ml-runbook.md), [observability](runtime-observability.md).
 - [Local serving recovery](serving-runtime-recovery.md), [dependency recovery](dependency-recovery.md).
 - [Kubernetes architecture](deployment/kubernetes-architecture.md), [deployment profiles](../deploy/k8s/README.md), [foundation](deployment/kubernetes-staging-runbook.md), [storage](deployment/kubernetes-storage-contracts.md), [serving](deployment/kubernetes-serving-runtime.md), [training](deployment/kubernetes-training-runtime.md), [acceptance](deployment/kubernetes-acceptance.md).
+- [Independent Kubernetes Production foundation](deployment/kubernetes-production-foundation.md) for site preparation, storage and dependency enrollment.
 - [Backend verification](docker-validation.md). Engineering verification is not production qualification.
 
 ## 設計與開發參考

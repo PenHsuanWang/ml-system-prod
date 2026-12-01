@@ -1,0 +1,189 @@
+{
+  "namespace": "REPLACE_WITH_SITE_NAMESPACE",
+  "context": "REPLACE_WITH_APPROVED_CONTEXT",
+  "image": "registry.example.test/ml/runtime@sha256:REPLACE_WITH_MANIFEST_DIGEST",
+  "revision": "REPLACE_WITH_SOURCE_COMMIT",
+  "tracking_uri": "https://tracking.example.test:8443/mlflow",
+  "mongo_database": "example-identity",
+  "storage": {
+    "claim": "ml-runtime",
+    "class": "REPLACE_WITH_CSI_STORAGE_CLASS",
+    "driver": "REPLACE_WITH_CSI_DRIVER",
+    "mode": "ReadWriteMany",
+    "capacity": "64Gi",
+    "binding": "Immediate",
+    "reclaim": "Retain"
+  },
+  "resources": {
+    "migrate": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "management": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "relay": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "supervisor": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "control": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "gateway": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "ingestion-worker": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "dataset-build-worker": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "serving": {
+      "requests": {
+        "cpu": "50m",
+        "memory": "256Mi",
+        "ephemeral-storage": "128Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "1536Mi",
+        "ephemeral-storage": "2Gi"
+      }
+    },
+    "init": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi",
+        "ephemeral-storage": "256Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "2Gi",
+        "ephemeral-storage": "2Gi"
+      }
+    }
+  },
+  "egress": {
+    "sql": {
+      "cidrs": [
+        "192.0.2.1/32"
+      ],
+      "ports": [
+        5432
+      ]
+    },
+    "rabbitmq": {
+      "cidrs": [
+        "192.0.2.2/32"
+      ],
+      "ports": [
+        5671
+      ]
+    },
+    "redis": {
+      "cidrs": [
+        "192.0.2.3/32"
+      ],
+      "ports": [
+        6380
+      ]
+    },
+    "mongo": {
+      "cidrs": [
+        "192.0.2.4/32"
+      ],
+      "ports": [
+        27017
+      ]
+    },
+    "mlflow": {
+      "cidrs": [
+        "192.0.2.5/32"
+      ],
+      "ports": [
+        8443
+      ]
+    },
+    "kubernetes_api": {
+      "cidrs": [
+        "192.0.2.6/32"
+      ],
+      "ports": [
+        443
+      ]
+    }
+  }
+}

@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ml-production-template
+resources:
+- ../../base
+- ../../dataset-build
+components:
+- ../../components/native-serving
+- ../../components/pod-training
+patches:
+- path: external-storage-and-network.yaml
+- path: mounts.yaml
+configMapGenerator:
+- name: ml-runtime
+  behavior: merge
+  literals:
+  - ML_SERVING_BACKEND=kubernetes
+  - ML_SERVING_NAMESPACE=ml-production-template
+  - ML_SERVING_IMAGE_REPOSITORY=REPLACE_WITH_IMAGE_REPOSITORY
+  - ML_TRAINING_BACKEND=pod
+  - ML_TRAINING_NAMESPACE=ml-production-template
+  - ML_TRACKING_URI=REPLACE_WITH_APPROVED_HTTPS_ENDPOINT
+  - MLFLOW_TRACKING_URI=REPLACE_WITH_APPROVED_HTTPS_ENDPOINT
+  - ML_RUNTIME_HOME_ROOT=/tmp
+generatorOptions:
+  disableNameSuffixHash: true

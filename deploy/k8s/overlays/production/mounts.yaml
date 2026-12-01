@@ -1,0 +1,207 @@
+# Runtime homes use /tmp. Retain the absolute paths of shared records.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-management
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: prepare-management
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      containers:
+      - name: management
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - name: runtime
+          mountPath: /app/var/raw-snapshots
+          subPath: raw-snapshots
+        - mountPath: /app/var/artifacts
+          $patch: delete
+      volumes:
+      - name: artifact-cache
+        $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-relay
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: prepare-relay
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      containers:
+      - name: relay
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - mountPath: /app/var/artifacts
+          $patch: delete
+      volumes:
+      - name: runtime
+        $patch: delete
+      - name: artifact-cache
+        $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-supervisor
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: prepare-supervisor
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      containers:
+      - name: supervisor
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - name: runtime
+          mountPath: /app/var/datasets
+          subPath: datasets
+          readOnly: true
+        - name: runtime
+          mountPath: /app/var/executions
+          subPath: executions
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-control
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: prepare-control
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      - name: prepare-gateway
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - name: gateway-tmp
+          mountPath: /tmp
+      containers:
+      - name: control
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - name: runtime
+          mountPath: /app/var/datasets
+          subPath: datasets
+          readOnly: true
+        - name: runtime
+          mountPath: /app/var/executions
+          subPath: executions
+      - name: gateway
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - mountPath: /app/var/artifacts
+          $patch: delete
+        - name: gateway-tmp
+          mountPath: /tmp
+      volumes:
+      - name: gateway-tmp
+        emptyDir:
+          sizeLimit: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-ingestion-worker
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: prepare-ingestion-worker
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      containers:
+      - name: ingestion-worker
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+        - name: runtime
+          mountPath: /app/var/raw-snapshots
+          subPath: raw-snapshots
+        - mountPath: /app/var/artifacts
+          $patch: delete
+      volumes:
+      - name: artifact-cache
+        $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-dataset-build-worker
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: prepare-dataset-build-worker
+        volumeMounts:
+        - mountPath: /app/var/executions
+          $patch: delete
+      containers:
+      - name: dataset-build-worker
+        volumeMounts:
+        - mountPath: /app/var/executions
+          $patch: delete
+        - name: runtime
+          mountPath: /app/var/raw-snapshots
+          subPath: raw-snapshots
+          readOnly: true
+        - name: runtime
+          mountPath: /app/var/datasets
+          subPath: datasets
+        - name: runtime
+          mountPath: /app/var/executions/dataset-builder
+          subPath: executions/dataset-builder
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ml-migrate
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: prepare-migrate
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      containers:
+      - name: migrate
+        volumeMounts:
+        - mountPath: /app/var
+          $patch: delete
+      volumes:
+      - name: runtime
+        $patch: delete
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: ml-system

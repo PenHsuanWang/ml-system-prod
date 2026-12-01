@@ -258,7 +258,7 @@ def _validate_tracking_environment(environment: Mapping[str, str]) -> None:
 
 
 def configure_runtime_home(environment: dict[str, str]) -> None:
-    root = Path(environment.get("ML_EXECUTION_ROOT", ""))
+    root = Path(environment.get("ML_RUNTIME_HOME_ROOT", environment.get("ML_EXECUTION_ROOT", "")))
     if not root.is_absolute() or ".." in root.parts:
         raise ValueError("Production execution root must be absolute")
     home = root / "runtime-homes" / environment["ML_RUNTIME_ROLE"]
@@ -296,8 +296,16 @@ def main() -> int:
         try:
             configure_runtime_home(environment)
         except (OSError, ValueError):
+            setting = (
+                "ML_RUNTIME_HOME_ROOT"
+                if "ML_RUNTIME_HOME_ROOT" in environment
+                else "ML_EXECUTION_ROOT"
+            )
             print(
-                '{"error":"STORAGE_ACCESS_DENIED","setting":"ML_EXECUTION_ROOT"}', file=sys.stderr
+                json.dumps(
+                    {"error": "STORAGE_ACCESS_DENIED", "setting": setting}, separators=(",", ":")
+                ),
+                file=sys.stderr,
             )
             return 2
         if role in {"supervisor", "dataset-build-worker"}:
