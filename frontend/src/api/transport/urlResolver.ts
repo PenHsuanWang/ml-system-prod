@@ -1,0 +1,215 @@
+/** Service-aware URL resolver enforcing same-origin and prefix boundaries. */
+
+import {
+  DEFAULT_PUBLIC_SERVICES_CONFIG,
+  trustedIdentityPaths,
+  validatePublicServicesConfig,
+  type PublicServicesConfig,
+  type ServiceKey,
+} from "../config";
+
+export class UrlResolutionError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "UrlResolutionError";
+    this.code = code;
+  }
+}
+
+export interface ResolveAdvertisedOptions {
+  /** Allow Prediction discovery to reference the exact trusted Management Identity routes. */
+  readonly allowTrustedIdentity?: boolean;
+}
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const ENCODED_SEPARATOR = /%(?:2f|5c)/i;
+const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+function validateOrigin(origin: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw new UrlResolutionError("INVALID_ORIGIN", "Invalid application origin");
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin === "null") {
+    throw new UrlResolutionError("INVALID_ORIGIN", "Application origin must use http or https");
+  }
+  return parsed.origin;
+}
+
+function decodeOnceStrict(rawPath: string): string {
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    throw new UrlResolutionError("MALFORMED_ENCODING", "Malformed percent-encoding in URL path");
+  }
+}
+
+function rejectUnsafeRawPath(rawInput: string, label: string): { rawPath: string; rawQuery: string } {
+  if (typeof rawInput !== "string" || rawInput.length === 0) {
+    throw new UrlResolutionError("EMPTY_URL", `${label} must be a non-empty string`);
+  }
+  if (rawInput.trim() !== rawInput || CONTROL_CHARS.test(rawInput)) {
+    throw new UrlResolutionError("INVALID_CHARACTERS", `${label} contains invalid whitespace or control characters`);
+  }
+  if (rawInput.includes("#")) {
+    throw new UrlResolutionError("FRAGMENT_FORBIDDEN", `${label} must not contain URL fragments`);
+  }
+  if (rawInput.startsWith("//")) {
+    throw new UrlResolutionError("PROTOCOL_RELATIVE", `${label} must not be protocol-relative`);
+  }
+  if (SCHEME_PREFIX.test(rawInput)) {
+    throw new UrlResolutionError("ABSOLUTE_URL_FORBIDDEN", `${label} must be an origin-relative path`);
+  }
+  if (!rawInput.startsWith("/")) {
+    throw new UrlResolutionError("RELATIVE_PATH_FORBIDDEN", `${label} must start with '/'`);
+  }
+  if (rawInput.includes("\\")) {
+    throw new UrlResolutionError("BACKSLASH_FORBIDDEN", `${label} must not contain backslashes`);
+  }
+
+  const queryIndex = rawInput.indexOf("?");
+  const rawPath = queryIndex === -1 ? rawInput : rawInput.slice(0, queryIndex);
+  const rawQuery = queryIndex === -1 ? "" : rawInput.slice(queryIndex);
+
+  if (rawPath.includes("@")) {
+    throw new UrlResolutionError("CREDENTIALS_FORBIDDEN", `${label} contains unexpected '@' character`);
+  }
+  if (ENCODED_SEPARATOR.test(rawPath)) {
+    throw new UrlResolutionError("ENCODED_SEPARATOR", `${label} must not contain encoded path separators`);
+  }
+  if (rawPath.includes("//")) {
+    throw new UrlResolutionError("DUPLICATE_SLASH", `${label} must not contain empty path segments`);
+  }
+
+  const rawSegments = rawPath.split("/");
+  if (rawSegments.some((segment) => segment === "." || segment === "..")) {
+    throw new UrlResolutionError("PATH_TRAVERSAL", `${label} must not contain dot segments`);
+  }
+
+  const decodedPath = decodeOnceStrict(rawPath);
+  if (decodedPath.includes("\\")) {
+    throw new UrlResolutionError("BACKSLASH_FORBIDDEN", `${label} decodes to a backslash`);
+  }
+  const decodedSegments = decodedPath.split("/");
+  if (decodedSegments.some((segment) => segment === "." || segment === "..")) {
+    throw new UrlResolutionError("ENCODED_TRAVERSAL", `${label} must not contain encoded dot segments`);
+  }
+
+  return { rawPath, rawQuery };
+}
+
+function parseAndConfirmSameOrigin(candidate: string, origin: string, expectedRawPath: string): string {
+  const safeOrigin = validateOrigin(origin);
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate, safeOrigin);
+  } catch {
+    throw new UrlResolutionError("INVALID_URL", "Candidate URL could not be parsed");
+  }
+  if (parsed.origin !== safeOrigin) {
+    throw new UrlResolutionError("CROSS_ORIGIN", "Cross-origin destination is forbidden");
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new UrlResolutionError("CREDENTIALS_FORBIDDEN", "Embedded URL credentials are forbidden");
+  }
+  if (parsed.hash !== "") {
+    throw new UrlResolutionError("FRAGMENT_FORBIDDEN", "URL fragments are forbidden");
+  }
+  if (parsed.pathname !== expectedRawPath) {
+    throw new UrlResolutionError("PATH_NORMALIZATION_DRIFT", "URL path changed during normalization");
+  }
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+/**
+ * Resolve a generated OpenAPI operation path (e.g. "/api/v1/platform/info")
+ * against the target service's configured public prefix (e.g. "/mgmt/api/v1/platform/info").
+ */
+export function resolveOperationUrl(
+  service: ServiceKey,
+  operationPath: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(operationPath, "Operation path");
+
+  const ownPrefix = validated[service].prefix;
+  const otherPrefix = validated[service === "management" ? "prediction" : "management"].prefix;
+
+  if (matchesPrefix(rawPath, ownPrefix) || matchesPrefix(rawPath, otherPrefix)) {
+    throw new UrlResolutionError(
+      "UNEXPECTED_PREFIX",
+      "Generated operation path must not already include a public service prefix",
+    );
+  }
+
+  const combinedPath = `${ownPrefix}${rawPath}`;
+  return parseAndConfirmSameOrigin(`${combinedPath}${rawQuery}`, origin, combinedPath);
+}
+
+/**
+ * Validate and resolve a backend-advertised public URL (e.g. "/gateway/openapi.json").
+ * Does not prepend the service prefix a second time.
+ */
+export function resolveAdvertisedUrl(
+  service: ServiceKey,
+  advertisedUrl: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+  options: ResolveAdvertisedOptions = {},
+): string {
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(advertisedUrl, "Advertised URL");
+
+  const ownPrefix = validated[service].prefix;
+  const otherService: ServiceKey = service === "management" ? "prediction" : "management";
+  const otherPrefix = validated[otherService].prefix;
+
+  if (
+    service === "prediction" &&
+    options.allowTrustedIdentity === true &&
+    rawQuery === "" &&
+    trustedIdentityPaths(validated).includes(rawPath)
+  ) {
+    return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+  }
+
+  if (matchesPrefix(rawPath, otherPrefix)) {
+    throw new UrlResolutionError(
+      "WRONG_SERVICE_PREFIX",
+      `Advertised URL targets '${otherPrefix}' instead of '${ownPrefix}'`,
+    );
+  }
+
+  if (!matchesPrefix(rawPath, ownPrefix)) {
+    throw new UrlResolutionError(
+      "MISSING_SERVICE_PREFIX",
+      `Advertised URL must remain under '${ownPrefix}/'`,
+    );
+  }
+
+  if (matchesPrefix(rawPath, `${ownPrefix}${ownPrefix}`)) {
+    throw new UrlResolutionError(
+      "DUPLICATE_SERVICE_PREFIX",
+      `Advertised URL duplicates service prefix '${ownPrefix}'`,
+    );
+  }
+
+  if (rawPath === ownPrefix) {
+    throw new UrlResolutionError(
+      "INCOMPLETE_SERVICE_PATH",
+      `Advertised URL must specify a resource path under '${ownPrefix}/'`,
+    );
+  }
+
+  return parseAndConfirmSameOrigin(`${rawPath}${rawQuery}`, origin, rawPath);
+}
