@@ -15,6 +15,7 @@ from src.application.model_registry.ports import (
     RegistryRepository,
     TrackingFinalization,
 )
+from src.application.training.experiment import experiment_record
 from src.application.training.ports import TrainingExecutor, TrainingRepository
 from src.domain.ml import Conflict, Unavailable, canonical_json, digest
 from src.domain.model_registry.models import Evaluation, ModelBinding
@@ -438,7 +439,10 @@ class TrainingSupervisor:
         # A transient external failure leaves recoverable phase evidence; no second fit.
         self.repository.checkpoint_phase(claim, "REGISTER", canonical_json(asdict(result)))
         spec = json.loads(claim.job.spec_json)
+        if digest(["training-spec-v1", claim.job.spec_json]) != claim.job.spec_digest:
+            raise Conflict("Stored training specification differs from the claimed identity")
         workload = workload_for_spec(spec)
+        experiment = experiment_record(spec, workload, claim.job.attempt_id, result.metrics)
         run_id = tracker.start(
             claim.job.attempt_id,
             {
@@ -453,16 +457,16 @@ class TrainingSupervisor:
                 "evaluator_version": workload.evaluator_version,
                 "evaluation_policy_version": spec["evaluation_policy"],
             },
+            run_name=experiment.run_name,
         )
         logger.info(
             "training.mlflow.run.started",
             extra={"event": "training.mlflow.run.started", "run_id": run_id},
         )
-        for item in result.metrics:
-            tracker.metrics(run_id, dict(item.values), item.step)
         name = "tenant-" + digest(claim.job.tenant_id)[:16] + "-nn"
         version, artifact_ref = tracker.register(
-            run_id, name, result.bundle_ref, result.manifest_digest, claim.job.attempt_id
+            run_id, name, result.bundle_ref, result.manifest_digest, claim.job.attempt_id,
+            experiment=experiment,
         )
         body = {
             "name": name,

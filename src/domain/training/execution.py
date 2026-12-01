@@ -1,5 +1,10 @@
 from dataclasses import dataclass
 
+MLP_METRICS = frozenset({"loss", "validation_accuracy"})
+EBM_METRICS = frozenset(
+    {"loss", "cdf_anchor_loss", "lot_mean_corr_loss", "wafer_rank_loss", "reconstruction_loss"}
+)
+
 
 @dataclass(frozen=True)
 class ExecutionHandle:

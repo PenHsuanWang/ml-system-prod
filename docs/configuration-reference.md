@@ -235,7 +235,7 @@ Gateway and Serving probes continue to use direct HTTP.
 | Cancellation, execution adapter | `ML_CANCEL_GRACE_SECONDS` 5 s | Physical stop uses adapter-specific verification. Expiry alone provides no stop evidence. |
 | Broker ACK and deferral, Worker and Outbox | `ML_ACK_TIMEOUT_MS` 1,800,000 ms; deferral uses stale threshold | ACK timeout governs broker delivery. Durable deferral preserves the original command. Control reconciles ownership independently. |
 | Taskiq Worker | Compose and Kubernetes base task wait 330 s; Pod Training overlay task wait 60 s and shutdown bound 90 s | Starts at Worker drain. Container grace can expire first. No transport result follows from a shutdown timeout. |
-| MLflow helper | HTTP request 5 s maximum; 12 s metadata and 30 s artifact/metrics wall budgets | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
+| MLflow helper | HTTP request 5 s maximum; 12 s metadata and history observation, 30 s artifact and metric/parameter batch writes | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
 | SQL runtime engine | 5 s pool/connect/lock; 15 s statement and TCP user timeout | Limits apply to individual actions. Multi-step readiness and transactions have multiple actions. |
 | Gateway HTTP and Local readiness | 10 s HTTPX; 2 s local probe | HTTP client operation timeouts. Route and runtime ownership checks still apply. |
 | Serving inference | `ML_PREDICTION_TIMEOUT_SECONDS` 5 s | Finite positive timeout checked before model loading. Physical capacity remains owned until the work finishes. |

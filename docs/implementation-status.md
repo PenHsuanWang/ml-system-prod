@@ -6,6 +6,7 @@
 | Sources and acquisition | Immutable source versions, File Batch and Databricks SQL Warehouse, governed metadata discovery, durable ingestion and immutable raw snapshots. [Source management](runtime-source-management.md) |
 | Datasets | Version discovery, verified build receipts and lineage; explicit durable build and separate worker or authorized operator CLI. [Ingress and builds](data-ingress-implementation.md) |
 | Training | Scoped idempotency, pinned specs, SQL jobs/attempts/outbox, isolated approved CPU workloads, durable delivery deferral and paced execution reconciliation. [Training contracts](pytorch-ml-system-lld.md#training-admission-and-idempotency) |
+| Experiment tracking | Deterministic MLflow run names for new runs, resolved parameters, scoped dataset lineage and bounded reconciliation of complete fit history. [Post-fit contract](dependency-recovery.md#post-fit-experiment-tracking) |
 | Model governance | Fixed model version, exact-bundle evaluation, explicit approval and fixed-generation rollout, rollback or ACTIVE runtime repair. [Architecture](architecture.md) |
 | Prediction | Authorized endpoint discovery and forwarding, bounded inference, response provenance and final SQL route check. [Prediction contract](prediction-contract.md) |
 | Dependency recovery | Journaled MLflow mutations and durable FINISH intent, safe local Serving replacement, structured correlation. [Dependency recovery](dependency-recovery.md), [Serving recovery](serving-runtime-recovery.md) |
