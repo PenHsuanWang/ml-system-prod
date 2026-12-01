@@ -330,7 +330,10 @@ and `Idempotency-Key`, then follow the returned status/result URLs. Discovery ne
 data nor proves that a table is currently reachable. Select snapshots for all approved input roles and retain
 their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs)
 or use the authorized operator CLI after checking current builder inputs.
-Successful builds register the dataset and verified receipt together in SQL.
+The native builder (2.0.0) registers the dataset and verified receipt together in SQL.
+The synchronous CLI can replay an identical native receipt. If an existing dataset
+version has no verified lineage, select a new version for the native build, even
+when the feature bytes match. A receipt file alone does not establish catalog lineage.
 
 After a synthetic `built`, `v1` dataset has been published, a reader can discover and inspect it:
 

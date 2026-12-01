@@ -205,7 +205,7 @@ class SQLDatasetCatalog:
                         self._persist_lineage(connection, actor, existing["id"], result, build_receipt)
                         if self.complete_build is not None:
                             self.complete_build(connection, actor, result, build_receipt)
-                    elif self.complete_build is not None:
+                    elif self.complete_build is not None or transformation is not None:
                         raise Conflict("Existing dataset version has no verified build lineage")
                 return result
             dataset_pk = str(uuid4())

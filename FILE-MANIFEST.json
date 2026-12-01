@@ -754,8 +754,8 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 50854,
-      "sha256": "544837d7640a980027c708b4e1851b44f9b8040e70b1fe6633aa2eb50621d489"
+      "bytes": 51115,
+      "sha256": "9692c0c9fb9c1ea1f389d573d27567704b6eb390b51daa3384da43a06c478e09"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
@@ -2254,8 +2254,8 @@
     },
     {
       "path": "src/infrastructure/persistence/ml_datasets.py",
-      "bytes": 22949,
-      "sha256": "68e3340e684148d340923e483bd4063d2fc63e1bcbd65c41fa193f2ddce2c87e"
+      "bytes": 22979,
+      "sha256": "f1a6a7852509e515e5accb76fe17d35b2f8c63d0e6ba771c4b32295c59ecf5d3"
     },
     {
       "path": "src/infrastructure/persistence/ml_deployments.py",
@@ -2609,8 +2609,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_build_jobs.py",
-      "bytes": 25445,
-      "sha256": "b3732db9ab77fd7d51c8c30d2e369e6beb511a5ffc2ea35ebcb8ca70a1d59640"
+      "bytes": 28106,
+      "sha256": "9f6de0316d91b652ae75e265ba28a246f82d6aa455760126c7c99113c1977ee3"
     },
     {
       "path": "tests/ml/dataset_builder/test_builder.py",
@@ -2634,8 +2634,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_native.py",
-      "bytes": 33341,
-      "sha256": "f8ab9ca1a88f73057bccddb4d81f6561ae9822b1690ad7c4900b17bf6d161d20"
+      "bytes": 36704,
+      "sha256": "79c1ef4a0b4428def6fc6bdd097785edcbd5dec50ec8a222181406da0d5b600f"
     },
     {
       "path": "tests/ml/ebm/test_artifact_safety.py",

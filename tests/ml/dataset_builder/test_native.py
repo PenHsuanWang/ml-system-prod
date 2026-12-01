@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import resource
+import sys
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -13,6 +14,7 @@ from time import monotonic
 import numpy as np
 import pytest
 
+from bootstrap import dataset_builder_cli
 from bootstrap.dataset_build_wiring import build_worker
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from src.application.datasets.build_jobs import DatasetBuildService
@@ -45,6 +47,7 @@ from src.infrastructure.ingestion.adapters.databricks_contract import (
 from src.infrastructure.ingestion.adapters.databricks_sql import DatabricksSQLBatchAdapter
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import LocalRawSnapshotStore
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
+from src.infrastructure.persistence.ml_datasets import SQLDatasetCatalog
 from src.plugins.features.ebm_canonical_transform_v1 import EBMNativeDatasetBuilder, canonicalize
 from src.plugins.features.ebm_dataset_builder_v1 import EBMDatasetBuilderV1
 from tests.ml.dataset_builder.conftest import jsonl, raw_records, verified_snapshot_set
@@ -245,6 +248,72 @@ def _build(components, operator, ingress, references, version, dataset_id):
     return dataset, document, finished
 
 
+def test_operator_cli_requires_authoritative_native_receipt(
+    components, actor, tmp_path, monkeypatch, capsys
+):
+    operator, ingress, snapshots = _publish(components, actor, tmp_path, *raw_records(lot_count=3))
+    settings = components.settings
+    for name, value in {
+        "ML_DATABASE_URL": settings.database_url,
+        "ML_DATASET_ROOT": settings.dataset_root,
+        "ML_EXECUTION_ROOT": settings.execution_root,
+        "ML_RAW_SNAPSHOT_ROOT": ingress.store.root,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+
+    def build(dataset_id, *, native=False):
+        args = [
+            "dataset_builder_cli",
+            "--tenant-id",
+            operator.tenant_id,
+            "--dataset-id",
+            dataset_id,
+            "--version",
+            "v1",
+            "--recipe-id",
+            CONFIG.recipe_id,
+            "--segment-id",
+            str(CONFIG.segment_id),
+            "--split-seed",
+            str(CONFIG.split_seed),
+        ]
+        if native:
+            args.extend(("--builder-version", EBM_NATIVE_BUILDER_VERSION))
+        for ref in _references(snapshots, prefix="" if native else "canonical-"):
+            args.extend((f"--{ref.role}-snapshot-id", ref.snapshot_id))
+            args.extend((f"--{ref.role}-manifest-digest", ref.manifest_digest))
+        monkeypatch.setattr(sys, "argv", args)
+        dataset_builder_cli.main()
+        return json.loads(capsys.readouterr().out)
+
+    catalog = SQLDatasetCatalog(components.database, settings.dataset_root)
+    canonical = build("cli-canonical")
+    artifact = Path(catalog.resolve(operator, "cli-canonical", "v1").snapshot_ref).parent
+    legacy = catalog.register_ebm(
+        operator, "cli-legacy", "v1", artifact / "metadata.json", artifact / "spectrograms.npz"
+    )
+    assert build("cli-legacy")["content_digest"] == legacy.content_digest
+    with pytest.raises(Conflict, match="no verified build lineage"):
+        build("cli-legacy", native=True)
+    assert capsys.readouterr().out == ""
+    assert catalog.resolve(operator, "cli-legacy", "v1") == legacy
+    assert catalog.lineage(operator, "cli-legacy", "v1")["receipt"] is None
+
+    published = build("cli-native", native=True)
+    assert published["content_digest"] == canonical["content_digest"]
+    assert build("cli-native", native=True) == published
+    lineage = catalog.lineage(operator, "cli-native", "v1")
+    assert lineage["status"] == "complete"
+    assert lineage["receipt_digest"] == published["receipt_digest"]
+    with pytest.raises(Conflict, match="provenance is immutable"):
+        build("cli-canonical", native=True)
+    assert capsys.readouterr().out == ""
+    assert (
+        catalog.lineage(operator, "cli-canonical", "v1")["receipt_digest"]
+        == canonical["receipt_digest"]
+    )
+
+
 def test_native_boundary_build_matches_canonical_and_preserves_source(
     components,
     actor,
@@ -330,6 +399,14 @@ def test_native_boundary_build_matches_canonical_and_preserves_source(
                         len(native_data.metadata.validation),
                         len(native_data.metadata.test),
                     ],
+                    "split_lots": {
+                        split: sorted({native_data.metadata.samples[i].lot_id for i in indices})
+                        for split, indices in {
+                            "train": native_data.metadata.train,
+                            "validation": native_data.metadata.validation,
+                            "test": native_data.metadata.test,
+                        }.items()
+                    },
                     "build_seconds": elapsed,
                     "transform_through_features_seconds": transformed.args[-1] / 1000,
                     "peak_process_rss_bytes": peak,
