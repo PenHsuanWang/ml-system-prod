@@ -26,7 +26,7 @@ import {
   resolveTrustedIdentityActionUrl,
   UrlResolutionError,
 } from "../../api/transport/urlResolver";
-import { combineAbortSignals, composeAbortSignal } from "./cancellation";
+import { combineAbortSignals, composeStreamAbortSignal } from "./cancellation";
 
 export type SessionStatus = "anonymous" | "authenticating" | "authenticated" | "signing-out";
 
@@ -240,100 +240,6 @@ function validatePrincipalPayload(
   };
 }
 
-/**
- * Wrap a streaming Response body without buffering so session/caller cancellation continues
- * to terminate stream consumption after response headers have arrived, and detach listeners
- * cleanly when the stream ends, errors, or is cancelled.
- */
-function bindResponseStreamToSignal(response: Response, signal: AbortSignal): Response {
-  const sourceBody = response.body;
-  if (sourceBody === null) {
-    return response;
-  }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  let onAbort: (() => void) | null = null;
-
-  const detach = (): void => {
-    if (onAbort !== null) {
-      signal.removeEventListener("abort", onAbort);
-      onAbort = null;
-    }
-  };
-
-  const makeAbortError = (): Error => {
-    const err = new Error("Response stream cancelled");
-    err.name = "AbortError";
-    return err;
-  };
-
-  const cancellableStream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      reader = sourceBody.getReader();
-      if (signal.aborted) {
-        const err = makeAbortError();
-        void reader.cancel(err).catch(() => undefined);
-        controller.error(err);
-        return;
-      }
-      onAbort = () => {
-        detach();
-        const err = makeAbortError();
-        void reader?.cancel(err).catch(() => undefined);
-        try {
-          controller.error(err);
-        } catch {
-          // Stream may already be closed or errored.
-        }
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-    },
-    async pull(controller) {
-      if (signal.aborted) {
-        detach();
-        const err = makeAbortError();
-        await reader?.cancel(err).catch(() => undefined);
-        controller.error(err);
-        return;
-      }
-      if (!reader) {
-        detach();
-        controller.close();
-        return;
-      }
-      try {
-        const result = await reader.read();
-        if (signal.aborted) {
-          detach();
-          const err = makeAbortError();
-          await reader.cancel(err).catch(() => undefined);
-          controller.error(err);
-          return;
-        }
-        if (result.done) {
-          detach();
-          controller.close();
-          return;
-        }
-        controller.enqueue(result.value);
-      } catch (error) {
-        detach();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      detach();
-      await reader?.cancel(reason).catch(() => undefined);
-    },
-  });
-
-  return new Response(cancellableStream, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
 export class SessionManager {
   readonly #config: PublicServicesConfig;
   readonly #origin: string;
@@ -351,6 +257,7 @@ export class SessionManager {
   #epoch = 0;
   #loginAttemptSeq = 0;
   #activeLoginController: AbortController | null = null;
+  #activeLoginRequiresDiscovery = false;
   #sessionController: AbortController | null = null;
   #expiryTimer: ReturnType<typeof setTimeout> | null = null;
   #identityLinks: ValidatedIdentityLinks | null = null;
@@ -427,6 +334,7 @@ export class SessionManager {
       this.#identityLinks = null;
       this.#identityDiscoveryError =
         error instanceof Error ? error.message : "Identity discovery is unavailable";
+      this.#abortPendingDiscoveryLogin();
       this.#emit();
       throw error;
     }
@@ -435,6 +343,7 @@ export class SessionManager {
   markIdentityUnavailable(reason: string): void {
     this.#identityLinks = null;
     this.#identityDiscoveryError = reason;
+    this.#abortPendingDiscoveryLogin();
     this.#emit();
   }
 
@@ -442,7 +351,39 @@ export class SessionManager {
   resetIdentityDiscovery(): void {
     this.#identityLinks = null;
     this.#identityDiscoveryError = null;
+    this.#abortPendingDiscoveryLogin();
     this.#emit();
+  }
+
+  #abortPendingDiscoveryLogin(): void {
+    if (this.#activeLoginController !== null && this.#activeLoginRequiresDiscovery) {
+      this.#loginAttemptSeq += 1;
+      const controller = this.#activeLoginController;
+      this.#activeLoginController = null;
+      this.#activeLoginRequiresDiscovery = false;
+      if (this.#status === "authenticating") {
+        this.#status = "anonymous";
+      }
+      controller.abort("identity_discovery_invalidated");
+    }
+  }
+
+  #isDiscoveryStillValidForLogin(
+    links: ValidatedIdentityLinks,
+    requireDiscovery: boolean,
+  ): boolean {
+    if (this.#identityDiscoveryError !== null) {
+      return false;
+    }
+    if (!requireDiscovery) {
+      return true;
+    }
+    return (
+      this.#identityLinks !== null &&
+      this.#identityLinks.loginUrl === links.loginUrl &&
+      this.#identityLinks.meUrl === links.meUrl &&
+      this.#identityLinks.logoutUrl === links.logoutUrl
+    );
   }
 
   /**
@@ -486,6 +427,7 @@ export class SessionManager {
     this.#activeLoginController?.abort();
     const attemptController = new AbortController();
     this.#activeLoginController = attemptController;
+    this.#activeLoginRequiresDiscovery = requireDiscovery;
 
     const hadAuthenticatedSession = this.#status === "authenticated" && this.#accessToken !== null;
     if (!hadAuthenticatedSession) {
@@ -535,6 +477,20 @@ export class SessionManager {
       acquiredToken = tokenBody.access_token;
       const expiresAtMs = this.#now() + tokenBody.expires_in * 1000;
 
+      if (!this.#isDiscoveryStillValidForLogin(links, requireDiscovery)) {
+        this.#bestEffortRevokeAbandonedToken(links.logoutUrl, acquiredToken);
+        acquiredToken = null;
+        throw new TransportError({
+          kind: "invalid_response",
+          message:
+            this.#identityDiscoveryError ?? "Identity discovery became invalid during login",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "IDENTITY_UNAVAILABLE",
+        });
+      }
+
       if (this.#disposed || attemptId !== this.#loginAttemptSeq) {
         this.#bestEffortRevokeAbandonedToken(links.logoutUrl, acquiredToken);
         acquiredToken = null;
@@ -558,6 +514,20 @@ export class SessionManager {
       });
 
       const principal = validatePrincipalPayload(meRes.data, input.tenant_id);
+
+      if (!this.#isDiscoveryStillValidForLogin(links, requireDiscovery)) {
+        this.#bestEffortRevokeAbandonedToken(links.logoutUrl, acquiredToken);
+        acquiredToken = null;
+        throw new TransportError({
+          kind: "invalid_response",
+          message:
+            this.#identityDiscoveryError ?? "Identity discovery became invalid before session publication",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "IDENTITY_UNAVAILABLE",
+        });
+      }
 
       if (this.#disposed || attemptId !== this.#loginAttemptSeq) {
         this.#bestEffortRevokeAbandonedToken(links.logoutUrl, acquiredToken);
@@ -599,11 +569,23 @@ export class SessionManager {
         this.#status = "anonymous";
         this.#emit();
       }
+      if (attemptController.signal.reason === "identity_discovery_invalidated") {
+        throw new TransportError({
+          kind: "invalid_response",
+          message:
+            this.#identityDiscoveryError ?? "Identity discovery became invalid during login",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "IDENTITY_UNAVAILABLE",
+        });
+      }
       throw error;
     } finally {
       combined.dispose();
       if (this.#activeLoginController === attemptController) {
         this.#activeLoginController = null;
+        this.#activeLoginRequiresDiscovery = false;
       }
     }
   }
@@ -700,6 +682,7 @@ export class SessionManager {
     this.#loginAttemptSeq += 1;
     this.#activeLoginController?.abort();
     this.#activeLoginController = null;
+    this.#activeLoginRequiresDiscovery = false;
 
     if (endingToken === null) {
       if (this.#status !== "anonymous") {
@@ -816,7 +799,7 @@ export class SessionManager {
   /**
    * Execute a raw authenticated Fetch (for streaming legacy AuthClient.authorizedFetch compatibility)
    * using the single shared token store, single-flight 401 invalidation, obsolete-session fencing,
-   * and full-stream-lifetime AbortSignal propagation.
+   * and native `AbortSignal.any()` stream-lifetime cancellation returning the original Response.
    */
   async authorizedRawFetch(
     service: ServiceKey,
@@ -836,18 +819,25 @@ export class SessionManager {
     }
     const headers = new Headers(init.headers);
     headers.set("Authorization", ctx.headers["Authorization"] ?? "");
-    const streamSignal = composeAbortSignal([ctx.signal, init.signal ?? undefined]) ?? ctx.signal;
+    const streamAbort = composeStreamAbortSignal(ctx.signal, init.signal ?? undefined);
     const fetchImpl = this.#fetchImpl ?? globalThis.fetch;
 
-    const response = await fetchImpl(resolvedUrl, {
-      ...init,
-      headers,
-      credentials: "omit",
-      redirect: "error",
-      signal: streamSignal,
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(resolvedUrl, {
+        ...init,
+        headers,
+        credentials: "omit",
+        redirect: "error",
+        signal: streamAbort.signal,
+      });
+    } catch (error) {
+      streamAbort.dispose();
+      throw error;
+    }
 
     if (!ctx.isStillCurrent()) {
+      streamAbort.dispose();
       await response.body?.cancel().catch(() => undefined);
       throw new TransportError({
         kind: "aborted",
@@ -862,6 +852,7 @@ export class SessionManager {
     ctx.onStatusObserved(response.status, response.headers);
 
     if (init.signal?.aborted) {
+      streamAbort.dispose();
       await response.body?.cancel().catch(() => undefined);
       throw new TransportError({
         kind: "aborted",
@@ -874,10 +865,12 @@ export class SessionManager {
     }
 
     if (response.status === 401) {
+      streamAbort.dispose();
       return response;
     }
 
     if (!ctx.isStillCurrent()) {
+      streamAbort.dispose();
       await response.body?.cancel().catch(() => undefined);
       throw new TransportError({
         kind: "aborted",
@@ -889,7 +882,7 @@ export class SessionManager {
       });
     }
 
-    return bindResponseStreamToSignal(response, streamSignal);
+    return response;
   }
 
   dispose(): void {
@@ -898,6 +891,7 @@ export class SessionManager {
     this.#loginAttemptSeq += 1;
     this.#activeLoginController?.abort();
     this.#activeLoginController = null;
+    this.#activeLoginRequiresDiscovery = false;
     this.#teardownActiveSession("disposed", "anonymous");
     this.#listeners.clear();
     this.#sessionEndHooks.clear();

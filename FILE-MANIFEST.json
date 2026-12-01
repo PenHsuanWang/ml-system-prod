@@ -799,8 +799,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 34045,
-      "sha256": "3e439e2df2521a4a3070841be606d1fbd80187aa594d844f06e86f76d7ebf43e"
+      "bytes": 35355,
+      "sha256": "b9d661c98ff994107fa6cda1fb7ccd3f253ec31364d45d72b3719d982af8c0f2"
     },
     {
       "path": "docs/glossary.md",
@@ -989,8 +989,8 @@
     },
     {
       "path": "frontend/src/shared/auth/cancellation.ts",
-      "bytes": 1988,
-      "sha256": "427906e67c85806576f8d7b8d099daaf5d2805a9937a59b3d05eaad407d86fcf"
+      "bytes": 2069,
+      "sha256": "96f1cae64d8afc743d52c601e49fc483c7f561af5da3c5d8f78c0135882d508f"
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
@@ -999,8 +999,8 @@
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
-      "bytes": 32207,
-      "sha256": "32c79eb5af20efc5b383ae326c94db54ff06b90b14527222c3b085b8f13f1064"
+      "bytes": 32635,
+      "sha256": "68c22c2cfc4a7daac4b9647122401e5a88e9e17b9e89d553fcc3d0057cf88a83"
     },
     {
       "path": "frontend/src/shared/capabilities/capabilities.ts",
@@ -1049,8 +1049,8 @@
     },
     {
       "path": "frontend/tests/session.test.ts",
-      "bytes": 49315,
-      "sha256": "07a0f96d6f5321ef072eca546e6fa2dc58241118db15ab501824ef4e2e434268"
+      "bytes": 56011,
+      "sha256": "fd64aee8294f6b7b9f758e1ff9d7cb36bafb82878a12b82b219f3294cc18ab4c"
     },
     {
       "path": "frontend/tests/transport.test.ts",

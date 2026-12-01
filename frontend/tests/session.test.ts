@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -709,101 +711,282 @@ describe("F01–F03 & F05 targeted session, streaming, epoch, and 401 safety reg
     runtime.dispose();
   });
 
-  it("F02: cancels active raw streaming responses on logout, expiry, caller abort, and rejects obsolete responses", async () => {
-    vi.useFakeTimers();
-    let activeStreamCancelCount = 0;
-    let mode: "stream" | "delayed-obsolete" = "stream";
-    let delayedRes: Deferred<Response> | null = null;
-    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
-
-    const mockFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.endsWith("/login")) {
-        return jsonRes({ access_token: "tok-stream", token_type: "bearer", expires_in: 10 });
-      }
-      if (url.endsWith("/me")) {
-        return jsonRes(makePrincipal("t1", "alice"));
-      }
-      if (url.endsWith("/logout")) {
-        return new Response(null, { status: 204 });
-      }
-      if (mode === "delayed-obsolete") {
-        delayedRes = deferred<Response>();
-        return delayedRes.promise;
-      }
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          streamController = controller;
-          controller.enqueue(new TextEncoder().encode("chunk-1\n"));
-        },
-        cancel() {
-          activeStreamCancelCount += 1;
-        },
-      });
-      return new Response(stream, { status: 200, headers: { "Content-Type": "text/plain" } });
+  it("F01-A: prevents in-flight discovery-required login from publishing after discovery conflicts, revokes abandoned token, and preserves existing sessions", async () => {
+    const mgmtInfo: ManagementPlatformInfo = {
+      service: "management",
+      swagger_url: "/mgmt/docs",
+      redoc_url: "/mgmt/redoc",
+      openapi_url: "/mgmt/openapi.json",
+      capabilities_url: "/mgmt/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/mgmt/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "test",
+    };
+    const conflictingGw: PredictionPlatformInfo = {
+      service: "prediction-gateway",
+      swagger_url: "/gateway/docs",
+      redoc_url: "/gateway/redoc",
+      openapi_url: "/gateway/openapi.json",
+      capabilities_url: "/gateway/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/gateway/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "test",
     };
 
-    const session = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+    const mePending = deferred<Response>();
+    const revokedTokens: string[] = [];
+    let meCalled = false;
 
-    // Case 1: Session logout after headers arrive cancels active response stream
-    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
-    const res1 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export");
-    const reader1 = res1.body!.getReader();
-    const firstChunk = await reader1.read();
-    expect(new TextDecoder().decode(firstChunk.value)).toBe("chunk-1\n");
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        return jsonRes({ access_token: "tok-abandoned-f01a", token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/me")) {
+        meCalled = true;
+        return mePending.promise;
+      }
+      if (url.endsWith("/logout")) {
+        const auth = new Headers(init?.headers).get("Authorization");
+        if (auth) revokedTokens.push(auth);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    };
 
-    const nextRead1 = expect(reader1.read()).rejects.toMatchObject({ name: "AbortError" });
-    await session.logout();
-    await nextRead1;
-    expect(activeStreamCancelCount).toBe(1);
+    const runtime = createFrontendRuntime({ origin: ORIGIN, fetchImpl: mockFetch });
 
-    // Case 2: Session expiration after headers arrive cancels active response stream
-    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
-    const res2 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export");
-    const reader2 = res2.body!.getReader();
-    await reader2.read();
-    const nextRead2 = expect(reader2.read()).rejects.toMatchObject({ name: "AbortError" });
-    await vi.advanceTimersByTimeAsync(10_000);
-    await nextRead2;
-    expect(activeStreamCancelCount).toBe(2);
+    // 1. Management Identity discovery succeeds
+    runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, null);
 
-    // Case 3: Caller cancellation after headers arrive cancels active response stream
-    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
-    const callerAbort = new AbortController();
-    const res3 = await session.authorizedRawFetch("management", "/mgmt/api/v1/export", {
-      signal: callerAbort.signal,
+    // 2. Login begins; POST /login returns token and GET /me remains pending
+    const loginPromise = runtime.sessionManager.login({
+      tenant_id: "t1",
+      username: "alice",
+      password: "synthetic-password-123",
     });
-    const reader3 = res3.body!.getReader();
-    await reader3.read();
-    const nextRead3 = expect(reader3.read()).rejects.toMatchObject({ name: "AbortError" });
-    callerAbort.abort();
-    await nextRead3;
-    expect(activeStreamCancelCount).toBe(3);
-    expect(streamController).not.toBeNull();
-
-    // Case 4: Obsolete-session response arriving after logout is rejected before returning
-    mode = "delayed-obsolete";
-    const pendingRaw = session.authorizedRawFetch("management", "/mgmt/api/v1/export");
-    const pendingExpect = expect(pendingRaw).rejects.toMatchObject({
-      kind: "aborted",
-      errorCode: "SESSION_SUPERSEDED",
+    const loginExpect = expect(loginPromise).rejects.toMatchObject({
+      errorCode: "IDENTITY_UNAVAILABLE",
     });
-    await session.logout();
-    let obsoleteBodyCancelled = false;
-    delayedRes!.resolve(
-      new Response(
-        new ReadableStream({
-          cancel() {
-            obsoleteBodyCancelled = true;
-          },
-        }),
-        { status: 200, headers: { "X-Request-ID": "req-obsolete" } },
-      ),
+    await vi.waitFor(() => {
+      expect(meCalled).toBe(true);
+    });
+
+    // 3. Conflicting Gateway Identity discovery arrives while /me is still pending
+    expect(() => runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, conflictingGw)).toThrow(
+      UrlResolutionError,
     );
-    await pendingExpect;
-    expect(obsoleteBodyCancelled).toBe(true);
 
-    session.dispose();
+    // 4. Pending /me completes -> must NOT publish an authenticated session
+    mePending.resolve(jsonRes(makePrincipal("t1", "alice")));
+    await loginExpect;
+
+    expect(runtime.sessionManager.getSnapshot().status).toBe("anonymous");
+    expect(runtime.sessionManager.getSnapshot().principal).toBeNull();
+    expect(revokedTokens).toEqual(["Bearer tok-abandoned-f01a"]);
+
+    // 5. Also verify an already-established valid session is preserved if a later discovery conflict occurs
+    const fastRuntime = createFrontendRuntime({
+      origin: ORIGIN,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/login")) {
+          return jsonRes({ access_token: "tok-established", token_type: "bearer", expires_in: 900 });
+        }
+        if (url.endsWith("/me")) {
+          return jsonRes(makePrincipal("t1", "alice"));
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    fastRuntime.sessionManager.applyIdentityDiscovery(mgmtInfo, null);
+    await fastRuntime.sessionManager.login({
+      tenant_id: "t1",
+      username: "alice",
+      password: "synthetic-password-123",
+    });
+    expect(fastRuntime.sessionManager.getSnapshot().status).toBe("authenticated");
+    expect(() => fastRuntime.sessionManager.applyIdentityDiscovery(mgmtInfo, conflictingGw)).toThrow(
+      UrlResolutionError,
+    );
+    expect(fastRuntime.sessionManager.getSnapshot().status).toBe("authenticated");
+    expect(fastRuntime.sessionManager.getSnapshot().principal?.username).toBe("alice");
+
+    runtime.dispose();
+    fastRuntime.dispose();
+  });
+
+  it("F02-A: preserves native Fetch Response metadata, incremental streaming, post-header cancellation on logout/expiry/caller abort, and obsolete response rejection over real HTTP", async () => {
+    const activeServerStreams = new Set<http.ServerResponse>();
+    let serverCloses = 0;
+
+    const server = http.createServer((req, res) => {
+      if (req.url === "/mgmt/api/v1/identity/login" && req.method === "POST") {
+        let body = "";
+        req.on("data", (c) => (body += c));
+        req.on("end", () => {
+          const parsed = JSON.parse(body) as { username?: string };
+          const ttl = parsed.username === "short_lived" ? 0.15 : 900;
+          res.writeHead(200, { "Content-Type": "application/json", "X-Request-ID": "req-login" });
+          res.end(
+            JSON.stringify({
+              access_token: `tok-${parsed.username ?? "user"}`,
+              token_type: "bearer",
+              expires_in: ttl,
+            }),
+          );
+        });
+        return;
+      }
+      if (req.url === "/mgmt/api/v1/identity/me") {
+        res.writeHead(200, { "Content-Type": "application/json", "X-Request-ID": "req-me" });
+        res.end(JSON.stringify(makePrincipal("t1", "alice")));
+        return;
+      }
+      if (req.url === "/mgmt/api/v1/identity/logout") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === "/mgmt/api/v1/export") {
+        activeServerStreams.add(res);
+        res.writeHead(200, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Transfer-Encoding": "chunked",
+          "X-Stream-Mode": "chunked",
+        });
+        res.write("chunk-1\n");
+        req.on("close", () => {
+          serverCloses += 1;
+          activeServerStreams.delete(res);
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const baseOrigin = `http://127.0.0.1:${port}`;
+    const realOriginFetch: typeof fetch = (input, init) =>
+      globalThis.fetch(new URL(String(input), baseOrigin), init);
+
+    try {
+      const session = new SessionManager({ origin: baseOrigin, fetchImpl: realOriginFetch });
+      const authClient = new AuthClient("/mgmt/api/v1", undefined, { sessionManager: session });
+
+      // 1. Native Response metadata preserved + incremental streaming + session logout cancels stream
+      await authClient.login({
+        tenant_id: "t1",
+        username: "alice",
+        password: "synthetic-password-123",
+      });
+      const res1 = await authClient.authorizedFetch("/export");
+      expect(res1.url).toBe(`${baseOrigin}/mgmt/api/v1/export`);
+      expect(res1.type).toBe("basic");
+      expect(res1.headers.get("X-Stream-Mode")).toBe("chunked");
+
+      const reader1 = res1.body!.getReader();
+      const first1 = await reader1.read();
+      expect(first1.done).toBe(false);
+      expect(new TextDecoder().decode(first1.value)).toBe("chunk-1\n");
+
+      const readAfterLogout = expect(reader1.read()).rejects.toThrow();
+      await authClient.logout();
+      await readAfterLogout;
+
+      // 2. Caller abort after headers terminates active stream consumption
+      await authClient.login({
+        tenant_id: "t1",
+        username: "alice",
+        password: "synthetic-password-123",
+      });
+      const callerAbort = new AbortController();
+      const res2 = await authClient.authorizedFetch("/export", { signal: callerAbort.signal });
+      expect(res2.url).toBe(`${baseOrigin}/mgmt/api/v1/export`);
+      const reader2 = res2.body!.getReader();
+      const first2 = await reader2.read();
+      expect(new TextDecoder().decode(first2.value)).toBe("chunk-1\n");
+
+      const readAfterCallerAbort = expect(reader2.read()).rejects.toThrow();
+      callerAbort.abort();
+      await readAfterCallerAbort;
+      await authClient.logout();
+
+      // 3. Session expiration after headers terminates active stream consumption
+      await authClient.login({
+        tenant_id: "t1",
+        username: "short_lived",
+        password: "synthetic-password-123",
+      });
+      const res3 = await authClient.authorizedFetch("/export");
+      const reader3 = res3.body!.getReader();
+      const first3 = await reader3.read();
+      expect(new TextDecoder().decode(first3.value)).toBe("chunk-1\n");
+
+      await expect(reader3.read()).rejects.toThrow();
+      expect(session.getSnapshot().lastInvalidationReason).toBe("expired");
+      expect(serverCloses).toBeGreaterThanOrEqual(1);
+
+      authClient.dispose();
+      session.dispose();
+
+      // 4. Obsolete-session response arriving after logout is never returned to caller
+      const delayedObsolete = deferred<Response>();
+      const obsoleteSession = new SessionManager({
+        origin: ORIGIN,
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.endsWith("/login")) {
+            return jsonRes({ access_token: "tok-obs-raw", token_type: "bearer", expires_in: 900 });
+          }
+          if (url.endsWith("/me")) {
+            return jsonRes(makePrincipal("t1", "alice"));
+          }
+          if (url.endsWith("/logout")) {
+            return new Response(null, { status: 204 });
+          }
+          return delayedObsolete.promise;
+        },
+      });
+      await obsoleteSession.login({
+        tenant_id: "t1",
+        username: "alice",
+        password: "synthetic-password-123",
+      });
+      const pendingRaw = obsoleteSession.authorizedRawFetch("management", "/mgmt/api/v1/export");
+      const pendingExpect = expect(pendingRaw).rejects.toMatchObject({
+        kind: "aborted",
+        errorCode: "SESSION_SUPERSEDED",
+      });
+      await obsoleteSession.logout();
+      let obsoleteBodyCancelled = false;
+      delayedObsolete.resolve(
+        new Response(
+          new ReadableStream({
+            cancel() {
+              obsoleteBodyCancelled = true;
+            },
+          }),
+          { status: 200, headers: { "X-Request-ID": "req-obsolete" } },
+        ),
+      );
+      await pendingExpect;
+      expect(obsoleteBodyCancelled).toBe(true);
+      obsoleteSession.dispose();
+    } finally {
+      for (const s of activeServerStreams) {
+        s.destroy();
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("F03-A: replaces mounted query observers on epoch rotation so delayed Account A responses cannot populate Account B", async () => {

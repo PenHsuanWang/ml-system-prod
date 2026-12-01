@@ -6,24 +6,22 @@ export interface CombinedAbortSignal {
 }
 
 /**
- * Compose multiple optional AbortSignals using native `AbortSignal.any` when available,
- * preserving cancellation links for the full lifetime of a streaming response without
- * requiring premature listener detachment after headers arrive.
+ * Compose one or more required AbortSignals for streaming requests.
+ * Uses native `AbortSignal.any` when available (Node 22+ and modern browsers),
+ * where the runtime manages signal lifetime without manual cleanup.
+ * Falls back to `combineAbortSignals` while preserving explicit `dispose()` ownership.
  */
-export function composeAbortSignal(
-  signals: readonly (AbortSignal | undefined)[],
-): AbortSignal | undefined {
-  const active = signals.filter((s): s is AbortSignal => s !== undefined);
-  if (active.length === 0) {
-    return undefined;
-  }
-  if (active.length === 1) {
-    return active[0];
+export function composeStreamAbortSignal(
+  primary: AbortSignal,
+  secondary?: AbortSignal,
+): CombinedAbortSignal {
+  if (!secondary || secondary === primary) {
+    return { signal: primary, dispose: () => undefined };
   }
   if (typeof AbortSignal.any === "function") {
-    return AbortSignal.any(active);
+    return { signal: AbortSignal.any([primary, secondary]), dispose: () => undefined };
   }
-  return combineAbortSignals(active).signal;
+  return combineAbortSignals([primary, secondary]);
 }
 
 /**
@@ -44,8 +42,15 @@ export function combineAbortSignals(
   }
 
   const handlers: Array<{ readonly source: AbortSignal; readonly onAbort: () => void }> = [];
+  const dispose = (): void => {
+    for (const { source, onAbort } of handlers) {
+      source.removeEventListener("abort", onAbort);
+    }
+    handlers.length = 0;
+  };
   for (const source of active) {
     const onAbort = (): void => {
+      dispose();
       controller.abort(source.reason);
     };
     source.addEventListener("abort", onAbort, { once: true });
@@ -54,11 +59,6 @@ export function combineAbortSignals(
 
   return {
     signal: controller.signal,
-    dispose: () => {
-      for (const { source, onAbort } of handlers) {
-        source.removeEventListener("abort", onAbort);
-      }
-      handlers.length = 0;
-    },
+    dispose,
   };
 }
