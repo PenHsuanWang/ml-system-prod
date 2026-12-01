@@ -36,7 +36,7 @@ jobs:
       - name: Export and verify development OpenAPI bundle via prefixed bridge (test-double-backed)
         run: |
           python - <<'PY'
-          import os, socket, tempfile, threading
+          import os, socket, subprocess, sys, tempfile, threading
           from contextlib import ExitStack, asynccontextmanager
           from pathlib import Path
           from types import SimpleNamespace
@@ -48,7 +48,6 @@ jobs:
           from bootstrap.ml_config import MLSettings
           from bootstrap.ml_gateway import create_app as create_gateway
           from bootstrap.ml_wiring import build_components
-          from scripts.export_prefixed_compose_contracts import export_prefixed_compose_contracts
           from src.api.auth import IdentityServices
           from src.api.identity.routers import router as identity_router
           from src.application.identity.service import IdentityService
@@ -128,14 +127,30 @@ jobs:
               t1.start()
               t2.start()
               try:
-                  export_prefixed_compose_contracts(
-                      management_upstream=f"http://127.0.0.1:{mgmt_port}",
-                      prediction_upstream=f"http://127.0.0.1:{pred_port}",
-                      output_dir=Path("var/contracts"),
-                      profile="ci-loopback-dev",
-                      wait_seconds=20.0,
-                      replace=True,
-                  )
+                  contracts_root = Path("var/contracts-out")
+                  contracts_root.mkdir(parents=True, exist_ok=True)
+                  bundle_dir = contracts_root / "bundle"
+                  # Exercise module CLI invocation, initial child publication, and --replace re-export.
+                  for extra in ([], ["--replace"]):
+                      subprocess.run(
+                          [
+                              sys.executable,
+                              "-m",
+                              "scripts.export_prefixed_compose_contracts",
+                              "--management-upstream",
+                              f"http://127.0.0.1:{mgmt_port}",
+                              "--prediction-upstream",
+                              f"http://127.0.0.1:{pred_port}",
+                              "--output-dir",
+                              str(bundle_dir),
+                              "--profile",
+                              "ci-loopback-dev",
+                              "--wait-seconds",
+                              "20",
+                              *extra,
+                          ],
+                          check=True,
+                      )
               finally:
                   mgmt_srv.should_exit = True
                   gw_srv.should_exit = True
@@ -145,6 +160,8 @@ jobs:
           PY
       - name: Generate and verify deterministic OpenAPI TypeScript modules
         working-directory: frontend
+        env:
+          ML_CONTRACTS_DIR: ../var/contracts-out/bundle
         run: npm run verify:codegen
       - name: Type check frontend
         working-directory: frontend
@@ -156,7 +173,7 @@ jobs:
         working-directory: frontend
         run: npm run build
       - name: Build independent frontend Web image with controlled contract context
-        run: docker build --build-context contracts=var/contracts -f frontend/Dockerfile -t ml-frontend-ci:test frontend
+        run: docker build --build-context contracts=var/contracts-out/bundle -f frontend/Dockerfile -t ml-frontend-ci:test frontend
       - name: Verify read-only Nginx Web container HTTP routing and limits (test-double-backed smoke test)
         run: |
           python - <<'PY'

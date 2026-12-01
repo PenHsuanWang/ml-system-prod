@@ -29,8 +29,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 17716,
-      "sha256": "fdc78343abd87a650f124a17a88fa19ded6aa220695747741c6617d683924a30"
+      "bytes": 18509,
+      "sha256": "585f53cd0defa3936fad6b1aaee60cfd76899d696864075b4ea38851b95090ce"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -319,8 +319,8 @@
     },
     {
       "path": "compose.ml.frontend.yaml",
-      "bytes": 3859,
-      "sha256": "c7bb1ea22d5dd594fd903660bb6a46916f9f01a5be9e8b79935392824fd9e247"
+      "bytes": 4065,
+      "sha256": "a643fe54e4fba0a7e1c227965877cd2f3544a93f1cd85dd806a38f775d171493"
     },
     {
       "path": "compose.ml.ingestion.yaml",
@@ -799,8 +799,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 16904,
-      "sha256": "5c9e8fd2197212aaae737d15e74e09a8b415a26f3d4a91e9f08908db9e31ab3d"
+      "bytes": 17046,
+      "sha256": "e337b7800ec368ea248c95ec12cc804eb0146da05294d1634b35b608cda1846a"
     },
     {
       "path": "docs/glossary.md",

@@ -1,7 +1,9 @@
 # Opt-in frontend integration overlay for FE-PR01.
 # Preserves default compose.ml.yaml behavior when omitted.
 # Always use an isolated Compose project name (-p), isolated disposable env file,
-# isolated ML_FRONTEND_VAR_DIR, and isolated ML_FRONTEND_CONTRACTS_DIR.
+# isolated ML_FRONTEND_VAR_DIR, and isolated writable parent ML_FRONTEND_CONTRACTS_ROOT
+# (contracts are atomically published to the replaceable child directory
+# $ML_FRONTEND_CONTRACTS_ROOT/bundle, never to a bind-mount root).
 #
 # Executable non-circular bootstrap order (see docs/frontend/integration-contract.md):
 #   1. Start backend roles:
@@ -62,16 +64,17 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
-      - "${ML_FRONTEND_CONTRACTS_DIR:?set isolated ML_FRONTEND_CONTRACTS_DIR}:/app/contracts"
+      - "${ML_FRONTEND_CONTRACTS_ROOT:?set isolated writable ML_FRONTEND_CONTRACTS_ROOT}:/app/contracts-out"
     command:
       - python
-      - scripts/export_prefixed_compose_contracts.py
+      - -m
+      - scripts.export_prefixed_compose_contracts
       - --management-upstream
       - http://management:8000
       - --prediction-upstream
       - http://control:8001
       - --output-dir
-      - /app/contracts
+      - /app/contracts-out/bundle
       - --profile
       - compose-frontend-dev
       - --replace
@@ -84,7 +87,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       additional_contexts:
-        contracts: "${ML_FRONTEND_CONTRACTS_DIR:?set verified OpenAPI contracts directory}"
+        contracts: "${ML_FRONTEND_CONTRACTS_ROOT:?set isolated writable ML_FRONTEND_CONTRACTS_ROOT}/bundle"
     environment:
       ML_MANAGEMENT_UPSTREAM: management:8000
       # Compose Gateway uses network_mode: service:control, so control:8001 is its upstream.

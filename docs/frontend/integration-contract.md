@@ -104,7 +104,7 @@ Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in 
 
 ## 8. Opt-in Docker Compose Integration Procedure
 
-Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and isolated contract output directory (`ML_FRONTEND_CONTRACTS_DIR`). The overlay clears host port bindings on `management` and `control` (`ports: !reset []`), overrides bind mounts (`volumes: !override`), and uses [scripts/export_prefixed_compose_contracts.py](../../scripts/export_prefixed_compose_contracts.py) inside the existing `Dockerfile.ml` `acceptance` target (`contract-export` profile) to export and verify prefixed OpenAPI documents internally without exposing backend host ports.
+Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and a dedicated writable parent directory (`ML_FRONTEND_CONTRACTS_ROOT`). The `contract-export` one-shot service mounts `ML_FRONTEND_CONTRACTS_ROOT` at `/app/contracts-out`, runs `python -m scripts.export_prefixed_compose_contracts` as non-root `${ML_UID}:${ML_GID}`, and atomically publishes and verifies the replaceable child bundle `/app/contracts-out/bundle` (so staging, atomic rename, and `--replace` backup all remain inside the same writable filesystem rather than targeting a mount root). The `frontend` service consumes `${ML_FRONTEND_CONTRACTS_ROOT}/bundle` via its BuildKit named context `contracts`.
 
 ```sh
 # 1. Prepare isolated disposable directory and credentials (never touches repo .env.ml)
@@ -112,9 +112,9 @@ export REPO_ROOT="$(pwd)"
 export ML_FE_PROJECT="ml-fe-dev-$(date +%s)"
 export ML_FE_WORK="${REPO_ROOT}/var/frontend-isolated-${ML_FE_PROJECT}"
 export ML_FRONTEND_VAR_DIR="${ML_FE_WORK}/runtime"
-export ML_FRONTEND_CONTRACTS_DIR="${ML_FE_WORK}/contracts"
+export ML_FRONTEND_CONTRACTS_ROOT="${ML_FE_WORK}/contracts-out"
 export ML_FRONTEND_PORT=18080
-mkdir -p "$ML_FRONTEND_VAR_DIR" "$ML_FRONTEND_CONTRACTS_DIR"
+mkdir -p "$ML_FRONTEND_VAR_DIR" "$ML_FRONTEND_CONTRACTS_ROOT"
 (cd "$ML_FE_WORK" && python "${REPO_ROOT}/scripts/create_ml_env.py")
 export ML_FE_ENV="${ML_FE_WORK}/.env.ml"
 
@@ -122,7 +122,7 @@ export ML_FE_ENV="${ML_FE_WORK}/.env.ml"
 docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
   -p "$ML_FE_PROJECT" up --build -d management gateway
 
-# 3. Export and verify real prefixed OpenAPI contracts from internal services
+# 3. Export and verify real prefixed OpenAPI contracts into $ML_FRONTEND_CONTRACTS_ROOT/bundle
 docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
   -p "$ML_FE_PROJECT" --profile contract-export run --build --rm --no-deps contract-export
 
