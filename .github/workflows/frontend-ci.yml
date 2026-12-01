@@ -1,0 +1,353 @@
+name: Frontend integration foundation
+on:
+  pull_request:
+    paths:
+      - frontend/**
+      - compose.ml.frontend.yaml
+      - scripts/export_openapi.py
+      - scripts/export_prefixed_compose_contracts.py
+      - src/api/**
+      - bootstrap/ml_api.py
+      - bootstrap/ml_gateway.py
+      - .github/workflows/frontend-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install minimal Python API dependencies for test-double-backed OpenAPI export
+        run: python -m pip install -e '.[dev]'
+      - name: Install frontend dependencies reproducibly
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Export and verify development OpenAPI bundle via prefixed bridge (test-double-backed)
+        run: |
+          python - <<'PY'
+          import os, socket, subprocess, sys, tempfile, threading
+          from contextlib import ExitStack, asynccontextmanager
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import uvicorn
+          import server as server_mod
+          from bootstrap.components import ModuleDefinition, ModuleExports
+          from bootstrap.ml_api import create_app as create_management
+          from bootstrap.ml_config import MLSettings
+          from bootstrap.ml_gateway import create_app as create_gateway
+          from bootstrap.ml_wiring import build_components
+          from src.api.auth import IdentityServices
+          from src.api.identity.routers import router as identity_router
+          from src.application.identity.service import IdentityService
+          from src.config.settings import Settings
+          from src.domain.ml import Actor
+          from src.infrastructure.persistence.ml_database import metadata
+          from src.infrastructure.security import JwtTokenCodec
+          from tests.ml.test_api import Identity
+          from tests.test_identity import SECRET, FakePasswords, FakeRepository
+
+          def free_port() -> int:
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return int(s.getsockname()[1])
+
+          with tempfile.TemporaryDirectory() as raw_tmp, ExitStack() as stack:
+              tmp = Path(raw_tmp)
+              os.environ["ML_GATEWAY_IDENTITY_PREFIX"] = "/mgmt/api/v1/identity"
+              ml_settings = MLSettings(
+                  database_url=f"sqlite:///{tmp / 'ml.db'}",
+                  artifact_root=tmp / "artifacts",
+                  dataset_root=tmp / "datasets",
+              )
+              components = build_components(ml_settings)
+              metadata.create_all(components.database.engine)
+              identity_service = IdentityService(
+                  FakeRepository(),
+                  FakePasswords(),
+                  JwtTokenCodec(SECRET, "backend", "backend-api"),
+                  access_token_seconds=900,
+                  dummy_password_hash="dummy",
+              )
+              @asynccontextmanager
+              async def id_lifespan(_ctx):
+                  yield ModuleExports(services=IdentityServices(identity_service))
+              id_module = ModuleDefinition(
+                  name="identity", kind="platform", routers=(identity_router,), lifespan=id_lifespan
+              )
+              config = Settings(
+                  _env_file=None,
+                  task_backend="disabled",
+                  mongo_enabled=True,
+                  identity_enabled=True,
+                  jwt_secret=SECRET,
+              )
+              no_mongo = Settings(
+                  _env_file=None, task_backend="disabled", mongo_enabled=False, identity_enabled=False
+              )
+              real_open = server_mod.open_resources
+              async def open_without_mongo(res_stack, _cfg):
+                  return await real_open(res_stack, no_mongo)
+              fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=SimpleNamespace())
+              stack.enter_context(patch("server.open_resources", side_effect=open_without_mongo))
+              with (
+                  patch("bootstrap.config.load_settings", return_value=config),
+                  patch("bootstrap.wiring.build_modules", return_value=[id_module]),
+                  patch("bootstrap.ml_api.build_components", return_value=components),
+                  patch("bootstrap.ml_api.MLSettings.from_env", return_value=ml_settings),
+                  patch("bootstrap.ingestion_wiring.ingress_enabled", return_value=True),
+                  patch("bootstrap.ingestion_wiring.build_ingestion", return_value=fake_ingress),
+                  patch("bootstrap.catalog_wiring.build_catalog", return_value=SimpleNamespace()),
+              ):
+                  mgmt_app = create_management()
+                  gw_app = create_gateway(
+                      components=components,
+                      identity=Identity(Actor("tenant-ci", "actor-ci", frozenset())),
+                  )
+              mgmt_port, pred_port = free_port(), free_port()
+              mgmt_srv = uvicorn.Server(
+                  uvicorn.Config(mgmt_app, host="127.0.0.1", port=mgmt_port, root_path="/mgmt", log_level="error")
+              )
+              gw_srv = uvicorn.Server(
+                  uvicorn.Config(gw_app, host="127.0.0.1", port=pred_port, root_path="/gateway", log_level="error")
+              )
+              t1 = threading.Thread(target=mgmt_srv.run, daemon=True)
+              t2 = threading.Thread(target=gw_srv.run, daemon=True)
+              t1.start()
+              t2.start()
+              try:
+                  contracts_root = Path("var/contracts-out")
+                  contracts_root.mkdir(parents=True, exist_ok=True)
+                  bundle_dir = contracts_root / "bundle"
+                  # Exercise module CLI invocation, initial child publication, and --replace re-export.
+                  for extra in ([], ["--replace"]):
+                      subprocess.run(
+                          [
+                              sys.executable,
+                              "-m",
+                              "scripts.export_prefixed_compose_contracts",
+                              "--management-upstream",
+                              f"http://127.0.0.1:{mgmt_port}",
+                              "--prediction-upstream",
+                              f"http://127.0.0.1:{pred_port}",
+                              "--output-dir",
+                              str(bundle_dir),
+                              "--profile",
+                              "ci-loopback-dev",
+                              "--wait-seconds",
+                              "20",
+                              *extra,
+                          ],
+                          check=True,
+                      )
+              finally:
+                  mgmt_srv.should_exit = True
+                  gw_srv.should_exit = True
+                  t1.join(timeout=5)
+                  t2.join(timeout=5)
+                  components.database.close()
+          PY
+      - name: Generate and verify deterministic OpenAPI TypeScript modules
+        working-directory: frontend
+        env:
+          ML_CONTRACTS_DIR: ../var/contracts-out/bundle
+        run: npm run verify:codegen
+      - name: Type check frontend
+        working-directory: frontend
+        run: npm run typecheck
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
+      - name: Build frontend production assets
+        working-directory: frontend
+        run: npm run build
+      - name: Build independent frontend Web image with controlled contract context
+        run: docker build --build-context contracts=var/contracts-out/bundle -f frontend/Dockerfile -t ml-frontend-ci:test frontend
+      - name: Verify read-only Nginx Web container HTTP routing and limits (test-double-backed smoke test)
+        run: |
+          python - <<'PY'
+          import os, socket, subprocess, tempfile, threading, time
+          from contextlib import ExitStack, asynccontextmanager
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import patch
+          import httpx
+          import uvicorn
+          import server as server_mod
+          from bootstrap.components import ModuleDefinition, ModuleExports
+          from bootstrap.ml_api import create_app as create_management
+          from bootstrap.ml_config import MLSettings
+          from bootstrap.ml_gateway import create_app as create_gateway
+          from bootstrap.ml_wiring import build_components
+          from src.api.auth import IdentityServices
+          from src.api.identity.routers import router as identity_router
+          from src.application.identity.service import IdentityService
+          from src.config.settings import Settings
+          from src.domain.ml import Actor
+          from src.infrastructure.persistence.ml_database import metadata
+          from src.infrastructure.security import JwtTokenCodec
+          from tests.ml.test_api import Identity
+          from tests.test_identity import SECRET, FakePasswords, FakeRepository
+
+          def free_port() -> int:
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                  s.bind(("127.0.0.1", 0))
+                  return int(s.getsockname()[1])
+
+          def wait_ok(url: str) -> httpx.Response:
+              deadline = time.monotonic() + 20.0
+              while time.monotonic() < deadline:
+                  try:
+                      r = httpx.get(url, timeout=2.0, follow_redirects=False)
+                      if r.status_code == 200:
+                          return r
+                  except Exception:
+                      pass
+                  time.sleep(0.25)
+              raise TimeoutError(f"Timed out waiting for {url}")
+
+          with tempfile.TemporaryDirectory() as raw_tmp, ExitStack() as stack:
+              tmp = Path(raw_tmp)
+              os.environ["ML_GATEWAY_IDENTITY_PREFIX"] = "/mgmt/api/v1/identity"
+              ml_settings = MLSettings(
+                  database_url=f"sqlite:///{tmp / 'ml.db'}",
+                  artifact_root=tmp / "artifacts",
+                  dataset_root=tmp / "datasets",
+              )
+              components = build_components(ml_settings)
+              metadata.create_all(components.database.engine)
+              identity_service = IdentityService(
+                  FakeRepository(),
+                  FakePasswords(),
+                  JwtTokenCodec(SECRET, "backend", "backend-api"),
+                  access_token_seconds=900,
+                  dummy_password_hash="dummy",
+              )
+              @asynccontextmanager
+              async def id_lifespan(_ctx):
+                  yield ModuleExports(services=IdentityServices(identity_service))
+              id_module = ModuleDefinition(
+                  name="identity", kind="platform", routers=(identity_router,), lifespan=id_lifespan
+              )
+              config = Settings(
+                  _env_file=None,
+                  task_backend="disabled",
+                  mongo_enabled=True,
+                  identity_enabled=True,
+                  jwt_secret=SECRET,
+              )
+              no_mongo = Settings(
+                  _env_file=None, task_backend="disabled", mongo_enabled=False, identity_enabled=False
+              )
+              real_open = server_mod.open_resources
+              async def open_without_mongo(res_stack, _cfg):
+                  return await real_open(res_stack, no_mongo)
+              fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=SimpleNamespace())
+              stack.enter_context(patch("server.open_resources", side_effect=open_without_mongo))
+              with (
+                  patch("bootstrap.config.load_settings", return_value=config),
+                  patch("bootstrap.wiring.build_modules", return_value=[id_module]),
+                  patch("bootstrap.ml_api.build_components", return_value=components),
+                  patch("bootstrap.ml_api.MLSettings.from_env", return_value=ml_settings),
+                  patch("bootstrap.ingestion_wiring.ingress_enabled", return_value=True),
+                  patch("bootstrap.ingestion_wiring.build_ingestion", return_value=fake_ingress),
+                  patch("bootstrap.catalog_wiring.build_catalog", return_value=SimpleNamespace()),
+              ):
+                  mgmt_app = create_management()
+                  gw_app = create_gateway(
+                      components=components,
+                      identity=Identity(Actor("tenant-ci", "actor-ci", frozenset())),
+                  )
+              mgmt_port, pred_port = free_port(), free_port()
+              mgmt_srv = uvicorn.Server(
+                  uvicorn.Config(mgmt_app, host="127.0.0.1", port=mgmt_port, root_path="/mgmt", log_level="error")
+              )
+              gw_srv = uvicorn.Server(
+                  uvicorn.Config(gw_app, host="127.0.0.1", port=pred_port, root_path="/gateway", log_level="error")
+              )
+              t1 = threading.Thread(target=mgmt_srv.run, daemon=True)
+              t2 = threading.Thread(target=gw_srv.run, daemon=True)
+              t1.start()
+              t2.start()
+              container = f"ml-frontend-smoke-{os.getpid()}"
+              try:
+                  wait_ok(f"http://127.0.0.1:{mgmt_port}/health/live")
+                  wait_ok(f"http://127.0.0.1:{pred_port}/health/live")
+                  subprocess.run(
+                      [
+                          "docker", "run", "-d", "--name", container,
+                          "--read-only",
+                          "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+                          "--cap-drop", "ALL",
+                          "--security-opt", "no-new-privileges:true",
+                          "--network", "host",
+                          "-e", f"ML_MANAGEMENT_UPSTREAM=127.0.0.1:{mgmt_port}",
+                          "-e", f"ML_PREDICTION_UPSTREAM=127.0.0.1:{pred_port}",
+                          "ml-frontend-ci:test",
+                      ],
+                      check=True,
+                  )
+                  base = "http://127.0.0.1:8080"
+                  spa = wait_ok(f"{base}/")
+                  assert "text/html" in spa.headers.get("content-type", "")
+
+                  mgmt_info = httpx.get(f"{base}/mgmt/api/v1/platform/info", timeout=5.0)
+                  assert mgmt_info.status_code == 200 and mgmt_info.json()["service"] == "management"
+                  assert mgmt_info.headers.get("x-request-id")
+
+                  gw_info = httpx.get(f"{base}/gateway/api/v1/platform/info", timeout=5.0)
+                  assert gw_info.status_code == 200 and gw_info.json()["service"] == "prediction-gateway"
+                  assert gw_info.json()["identity"]["login_url"] == "/mgmt/api/v1/identity/login"
+                  assert gw_info.headers.get("x-request-id")
+
+                  # F01: OpenAPI, docs, redoc, assets, health live/ready (not shadowed by catch-alls)
+                  for prefix in ("/mgmt", "/gateway"):
+                      oa = httpx.get(f"{base}{prefix}/openapi.json", timeout=5.0)
+                      assert oa.status_code == 200 and oa.json()["openapi"].startswith("3.1.")
+                      docs = httpx.get(f"{base}{prefix}/docs", timeout=5.0)
+                      assert docs.status_code == 200 and f"{prefix}/openapi.json" in docs.text
+                      redoc = httpx.get(f"{base}{prefix}/redoc", timeout=5.0)
+                      assert redoc.status_code == 200 and f"{prefix}/docs/assets/redoc.standalone.js" in redoc.text
+                      asset = httpx.get(f"{base}{prefix}/docs/assets/swagger-ui-bundle.js", timeout=5.0)
+                      assert asset.status_code == 200
+                      live = httpx.get(f"{base}{prefix}/health/live", timeout=5.0)
+                      assert live.status_code == 200
+                      ready = httpx.get(f"{base}{prefix}/health/ready", timeout=5.0)
+                      assert ready.status_code in (200, 503) and "application/json" in ready.headers.get("content-type", "")
+
+                  # Unknown API routes and missing assets return 404 (not SPA HTML)
+                  for bad in ("/mgmt", "/mgmt/unknown", "/gateway", "/gateway/unknown", "/api/v1/platform/info", "/mgmt/api/v1/missing", "/gateway/api/v1/missing"):
+                      r = httpx.get(f"{base}{bad}", timeout=5.0)
+                      assert r.status_code == 404 and "application/json" in r.headers.get("content-type", ""), (bad, r.status_code, r.headers.get("content-type"))
+                  missing_asset = httpx.get(f"{base}/assets/nonexistent.js", timeout=5.0)
+                  assert missing_asset.status_code == 404
+
+                  # Prefix lookalikes never forward to backend
+                  for lookalike in ("/mgmt-other/api/v1/platform/info", "/gateway-other/openapi.json"):
+                      r = httpx.get(f"{base}{lookalike}", timeout=5.0)
+                      assert "application/json" not in r.headers.get("content-type", "")
+
+                  # Service-specific body limits (64 KiB vs 8 MiB)
+                  assert httpx.post(f"{base}/mgmt/api/v1/platform/info", content=b"x" * 70000, timeout=10.0).status_code == 413
+                  assert httpx.post(f"{base}/gateway/api/v1/platform/info", content=b"x" * 102400, timeout=10.0).status_code == 405
+                  assert httpx.post(f"{base}/gateway/api/v1/platform/info", content=b"x" * (8 * 1024 * 1024 + 1024), timeout=20.0).status_code == 413
+                  print("NGINX_READONLY_SMOKE_PASSED")
+              finally:
+                  subprocess.run(["docker", "rm", "-f", container], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  mgmt_srv.should_exit = True
+                  gw_srv.should_exit = True
+                  t1.join(timeout=5)
+                  t2.join(timeout=5)
+                  components.database.close()
+          PY

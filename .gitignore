@@ -58,6 +58,8 @@ wheelhouse/
 # Jupyter and frontend tooling
 .ipynb_checkpoints/
 node_modules/
+frontend/dist/
+frontend/src/api/generated/
 
 # Local agent and cloud configuration
 /.agents/
