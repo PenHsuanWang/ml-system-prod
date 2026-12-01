@@ -1,4 +1,4 @@
-/** Thin Native Fetch JSON transport with full-lifecycle deadlines and safe error metadata. */
+/** Thin Native Fetch JSON & 204 transport with full-lifecycle deadlines and early status hooks. */
 
 export type TransportErrorKind =
   | "aborted"
@@ -16,16 +16,24 @@ export interface TransportErrorDetails {
   readonly message: string;
   readonly status: number | null;
   readonly requestId: string | null;
+  readonly bodyRequestId?: string | null;
   readonly contentType: string | null;
   readonly errorCode: string | null;
+  readonly retryable?: boolean | null;
+  readonly retryAfterSeconds?: number | null;
+  readonly isCursorError?: boolean;
 }
 
 export class TransportError extends Error {
   readonly kind: TransportErrorKind;
   readonly status: number | null;
   readonly requestId: string | null;
+  readonly bodyRequestId: string | null;
   readonly contentType: string | null;
   readonly errorCode: string | null;
+  readonly retryable: boolean | null;
+  readonly retryAfterSeconds: number | null;
+  readonly isCursorError: boolean;
 
   constructor(details: TransportErrorDetails) {
     super(details.message);
@@ -33,8 +41,12 @@ export class TransportError extends Error {
     this.kind = details.kind;
     this.status = details.status;
     this.requestId = details.requestId;
+    this.bodyRequestId = details.bodyRequestId ?? null;
     this.contentType = details.contentType;
     this.errorCode = details.errorCode;
+    this.retryable = details.retryable ?? null;
+    this.retryAfterSeconds = details.retryAfterSeconds ?? null;
+    this.isCursorError = details.isCursorError ?? false;
   }
 }
 
@@ -45,8 +57,16 @@ export interface JsonResponse<T> {
   readonly contentType: string;
 }
 
-/** Minimal composition hook for the future FE-PR02 shared Session Manager. */
+export interface NoContentResponse {
+  readonly status: number;
+  readonly requestId: string | null;
+}
+
+/** Minimal composition hook for the shared Session Manager. */
 export type AuthHeaderProvider = () => Record<string, string> | undefined;
+
+/** Early status observer fired as soon as HTTP headers arrive, before body consumption. */
+export type StatusObserver = (status: number, headers: Headers) => void;
 
 export interface FetchJsonOptions {
   readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -57,11 +77,13 @@ export interface FetchJsonOptions {
   /** Public discovery calls keep authenticated=false so credentials are never attached. */
   readonly authenticated?: boolean;
   readonly getAuthHeaders?: AuthHeaderProvider | undefined;
+  readonly onStatusObserved?: StatusObserver | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
 export const DEFAULT_TIMEOUT_MS = 10_000;
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const SAFE_REQUEST_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 function isJsonContentType(contentType: string | null): boolean {
   if (!contentType) {
@@ -71,29 +93,72 @@ function isJsonContentType(contentType: string | null): boolean {
   return mediaType === "application/json" || mediaType.endsWith("+json");
 }
 
-function extractSafeErrorCode(body: unknown): string | null {
-  if (typeof body !== "object" || body === null) {
+function parseRetryAfterSeconds(headerValue: string | null): number | null {
+  if (!headerValue) {
     return null;
   }
-  const record = body as Record<string, unknown>;
-  const direct = record["code"];
-  if (typeof direct === "string" && SAFE_ERROR_CODE.test(direct)) {
-    return direct;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
   }
-  const nested = record["error"];
-  if (typeof nested === "object" && nested !== null) {
-    const nestedCode = (nested as Record<string, unknown>)["code"];
-    if (typeof nestedCode === "string" && SAFE_ERROR_CODE.test(nestedCode)) {
-      return nestedCode;
-    }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const deltaSeconds = Math.ceil((parsedDate - Date.now()) / 1000);
+    return deltaSeconds > 0 ? deltaSeconds : 0;
   }
   return null;
+}
+
+export interface ParsedErrorMetadata {
+  readonly errorCode: string | null;
+  readonly bodyRequestId: string | null;
+  readonly retryable: boolean | null;
+  readonly isCursorError: boolean;
+}
+
+export function extractSafeErrorMetadata(body: unknown, status: number): ParsedErrorMetadata {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { errorCode: null, bodyRequestId: null, retryable: null, isCursorError: false };
+  }
+  const record = body as Record<string, unknown>;
+
+  let errorCode: string | null = null;
+  const directCode = record["code"];
+  if (typeof directCode === "string" && SAFE_ERROR_CODE.test(directCode)) {
+    errorCode = directCode;
+  } else {
+    const nested = record["error"];
+    if (typeof nested === "object" && nested !== null && !Array.isArray(nested)) {
+      const nestedCode = (nested as Record<string, unknown>)["code"];
+      if (typeof nestedCode === "string" && SAFE_ERROR_CODE.test(nestedCode)) {
+        errorCode = nestedCode;
+      }
+    }
+  }
+
+  let bodyRequestId: string | null = null;
+  const rawReqId = record["request_id"];
+  if (typeof rawReqId === "string" && SAFE_REQUEST_ID.test(rawReqId)) {
+    bodyRequestId = rawReqId;
+  }
+
+  const retryable = typeof record["retryable"] === "boolean" ? record["retryable"] : null;
+
+  // Detect Prediction Gateway invalid/expired cursor without exposing arbitrary backend messages.
+  const rawMessage = record["message"];
+  const isCursorError =
+    status === 422 &&
+    errorCode === "SCHEMA_MISMATCH" &&
+    typeof rawMessage === "string" &&
+    /\bcursor\b/i.test(rawMessage);
+
+  return { errorCode, bodyRequestId, retryable, isCursorError };
 }
 
 /** Race an async operation (fetch or body consumption) against the shared AbortSignal. */
 function raceWithSignal<R>(promise: Promise<R>, signal: AbortSignal): Promise<R> {
   if (signal.aborted) {
-    // Suppress unhandled rejection from the abandoned operation.
     promise.catch(() => undefined);
     const err = new Error("Aborted");
     err.name = "AbortError";
@@ -119,10 +184,15 @@ function raceWithSignal<R>(promise: Promise<R>, signal: AbortSignal): Promise<R>
   });
 }
 
-export async function fetchJson<T>(
+async function executeFetchWithLifecycle<R>(
   url: string,
-  options: FetchJsonOptions = {},
-): Promise<JsonResponse<T>> {
+  options: FetchJsonOptions,
+  handleSuccess: (
+    response: Response,
+    signal: AbortSignal,
+    classifyAbort: () => TransportError,
+  ) => Promise<R>,
+): Promise<R> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new TransportError({
@@ -227,6 +297,14 @@ export async function fetchJson<T>(
 
     const requestId = response.headers.get("X-Request-ID");
     const contentType = response.headers.get("Content-Type");
+    const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("Retry-After"));
+    const wasCallerAbortedBeforeObserve = callerAborted;
+
+    // Observe HTTP status immediately before error-body consumption so 401 invalidation
+    // is never lost when an error body stalls, is malformed, or is cancelled.
+    options.onStatusObserved?.(response.status, response.headers);
+
+    const abortedByStatusObserver = !wasCallerAbortedBeforeObserve && callerAborted;
 
     if (
       response.type === "opaqueredirect" ||
@@ -244,8 +322,17 @@ export async function fetchJson<T>(
     }
 
     if (!response.ok) {
-      let errorCode: string | null = null;
-      if (isJsonContentType(contentType)) {
+      let metadata: ParsedErrorMetadata = {
+        errorCode: null,
+        bodyRequestId: null,
+        retryable: null,
+        isCursorError: false,
+      };
+      // If early 401 observation triggered session invalidation, do not wait on a potentially
+      // stalled body and do not overwrite the observed HTTP 401 / X-Request-ID with an abort error.
+      if (response.status === 401 && abortedByStatusObserver) {
+        void response.body?.cancel().catch(() => undefined);
+      } else if (isJsonContentType(contentType)) {
         let text: string;
         try {
           text = await raceWithSignal(response.text(), controller.signal);
@@ -255,22 +342,28 @@ export async function fetchJson<T>(
             callerAborted ||
             (error instanceof Error && error.name === "AbortError")
           ) {
-            throw classifyAbort();
+            if (response.status === 401 && options.signal?.reason === "unauthorized_401") {
+              void response.body?.cancel().catch(() => undefined);
+              text = "";
+            } else {
+              throw classifyAbort();
+            }
+          } else {
+            text = "";
           }
-          text = "";
         }
         if (text) {
           try {
-            errorCode = extractSafeErrorCode(JSON.parse(text));
+            metadata = extractSafeErrorMetadata(JSON.parse(text), response.status);
           } catch {
-            // Invalid JSON error payload; preserve HTTP status and request ID safely.
+            // Invalid JSON error payload; preserve HTTP status and header request ID safely.
           }
         }
       }
 
       const safeMessage = isJsonContentType(contentType)
-        ? errorCode
-          ? `Request failed with HTTP ${response.status} (${errorCode})`
+        ? metadata.errorCode
+          ? `Request failed with HTTP ${response.status} (${metadata.errorCode})`
           : `Request failed with HTTP ${response.status}`
         : `Unexpected non-JSON error response (HTTP ${response.status})`;
 
@@ -279,10 +372,31 @@ export async function fetchJson<T>(
         message: safeMessage,
         status: response.status,
         requestId,
+        bodyRequestId: metadata.bodyRequestId,
         contentType,
-        errorCode,
+        errorCode: metadata.errorCode,
+        retryable: metadata.retryable,
+        retryAfterSeconds,
+        isCursorError: metadata.isCursorError,
       });
     }
+
+    return await handleSuccess(response, controller.signal, classifyAbort);
+  } finally {
+    clearTimeout(timer);
+    if (options.signal) {
+      options.signal.removeEventListener("abort", onCallerAbort);
+    }
+  }
+}
+
+export async function fetchJson<T>(
+  url: string,
+  options: FetchJsonOptions = {},
+): Promise<JsonResponse<T>> {
+  return executeFetchWithLifecycle(url, options, async (response, signal, classifyAbort) => {
+    const requestId = response.headers.get("X-Request-ID");
+    const contentType = response.headers.get("Content-Type");
 
     if (!isJsonContentType(contentType)) {
       const mediaType = (contentType?.split(";", 1)[0] ?? "unknown").trim() || "unknown";
@@ -298,9 +412,9 @@ export async function fetchJson<T>(
 
     let rawJsonText: string;
     try {
-      rawJsonText = await raceWithSignal(response.text(), controller.signal);
+      rawJsonText = await raceWithSignal(response.text(), signal);
     } catch (error) {
-      if (timedOut || callerAborted || (error instanceof Error && error.name === "AbortError")) {
+      if (signal.aborted || (error instanceof Error && error.name === "AbortError")) {
         throw classifyAbort();
       }
       throw new TransportError({
@@ -333,10 +447,31 @@ export async function fetchJson<T>(
       requestId,
       contentType: contentType ?? "application/json",
     };
-  } finally {
-    clearTimeout(timer);
-    if (options.signal) {
-      options.signal.removeEventListener("abort", onCallerAbort);
+  });
+}
+
+/**
+ * Execute an HTTP operation expecting an empty success response (for example 204 No Content
+ * on POST /api/v1/identity/logout) without invoking a JSON parser.
+ */
+export async function fetchNoContent(
+  url: string,
+  options: FetchJsonOptions = {},
+): Promise<NoContentResponse> {
+  return executeFetchWithLifecycle(url, options, async (response) => {
+    if (response.status !== 204 && response.status !== 200) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: `Expected HTTP 204 No Content, received HTTP ${response.status}`,
+        status: response.status,
+        requestId: response.headers.get("X-Request-ID"),
+        contentType: response.headers.get("Content-Type"),
+        errorCode: null,
+      });
     }
-  }
+    return {
+      status: response.status,
+      requestId: response.headers.get("X-Request-ID"),
+    };
+  });
 }

@@ -1,0 +1,139 @@
+/**
+ * Minimal UI-route allowlist and safe same-origin returnTo validation (FE02-T04).
+ *
+ * Prevents open redirects, API/docs prefix confusion, login loops, path traversal,
+ * double-encoded traversal, and sensitive query parameter capture.
+ */
+
+import {
+  DEFAULT_PUBLIC_SERVICES_CONFIG,
+  type PublicServicesConfig,
+} from "../../api/config";
+
+export const DEFAULT_UI_FALLBACK_ROUTE = "/";
+
+/** Explicitly allowlisted UI routes for the current FE-PR02 diagnostic foundation. */
+export const ALLOWED_UI_ROUTES = Object.freeze(["/", "/diagnostics"] as const);
+
+/** Allowlisted non-sensitive query parameters permitted on restored UI routes. */
+const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
+  section: /^(?:overview|session|capabilities)$/,
+  tab: /^(?:management|prediction)$/,
+});
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const ENCODED_SEPARATOR_OR_PERCENT_LOOP = /%(?:2f|5c|25)/i;
+
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+/**
+ * Validate a candidate UI returnTo destination.
+ * Returns the sanitized, allowlisted path (+ allowlisted query parameters) or `null` if unsafe.
+ */
+export function validateReturnTo(
+  candidate: unknown,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string | null {
+  if (typeof candidate !== "string" || candidate.length === 0 || candidate.length > 512) {
+    return null;
+  }
+  if (candidate.trim() !== candidate || CONTROL_CHARS.test(candidate)) {
+    return null;
+  }
+  if (candidate.includes("#") || candidate.includes("\\")) {
+    return null;
+  }
+  if (candidate.startsWith("//") || !candidate.startsWith("/") || SCHEME_PREFIX.test(candidate)) {
+    return null;
+  }
+
+  const queryIndex = candidate.indexOf("?");
+  const rawPath = queryIndex === -1 ? candidate : candidate.slice(0, queryIndex);
+  const rawQuery = queryIndex === -1 ? "" : candidate.slice(queryIndex + 1);
+
+  if (
+    rawPath.includes("@") ||
+    rawPath.includes("//") ||
+    ENCODED_SEPARATOR_OR_PERCENT_LOOP.test(rawPath)
+  ) {
+    return null;
+  }
+
+  if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  if (
+    decodedPath.includes("\\") ||
+    decodedPath.split("/").some((segment) => segment === "." || segment === "..")
+  ) {
+    return null;
+  }
+
+  // Reject API prefixes, docs paths, assets, and login routes as UI navigation destinations.
+  if (
+    matchesPrefix(decodedPath, config.management.prefix) ||
+    matchesPrefix(decodedPath, config.prediction.prefix) ||
+    matchesPrefix(decodedPath, "/api") ||
+    matchesPrefix(decodedPath, "/assets") ||
+    matchesPrefix(decodedPath, "/login")
+  ) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate, origin);
+  } catch {
+    return null;
+  }
+  const expectedOrigin = new URL(origin).origin;
+  if (
+    parsed.origin !== expectedOrigin ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.hash !== "" ||
+    parsed.pathname !== rawPath
+  ) {
+    return null;
+  }
+
+  if (!(ALLOWED_UI_ROUTES as readonly string[]).includes(parsed.pathname)) {
+    return null;
+  }
+
+  if (!rawQuery) {
+    return parsed.pathname;
+  }
+
+  // Validate every query parameter strictly against the non-sensitive allowlist.
+  const sanitizedParams = new URLSearchParams();
+  for (const [key, value] of parsed.searchParams.entries()) {
+    const pattern = ALLOWED_QUERY_PARAMS[key];
+    if (!pattern || !pattern.test(value)) {
+      return null;
+    }
+    sanitizedParams.append(key, value);
+  }
+  const serialized = sanitizedParams.toString();
+  return serialized ? `${parsed.pathname}?${serialized}` : parsed.pathname;
+}
+
+/** Resolve a safe UI destination, always falling back to `/` when invalid or unsupported. */
+export function resolveSafeReturnTo(
+  candidate: unknown,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  return validateReturnTo(candidate, config, origin) ?? DEFAULT_UI_FALLBACK_ROUTE;
+}
