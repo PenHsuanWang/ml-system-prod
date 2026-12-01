@@ -39,8 +39,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 15227,
-      "sha256": "4eac6d884efb70ab53b26d40fa0f1e42b8b93978dbb6c6e9b0baeabe71fab837"
+      "bytes": 18665,
+      "sha256": "919ede12c705867128feed24c82b47e7c9909aecff04329de0bd4a38a29edb0b"
     },
     {
       "path": ".gitignore",
@@ -514,8 +514,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 2938,
-      "sha256": "2308f86e8eb8f6a4c4fa9ce343b68c7acb03bdcfa0264d33282f15bf4d8e3d93"
+      "bytes": 2987,
+      "sha256": "4a34edb41fdf1ebf1309ba0c7e908a40532b50684c728a48119c6ddbde7b7e41"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -649,8 +649,8 @@
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 59891,
-      "sha256": "b957f16a5b440c7bf949bad196950fa712744bd9b4fdcca2fb9ccce964eb4885"
+      "bytes": 60046,
+      "sha256": "7684eb625b01bf7fafefa0efad274c1237b1c6feac10f2593c52ab839330361f"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -736,6 +736,11 @@
       "path": "docs/docker-validation.md",
       "bytes": 8799,
       "sha256": "65e03251685a265c661151fa1c05d41e411a7ae3b787c94ae7f2735862dc357b"
+    },
+    {
+      "path": "docs/frontend-integration.md",
+      "bytes": 17629,
+      "sha256": "fe6c59fdb1e3605db6a9fc859c8aef5028b61544725f9201ac12b5306a99e4b7"
     },
     {
       "path": "docs/glossary.md",
@@ -996,6 +1001,11 @@
       "path": "scripts/create_ml_env.py",
       "bytes": 795,
       "sha256": "263ab772322c19fafb66bcddda0709da5c5600ba2eae5f9a4af9b757649c90d1"
+    },
+    {
+      "path": "scripts/export_openapi.py",
+      "bytes": 41791,
+      "sha256": "0e55e690bf8b94a0ce683162f058d215e357a35a343cbee1abd7db31c207f57d"
     },
     {
       "path": "scripts/fixtures/developer-guide/test_items_background_contract.py.txt",
@@ -2966,6 +2976,11 @@
       "path": "tests/ml/test_openapi_contract.py",
       "bytes": 44936,
       "sha256": "961d9abdbd1cfbafe94bdb58b94d83b279b0d8043d906a6e7e4660ef04715aca"
+    },
+    {
+      "path": "tests/ml/test_openapi_export.py",
+      "bytes": 34199,
+      "sha256": "37ad38e147ecf8e447939a156a96c651065515222b7996ab6e01a9fe6ea913a9"
     },
     {
       "path": "tests/ml/test_platform_portal.py",

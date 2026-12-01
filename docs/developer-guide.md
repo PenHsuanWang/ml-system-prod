@@ -1167,4 +1167,5 @@ scope 與完整服務回歸見 [驗證入口](implementation-status.md#驗證入
 Approval 與 Deployment 的完成條件各自獨立。變更公開 Management 或 Identity HTTP
 契約時，依 [API 設計標準](standards/api-design-standard.md) 保留既有 `operationId`、
 wire 欄位與錯誤格式，並於同一 PR 執行 `tests/ml/test_openapi_contract.py`、
-`tests/ml/test_data_api_contract.py` 與既有 HTTP 回歸測試驗證實際執行期回應。支援範圍與驗證入口見 [實作狀態](implementation-status.md)。
+`tests/ml/test_data_api_contract.py`、`tests/ml/test_openapi_export.py` 與既有 HTTP 回歸測試驗證實際執行期回應；
+前端契約匯出與整合入口見 [前端整合指南](frontend-integration.md)（`scripts/export_openapi.py`）。支援範圍與驗證入口見 [實作狀態](implementation-status.md)。

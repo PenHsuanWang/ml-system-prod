@@ -67,7 +67,7 @@ jobs:
       - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -e '.[dev,training,ebm,observability,databricks]' pyflakes
       - run: python scripts/check_boundaries.py
-      - run: python -m pyflakes bootstrap src tests/ml
+      - run: python -m pyflakes bootstrap src tests/ml scripts/export_openapi.py
       - run: python -m mypy --follow-imports=skip src/domain/ml.py src/domain/training src/domain/deployments src/domain/model_registry src/domain/prediction src/domain/datasets src/application/training src/application/deployments src/application/model_registry src/application/prediction src/application/datasets src/application/ml_services.py
       - name: Ingestion source typing and formatting
         run: python scripts/check_ingestion.py
@@ -263,6 +263,69 @@ jobs:
             var/acceptance-stack-data/acceptance/mlflow-recovery.json
             var/acceptance-stack-data/acceptance/ebm-junit.xml
             var/acceptance-stack-data/acceptance/*.log
+      - name: Export and verify OpenAPI contract bundle
+        if: success()
+        run: |
+          CHECKED_OUT_REV="$(git rev-parse HEAD)"
+          MGMT_CID="$(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -q management)"
+          GW_CID="$(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -q gateway)"
+          MGMT_IMG="$(docker inspect --format '{{.Image}}' "$MGMT_CID")"
+          GW_IMG="$(docker inspect --format '{{.Image}}' "$GW_CID")"
+          CHECKED_OUT_REV="$CHECKED_OUT_REV" MGMT_IMG="$MGMT_IMG" GW_IMG="$GW_IMG" python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          rev = os.environ["CHECKED_OUT_REV"]
+          payload = {
+              "provenance_version": 1,
+              "evidence_type": "ci-compose-build",
+              "checked_out_revision": rev,
+              "ci_run_id": os.environ["GITHUB_RUN_ID"],
+              "services": {
+                  "management": {
+                      "endpoint": "http://management:8000",
+                      "source_revision": rev,
+                      "revision_verified": True,
+                      "image_identity": os.environ["MGMT_IMG"],
+                      "image_identity_type": "local_docker_image_id",
+                      "evidence_source": "ci-single-checkout-docker-compose-build",
+                  },
+                  "prediction": {
+                      "endpoint": "http://control:8001",
+                      "source_revision": rev,
+                      "revision_verified": True,
+                      "image_identity": os.environ["GW_IMG"],
+                      "image_identity_type": "local_docker_image_id",
+                      "evidence_source": "ci-single-checkout-docker-compose-build",
+                  },
+              },
+          }
+          out = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"]) / "contracts-provenance.json"
+          out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PY
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance \
+            python scripts/export_openapi.py \
+              --management-url http://management:8000 \
+              --prediction-url http://control:8001 \
+              --output-dir /app/var/contracts \
+              --profile compose-acceptance \
+              --provenance-file /app/var/contracts-provenance.json \
+              --require-verified-provenance
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance \
+            python scripts/export_openapi.py \
+              --verify-only \
+              --output-dir /app/var/contracts \
+              --require-verified-provenance
+      - name: Upload verified frontend OpenAPI contract bundle
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-api-contracts-compose-acceptance
+          retention-days: 14
+          path: |
+            var/acceptance-stack-data/contracts/management.openapi.json
+            var/acceptance-stack-data/contracts/prediction.openapi.json
+            var/acceptance-stack-data/contracts/manifest.json
       - name: Remove only this disposable stack
         if: always()
         run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" down --volumes --remove-orphans
