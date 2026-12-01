@@ -19,6 +19,8 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Local serving recovery](serving-runtime-recovery.md), [dependency recovery](dependency-recovery.md).
 - [Kubernetes architecture](deployment/kubernetes-architecture.md), [deployment profiles](../deploy/k8s/README.md), [foundation](deployment/kubernetes-staging-runbook.md), [storage](deployment/kubernetes-storage-contracts.md), [serving](deployment/kubernetes-serving-runtime.md), [training](deployment/kubernetes-training-runtime.md), [acceptance](deployment/kubernetes-acceptance.md).
 - [Independent Kubernetes Production foundation](deployment/kubernetes-production-foundation.md) for site preparation, storage and dependency enrollment.
+- [Kubernetes Production Day-1 deployment](deployment/kubernetes-day1-deployment.md) for prerequisites, private inputs, staged deployment and IT/DevOps handover.
+- [Integrated Production qualification](deployment/kubernetes-production-acceptance.md) for enrolled, read-only release observation and reviewed live evidence.
 - [Backend verification](docker-validation.md). Engineering verification is not production qualification.
 
 ## 設計與開發參考

@@ -67,10 +67,11 @@ the supported contract.
   release images and role-specific configuration. It already includes an
   ingestion worker and an optional operator profile. See the
   [deployment guide](deployment/day1-deployment-runbook.md).
-- [Kubernetes](deployment/kubernetes-architecture.md) places Control and Gateway
-  in separate containers of the same Pod. Native Serving and Pod-aware
-  Training are overlay choices. The optional Dataset Build Deployment is
-  separate. Site credentials, model quality and production readiness require
+- The [Kubernetes reference profiles](deployment/kubernetes-architecture.md) place Control and
+  Gateway in one Pod. The [Production profile](deployment/kubernetes-day1-deployment.md) gives them
+  independent Deployments and uses Native Serving, Pod-aware Training and a separate Dataset Build
+  Deployment. It ships the backend only. The Frontend runs locally and in Compose, with a Kubernetes
+  integration still proposed. Site credentials, model quality and production readiness require
   independent qualification.
 
 ## Diagram index

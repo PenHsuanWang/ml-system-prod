@@ -423,13 +423,16 @@ def test_redis_tls_policy_rejects_6380_only_if_default_client_port_omitted(site_
     assert not output.exists()
 
 
-@pytest.mark.parametrize("case", ["adapter", "infrastructure"])
+@pytest.mark.parametrize("case", ["adapter", "file_roots", "infrastructure"])
 def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
     _, inputs, output, _ = site_inputs
     rendered = list(yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE))))
-    if case == "adapter":
+    if case in {"adapter", "file_roots"}:
         config = next(doc["data"] for doc in rendered if doc["metadata"]["name"] == "ml-runtime")
-        config["ML_SERVING_BACKEND"] = "local"
+        if case == "file_roots":
+            config["ML_INGESTION_FILE_ROOTS_JSON"] = '{"fixture":"/srv/unenrolled"}'
+        else:
+            config["ML_SERVING_BACKEND"] = "local"
         reason = "native release profile"
     else:
         rendered.append({"kind": "Deployment", "metadata": {"name": "postgres"}})

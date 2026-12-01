@@ -46,8 +46,8 @@ before application resources can be installed.
    site-approved TCP ports and destination peers for PostgreSQL, RabbitMQ,
    Redis, MongoDB, MLflow and the Kubernetes API. Optional approved
    source egress targets Management and Ingestion only. The shipped runtime
-   configuration keeps Databricks disabled; source enrollment still needs
-   its separately approved adapter configuration. No broad namespace allow
+   keeps Databricks and file roots disabled. The [Day-1 enrollment limits](kubernetes-day1-deployment.md#source-and-workload-enrollment-limits)
+   identify the inputs and validation still needed for these adapters and EBM quality. No broad namespace allow
    policy is inherited.
 6. Set `admission.images` to the exact current image and any reviewed
    retained Serving image digests from the same registry repository.
@@ -163,7 +163,7 @@ Files are named `migrate.json`, `management.json`, `relay.json`,
 | MongoDB Identity and tokens | `APP_MONGO_URI` in Management, Control, Gateway, Dataset Build and Serving. Only the public database name belongs in the runtime ConfigMap. Management, Control, Gateway and Serving receive consistent private `APP_JWT_SECRET`. Dataset Build needs current-user lookup only. | Identity owner enforces minimum collections, session/account authorization, agreed MongoDB TLS/CA and restore. Provide the narrow grant to Dataset Build. |
 | MLflow | Shared HTTPS tracking endpoint, verified CA and one complete approved auth mechanism per identity. Supervisor/Control receive writer; Control/Serving receive reader. Distinct credentials. | MLflow owner qualifies experiment/registry mutation, reader authorization, TLS, artifact proxy, metadata and artifact durability. Object-store credentials stay with MLflow. |
 | Kubernetes API | Namespaced RBAC and projected API credentials only for Control and Supervisor. | Cluster owner qualifies connectivity, permissions, CNI, admission and Pod-removal behavior using a disposable namespace. |
-| Approved source dependencies | Existing explicit source admission, permissions and private connection configuration. The foundation preserves the default disabled Databricks adapter until a site enrolls it. | Data-source owner qualifies projection, credentials, policy and networking separately. |
+| Approved source dependencies | Existing runtime source admission, permissions and private connection configuration. Production preparation leaves Databricks and file roots disabled and has no validated enrollment input for them. | Data-source owner qualifies projection, credentials, policy and networking after the preparation gap closes. |
 
 For PostgreSQL, an Alembic principal needs ownership of its application
 schema/objects, including DDL and version table changes. Application runtime

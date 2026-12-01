@@ -46,3 +46,9 @@ Native Serving admission contract, release-specific migrations, and optional
 two-replica Management and Gateway deployments. See
 [Production Operations](deployment/kubernetes-production-operations.md) for
 target admission, CNI, credential, rollout and placement qualification.
+Use [Production Acceptance](deployment/kubernetes-production-acceptance.md) for the enrolled
+release observer and integrated qualification procedures.
+Use [Kubernetes Day-1](deployment/kubernetes-day1-deployment.md) for the operator sequence,
+capacity worksheet and current source/EBM policy enrollment limits. The Frontend integration is
+available locally and in Compose. The Kubernetes profile provides Management, Gateway and Native
+Serving backend boundaries. [Frontend integration contract](frontend/integration-contract.md)

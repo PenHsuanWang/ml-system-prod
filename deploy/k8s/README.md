@@ -11,7 +11,7 @@ describes actual workloads, network, storage, and RBAC. The
 | `overlays/minikube-serving/` | Native fixed-version Serving, ACTIVE reconstruction and identity-checked routing; local Training | [Serving Runtime](../../docs/deployment/kubernetes-serving-runtime.md) |
 | `overlays/minikube-training/` | Native Serving plus Pod-aware Training, guardian, Worker/Control ownership and manual ACK | [Training Runtime](../../docs/deployment/kubernetes-training-runtime.md) |
 | `overlays/minikube-acceptance/` | Combined governed lifecycle and bounded synthetic fault qualification | [Acceptance](../../docs/deployment/kubernetes-acceptance.md) |
-| `overlays/production/` | Independent Control and Gateway Deployments with native Serving, Pod Training, Dataset Build and a site-enrolled RWX claim | [Foundation](../../docs/deployment/kubernetes-production-foundation.md) and [Operations](../../docs/deployment/kubernetes-production-operations.md) |
+| `overlays/production/` | Independent Control and Gateway Deployments with native Serving, Pod Training, Dataset Build and a site-enrolled RWX claim | [Day-1 deployment](../../docs/deployment/kubernetes-day1-deployment.md), [Foundation](../../docs/deployment/kubernetes-production-foundation.md), [Day-2 Operations](../../docs/deployment/kubernetes-production-operations.md) |
 | `examples/` | Public input schemas with deliberately invalid release placeholders | [Configuration reference](../../docs/configuration-reference.md) |
 
 The Minikube Foundation helper prepares each reference profile in its own fresh qualification

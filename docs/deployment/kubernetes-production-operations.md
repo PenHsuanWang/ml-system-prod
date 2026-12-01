@@ -262,3 +262,48 @@ Run separate site scenarios for CNI reachability and denial, effective RBAC,
 storage, MLflow CA and credentials, migration success/failure, credential
 revocation, node placement, request concurrency and rolling replacement.
 Integrated production acceptance and capacity qualification remain separate.
+
+## Day-2 ownership and recovery
+
+The platform/IT team owns central log and metric collection, alert routes, retention, access control and approved TLS to
+the collector. Base dashboards on event fields and measured site objectives. Define per-role alert thresholds and owners
+before release. Keep credential material, raw configuration, request bodies, raw data and unbounded stack dumps out of
+shared telemetry. Record revision, role, timestamps, site-private Pod identity and the safe correlation IDs. Follow
+[Runtime Observability](../runtime-observability.md) for the canonical event and correlation schema.
+
+| Signal and owner | Check and escalation |
+| --- | --- |
+| Management/Gateway probes, platform on-call | Compare `/health/live`, `/health/ready`, Pod restarts, Service endpoints and Gateway provenance. Correlate HTTP `X-Request-ID` to readiness and upstream diagnostics. Ready HTTP processes alone do not establish an active Serving generation. |
+| Control lanes, platform and dependency owners | Compare the per-lane health summaries, `control.lane.dependency_unavailable` and `control.lane.in_flight` across multiple intervals. Distinguish isolated dependency errors from stalled lane progress. |
+| Training/Supervisor and Relay, ML runtime and broker owners | Use `job_id`, attempt and message/settlement identity. Check reconciliation/capacity, deadline and physically observed stops before recovery. Inspect outbox/replay and Redis snapshot persistence before diagnosing unacknowledged delivery. Preserve SQL authority and the original execution identity. [Dependency recovery](../dependency-recovery.md) |
+| Tracking, MLflow owner | Compare stored operation journal, exact run/binding and artifact identity with bounded remote operation failures. Restore credential/connectivity and reconcile the original intent. [Dependency recovery](../dependency-recovery.md) |
+| Serving, Control/Gateway on-call | Correlate SQL deployment ID, generation/route revision and actual runtime Pod UID. Triage readiness and route fencing independently. [Serving recovery](../serving-runtime-recovery.md) |
+| Dataset/CSI, data and storage owners | Correlate build/ingestion job and source/dataset/receipt digest with publication errors. Inspect mount permissions, space, inodes and I/O. Preserve immutable content and private recovery evidence. |
+| Scheduler and resources, cluster on-call | Check Pending/eviction/OOM events, quota, eligible nodes, CPU/memory/ephemeral storage and CSI latency. Distinguish resource saturation from permission, pull or mount failures. |
+| Migration, DBA and release lead | Record exact Job/Pod UID, status, image and read-only SQL schema evidence. Hold workload rollout on failure or schema ambiguity. |
+| Security denials, cluster/security on-call | Correlate request IDs and scoped API denial/status with CNI, RBAC and admission audit without logging tokens. Investigate the actual policy plane and preserve the intended boundary during recovery. |
+
+### Backup and restore handover
+
+The release lead and dependency owners must agree on an isolated restore target, retention, approved recovery-point procedure
+and a Go/No-Go evidence list. Qualify with synthetic data. Record measured recovery times and eligible recovery points against
+site-owned criteria. This runbook assumes no measured RPO or RTO.
+
+1. Inventory one recovery set: SQL application data/schema and migration identity, Identity users/sessions, MLflow metadata,
+   model versions and corresponding artifact object versions, RWX raw/dataset/build/execution paths and their digests, broker
+   topology/durable queue responsibilities, Redis ACK snapshot contract, release images and approved configuration references.
+   Credentials are recovered separately through their owner. Record who owns backups, retention and verification for each stream.
+2. Quiesce or coordinate an approved consistency window using the existing drain procedure. Record each store's actual recovery
+   point and what cross-store references it covers. Unmatched artifact and dataset versions, uncertain ownership, or pending
+   delivery/MLflow obligations require an explicit recovery decision. A successful backup of one service is insufficient.
+3. Acquire a fresh isolated namespace, storage and dependencies with no routes, credentials or consumers pointing at the source.
+   Restore the chosen SQL/Identity stores and exact schema, then matching MLflow databases and artifact versions, RWX data,
+   and site-approved broker/snapshot state or the documented durable replay path. Keep application consumers and ingress gated
+   until backup consistency and compatibility are verified. Use owner-specific restore tooling under a separate change approval.
+4. Verify schema, immutable source/dataset/receipt/model digests and exact SQL lineage before starting compatible roles. Reconcile
+   imported job ownership and outbox/delivery from authoritative SQL, physical-stop evidence and existing recovery contracts.
+   Never treat copied lease files as proof of a stopped process. Check that the isolated roles cannot send traffic to the source.
+5. Start dependencies and then approved workloads in release order. Record the authenticated gateway prediction with expected
+   generation/model/bundle provenance, a new governed workload, any recovery discrepancies, measured timing and owner sign-off.
+   Stay at No-Go if consistency, authorization, restore isolation or required behavior is uncertain. Preserve failed evidence and
+   stop for the service owners' reviewed recovery decision.
