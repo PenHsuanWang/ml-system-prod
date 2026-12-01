@@ -1,0 +1,167 @@
+# Native Serving uses Service DNS, so this Pod needs only its own role configuration.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ml-gateway
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ml-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ml-gateway
+        app.kubernetes.io/part-of: ml-system
+        ml-system/stage: runtime
+    spec:
+      serviceAccountName: ml-gateway
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 45
+      initContainers:
+      - args: []
+        command:
+        - python
+        - /foundation/prepare_runtime.py
+        env:
+        - name: ML_RUNTIME_ROLE
+          value: gateway
+        - name: ML_WAIT_FOR_SCHEMA
+          value: 'true'
+        envFrom:
+        - configMapRef:
+            name: ml-runtime
+        image: ml-system-runtime:unconfigured
+        imagePullPolicy: IfNotPresent
+        name: prepare-gateway
+        resources:
+          limits:
+            cpu: '1'
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /tmp
+          name: gateway-tmp
+        - mountPath: /foundation
+          name: foundation
+          readOnly: true
+        - mountPath: /projected/role
+          name: gateway-source
+          readOnly: true
+        - mountPath: /projected/ca
+          name: ca-source
+          readOnly: true
+        - mountPath: /run/private
+          name: gateway-private
+      containers:
+      - args:
+        - uvicorn
+        - bootstrap.ml_gateway:create_app
+        - --factory
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8001'
+        - --limit-concurrency
+        - '32'
+        - --timeout-graceful-shutdown
+        - '30'
+        command:
+        - python
+        - -m
+        - bootstrap.deployment_entrypoint
+        env:
+        - name: ML_RUNTIME_ROLE
+          value: gateway
+        envFrom:
+        - configMapRef:
+            name: ml-runtime
+        image: ml-system-runtime:unconfigured
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health/live
+            port: 8001
+          periodSeconds: 20
+          timeoutSeconds: 5
+        name: gateway
+        ports:
+        - containerPort: 8001
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: 8001
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: '1'
+            ephemeral-storage: 2Gi
+            memory: 512Mi
+          requests:
+            cpu: 50m
+            ephemeral-storage: 256Mi
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: 8001
+          periodSeconds: 3
+        volumeMounts:
+        - mountPath: /tmp
+          name: gateway-tmp
+        - mountPath: /run/private
+          name: gateway-private
+          readOnly: true
+      volumes:
+      - configMap:
+          defaultMode: 292
+          name: ml-foundation-files
+        name: foundation
+      - configMap:
+          defaultMode: 292
+          name: mlflow-ca
+        name: ca-source
+      - name: gateway-source
+        secret:
+          defaultMode: 292
+          secretName: ml-runtime-gateway
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 2Mi
+        name: gateway-private
+      - emptyDir:
+          sizeLimit: 256Mi
+        name: gateway-tmp

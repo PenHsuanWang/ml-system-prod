@@ -94,11 +94,7 @@ spec:
         - mountPath: /app/var
           $patch: delete
       - name: prepare-gateway
-        volumeMounts:
-        - mountPath: /app/var
-          $patch: delete
-        - name: gateway-tmp
-          mountPath: /tmp
+        $patch: delete
       containers:
       - name: control
         volumeMounts:
@@ -112,17 +108,12 @@ spec:
           mountPath: /app/var/executions
           subPath: executions
       - name: gateway
-        volumeMounts:
-        - mountPath: /app/var
-          $patch: delete
-        - mountPath: /app/var/artifacts
-          $patch: delete
-        - name: gateway-tmp
-          mountPath: /tmp
+        $patch: delete
       volumes:
-      - name: gateway-tmp
-        emptyDir:
-          sizeLimit: 256Mi
+      - name: gateway-source
+        $patch: delete
+      - name: gateway-private
+        $patch: delete
 ---
 apiVersion: apps/v1
 kind: Deployment

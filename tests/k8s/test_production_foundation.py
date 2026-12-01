@@ -87,7 +87,7 @@ def test_actual_kustomize_production_preflight(site_inputs):
         assert json.loads(base64.b64decode(secret)) == json.loads(
             (inputs / (name + ".json")).read_text()
         )
-        assert ("ServiceAccount", "ml-" + ("control" if name == "gateway" else name)) in documents
+        assert documents["ServiceAccount", "ml-" + name]["automountServiceAccountToken"] is False
     config = documents["ConfigMap", "ml-runtime"]["data"]
     assert config["ML_SERVING_BACKEND"] == "kubernetes"
     assert config["ML_TRAINING_BACKEND"] == "pod"
@@ -146,12 +146,86 @@ def test_actual_kustomize_production_preflight(site_inputs):
                     actual.add((mount["subPath"], mount.get("readOnly", False)))
                     assert volumes["runtime"]["persistentVolumeClaim"]["claimName"] == "ml-runtime"
             assert actual == (set() if init else paths[name])
-    control = documents["Deployment", "ml-control"]["spec"]["template"]["spec"]
-    assert {container["name"] for container in control["containers"]} == {"control", "gateway"}
+    control, gateway = (
+        documents["Deployment", "ml-" + role]["spec"]["template"]["spec"]
+        for role in ("control", "gateway")
+    )
+    for pod, role in ((control, "control"), (gateway, "gateway")):
+        assert [c["name"] for c in pod["containers"]] == [role]
+        assert [c["name"] for c in pod["initContainers"]] == ["prepare-" + role]
+        assert pod["serviceAccountName"] == "ml-" + role
+    assert control["terminationGracePeriodSeconds"] == 360
+    assert gateway["terminationGracePeriodSeconds"] == 45
+    assert not any(v["name"].startswith("gateway-") for v in control["volumes"])
+    assert {v["secret"]["secretName"] for v in gateway["volumes"] if "secret" in v} == {
+        "ml-runtime-gateway"
+    }
+    assert not any("projected" in v or "persistentVolumeClaim" in v for v in gateway["volumes"])
+    gateway_volumes = {v["name"]: v for v in gateway["volumes"]}
+    assert gateway_volumes["gateway-tmp"]["emptyDir"] == {"sizeLimit": "256Mi"}
+    assert gateway_volumes["gateway-private"]["emptyDir"] == {
+        "sizeLimit": "2Mi",
+        "medium": "Memory",
+    }
+    assert gateway["containers"][0]["args"] == [
+        "uvicorn",
+        "bootstrap.ml_gateway:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8001",
+        "--limit-concurrency",
+        "32",
+        "--timeout-graceful-shutdown",
+        "30",
+    ]
+    assert gateway["containers"][0]["readinessProbe"]["httpGet"] == {
+        "path": "/health/ready",
+        "port": 8001,
+    }
+    assert gateway["containers"][0]["livenessProbe"]["httpGet"] == {
+        "path": "/health/live",
+        "port": 8001,
+    }
+    control_env = {entry["name"]: entry for entry in control["containers"][0]["env"]}
+    assert (
+        control_env["ML_TRAINING_POD_UID"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.uid"
+    )
+    assert (
+        control_env["ML_TRAINING_POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
+    )
+    assert control_env["ML_TRAINING_CONTAINER"]["value"] == "control"
+    assert {
+        s["name"]
+        for (kind, _), doc in documents.items()
+        if kind == "RoleBinding"
+        for s in doc["subjects"]
+    } == {"ml-control", "ml-supervisor"}
+    api_selector = documents["NetworkPolicy", "production-kubernetes-api"]["spec"]["podSelector"]
+    assert api_selector == {
+        "matchExpressions": [
+            {
+                "key": "app.kubernetes.io/name",
+                "operator": "In",
+                "values": ["ml-control", "ml-supervisor"],
+            }
+        ]
+    }
     assert documents["Service", "ml-management"]["spec"]["ports"][0]["port"] == 8000
-    gateway = documents["Service", "ml-gateway"]["spec"]
-    assert gateway["ports"][0]["port"] == 8001
-    assert gateway["selector"] == {"app.kubernetes.io/name": "ml-control"}
+    service = documents["Service", "ml-gateway"]["spec"]
+    assert service["ports"][0]["port"] == service["ports"][0]["targetPort"] == 8001
+    assert service.get("type", "ClusterIP") == "ClusterIP"
+    assert service["selector"] == {"app.kubernetes.io/name": "ml-gateway"}
+    assert {
+        name
+        for (kind, name), doc in documents.items()
+        if kind == "Deployment"
+        and all(
+            doc["spec"]["template"]["metadata"]["labels"].get(k) == v
+            for k, v in service["selector"].items()
+        )
+    } == {"ml-gateway"}
     assert {"serving-controller-api", "training-supervisor-api"}.isdisjoint(
         name for kind, name in documents if kind == "NetworkPolicy"
     )
@@ -352,6 +426,67 @@ def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
     else:
         rendered.append({"kind": "Deployment", "metadata": {"name": "postgres"}})
         reason = "Unexpected resource"
+    monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("missing-gateway", "Unexpected resource"),
+        ("combined-pod", "Control must have an independent singleton Pod template"),
+        ("old-selector", "Service must select the independent Gateway"),
+        ("wrong-port", "Service must select the independent Gateway"),
+        ("control-account", "Gateway requires its dedicated ServiceAccount"),
+        ("role-binding", "controller RoleBindings"),
+        ("token", "Gateway volumes must contain only its role configuration"),
+        ("pvc", "Gateway volumes must contain only its role configuration"),
+        ("control-secret", "Gateway volumes must contain only its role configuration"),
+        ("control-env", "Gateway environment must use its own runtime role"),
+        ("missing-control-token", "Control must retain its projected Kubernetes API token"),
+        ("missing-volume", "mount references an unknown volume"),
+    ],
+)
+def test_production_preflight_rejects_broken_separation(site_inputs, monkeypatch, case, reason):
+    _, inputs, output, _ = site_inputs
+    rendered = list(yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE))))
+    resources = {(doc["kind"], doc["metadata"]["name"]): doc for doc in rendered}
+    gateway_deployment = resources["Deployment", "ml-gateway"]
+    gateway = gateway_deployment["spec"]["template"]["spec"]
+    control = resources["Deployment", "ml-control"]["spec"]["template"]["spec"]
+    control_volumes = {volume["name"]: volume for volume in control["volumes"]}
+    service = resources["Service", "ml-gateway"]["spec"]
+    if case == "missing-gateway":
+        rendered.remove(gateway_deployment)
+    elif case == "combined-pod":
+        control["containers"].append(gateway["containers"][0])
+        control["volumes"].extend(v for v in gateway["volumes"] if v["name"].startswith("gateway-"))
+    elif case == "old-selector":
+        service["selector"]["app.kubernetes.io/name"] = "ml-control"
+    elif case == "wrong-port":
+        service["ports"][0]["targetPort"] = 8000
+    elif case == "control-account":
+        gateway["serviceAccountName"] = "ml-control"
+    elif case == "role-binding":
+        resources["RoleBinding", "ml-serving-controller"]["subjects"].append(
+            {"kind": "ServiceAccount", "name": "ml-gateway"}
+        )
+    elif case == "token":
+        gateway["volumes"].append(control_volumes["kubernetes-api"])
+    elif case == "pvc":
+        gateway["volumes"].append(control_volumes["runtime"])
+    elif case == "control-secret":
+        source = next(v for v in gateway["volumes"] if v["name"] == "gateway-source")
+        source["secret"]["secretName"] = "ml-runtime-control"
+    elif case == "control-env":
+        gateway["containers"][0]["envFrom"].append({"secretRef": {"name": "ml-runtime-control"}})
+    elif case == "missing-control-token":
+        projected = control_volumes["kubernetes-api"]["projected"]
+        projected["sources"] = [source for source in projected["sources"] if "configMap" in source]
+    elif case == "missing-volume":
+        gateway["containers"][0]["volumeMounts"][0]["name"] = "missing"
     monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
     with pytest.raises(production.PreflightError, match=reason):
         production.prepare(inputs, output)

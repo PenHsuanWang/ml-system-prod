@@ -24,6 +24,8 @@ Each platform deployment UUID maps to `ml-serve-<UUID without hyphens>` for a na
 Deployment, immutable spec ConfigMap and ClusterIP Service. The Service DNS is
 `http://<name>.<configured namespace>.svc:8001`. No Pod IP, host process port,
 request-supplied address or shared `instance.json` is needed by the K8s Gateway.
+Production runs Gateway in its own Deployment. It resolves the same DNS name
+from the SQL deployment record without contacting a Control HTTP endpoint.
 Local development retains its process adapter and loopback-only file resolver.
 
 The native Deployment uses one replica and Recreate. Its selectors contain the
