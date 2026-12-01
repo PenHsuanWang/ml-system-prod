@@ -481,7 +481,7 @@ def network_policies(egress, network, namespace, ports):
     return policies
 
 
-def live_preflight(site, context):
+def live_preflight(site, context, *, claim_uid=None):
     require(context == site["context"], "Explicit context does not match the approved target")
     namespace, storage = site["namespace"], site["storage"]
 
@@ -498,7 +498,8 @@ def live_preflight(site, context):
     require(
         ns["status"]["phase"] == "Active"
         and not ns["metadata"].get("deletionTimestamp")
-        and not claim["metadata"].get("deletionTimestamp"),
+        and not claim["metadata"].get("deletionTimestamp")
+        and (claim_uid is None or claim["metadata"]["uid"] == claim_uid),
         "The approved namespace and claim must be active",
     )
     require(
@@ -1028,6 +1029,12 @@ def verify_migration(output, context, job_uid, observed_schema):
     """Read the recorded Job and its Pod; compare an independently observed SQL head."""
     output = checked_directory(output, existing=True)
     plan = json.loads(read_site_file(output / "preflight.json", 8192))
+    manifest = yaml.safe_load(read_site_file(output / "migration.yaml", 32768))
+    return verify_prepared_migration(plan, manifest, context, job_uid, observed_schema)
+
+
+def verify_prepared_migration(plan, manifest, context, job_uid, observed_schema):
+    """Verify migration against an already loaded release plan."""
     require(context == plan["context"], "Explicit context does not match the approved target")
     require(
         isinstance(job_uid, str)
@@ -1069,7 +1076,6 @@ def verify_migration(output, context, job_uid, observed_schema):
     pod = pods[0]
     parents = [p for p in pod["metadata"].get("ownerReferences", []) if p.get("controller")]
     digest = expected["image"].rsplit("@", 1)[1]
-    manifest = yaml.safe_load(read_site_file(output / "migration.yaml", 32768))
     template = manifest["spec"]["template"]["spec"]
 
     def matches_container(spec_key, status_key):

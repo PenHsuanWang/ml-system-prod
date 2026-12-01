@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
-      "bytes": 2464,
-      "sha256": "b31892fd4a0eeb92221b4616f48c26667bcd4852d8dc5d5ab7db5a8a1e0e5338"
+      "bytes": 2548,
+      "sha256": "572431d8ad2ac9d377085d2c3a3d108850ac8be3917a1f38a83904d7511aeac0"
     },
     {
       "path": ".github/workflows/ml-ci.yml",
@@ -549,8 +549,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3141,
-      "sha256": "62c7ac184067b496ca196ce1be3930241a0d750a283f8879d06b176d7823e056"
+      "bytes": 3301,
+      "sha256": "74ad2c7d1ac8e4836aa977556b40ef0927eadc3f2e70360cf0368b6603773b55"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -661,6 +661,11 @@
       "path": "docs/deployment/kubernetes-architecture.md",
       "bytes": 4706,
       "sha256": "8c95c9c990a92360b4b8117bf64670b991030580c2a77cb6bf101b15c0da4597"
+    },
+    {
+      "path": "docs/deployment/kubernetes-production-acceptance.md",
+      "bytes": 21519,
+      "sha256": "360435e52b09906574013630cdb0d269910d8d442e90b0a297379c5088e2cc2e"
     },
     {
       "path": "docs/deployment/kubernetes-production-foundation.md",
@@ -794,8 +799,8 @@
     },
     {
       "path": "docs/implementation-status.md",
-      "bytes": 4147,
-      "sha256": "27b5e58e200d5257cd507a34391702cc7bf2fbe08e9cd1df7f804e41258c57c5"
+      "bytes": 4298,
+      "sha256": "76a782139d4b0a8823212594c9f24eb266e015f1b15a20df6d46ccb1d08d4a8b"
     },
     {
       "path": "docs/microservice-contracts.md",
@@ -1099,8 +1104,8 @@
     },
     {
       "path": "scripts/k8s_production.py",
-      "bytes": 46770,
-      "sha256": "5020896dc8ca503bf1cde33853e236e22b8201b5b42657be2e6408d3f00eabe7"
+      "bytes": 47101,
+      "sha256": "023c6ad5fef1b5299cf178c076c88306e73cf17f255af8d03ce03b93aeef4a1f"
     },
     {
       "path": "scripts/k8s_serving_admission.py",
@@ -1166,6 +1171,11 @@
       "path": "scripts/verify_k8s_acceptance.py",
       "bytes": 25493,
       "sha256": "704368c961d234092529cc8ce931b305f77851ce49e17cc2dbf197b0910e8352"
+    },
+    {
+      "path": "scripts/verify_k8s_production_acceptance.py",
+      "bytes": 26822,
+      "sha256": "38201ab59d391ae853c2b342da9a02e50e63832d834e451f6d63d1093d7fbafb"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -2631,6 +2641,11 @@
       "path": "tests/fixtures/worker.py",
       "bytes": 268,
       "sha256": "a75bd2f99146673905f85b7cb875d420281626f2815ce86d4b30b5616cde4681"
+    },
+    {
+      "path": "tests/k8s/test_production_acceptance.py",
+      "bytes": 14937,
+      "sha256": "49cf19a69adb2478923124a36a1347f2ba686c4cc33c0f9f290798a1b4486072"
     },
     {
       "path": "tests/k8s/test_production_admission.py",

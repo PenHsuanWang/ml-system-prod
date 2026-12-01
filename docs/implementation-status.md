@@ -46,3 +46,5 @@ Native Serving admission contract, release-specific migrations, and optional
 two-replica Management and Gateway deployments. See
 [Production Operations](deployment/kubernetes-production-operations.md) for
 target admission, CNI, credential, rollout and placement qualification.
+Use [Production Acceptance](deployment/kubernetes-production-acceptance.md) for the enrolled
+release observer and integrated qualification procedures.
