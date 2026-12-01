@@ -144,6 +144,21 @@ privileges for the installed release. Sharing a physical PostgreSQL server
 requires site approval on fault isolation and capacity. The preflight does not
 provision roles or execute grants.
 
+Use one approved PostgreSQL TCP hostname, effective port and database name
+across migration and runtime roles. An omitted PostgreSQL port means 5432.
+Client options such as `sslmode`, `connect_timeout` and `application_name`
+remain available. Preflight rejects DSN destination and user overrides,
+service indirection, and multi-host addresses. Sites that need distinct DNS
+aliases or multiple endpoints must establish shared SQL authority separately.
+The offline check neither resolves aliases nor verifies the provisioned
+database schema or privileges.
+
+Relay and Supervisor must share the same RabbitMQ endpoint, TLS scheme and
+vhost, with separate role credentials where appropriate. Both `redis://`
+and `rediss://` use TCP 6379 when no explicit client port is configured.
+For a TLS listener on 6380 or another site port, configure that port in the
+Redis URL and the corresponding egress rule.
+
 Before use, verify the actual TLS/CA and routing policy for each service
 with its client, approved private settings and source-specific authentication.
 Document the service owners' availability and backup/restore approvals.

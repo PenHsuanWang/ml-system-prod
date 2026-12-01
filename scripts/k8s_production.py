@@ -12,9 +12,13 @@ import ssl
 import stat
 import subprocess
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 import yaml
+from aio_pika.connection import make_url as make_amqp_url
+from redis.asyncio.connection import parse_url as parse_redis_url
+from sqlalchemy.engine import make_url as make_sql_url
+from sqlalchemy.exc import ArgumentError
 
 from bootstrap.deployment_entrypoint import (
     PRIVATE_KEYS,
@@ -213,23 +217,70 @@ def role_environment(config, directory, role):
     return private
 
 
+def sql_connection(value):
+    try:
+        url = make_sql_url(value)
+    except (ArgumentError, ValueError):
+        raise PreflightError("Invalid application database configuration") from None
+    # SQLAlchemy's psycopg dialect merges query parameters over the URL authority.
+    overrides = {
+        "host",
+        "hostaddr",
+        "port",
+        "dbname",
+        "database",
+        "user",
+        "service",
+        "servicefile",
+        "dsn",
+        "conninfo",
+    }
+    require(
+        not overrides.intersection(key.lower() for key in url.query),
+        "PostgreSQL destination overrides require separate site qualification",
+    )
+    require(
+        url.host is not None
+        and re.fullmatch(r"[a-zA-Z0-9._:-]+", url.host) is not None
+        and (url.port is None or 1 <= url.port <= 65535)
+        and bool(url.database)
+        and "=" not in url.database
+        and not url.database.lower().startswith(("postgres://", "postgresql://")),
+        "Configure a single PostgreSQL TCP endpoint and an explicit database",
+    )
+    return url.username, (url.host.lower(), url.port or 5432, url.database)
+
+
+def broker_endpoint(value):
+    try:
+        url = make_amqp_url(value)
+        port = url.port or {"amqp": 5672, "amqps": 5671}[url.scheme]
+        # Match aiormq's treatment of omitted, escaped and nested vhosts.
+        vhost = url.path[1:].replace("%2F", "/") or "/"
+        return url.scheme, url.host, port, vhost
+    except (KeyError, ValueError):
+        raise PreflightError("Invalid RabbitMQ endpoint configuration") from None
+
+
 def validate_principals(private):
     sql = {
-        role: urlsplit(config["ML_DATABASE_URL"])
+        role: sql_connection(config["ML_DATABASE_URL"])
         for role, config in private.items()
         if "ML_DATABASE_URL" in config
     }
-    migration = sql.pop("migrate")
+    migration_user, application_endpoint = sql.pop("migrate")
     require(
-        bool(migration.username)
-        and all(
-            item.username and unquote(item.username) != unquote(migration.username)
-            for item in sql.values()
-        )
-        and all(
-            item.path not in {"", "/"} and item.path == migration.path for item in sql.values()
-        ),
+        bool(migration_user) and all(user and user != migration_user for user, _ in sql.values()),
         "Migration and runtime require distinct SQL identities for the application database",
+    )
+    require(
+        all(endpoint == application_endpoint for _, endpoint in sql.values()),
+        "Migration and runtime must use one approved application database endpoint",
+    )
+    relay = broker_endpoint(private["relay"]["ML_RABBITMQ_URL"])
+    require(
+        relay == broker_endpoint(private["supervisor"]["ML_RABBITMQ_URL"]),
+        "Relay and Supervisor must use the same approved RabbitMQ endpoint and vhost",
     )
     writers = {
         _credential_identity(private[role], "MLFLOW_TRACKING_")
@@ -241,17 +292,17 @@ def validate_principals(private):
     require(writers.isdisjoint(readers), "MLflow writer and reader identities must be distinct")
     jwt = {config["APP_JWT_SECRET"] for config in private.values() if "APP_JWT_SECRET" in config}
     require(len(jwt) == 1, "Identity consumers require consistent JWT configuration")
+    return {"sql": {application_endpoint[1]}, "rabbitmq": {relay[2]}}
 
 
 def dependency_ports(private, tracking):
-    ports = {"mlflow": {urlsplit(tracking).port or 443}}
-    for name, key, defaults in (
-        ("sql", "ML_DATABASE_URL", {"postgresql+psycopg": 5432}),
-        ("rabbitmq", "ML_RABBITMQ_URL", {"amqp": 5672, "amqps": 5671}),
-        ("redis", "ML_REDIS_URL", {"redis": 6379, "rediss": 6380}),
-    ):
-        uris = [urlsplit(config[key]) for config in private.values() if key in config]
-        ports[name] = {uri.port or defaults[uri.scheme] for uri in uris}
+    try:
+        redis = parse_redis_url(private["supervisor"]["ML_REDIS_URL"])
+        redis_port = int(redis.get("port", 6379))  # TCP default also applies to SSLConnection.
+    except (TypeError, ValueError):
+        raise PreflightError("Invalid Redis endpoint configuration") from None
+    require(1 <= redis_port <= 65535, "Invalid Redis endpoint port")
+    ports = {"mlflow": {urlsplit(tracking).port or 443}, "redis": {redis_port}}
     ports["mongo"] = set()
     for config in private.values():
         if "APP_MONGO_URI" not in config:
@@ -527,10 +578,9 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         APP_MONGO_DATABASE=site["mongo_database"],
     )
     private = {role: role_environment(config, directory, role) for role in ROLES}
-    validate_principals(private)
-    egress = network_policies(
-        site["egress"], namespace, dependency_ports(private, site["tracking_uri"])
-    )
+    ports = validate_principals(private)
+    ports.update(dependency_ports(private, site["tracking_uri"]))
+    egress = network_policies(site["egress"], namespace, ports)
     stages = {"common": egress, "migration": [], "workloads": []}
     for doc in rendered:
         kind, meta = doc["kind"], doc["metadata"]

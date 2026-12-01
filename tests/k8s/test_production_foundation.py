@@ -9,6 +9,7 @@ from pathlib import Path
 import certifi
 import pytest
 import yaml
+from redis.asyncio import Redis
 
 from scripts import k8s_production as production
 from tests.ml import test_serving_runtime
@@ -209,6 +210,133 @@ def test_rejects_unqualified_contracts(site_inputs, case):
         site["egress"]["sql"]["cidrs"] = ["0.0.0.0/0"]
     write("site.json", json.dumps(site))
     with pytest.raises((production.PreflightError, FileNotFoundError)):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def update_role(site_inputs, role, **settings):
+    _, inputs, _, write = site_inputs
+    name = role + ".json"
+    config = json.loads((inputs / name).read_text())
+    write(name, json.dumps({**config, **settings}))
+
+
+def test_sql_authority_allows_distinct_principals_default_port_and_client_options(site_inputs):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL=(
+            "postgresql+psycopg://schema-owner:fixture@SQL.EXAMPLE.TEST:5432/ml"
+            "?sslmode=verify-full&connect_timeout=5&application_name=fixture-migrate"
+        ),
+    )
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+
+
+@pytest.mark.parametrize(
+    ("destination", "reason"),
+    [
+        ("other.example.test/ml", "one approved application database endpoint"),
+        ("sql.example.test:5433/ml", "one approved application database endpoint"),
+        ("sql.example.test/other", "one approved application database endpoint"),
+        ("sql.example.test,other.example.test/ml", "single PostgreSQL TCP endpoint"),
+        ("sql.example.test/ml?host=other.example.test", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?hostaddr=192.0.2.50", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?port=5433", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?dbname=other", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?service=private-redirect", "PostgreSQL destination overrides"),
+        ("sql.example.test/ml?user=runtime-dml", "PostgreSQL destination overrides"),
+    ],
+)
+def test_sql_authority_rejects_unqualified_destinations(site_inputs, destination, reason):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL="postgresql+psycopg://schema-owner:fixture@" + destination,
+    )
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def test_sql_authority_cli_never_displays_private_connection_values(
+    site_inputs, monkeypatch, capsys
+):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs,
+        "migrate",
+        ML_DATABASE_URL="postgresql+psycopg://private-user:private-password@private-db.test/ml",
+    )
+    monkeypatch.setattr("sys.argv", ["preflight", "--input", str(inputs), "--output", str(output)])
+    with pytest.raises(SystemExit) as error:
+        production.main()
+    assert error.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "one approved application database endpoint" in result.err
+    assert "private-" not in result.err and "postgresql" not in result.err
+
+
+@pytest.mark.parametrize("destination", ["other.example.test/vhost", "broker.example.test/other"])
+def test_broker_authority_rejects_different_endpoint_or_vhost(site_inputs, destination):
+    _, inputs, output, _ = site_inputs
+    update_role(site_inputs, "relay", ML_RABBITMQ_URL="amqps://publisher:fixture@" + destination)
+    with pytest.raises(
+        production.PreflightError, match="same approved RabbitMQ endpoint and vhost"
+    ):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def test_broker_authority_accepts_equivalent_vhost_and_separate_users(site_inputs):
+    _, inputs, output, _ = site_inputs
+    update_role(
+        site_inputs, "relay", ML_RABBITMQ_URL="amqps://publisher:fixture@broker.example.test"
+    )
+    update_role(
+        site_inputs,
+        "supervisor",
+        ML_RABBITMQ_URL="amqps://consumer:fixture@broker.example.test:5671/%2F?heartbeat=60",
+    )
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "effective_port"),
+    [("/0", 6379), (":6379/0", 6379), (":6380/0", 6380), ("/0?port=6382", 6382)],
+)
+def test_redis_tls_policy_allows_effective_client_port(site_inputs, endpoint, effective_port):
+    site, inputs, output, write = site_inputs
+    url = "rediss://worker:fixture@cache.example.test" + endpoint
+    update_role(site_inputs, "supervisor", ML_REDIS_URL=url)
+    pool = Redis.from_url(url).connection_pool
+    assert pool.connection_class(**pool.connection_kwargs).port == effective_port
+
+    site["egress"]["redis"]["ports"] = [effective_port]
+    write("site.json", json.dumps(site))
+    assert production.prepare(inputs, output)["offline"] == "PASSED"
+    policy = next(
+        doc
+        for doc in yaml.safe_load_all((output / "common.yaml").read_text())
+        if doc["metadata"]["name"] == "production-dependency-egress"
+    )
+    redis_cidrs = site["egress"]["redis"]["cidrs"]
+    (rule,) = [
+        rule
+        for rule in policy["spec"]["egress"]
+        if [target["ipBlock"]["cidr"] for target in rule["to"]] == redis_cidrs
+    ]
+    assert rule["ports"] == [{"protocol": "TCP", "port": effective_port}]
+
+
+def test_redis_tls_policy_rejects_6380_only_if_default_client_port_omitted(site_inputs):
+    site, inputs, output, write = site_inputs
+    site["egress"]["redis"]["ports"] = [6380]
+    write("site.json", json.dumps(site))
+    with pytest.raises(production.PreflightError, match="Egress omits a configured endpoint port"):
         production.prepare(inputs, output)
     assert not output.exists()
 
