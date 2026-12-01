@@ -67,7 +67,7 @@ jobs:
       - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -e '.[dev,training,ebm,observability,databricks]' pyflakes
       - run: python scripts/check_boundaries.py
-      - run: python -m pyflakes bootstrap src tests/ml
+      - run: python -m pyflakes bootstrap src tests/ml scripts/export_openapi.py
       - run: python -m mypy --follow-imports=skip src/domain/ml.py src/domain/training src/domain/deployments src/domain/model_registry src/domain/prediction src/domain/datasets src/application/training src/application/deployments src/application/model_registry src/application/prediction src/application/datasets src/application/ml_services.py
       - name: Ingestion source typing and formatting
         run: python scripts/check_ingestion.py
@@ -242,10 +242,40 @@ jobs:
         run: |
           python scripts/create_ml_env.py
           mkdir -p "$ML_ACCEPTANCE_VAR_DIR"
+      - name: Build isolated Backend images and record expected image IDs
+        run: |
+          set -euo pipefail
+          COMPOSE="docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p ml-acceptance-${GITHUB_RUN_ID}"
+          CHECKED_OUT_REV="$(git rev-parse HEAD)"
+          $COMPOSE --profile acceptance build migrate management relay supervisor control gateway acceptance
+          EXPECTED_MGMT_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-management")"
+          EXPECTED_GW_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-gateway")"
+          test -n "$EXPECTED_MGMT_IMG" && test -n "$EXPECTED_GW_IMG"
+          CHECKED_OUT_REV="$CHECKED_OUT_REV" \
+            EXPECTED_MGMT_IMG="$EXPECTED_MGMT_IMG" \
+            EXPECTED_GW_IMG="$EXPECTED_GW_IMG" \
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          out = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"]) / "expected-build-images.json"
+          out.write_text(
+              json.dumps(
+                  {
+                      "checked_out_revision": os.environ["CHECKED_OUT_REV"],
+                      "management": os.environ["EXPECTED_MGMT_IMG"],
+                      "gateway": os.environ["EXPECTED_GW_IMG"],
+                  },
+                  indent=2,
+              )
+              + "\n",
+              encoding="utf-8",
+          )
+          PY
       - name: Start isolated real Backend roles
-        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" up --build -d management relay supervisor control gateway redis
+        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" up --no-build -d management relay supervisor control gateway redis
       - name: Require supported runtime and zero skipped integration cases
-        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --build --rm --no-deps acceptance
+        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance
       - name: Capture disposable stack diagnostics
         if: failure()
         run: |
@@ -264,6 +294,91 @@ jobs:
             var/acceptance-stack-data/acceptance/mlflow-experiment-ebm.json
             var/acceptance-stack-data/acceptance/ebm-junit.xml
             var/acceptance-stack-data/acceptance/*.log
+      - name: Export and verify OpenAPI contract bundle
+        if: success()
+        run: |
+          set -euo pipefail
+          COMPOSE="docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p ml-acceptance-${GITHUB_RUN_ID}"
+          CHECKED_OUT_REV="$(git rev-parse HEAD)"
+          MGMT_CID="$($COMPOSE ps -q management)"
+          GW_CID="$($COMPOSE ps -q gateway)"
+          RUNNING_MGMT_IMG="$(docker inspect --format '{{.Image}}' "$MGMT_CID")"
+          RUNNING_GW_IMG="$(docker inspect --format '{{.Image}}' "$GW_CID")"
+          test -n "$RUNNING_MGMT_IMG" && test -n "$RUNNING_GW_IMG"
+          CHECKED_OUT_REV="$CHECKED_OUT_REV" \
+            RUNNING_MGMT_IMG="$RUNNING_MGMT_IMG" \
+            RUNNING_GW_IMG="$RUNNING_GW_IMG" \
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          var_dir = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"])
+          expected = json.loads((var_dir / "expected-build-images.json").read_text(encoding="utf-8"))
+          rev = os.environ["CHECKED_OUT_REV"]
+          if expected["checked_out_revision"] != rev:
+              raise SystemExit("Checked-out Git revision changed after image build")
+          expected_mgmt = expected["management"]
+          expected_gw = expected["gateway"]
+          running_mgmt = os.environ["RUNNING_MGMT_IMG"]
+          running_gw = os.environ["RUNNING_GW_IMG"]
+          if not expected_mgmt or expected_mgmt != running_mgmt:
+              raise SystemExit("Running management container image does not match built image ID")
+          if not expected_gw or expected_gw != running_gw:
+              raise SystemExit("Running gateway container image does not match built image ID")
+          payload = {
+              "provenance_version": 1,
+              "evidence_type": "ci-compose-build",
+              "checked_out_revision": rev,
+              "ci_run_id": os.environ["GITHUB_RUN_ID"],
+              "services": {
+                  "management": {
+                      "endpoint": "http://management:8000",
+                      "source_revision": rev,
+                      "built_image_identity": expected_mgmt,
+                      "image_identity": running_mgmt,
+                      "image_identity_type": "local_docker_image_id",
+                      "evidence_source": "ci-single-checkout-docker-compose-build",
+                  },
+                  "prediction": {
+                      "endpoint": "http://control:8001",
+                      "source_revision": rev,
+                      "built_image_identity": expected_gw,
+                      "image_identity": running_gw,
+                      "image_identity_type": "local_docker_image_id",
+                      "evidence_source": "ci-single-checkout-docker-compose-build",
+                  },
+              },
+          }
+          out = var_dir / "contracts-provenance.json"
+          out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PY
+          $COMPOSE run --rm --no-deps \
+            -e GITHUB_ACTIONS="${GITHUB_ACTIONS}" \
+            -e GITHUB_RUN_ID="${GITHUB_RUN_ID}" \
+            acceptance \
+            python scripts/export_openapi.py \
+              --management-url http://management:8000 \
+              --prediction-url http://control:8001 \
+              --output-dir /app/var/contracts \
+              --profile compose-acceptance \
+              --provenance-file /app/var/contracts-provenance.json \
+              --require-verified-provenance
+          $COMPOSE run --rm --no-deps acceptance \
+            python scripts/export_openapi.py \
+              --verify-only \
+              --output-dir /app/var/contracts \
+              --require-verified-provenance
+      - name: Upload verified frontend OpenAPI contract bundle
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-api-contracts-compose-acceptance
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            var/acceptance-stack-data/contracts/management.openapi.json
+            var/acceptance-stack-data/contracts/prediction.openapi.json
+            var/acceptance-stack-data/contracts/manifest.json
       - name: Remove only this disposable stack
         if: always()
         run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" down --volumes --remove-orphans

@@ -8,7 +8,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 | --- | --- |
 | Platform design | [Architecture](architecture.md), [HLD](pytorch-ml-system-hld.md), [LLD](pytorch-ml-system-lld.md), [ADRs](adr/README.md) |
 | Current capabilities and limitations | [Implementation status](implementation-status.md) |
-| API and discovery | [API standard](standards/api-design-standard.md), [prediction contract](prediction-contract.md), [runtime operations](ml-runbook.md) |
+| API and discovery | [API standard](standards/api-design-standard.md), [frontend integration](frontend-integration.md), [prediction contract](prediction-contract.md), [runtime operations](ml-runbook.md) |
 | Data ingress and source governance | [Ingress](data-ingress-implementation.md), [Databricks](databricks-ingestion-runbook.md), [source management](runtime-source-management.md) |
 | Workload extension | [Extension contract](workload-extension-contract.md), [validation boundaries](workload-validation.md) |
 | Runtime and configuration | [Compatibility](ml-runtime-compatibility.md), [configuration](configuration-reference.md) |
