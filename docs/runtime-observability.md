@@ -221,6 +221,13 @@ origin conflict has its own code. Enable DEBUG for operation returns or confirme
 model version reuse. Experiment and run names, remote response bodies, URLs,
 local artifact paths, metric values and credentials are omitted.
 
+During post-fit publication, `phase=experiment.read` reports the bounded
+remote observation. `phase=experiment.reconcile` reports the overall
+reconciliation, including read-only verification. Successful `phase=metrics`
+returns record writes of missing parameters or points. A conflicting value or
+unexpected history interrupts finalization with a sanitized conflict code.
+Parameter values and raw tags stay out of diagnostics.
+
 A Worker scope contains only the delivered command. Control starts each lane in
 an independent thread. Recovery binds that job, attempt and execution without
 an inherited request, command or trace carrier. Unparseable persisted identity
@@ -242,8 +249,3 @@ Runtime role and environment come from the existing formatter. Supervisor
 configuration reports the selected backends, training timeout, pending limit and
 a supplied syntactically valid image digest. These fields describe configuration.
 Image and source qualification still follow the existing deployment contract.
-
-Serving recovery and stale metadata handling remain PR-B scope. MLflow
-dependency and durable termination behavior belong to PR-C. Reconciliation
-isolation and delivery liveness belong to PR-D. Runtime configuration, experiment
-tracking and canonical data transformation are assigned to PR-E through PR-G.

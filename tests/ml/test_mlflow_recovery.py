@@ -18,6 +18,7 @@ from src.infrastructure.mlflow.transport import MLflowTransport, NotDispatched, 
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 from src.infrastructure.persistence.tracking_operations import row
 from tests.ml.test_model_governance import evidence
+from tests.ml.tracking_fixture import require_tracking_server, verify_experiment
 
 
 def test_tracking_configuration_is_lazy_and_validated(monkeypatch):
@@ -44,11 +45,7 @@ def test_binding_replay_compares_all_origin_fields(components, actor, intent, fi
 def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tmp_path):
     from mlflow import MlflowClient
 
-    url = os.getenv("ML_TEST_TRACKING_RECOVERY_URI")
-    if not url:
-        if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
-            pytest.fail("Required MLflow qualification needs a disposable HTTP server")
-        pytest.skip("Set ML_TEST_TRACKING_RECOVERY_URI to a disposable MLflow server")
+    url = require_tracking_server()
     from bootstrap.ml_wiring import build_components
     from tests.ml.serving_fixture import disposable_mongo_uri
 
@@ -61,9 +58,18 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
     adapter = tracking.tracker
     remote = MlflowClient(tracking_uri=url, registry_uri=url)
     transport = MLflowTransport.call
-    pending = ["run.create", "upload", "model_version.create", "artifact.download"]
+    pending = [
+        "run.create", "metrics", "metrics", "upload", "model_version.create", "artifact.download"
+    ]
     calls: list[str] = []
+    metric_commits: list[int] = []
+    fits = []
+    launch = supervisor.executor.launch
     prelaunch_failure = True
+
+    def count_fit(*args, **kwargs):
+        fits.append(1)
+        return launch(*args, **kwargs)
 
     def intercept(self, operation, *args, **kwargs):
         nonlocal prelaunch_failure
@@ -79,13 +85,26 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
                 return transport(self, operation, *args, **kwargs)
         if pending and operation == pending[0]:
             pending.pop(0)
-            if operation in {"run.create", "upload", "model_version.create"}:
+            if operation == "metrics":
+                run_id, timestamp, points, params = args
+                if not metric_commits:
+                    assert len(points) == 8 and len(params) == 15
+                    points = points[:4]
+                else:
+                    assert len(points) == 4 and not params
+                transport(self, operation, run_id, timestamp, points, params, **kwargs)
+                metric_commits.append(sum(len(remote.get_metric_history(run_id, key))
+                                          for key in ("loss", "validation_accuracy")))
+            elif operation in {"run.create", "upload", "model_version.create"}:
                 transport(self, operation, *args, **kwargs)
             raise RemoteFailure("DEPENDENCY_TIMEOUT")
         return transport(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(MLflowTransport, "call", intercept)
-    job = runtime.services.training.submit(actor, "mlflow-recovery", intent)
+    monkeypatch.setattr(supervisor.executor, "launch", count_fit)
+    request = json.loads(intent)
+    request["training"]["epochs"] = 4
+    job = runtime.services.training.submit(actor, "mlflow-recovery", json.dumps(request))
     command = SQLOutboxRepository(runtime.database).lease(1)[0].command
     try:
         with pytest.raises(NotDispatched, match="operation could not be completed"):
@@ -94,7 +113,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
             assert row(connection, job.attempt_id, "RUN")["state"] == "NOT_DISPATCHED"
         original = runtime.training.attempt_result(job.job_id, job.attempt_id)
         assert original is not None
-        for _ in range(4):
+        for _ in range(len(pending)):
             (claim, execution) = runtime.training.recoverable(-1)[0]
             with pytest.raises(RemoteFailure, match="operation could not be completed"):
                 supervisor.monitor(claim, ExecutionHandle(**json.loads(execution)))
@@ -104,11 +123,18 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
         completed = runtime.training.get(job.job_id)
         assert completed.state == "SUCCEEDED"
         binding = runtime.registry.get_model(actor, completed.model_binding_id)
+        assert runtime.registry.list_models(actor) == (binding,)
         (evaluated,) = runtime.registry.list_evaluations(binding.binding_id)
         assert evaluated.decision == "APPROVED_BY_POLICY"
         assert remote.get_run(binding.run_id).info.status == "RUNNING"
         assert calls.count("run.create") == 2 and calls.count("model_version.create") == 1
         assert calls.count("upload") == 2
+        assert metric_commits == [4, 8] and calls.count("metrics") == 2
+        assert len(fits) == 1
+        experiment = verify_experiment(remote, runtime, completed, binding, parameter_count=15)
+        params = remote.get_run(binding.run_id).data.params
+        assert params["training.epochs"] == "4" and params["training.learning_rate"] == "0.01"
+        assert params["model.hidden_units"] == "[16,8]"
         with runtime.database.transaction() as connection:
             finish = row(connection, job.attempt_id, "FINISH")
             assert finish["state"] == "PENDING"
@@ -116,6 +142,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
         # A terminal replay never retrains or repeats registration.
         supervisor.execute(command)
         assert calls.count("run.create") == 2 and calls.count("model_version.create") == 1
+        assert calls.count("metrics") == 2 and len(fits) == 1
         assert remote.get_run(binding.run_id).info.status == "RUNNING"
 
         def failed_finish(self, operation, *args, **kwargs):
@@ -180,7 +207,11 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
                         "run_after": "FINISHED",
                         "remote_run_count": len(runs),
                         "remote_version_count": len(versions),
+                        "sql_binding_count": len(runtime.registry.list_models(actor)),
                         "training_attempt_count": len(runtime.training.attempts(job.job_id)),
+                        "fit_count": len(fits),
+                        "experiment": experiment,
+                        "history_points_after_ambiguous_writes": metric_commits,
                         **outage,
                         "restart_sync_seconds": restart_sync_seconds,
                     },

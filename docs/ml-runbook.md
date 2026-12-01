@@ -476,6 +476,11 @@ values, and units for those values are unspecified. Final evaluation metrics rem
 existing model registry. A metrics response can contain recorded fit output even when a later
 evaluation or registration failed. Check the job state separately.
 
+The Supervisor publishes approved MLflow parameters and epoch history after the
+fit output is checkpointed. Live local progress can advance before any remote
+run or metric is available. For missing or conflicting remote history, inspect
+the exact attempt and original result using the [post-fit tracking contract](dependency-recovery.md#post-fit-experiment-tracking).
+
 Authentication failure is 401. Recipe/profile reads return 403 without `ml:train`. Unknown
 recipes or invisible job details return 404. Invalid query fields, state or bounds return 422.
 Unavailable or invalid stored evidence returns 503 with the existing retryable error envelope.

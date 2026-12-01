@@ -109,7 +109,12 @@ With MLflow enabled, [`TrackingJournal` and `SQLTrackingSync`](../src/infrastruc
 record scoped run/version mutations and recoverable FINISH. The Supervisor
 uses [`MLflowFinalization`](../src/infrastructure/mlflow/finalization.py), and
 the bounded [transport](../src/infrastructure/mlflow/transport.py) preserves
-ambiguity when a remote action may have been sent. SQL success and its pending
+ambiguity when a remote action may have been sent. The
+[post-fit experiment projection](../src/application/training/experiment.py)
+uses the resolved spec and immutable output to derive authorized parameters
+and complete metric history. The verified run retains the original mutation
+identity when the tracker reconciles new metadata and history before upload.
+SQL success and its pending
 FINISH obligation commit together. Control's independent Tracking lane later verifies and synchronizes
 the remote run, separately from Training, Deployment and queue deadlines. The [recovery guide](dependency-recovery.md) covers
 authorization and historical qualification. The local tracker uses local

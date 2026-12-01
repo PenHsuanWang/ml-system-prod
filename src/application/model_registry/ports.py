@@ -2,6 +2,7 @@ from typing import Protocol
 
 from src.domain.ml import Actor
 from src.domain.model_registry.models import Approval, Evaluation, ModelBinding
+from src.domain.training.execution import ExperimentRecord
 from src.domain.training.models import Claim
 
 
@@ -19,10 +20,10 @@ class RegistryRepository(Protocol):
 
 
 class ExperimentTracker(Protocol):
-    def start(self, attempt_id: str, tags: dict[str, str]) -> str: ...
-    def metrics(self, run_id: str, values: dict[str, float], step: int) -> None: ...
+    def start(self, attempt_id: str, tags: dict[str, str], *, run_name: str) -> str: ...
     def register(self, run_id: str, name: str, bundle_path: str,
-                 manifest_digest: str, attempt_id: str) -> tuple[str, str]: ...
+                 manifest_digest: str, attempt_id: str, *,
+                 experiment: ExperimentRecord) -> tuple[str, str]: ...
 
     def finish(self, run_id: str, status: str) -> None: ...
 

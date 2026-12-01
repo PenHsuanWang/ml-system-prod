@@ -6,6 +6,7 @@ from collections.abc import Callable
 from time import monotonic
 from typing import Protocol
 
+from src.application.training.experiment import InvalidExperimentEvidence
 from src.application.training.supervisor import TrainingSupervisor
 from src.domain.ml import Conflict, SchemaMismatch, Unavailable
 from src.domain.training.execution import ExecutionHandle
@@ -96,6 +97,17 @@ class TrainingReconciler:
             ):
                 try:
                     outcome = self.supervisor.reconcile_once(claim, handle)
+                except InvalidExperimentEvidence as error:
+                    self._release(claim, error.code)
+                    self.claims.pop(job_id)
+                    had_failure = True
+                    logger.warning(
+                        "Completed training experiment evidence is invalid",
+                        extra={
+                            "event": "training.recovery.blocked",
+                            "error_code": error.code,
+                        },
+                    )
                 except SchemaMismatch:
                     self._release(claim, "EXECUTION_IDENTITY_INVALID")
                     self.claims.pop(job_id)

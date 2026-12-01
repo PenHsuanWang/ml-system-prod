@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from src.domain.ml import Unavailable
+from src.domain.training.execution import MAX_EXPERIMENT_PARAMS, MAX_FIT_EPOCHS, MAX_PARAM_BYTES
 from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
 from src.infrastructure.mlflow.environment import (
     AUTH_KEYS,
@@ -27,6 +28,9 @@ from src.infrastructure.mlflow.environment import (
 )
 
 logger = logging.getLogger(__name__)
+
+METRIC_BATCH_SIZE = 1000
+MAX_METRIC_KEYS = 5
 
 REMOTE_REJECTIONS = frozenset(
     {
@@ -163,8 +167,10 @@ class MLflowTransport:
 def _run(value: Any) -> dict[str, Any]:
     return {
         "run_id": value.info.run_id,
+        "run_name": value.info.run_name,
         "experiment_id": value.info.experiment_id,
         "status": value.info.status,
+        "start_time": value.info.start_time,
         "lifecycle": value.info.lifecycle_stage,
         "artifact_uri": value.info.artifact_uri,
         "tags": value.data.tags,
@@ -176,6 +182,32 @@ def _version(value: Any) -> dict[str, Any]:
         key: getattr(value, key)
         for key in ("name", "version", "run_id", "source", "status", "tags")
     }
+
+
+def _experiment_read(client: Any, args: list[Any]) -> dict[str, Any]:
+    run_id, param_keys, metric_keys, limit = args
+    if (
+        len(param_keys) > MAX_EXPERIMENT_PARAMS
+        or len(metric_keys) > MAX_METRIC_KEYS
+        or not 1 <= limit <= 2 * MAX_FIT_EPOCHS
+    ):
+        raise ValueError("Invalid experiment read bounds")
+    run = client.get_run(run_id)
+    params = {key: run.data.params[key] for key in param_keys if key in run.data.params}
+    if any(
+        len(value.encode("utf-8")) > MAX_PARAM_BYTES for value in params.values()
+    ) or run.data.metrics.keys() - set(metric_keys):
+        return {"conflict": True}
+    history = {}
+    for key in metric_keys:
+        if key not in run.data.metrics:
+            continue
+        # The public SDK method follows every page. The REST store supports one bounded read.
+        page = client._tracking_client.store.get_metric_history(run_id, key, max_results=limit)
+        if page.token or len(page) > limit:
+            return {"conflict": True}
+        history[key] = [(point.step, point.value, point.timestamp) for point in page]
+    return {"conflict": False, "run": _run(run), "params": params, "history": history}
 
 
 def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
@@ -194,17 +226,25 @@ def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
         )
         return {"items": [_run(value) for value in values], "more": bool(values.token)}
     if operation == "run.create":
-        return _run(client.create_run(args[0], tags=args[1]))
+        return _run(client.create_run(args[0], tags=args[1], run_name=args[2]))
     if operation == "run.get":
         return _run(client.get_run(args[0]))
+    if operation == "experiment.read":
+        return _experiment_read(client, args)
     if operation == "metrics":
-        from mlflow.entities import Metric
+        from mlflow.entities import Metric, Param
 
-        run, points = args
-        timestamp = int(time.time() * 1000)
+        run, timestamp, points, params = args
+        if (
+            len(points) + len(params) > METRIC_BATCH_SIZE
+            or len(params) > MAX_EXPERIMENT_PARAMS
+            or any(len(value.encode("utf-8")) > MAX_PARAM_BYTES for value in params.values())
+        ):
+            raise ValueError("Invalid experiment write bounds")
         client.log_batch(
             run,
             metrics=[Metric(name, value, timestamp, step) for step, name, value in points],
+            params=[Param(key, value) for key, value in params.items()],
             synchronous=True,
         )
         return None

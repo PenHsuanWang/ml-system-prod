@@ -11,6 +11,7 @@ from src.application.training.ports import (
 )
 from src.domain.ml import Actor, MLError, NotFound, Unavailable, digest
 from src.domain.pagination import CollectionWindow
+from src.domain.training.execution import EBM_METRICS, MLP_METRICS
 from src.domain.training.models import TERMINAL, Attempt, Job, JobState
 from src.domain.training.workloads import (
     APPROVED_WORKLOADS,
@@ -21,11 +22,6 @@ from src.domain.training.workloads import (
 )
 
 logger = logging.getLogger(__name__)
-
-MLP_METRICS = frozenset({"loss", "validation_accuracy"})
-EBM_METRICS = frozenset(
-    {"loss", "cdf_anchor_loss", "lot_mean_corr_loss", "wafer_rank_loss", "reconstruction_loss"}
-)
 
 
 def _verified_spec(job: Job) -> dict[str, object]:

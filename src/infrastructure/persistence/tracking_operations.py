@@ -75,7 +75,7 @@ class TrackingJournal:
                 )
             )
 
-    def dispatch(self, kind: str, identity: str) -> bool:
+    def dispatch(self, kind: str, identity: str, *, evidence: str | None = None) -> bool:
         with self.repository.db.transaction() as connection:
             self._current(connection)
             attempt = self.claim.job.attempt_id
@@ -84,8 +84,12 @@ class TrackingJournal:
                 self._compare(previous, identity)
                 if previous["state"] != "NOT_DISPATCHED":
                     return False
+                if previous["evidence"] not in (None, evidence):
+                    raise Conflict("Tracking operation evidence changed")
                 connection.execute(
-                    update(ledger).where(operation(attempt, kind)).values(state="DISPATCH_POSSIBLE")
+                    update(ledger)
+                    .where(operation(attempt, kind))
+                    .values(state="DISPATCH_POSSIBLE", evidence=evidence)
                 )
                 return True
             if row(connection, attempt, "ATTEMPT")["state"] == "LEGACY":
@@ -96,6 +100,7 @@ class TrackingJournal:
                     kind=kind,
                     store_id=self.store,
                     identity=identity,
+                    evidence=evidence,
                     state="DISPATCH_POSSIBLE",
                 )
             )
@@ -118,7 +123,9 @@ class TrackingJournal:
         if previous["identity"] != identity or previous["store_id"] != self.store:
             raise Conflict("Tracking operation identity changed")
 
-    def confirm(self, kind: str, identity: str, remote_id: str) -> None:
+    def confirm(
+        self, kind: str, identity: str, remote_id: str, *, evidence: str | None = None
+    ) -> None:
         with self.repository.db.transaction() as connection:
             self._current(connection)
             attempt = self.claim.job.attempt_id
@@ -127,12 +134,15 @@ class TrackingJournal:
                 self._compare(previous, identity)
                 if previous["remote_id"] not in (None, remote_id):
                     raise Conflict("Previously confirmed MLflow identity changed")
+                if previous["evidence"] not in (None, evidence):
+                    raise Conflict("Tracking operation evidence changed")
                 connection.execute(
                     update(ledger)
                     .where(operation(attempt, kind))
                     .values(
                         state="CONFIRMED",
                         remote_id=remote_id,
+                        evidence=evidence,
                     )
                 )
             else:
@@ -144,6 +154,7 @@ class TrackingJournal:
                         identity=identity,
                         state="CONFIRMED",
                         remote_id=remote_id,
+                        evidence=evidence,
                     )
                 )
             if kind == "RUN":

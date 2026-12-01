@@ -2,7 +2,6 @@
 
 import hashlib
 import logging
-import math
 import os
 import re
 import shutil
@@ -11,8 +10,11 @@ from threading import Lock
 from typing import Any
 from uuid import uuid4
 
-from src.domain.ml import Conflict, MLError, TransientDependency, canonical_json, digest
+from src.domain.ml import Conflict, TransientDependency, canonical_json, digest
+from src.domain.training.execution import ExperimentRecord
+from src.infrastructure.mlflow.diagnostics import observe_mlflow
 from src.infrastructure.mlflow.transport import (
+    METRIC_BATCH_SIZE,
     REMOTE_REJECTIONS,
     MLflowTransport,
     NotDispatched,
@@ -22,6 +24,24 @@ from src.infrastructure.persistence.tracking_operations import TrackingJournal
 
 logger = logging.getLogger(__name__)
 
+HISTORY_TAG = "experiment_history_contract"
+HISTORY_CONTRACT = "v1"
+
+
+def _write_immutable_json(path: Path, value: object) -> None:
+    content = canonical_json(value)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}")
+    try:
+        with temporary.open("x") as stream:
+            stream.write(content)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if path.read_text() != content:
+                raise Conflict("Local experiment evidence is immutable") from None
+    finally:
+        temporary.unlink(missing_ok=True)
+
 
 class LocalExperimentTracker:
     """Durable local development registry, explicitly forbidden outside dev."""
@@ -30,21 +50,31 @@ class LocalExperimentTracker:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def start(self, attempt_id: str, tags: dict[str, str]) -> str:
+    def start(self, attempt_id: str, tags: dict[str, str], *, run_name: str) -> str:
         run = self.root / attempt_id
         run.mkdir(exist_ok=True)
         (run / "tags.json").write_text(canonical_json(tags))
         return attempt_id
 
-    def metrics(self, run_id: str, values: dict[str, float], step: int) -> None:
-        if not all(math.isfinite(x) for x in values.values()):
-            raise MLError("Non-finite metrics")
-        (self.root / run_id / f"metrics-{step}.json").write_text(canonical_json(values))
-
     def register(
-        self, run_id: str, name: str, bundle_path: str, manifest_digest: str, attempt_id: str
+        self,
+        run_id: str,
+        name: str,
+        bundle_path: str,
+        manifest_digest: str,
+        attempt_id: str,
+        *,
+        experiment: ExperimentRecord,
     ) -> tuple[str, str]:
-        destination = self.root / run_id / "bundle"
+        run = self.root / run_id
+        destination = run / "bundle"
+        metadata = run / "run-metadata.json"
+        if metadata.exists() or not destination.exists():
+            _write_immutable_json(
+                metadata, {"run_name": experiment.run_name, "params": dict(experiment.params)}
+            )
+            for epoch in experiment.history:
+                _write_immutable_json(run / f"metrics-{epoch.step}.json", dict(epoch.values))
         if destination.exists():
             if (
                 hashlib.sha256((destination / "manifest.json").read_bytes()).hexdigest()
@@ -161,7 +191,7 @@ class MLflowAttemptTracker:
         self.adapter = adapter
         self.journal = journal
         self.deadline = deadline
-        self.points: list[tuple[int, dict[str, float]]] = []
+        self.identity_tags: dict[str, str] = {}
         self.run: dict[str, Any] | None = None
 
     def _call(self, method: str, *args: Any, **identity: str) -> Any:
@@ -173,9 +203,11 @@ class MLflowAttemptTracker:
             **identity,
         )
 
-    def _create(self, kind: str, fingerprint: str, method: str, *args: Any) -> dict[str, Any]:
+    def _create(
+        self, kind: str, fingerprint: str, method: str, *args: Any, evidence: str | None = None
+    ) -> dict[str, Any]:
         self.adapter.transport.validate_local_configuration()
-        if not self.journal.dispatch(kind, fingerprint):
+        if not self.journal.dispatch(kind, fingerprint, evidence=evidence):
             raise TransientDependency("MLflow mutation outcome remains unknown")
         try:
             result: dict[str, Any] = self._call(method, *args)
@@ -188,7 +220,7 @@ class MLflowAttemptTracker:
             raise
         return result
 
-    def start(self, attempt_id: str, tags: dict[str, str]) -> str:
+    def start(self, attempt_id: str, tags: dict[str, str], *, run_name: str | None = None) -> str:
         if (
             not re.fullmatch(r"[a-f0-9-]{36}", attempt_id)
             or attempt_id != self.journal.claim.job.attempt_id
@@ -197,23 +229,126 @@ class MLflowAttemptTracker:
         experiment = self.adapter.ensure_experiment(self.journal, self.deadline)
         tags = {**tags, "attempt_id": attempt_id}
         fingerprint = digest([experiment, tags])
+        evidence = (
+            canonical_json({"history_contract": HISTORY_CONTRACT, "run_name": run_name})
+            if run_name is not None
+            else None
+        )
         run = _matches(self._call("run.lookup", experiment, attempt_id), attempt_id)
         if run is None:
-            run = self._create("RUN", fingerprint, "run.create", experiment, tags)
+            remote_tags = {**tags, HISTORY_TAG: HISTORY_CONTRACT} if run_name is not None else tags
+            run = self._create(
+                "RUN",
+                fingerprint,
+                "run.create",
+                experiment,
+                remote_tags,
+                run_name,
+                evidence=evidence,
+            )
         _verify_run(run, run["run_id"], tags)
         if run["experiment_id"] != experiment or run["status"] != "RUNNING":
             raise Conflict("MLflow run is outside the authorized experiment or state")
-        self.journal.confirm("RUN", fingerprint, run["run_id"])
+        marker = run["tags"].get(HISTORY_TAG)
+        named = run_name is not None and run.get("run_name") == run_name
+        if (marker is not None or named) and (marker != HISTORY_CONTRACT or not named):
+            raise Conflict("MLflow run name or history contract changed")
+        # Older qualified runs can acquire evidence when both attributes agree.
+        # A previously journaled contract can never be confirmed as legacy.
+        self.journal.confirm(
+            "RUN", fingerprint, run["run_id"], evidence=evidence if named else None
+        )
+        self.identity_tags = tags
         self.run = run
         return str(run["run_id"])
 
-    def metrics(self, run_id: str, values: dict[str, float], step: int) -> None:
-        if not all(math.isfinite(value) for value in values.values()):
-            raise MLError("Non-finite metrics")
-        self.points.append((step, values))
+    def _reconcile_experiment(self, experiment: ExperimentRecord, *, read_only: bool) -> None:
+        assert self.run is not None
+        marker = self.run["tags"].get(HISTORY_TAG)
+        if marker not in {None, HISTORY_CONTRACT}:
+            raise Conflict("Unrecognized MLflow experiment history contract")
+        run_id = self.run["run_id"]
+        timestamp = self.run["start_time"]
+        if type(timestamp) is not int or not 0 < timestamp < 2**63:
+            raise Conflict("Invalid MLflow run start time")
+        params = dict(experiment.params)
+        expected = {
+            (epoch.step, key): value
+            for epoch in experiment.history
+            for key, value in sorted(epoch.values)
+        }
+        keys = sorted({key for _, key in expected})
+        limit = len(experiment.history) * (2 if marker is None else 1)
+        self.journal.check()
+        with observe_mlflow("experiment.reconcile", run_id=run_id):
+            observed = self._call(
+                "experiment.read", run_id, list(params), keys, limit, run_id=run_id
+            )
+            if observed["conflict"]:
+                raise Conflict("MLflow experiment history or parameter bounds conflict")
+            remote = observed["run"]
+            _verify_run(remote, run_id, self.identity_tags)
+            if (
+                remote["experiment_id"] != self.run["experiment_id"]
+                or remote["start_time"] != timestamp
+                or remote["status"] != "RUNNING"
+                or remote["tags"].get(HISTORY_TAG) != marker
+                or (marker is not None and remote["run_name"] != self.run["run_name"])
+            ):
+                raise Conflict("MLflow experiment run changed during observation")
+            remote_params = observed["params"]
+            if any(params[key] != value for key, value in remote_params.items()):
+                raise Conflict("MLflow experiment parameters conflict with resolved specification")
+            seen: set[tuple[int, str]] = set()
+            for key, history in observed["history"].items():
+                for step, value, time_ms in history:
+                    point = (step, key)
+                    if (
+                        point not in expected
+                        or expected[point] != value
+                        or (marker is not None and (point in seen or time_ms != timestamp))
+                    ):
+                        raise Conflict("MLflow metric history conflicts with completed fit")
+                    seen.add(point)
+            missing = [
+                (step, key, value)
+                for (step, key), value in expected.items()
+                if (step, key) not in seen
+            ]
+            missing_params = {
+                key: value for key, value in params.items() if key not in remote_params
+            }
+            if read_only:
+                if missing or missing_params:
+                    raise Conflict("Registered experiment evidence is incomplete")
+                return
+            if missing_params:
+                size = METRIC_BATCH_SIZE - len(missing_params)
+                self.journal.check()
+                self._call(
+                    "metrics", run_id, timestamp, missing[:size], missing_params, run_id=run_id
+                )
+                missing = missing[size:]
+            for start in range(0, len(missing), METRIC_BATCH_SIZE):
+                self.journal.check()
+                self._call(
+                    "metrics",
+                    run_id,
+                    timestamp,
+                    missing[start : start + METRIC_BATCH_SIZE],
+                    {},
+                    run_id=run_id,
+                )
 
     def register(
-        self, run_id: str, name: str, bundle_path: str, manifest_digest: str, attempt_id: str
+        self,
+        run_id: str,
+        name: str,
+        bundle_path: str,
+        manifest_digest: str,
+        attempt_id: str,
+        *,
+        experiment: ExperimentRecord,
     ) -> tuple[str, str]:
         from src.infrastructure.serving.materializer import verify_bundle
 
@@ -228,17 +363,11 @@ class MLflowAttemptTracker:
         tags = {"attempt_id": attempt_id, "manifest_digest": manifest_digest}
         fingerprint = digest([name, run_id, artifact, tags])
         version = _matches(self._call("model_version.lookup", name, attempt_id), attempt_id)
+        existing_version = version is not None
         if version is None:
             self.journal.check_new_version(fingerprint)
             verify_bundle(Path(bundle_path), manifest_digest)
-            samples = [
-                (step, name, value)
-                for step, metrics in self.points
-                for name, value in metrics.items()
-            ]
-            for start in range(0, len(samples), 1000):
-                self.journal.check()
-                self._call("metrics", run_id, samples[start : start + 1000], run_id=run_id)
+            self._reconcile_experiment(experiment, read_only=False)
             self.journal.check()
             self._call("upload", run_id, bundle_path, run_id=run_id)
             self.journal.check()
@@ -251,6 +380,8 @@ class MLflowAttemptTracker:
                 "VERSION", fingerprint, "model_version.create", name, artifact, run_id, tags
             )
         _verify_version(version, name, self.run, tags)
+        if existing_version and self.run["tags"].get(HISTORY_TAG) is not None:
+            self._reconcile_experiment(experiment, read_only=True)
         self.journal.confirm("VERSION", fingerprint, version["version"])
         return str(version["version"]), artifact
 
