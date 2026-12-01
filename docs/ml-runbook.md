@@ -330,7 +330,10 @@ and `Idempotency-Key`, then follow the returned status/result URLs. Discovery ne
 data nor proves that a table is currently reachable. Select snapshots for all approved input roles and retain
 their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs)
 or use the authorized operator CLI after checking current builder inputs.
-Successful builds register the dataset and verified receipt together in SQL.
+The native builder (2.0.0) registers the dataset and verified receipt together in SQL.
+The synchronous CLI can replay an identical native receipt. If an existing dataset
+version has no verified lineage, select a new version for the native build, even
+when the feature bytes match. A receipt file alone does not establish catalog lineage.
 
 After a synthetic `built`, `v1` dataset has been published, a reader can discover and inspect it:
 
@@ -574,6 +577,11 @@ and an aggregate build limit violation returns 400. A full tenant queue returns 
 For a dependency outage or ambiguous submission, retry using the original key.
 
 1. List published snapshots using `GET /api/v1/ingestion/snapshots`. Select unique inputs matching the builder's published input roles, aggregate limits, schemas and output shape. The builder validates the inner records and publishes an immutable dataset.
+
+   Builder `1.0.0` is the default for canonical records. Select `2.0.0`
+   explicitly for [native scalar rows](databricks-ingestion-runbook.md#native-ebm-dataset-builds).
+   Both versions publish the same EBM feature schema. The native receipt separately
+   reports original input counts and selected canonical observations and targets.
 2. Read builder detail and copy its `submit_example`. Replace each snapshot ID and manifest
    digest with the selected values, select a new dataset ID/version, and set the requested
    builder-specific configuration. Submit with a visible ASCII `Idempotency-Key` of 1–128 characters.

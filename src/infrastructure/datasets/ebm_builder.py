@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -17,6 +18,11 @@ from src.domain.datasets.ebm_builder import (
     EBMDatasetBuilderConfig,
     EBMDatasetBuildResult,
     EBMRawSnapshotSet,
+)
+from src.domain.datasets.ebm_native import (
+    EBM_NATIVE_BUILDER_VERSION,
+    EBM_NATIVE_RECEIPT,
+    CanonicalTransformation,
 )
 from src.domain.datasets.lineage import DatasetBuildReceipt
 from src.domain.ml import Actor, MLError, canonical_json
@@ -98,6 +104,7 @@ class LocalEBMDatasetPublisher:
         snapshot_set: EBMRawSnapshotSet,
         config: EBMDatasetBuilderConfig,
         content_digest: str,
+        transformation: CanonicalTransformation | None = None,
     ) -> dict[str, Any]:
         inputs = []
         for item in sorted(
@@ -122,10 +129,14 @@ class LocalEBMDatasetPublisher:
                 }
             )
         return {
-            "receipt_version": "ebm-dataset-build-receipt-v1",
+            "receipt_version": EBM_NATIVE_RECEIPT
+            if transformation
+            else "ebm-dataset-build-receipt-v1",
             "builder": {
                 "id": EBM_DATASET_BUILDER_ID,
-                "version": EBM_DATASET_BUILDER_VERSION,
+                "version": EBM_NATIVE_BUILDER_VERSION
+                if transformation
+                else EBM_DATASET_BUILDER_VERSION,
             },
             "tenant_id": actor.tenant_id,
             "dataset": {
@@ -134,6 +145,7 @@ class LocalEBMDatasetPublisher:
                 "content_digest": content_digest,
             },
             "inputs": inputs,
+            **({"transformation": transformation.to_dict()} if transformation else {}),
             "configuration": {
                 **config.to_dict(),
                 "raw_input_schema": EBM_RAW_INPUT_SCHEMA,
@@ -153,6 +165,10 @@ class LocalEBMDatasetPublisher:
         config: EBMDatasetBuilderConfig,
         metadata: EBMDatasetMetadata,
         spectrograms: Any,
+        *,
+        transformation: CanonicalTransformation | None = None,
+        checkpoint: Callable[[], None] | None = None,
+        authorize_publication: Callable[[], Actor] | None = None,
     ) -> EBMDatasetBuildResult:
         self._validate_identity(dataset_id, version)
         if snapshot_set.tenant_id != actor.tenant_id:
@@ -169,6 +185,7 @@ class LocalEBMDatasetPublisher:
                 snapshot_set,
                 config,
                 verified.content_digest,
+                transformation,
             )
         )
         receipt_path = Path(receipt_ref)
@@ -176,6 +193,8 @@ class LocalEBMDatasetPublisher:
             data = os.read(descriptor, _MAX_RECEIPT_BYTES + 1)
         build_receipt = DatasetBuildReceipt(data.decode("utf-8"), receipt_digest)
         source = Path(reference["snapshot_ref"]).parent
+        if checkpoint is not None:
+            checkpoint()
         dataset = self.catalog.register_ebm(
             actor,
             dataset_id,
@@ -183,6 +202,7 @@ class LocalEBMDatasetPublisher:
             source / "metadata.json",
             source / "spectrograms.npz",
             build_receipt=build_receipt,
+            authorize_publication=authorize_publication,
         )
         # Registration is deliberately the terminal side effect: register_ebm
         # validates the same files and commits the catalog row atomically, so no

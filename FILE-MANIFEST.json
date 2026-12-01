@@ -114,8 +114,8 @@
     },
     {
       "path": "bootstrap/dataset_build_wiring.py",
-      "bytes": 2495,
-      "sha256": "396707dbf4aaa559b8376ddd82751cf99658d42e3815a96fc86c9e853bfaf604"
+      "bytes": 2633,
+      "sha256": "e210b76e8aea04ff744d9d07f817ca3d99bf3f7233b264e1166944335281eb0f"
     },
     {
       "path": "bootstrap/dataset_build_worker.py",
@@ -124,8 +124,8 @@
     },
     {
       "path": "bootstrap/dataset_builder_cli.py",
-      "bytes": 2868,
-      "sha256": "5ea3dcdd412411e9e29730f2287b7c0dcc136700684250d0905452f6ed1fac44"
+      "bytes": 3133,
+      "sha256": "35d9ac69047675b0d6ef463ecc4d3006c3c868c2d6a92a656415e049a670d851"
     },
     {
       "path": "bootstrap/deployment_cli.py",
@@ -569,8 +569,8 @@
     },
     {
       "path": "docs/adr/025-self-service-and-dataset-build.md",
-      "bytes": 2350,
-      "sha256": "c6cd55836976ab7aad7ca33b0729ff0c5d97c8d096f4b05b08529b5e22d74817"
+      "bytes": 2666,
+      "sha256": "5bc2973c33cae49dd02e28b661d9ce09498bad1440be70cfc0f21ea8662a3598"
     },
     {
       "path": "docs/adr/026-runtime-recovery.md",
@@ -589,8 +589,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 21685,
-      "sha256": "6e7e6022ba10634be1b3076d59c2823efb4ae657a24fafc4258060d436a47a34"
+      "bytes": 22667,
+      "sha256": "a0520d7883d486755984db8edae829a99f454b48ec80d92779ad1c2ae3e1dbe5"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -599,8 +599,8 @@
     },
     {
       "path": "docs/databricks-ingestion-runbook.md",
-      "bytes": 16188,
-      "sha256": "f41e03fe7207138258fa2ac5b38f186b45755ac5e49bf8a704c31ecad5491978"
+      "bytes": 19721,
+      "sha256": "16a8ac671785b669b27eca987640f3fce5dfda7879d4889b48c19560a4118ce6"
     },
     {
       "path": "docs/dependency-recovery.md",
@@ -754,8 +754,8 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 50516,
-      "sha256": "a33fc019b31a5d19613370701feffcf0c7e1db4b0300164be6fb49cfa1f4f3a0"
+      "bytes": 51115,
+      "sha256": "9692c0c9fb9c1ea1f389d573d27567704b6eb390b51daa3384da43a06c478e09"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
@@ -779,8 +779,8 @@
     },
     {
       "path": "docs/pytorch-ml-system-lld.md",
-      "bytes": 10488,
-      "sha256": "d44b1407fa68e356a594295616353fed33d5191325c808c05edd63ced4d27b4d"
+      "bytes": 10803,
+      "sha256": "3c2b7597cff97db0e21d625dd632cb3d15cad6bdfe04c019bd8a2823f2cef0e5"
     },
     {
       "path": "docs/runtime-observability.md",
@@ -1189,8 +1189,8 @@
     },
     {
       "path": "src/api/datasets/build_jobs.py",
-      "bytes": 10650,
-      "sha256": "a3c854cf5f5730615974868f6acf924ed7b622627e9c08671b78c45ff910cd48"
+      "bytes": 12317,
+      "sha256": "d92fdcf4d2dc8fe93f8b96c90bd408fec676db48a4a91e9bc813d8b101b07837"
     },
     {
       "path": "src/api/datasets/routers.py",
@@ -1199,8 +1199,8 @@
     },
     {
       "path": "src/api/datasets/schemas.py",
-      "bytes": 3784,
-      "sha256": "73674aa00123d4b1d3242d6b5d870869a9c034a463ab76f71cb2f148030fbb9b"
+      "bytes": 4509,
+      "sha256": "e47ba3acac9fd761ec831170a3ce373a601820467e3f1681b8aee66f18185e79"
     },
     {
       "path": "src/api/dependencies.py",
@@ -1429,18 +1429,18 @@
     },
     {
       "path": "src/application/datasets/build_jobs.py",
-      "bytes": 7491,
-      "sha256": "cbbbf870f57587d4a602fa9b5a4bbbbffafb5bbb9d30d07dbe7ebc0fdcd75889"
+      "bytes": 7814,
+      "sha256": "8812aefeda332a05a0a24c62c958601b89a8ba7ce2ec99652134bc53ffb312dd"
     },
     {
       "path": "src/application/datasets/builder.py",
-      "bytes": 5390,
-      "sha256": "7084fd776a23a0d9a19ba845813d45c8ac41886ca7905aa040560b3e680158f6"
+      "bytes": 8578,
+      "sha256": "1f68fdb2b16660cbecac12e1596ef17af460ddc740190dedeeed4c80b632e8dd"
     },
     {
       "path": "src/application/datasets/ports.py",
-      "bytes": 1780,
-      "sha256": "5981c2c52054391018c4a51144edbe540f85c4c675682353e7f2677bba11c125"
+      "bytes": 2425,
+      "sha256": "e023ffb9c4482635c16c8d2338802a03bba163a7ae92260d30c4be42dea9304d"
     },
     {
       "path": "src/application/datasets/service.py",
@@ -1689,8 +1689,8 @@
     },
     {
       "path": "src/domain/datasets/build_jobs.py",
-      "bytes": 4180,
-      "sha256": "07a94a2397d5085732c3ce84cedd1d1f40583ae66c7d71802edd74d1a06de9ef"
+      "bytes": 4321,
+      "sha256": "cf497c008d541a90c347d5d815a2aa8fddb0653089814c4830e58e30ab5c1c97"
     },
     {
       "path": "src/domain/datasets/ebm.py",
@@ -1699,13 +1699,18 @@
     },
     {
       "path": "src/domain/datasets/ebm_builder.py",
-      "bytes": 12338,
-      "sha256": "e7890a71269122341d99de2cd1038197ffe54722b4c1b1a6b9abaf59c3067657"
+      "bytes": 12570,
+      "sha256": "56528a6d4b2d8c25c6bcf4cb7804c05496c1543aadf0d618ded4942a3280f91c"
+    },
+    {
+      "path": "src/domain/datasets/ebm_native.py",
+      "bytes": 1684,
+      "sha256": "8977288c4ab70d30abef3de9e3d4e5046e938a958bca40edbf3eba8b0d8533d2"
     },
     {
       "path": "src/domain/datasets/lineage.py",
-      "bytes": 4615,
-      "sha256": "aee11b94cc57c4672d82198f21996c86c13c99671328c48071ffaea7d820c7aa"
+      "bytes": 6721,
+      "sha256": "6138551ba29c23dbacb334b85ea3fa576d15081c36e7cb2b7f6fc85857de166d"
     },
     {
       "path": "src/domain/datasets/models.py",
@@ -1959,8 +1964,8 @@
     },
     {
       "path": "src/infrastructure/datasets/ebm_builder.py",
-      "bytes": 7706,
-      "sha256": "25ec1be38fc40dfe0c3d348fdcdfd9f01d9017ababb1912a8ecccaed78c80ae9"
+      "bytes": 8517,
+      "sha256": "a6be9b0a7151273a74e217a352a33be879e27c0f2485863b6b0e82be18b7f6f3"
     },
     {
       "path": "src/infrastructure/datasets/ebm_snapshots.py",
@@ -2104,8 +2109,8 @@
     },
     {
       "path": "src/infrastructure/ingestion/storage/raw_snapshot_writer.py",
-      "bytes": 28429,
-      "sha256": "e4aa370b5d56885b4968047dad35fab2afd845c612569c56ef763f1721ca7f84"
+      "bytes": 28925,
+      "sha256": "6412c190143f0ba37bd2316b9bc2fa20104b661bd7613cc8db557055ef3ecf0c"
     },
     {
       "path": "src/infrastructure/locking/__init__.py",
@@ -2249,8 +2254,8 @@
     },
     {
       "path": "src/infrastructure/persistence/ml_datasets.py",
-      "bytes": 22123,
-      "sha256": "b0b49adbb7bb823c16d7a35ae0eb4f4177a40357da8d1ff5211a1fbc016580ad"
+      "bytes": 22979,
+      "sha256": "f1a6a7852509e515e5accb76fe17d35b2f8c63d0e6ba771c4b32295c59ecf5d3"
     },
     {
       "path": "src/infrastructure/persistence/ml_deployments.py",
@@ -2368,9 +2373,14 @@
       "sha256": "e3ac41d132c853dfd6ddd2b193d28b72becc1d520d3700223159152b710e1756"
     },
     {
+      "path": "src/plugins/features/ebm_canonical_transform_v1.py",
+      "bytes": 10033,
+      "sha256": "f4fbe2a779e94b9c4ceac3b2214f085e08e2422ccc7aeb718a18c17411a0e3d1"
+    },
+    {
       "path": "src/plugins/features/ebm_dataset_builder_v1.py",
-      "bytes": 10901,
-      "sha256": "1a1a2e9518612d1c50ca102684bb1665d7e33489e17394ba324802d767404e6d"
+      "bytes": 11088,
+      "sha256": "c0452f2d9c78a56e6e1c848e49650f2d470264f1ee13b57edfcee857a17c326a"
     },
     {
       "path": "src/plugins/features/fdc_spectrogram_v1.py",
@@ -2599,8 +2609,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_build_jobs.py",
-      "bytes": 25445,
-      "sha256": "b3732db9ab77fd7d51c8c30d2e369e6beb511a5ffc2ea35ebcb8ca70a1d59640"
+      "bytes": 28106,
+      "sha256": "9f6de0316d91b652ae75e265ba28a246f82d6aa455760126c7c99113c1977ee3"
     },
     {
       "path": "tests/ml/dataset_builder/test_builder.py",
@@ -2621,6 +2631,11 @@
       "path": "tests/ml/dataset_builder/test_lineage_migration.py",
       "bytes": 21507,
       "sha256": "65fec97b94c1e9894de0f6147ee881d5c44fadca43bf4c38ef0a0cb1d5b2c661"
+    },
+    {
+      "path": "tests/ml/dataset_builder/test_native.py",
+      "bytes": 36704,
+      "sha256": "79c1ef4a0b4428def6fc6bdd097785edcbd5dec50ec8a222181406da0d5b600f"
     },
     {
       "path": "tests/ml/ebm/test_artifact_safety.py",

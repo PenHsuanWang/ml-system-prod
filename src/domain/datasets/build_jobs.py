@@ -12,11 +12,13 @@ from src.domain.datasets.ebm_builder import (
     EBMDatasetBuilderConfig,
     EBMRawSnapshotReference,
 )
+from src.domain.datasets.ebm_native import EBM_NATIVE_BUILDER_VERSION
 from src.domain.ml import SchemaMismatch, canonical_json, digest
 
 MAX_INPUT_BYTES = 16 * 1024 * 1024
 MAX_INPUT_RECORDS = 8192
 MAX_INPUT_SNAPSHOTS = 32
+BUILDER_VERSIONS = (EBM_DATASET_BUILDER_VERSION, EBM_NATIVE_BUILDER_VERSION)
 BuildState = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"]
 
 
@@ -30,9 +32,9 @@ class DatasetBuildSpec:
     config: EBMDatasetBuilderConfig
 
     def __post_init__(self) -> None:
-        if (self.builder_id, self.builder_version) != (
-            EBM_DATASET_BUILDER_ID,
-            EBM_DATASET_BUILDER_VERSION,
+        if (
+            self.builder_id != EBM_DATASET_BUILDER_ID
+            or self.builder_version not in BUILDER_VERSIONS
         ):
             raise SchemaMismatch("Unsupported DatasetBuilder version")
         if self.dataset_id == "dataset-demo" or any(

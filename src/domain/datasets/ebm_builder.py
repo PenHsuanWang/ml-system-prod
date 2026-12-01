@@ -37,6 +37,11 @@ class EBMBuildInputRejected(MLError):
             "NO_MATCHING_RECIPE_SEGMENT",
             "ORPHAN_LOTS",
             "TARGET_BEFORE_TRACE_END",
+            "NATIVE_SCHEMA_MISMATCH",
+            "INVALID_NUMERIC_VALUE",
+            "INVALID_TIMESTAMP",
+            "DUPLICATE_OBSERVATION",
+            "NATIVE_BUILD_DEADLINE",
         ],
         message: str,
     ) -> None:
@@ -55,19 +60,19 @@ class EBMBuildInputLimitExceeded(EBMBuildInputRejected):
         self.overflows = overflows
 
 
-def _identifier(value: Any, name: str) -> str:
+def ebm_identifier(value: Any, name: str) -> str:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise MLError(f"Invalid EBM raw {name}")
     return value
 
 
-def _segment(value: Any) -> int:
+def ebm_segment(value: Any) -> int:
     if type(value) is not int or not 1 <= value <= 2**31 - 1:
         raise MLError("EBM raw segment_id must be a positive integer")
     return value
 
 
-def _utc_timestamp(value: Any, name: str) -> datetime:
+def parse_utc_timestamp(value: Any, name: str) -> datetime:
     if not isinstance(value, str) or not 1 <= len(value) <= 64:
         raise MLError(f"EBM raw {name} must be a timezone-aware ISO timestamp")
     try:
@@ -93,7 +98,7 @@ class EBMRawSnapshotReference:
     def __post_init__(self) -> None:
         if self.role not in EBM_RAW_SNAPSHOT_ROLES:
             raise MLError("EBM raw snapshot role must be fdc or wafer")
-        _identifier(self.snapshot_id, "snapshot_id")
+        ebm_identifier(self.snapshot_id, "snapshot_id")
         if not isinstance(self.manifest_digest, str) or not _DIGEST.fullmatch(self.manifest_digest):
             raise MLError("Invalid EBM raw snapshot manifest digest")
 
@@ -185,8 +190,8 @@ class EBMDatasetBuilderConfig:
     log1p: bool = True
 
     def __post_init__(self) -> None:
-        _identifier(self.recipe_id, "recipe_id")
-        _segment(self.segment_id)
+        ebm_identifier(self.recipe_id, "recipe_id")
+        ebm_segment(self.segment_id)
         if type(self.split_seed) is not int or not 0 <= self.split_seed <= 2**31 - 1:
             raise MLError("EBM builder split_seed is invalid")
         if type(self.log1p) is not bool:
@@ -265,7 +270,7 @@ class FDCTraceRecord:
         for raw in raw_observations:
             if not isinstance(raw, Mapping) or set(raw) != {"timestamp", "value"}:
                 raise MLError("EBM FDC observation fields are invalid")
-            timestamp = _utc_timestamp(raw["timestamp"], "observation timestamp")
+            timestamp = parse_utc_timestamp(raw["timestamp"], "observation timestamp")
             number = raw["value"]
             if (
                 isinstance(number, bool)
@@ -278,9 +283,9 @@ class FDCTraceRecord:
             observations.append(FDCObservation(timestamp, float(number)))
             previous = timestamp
         return cls(
-            _identifier(value["lot_id"], "lot_id"),
-            _identifier(value["recipe_id"], "recipe_id"),
-            _segment(value["segment_id"]),
+            ebm_identifier(value["lot_id"], "lot_id"),
+            ebm_identifier(value["recipe_id"], "recipe_id"),
+            ebm_segment(value["segment_id"]),
             value["signal"],
             value["pad"],
             tuple(observations),
@@ -318,13 +323,13 @@ class WaferTargetRecord:
         ):
             raise MLError("Unsupported EBM wafer target contract")
         for name in ("sample_id", "lot_id", "recipe_id", "wafer_id"):
-            _identifier(value[name], name)
-        _segment(value["segment_id"])
-        event = _utc_timestamp(value["event_time"], "event_time")
+            ebm_identifier(value[name], name)
+        ebm_segment(value["segment_id"])
+        event = parse_utc_timestamp(value["event_time"], "event_time")
         available = value["available_at"]
         available_text = None
         if available is not None:
-            available_timestamp = _utc_timestamp(available, "available_at")
+            available_timestamp = parse_utc_timestamp(available, "available_at")
             available_text = utc_text(available_timestamp)
         sample = EBMSample.parse(
             {
