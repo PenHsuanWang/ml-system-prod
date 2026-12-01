@@ -123,6 +123,12 @@ before the intent returns to `DISPATCH_POSSIBLE`. A crash between the durable
 intent and recording local proof intentionally leaves the outcome ambiguous.
 The historical FINISH enrollment path is only for verified SQL success.
 
+The MLflow subprocess environment is scoped to the selected store and the
+operation's approved identity. Production accepts artifacts proxied by that
+store and verifies bundle digests before loading. See the
+[network and deadline reference](configuration-reference.md#external-mlflow-network-contract)
+for proxy, CA and timeout behavior.
+
 ## Verification
 
 Use `tests/ml/test_mlflow_recovery.py` and the actual PostgreSQL/MLflow/Gateway integration lane in the [ML workflow](../.github/workflows/ml-ci.yml). Verify remote committed-response loss, delayed visibility, conflicting identities, no duplicate creation, bounded timeout and durable FINISH recovery, and continued loaded prediction during tracking outage. Missing mandatory fixtures are failures, not passes. External store writer governance, TLS, authorization and availability remain separate qualification.

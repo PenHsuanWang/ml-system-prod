@@ -32,7 +32,10 @@ README 的 `create_ml_env.py` 與 `up --build` 則是參考開發環境的操作
 Release 建置團隊以乾淨、已核准的 checkout 建置 `Dockerfile.ml` 的 `production`
 target，提供 `ML_RELEASE_CODE_REVISION`，發布到核准 Registry 後交付實際 RepoDigest。
 Day-1 operator 使用已發布的 digest，不在 production host 執行 `up --build`。
-Image label 是比對資料，不能取代可信建置、簽章與來源核准。
+Production entrypoint 及 Kubernetes init 都會核對 `ML_CODE_REVISION` 與 image
+內的 root-owned 唯讀 build record。兩者一致代表 build declaration 一致。Registry
+digest 仍須由外部 image qualification 核對，其中 manifest digest、multi-platform
+index digest、Docker config ID 與 Kubernetes `imageID` 的證據各自記錄。
 
 此 profile 不提供基礎設施 provisioning、TLS ingress、憑證核發或 production 帳號
 建立政策。Management／Gateway 預設僅綁定 host loopback；對外服務須使用已核准的
@@ -113,7 +116,8 @@ Basic 方式改用 `MLFLOW_TRACKING_USERNAME`／`MLFLOW_TRACKING_PASSWORD`，rea
 外部 MLflow 的 writer credentials 僅提供給 Supervisor、Controller 及已授權的
 operator；Controller／operator 另有 `ML_SERVING_MLFLOW_*` 唯讀 credentials。
 Serving 子程序只取得其專用憑證、核准 CA 與 endpoint，不繼承 writer credentials
-或父程序 home。Basic username/password 與 token 應依實際服務選擇一種核准方式。
+或父程序 home。核准代理使用[執行設定契約](../configuration-reference.md#external-mlflow-network-contract)。
+Basic username/password 與 token 應依實際服務選擇一種核准方式。
 不要停用 TLS certificate verification 來繞過連線失敗。
 
 Private JSON／OAuth secret 使用 runtime UID 擁有的 `0400` 或 `0600` regular files，

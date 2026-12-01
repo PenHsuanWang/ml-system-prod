@@ -9,10 +9,10 @@ import sys
 import threading
 from pathlib import Path
 
-from bootstrap.ml_config import MLSettings
+from bootstrap.ml_config import MLSettings, RuntimeSettingError
 from bootstrap.ml_control_lanes import run_lanes
 from bootstrap.ml_serving_wiring import serving_executor
-from bootstrap.ml_telemetry import configure_telemetry
+from bootstrap.ml_telemetry import configure_runtime_logging, configure_telemetry
 from bootstrap.ml_wiring import build_components
 from bootstrap.runtime_logging import runtime_lifecycle
 from src.application.deployments.service import DeploymentController
@@ -243,7 +243,16 @@ def main() -> None:
     args = parser.parse_args()
     if args.operation == "init":
         parser.error("Use ml-system init before any setup options")
-    settings = MLSettings.from_env()
+    try:
+        settings = MLSettings.from_env()
+    except RuntimeSettingError as error:
+        configure_runtime_logging(args.operation)
+        logging.getLogger("bootstrap.ml_cli").error(
+            "Invalid runtime setting %s",
+            error.setting,
+            extra={"event": "runtime.command.failed", "error_code": "INVALID_RUNTIME_CONFIGURATION"},
+        )
+        raise SystemExit(1) from None
     configure_telemetry(settings.role)
     if args.operation in {"relay", "control"}:
 

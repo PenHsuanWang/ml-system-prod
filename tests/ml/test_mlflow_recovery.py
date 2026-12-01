@@ -158,7 +158,7 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
             if version.tags.get("attempt_id") == job.attempt_id
         ]
         assert len(runs) == len(versions) == 1
-        outage = _predict_with_tracking_outage(
+        outage = predict_with_tracking_outage(
             runtime, actor, binding, evaluated, monkeypatch, tmp_path
         )
         if path := os.getenv("ML_TEST_TRACKING_RECOVERY_EVIDENCE"):
@@ -408,7 +408,9 @@ def test_real_sdk_http_failures_are_bounded_and_sanitized(monkeypatch, status, e
             thread.join(timeout=6)
 
 
-def _predict_with_tracking_outage(runtime, actor, binding, evaluation, monkeypatch, tmp_path):
+def predict_with_tracking_outage(
+    runtime, actor, binding, evaluation, monkeypatch, tmp_path, *, tracking_context=None
+):
     """Exercise cold activation, loaded inference across outage, and cached offline startup."""
     from src.application.deployments.service import DeploymentController
     from src.infrastructure.deployment.endpoints import LocalEndpointResolver
@@ -457,7 +459,8 @@ def _predict_with_tracking_outage(runtime, actor, binding, evaluation, monkeypat
             monkeypatch.context() as scoped,
         ):
             cold = tmp_path / "cold-serving-cache"
-            with tracking_proxy(settings.tracking_uri) as (tracking_uri, reads):
+            tracking_context = tracking_context or tracking_proxy(settings.tracking_uri)
+            with tracking_context as (tracking_uri, reads):
                 scoped.setenv("ML_TRACKER_BACKEND", "mlflow")
                 scoped.setenv("ML_TRACKING_URI", tracking_uri)
                 scoped.setenv("ML_ARTIFACT_ROOT", str(cold))
@@ -489,8 +492,12 @@ def _predict_with_tracking_outage(runtime, actor, binding, evaluation, monkeypat
 
             # A separate authorized generation can use the verified cache offline.
             cached = deploy("tracking-cached-offline")
-            loaded = await_condition(lambda: activate(cached))
-            cached_response = predict(client, loaded)
+            cold.chmod(0o500)
+            try:
+                loaded = await_condition(lambda: activate(cached))
+                cached_response = predict(client, loaded)
+            finally:
+                cold.chmod(0o700)
             return {
                 "gateway_http_before_and_after_outage": [before.status_code, after.status_code],
                 "route_revision": route.revision,

@@ -1,11 +1,12 @@
 """Bounded summaries advance only after the processing loop returns."""
 
 import logging
-import math
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from time import monotonic
+
+from bootstrap.ml_config import positive_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -15,9 +16,9 @@ class LoopHealth:
         self.role = role
         self.started = self.last = monotonic()
         self.iterations = self.processed = self.failures = 0
-        self.interval = float(os.environ.get("ML_LOG_HEALTH_INTERVAL_SECONDS", "60"))
-        if not math.isfinite(self.interval) or self.interval < 1:
-            raise ValueError("Log health interval must be finite and at least one second")
+        self.interval = positive_seconds(
+            os.environ, "ML_LOG_HEALTH_INTERVAL_SECONDS", "60", minimum=1
+        )
 
     def completed(self, processed: int = 0, *, failed: bool = False, report: bool = False) -> None:
         self.iterations += 1

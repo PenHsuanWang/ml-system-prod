@@ -144,11 +144,17 @@ def create_app(
         responses={503: {"model": dict[str, bool]}},
     )
     async def ready() -> JSONResponse:
+        dependency = "sql"
         try:
             await asyncio.to_thread(state["components"].database.ready)
+            dependency = "identity"
             await asyncio.to_thread(state["identity"].client.admin.command, "ping")
             return JSONResponse({"ready": True})
         except Exception:
+            logger.debug(
+                "Gateway readiness dependency unavailable",
+                extra={"event": "gateway.readiness.failed", "dependency": dependency},
+            )
             return JSONResponse({"ready": False}, status_code=503)
 
     @app.post(

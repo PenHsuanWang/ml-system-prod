@@ -164,3 +164,84 @@ execution root and raw snapshot root retain their meanings. Apply additive migra
 New receipts are bounded to 64 KiB and stored in the existing App DB. Existing dataset records
 remain unchanged and missing SQL provenance stays incomplete. See
 [upgrade, rollback and permissions](ml-runbook.md#dataset-discovery-and-lineage).
+
+## Role startup and operation dependencies
+
+Production reads credentials from the role's private JSON. The process checks
+its built source revision and creates an owned mode-0700 HOME under the approved
+execution root before executing the role command. Existing dataset and execution
+records remain subject to their normal ownership and digest checks. Kubernetes
+init reads projected inputs and gives the runtime a private copy.
+
+| Role | Reference Compose startup gate | Operation dependencies and private access | Storage and readiness |
+| --- | --- | --- | --- |
+| Migrate | PostgreSQL healthy | Application SQL migration principal | Writable execution HOME in production. Successful exit gates applicable roles. |
+| Management | Migration succeeded, Identity healthy | SQL and Identity. Ingestion or Databricks configuration is required by enabled features. | Dataset metadata and optional source mounts. Ready checks SQL schema and Identity. |
+| Relay | Migration succeeded, RabbitMQ healthy | SQL outbox and RabbitMQ confirmed publish. | Writable production HOME. Observe relay progress and publication outcomes. |
+| Supervisor | Migration succeeded, RabbitMQ healthy | SQL claim and evidence, RabbitMQ, Redis terminal-ACK snapshot, optional MLflow writer; verified artifact retrieval for evaluation. | Writable execution/cache storage, readable dataset. Worker startup and disposition logs report progress. |
+| Control | Migration succeeded | SQL, Identity for spawned Serving, MLflow writer reconciliation and separately scoped Serving reader where used. | Writable execution/cache storage. Inspect each lane's progress and in-flight events. |
+| Gateway | Control started for shared network, Identity healthy | SQL route and Identity, direct HTTP to selected Serving. | Ready checks SQL schema and Identity. Per-model readiness applies at request time. |
+| Serving | Spawned by Control or an approved Kubernetes Deployment | Identity and verified artifacts. An uncached MLflow bundle uses the scoped reader. | Private runtime HOME/cache. Ready means the deployed model has been loaded and verified. |
+| Ingestion Worker | Migration succeeded when enabled | SQL and only the approved source adapters and credentials for that role. | Reads configured input and publishes to the raw snapshot root. Check worker health separately. |
+| Dataset Build Worker | Migration succeeded, Identity healthy when enabled | SQL, Identity subjects, approved Raw Snapshots. | Read-only raw inputs, writable dataset and execution storage. Observe job progress. |
+| Operator | Explicit invocation | Only the credentials required for the selected maintenance or qualification action, with distinct writer and reader identities. | Isolated operator inputs, private HOME and approved report destination. |
+
+The external Compose profile uses operator-provisioned services. Verify actual
+connectivity separately. Kubernetes init waits for the applicable schema, then
+workload probes observe their own readiness. Reference Compose acceptance starts
+bundled MLflow explicitly and waits for health. Ordinary Management, Gateway,
+Supervisor, Relay and Control startup does not wait for a tracking health gate.
+
+The production Supervisor checks the dataset path for read and traversal
+access. Dataset Build also requires a writable directory. If a dataset root
+has not been published yet, bootstrap checks its nearest existing ancestor
+and leaves creation to the publisher. Linked and non-directory paths fail
+closed. Gateway and Relay have no dataset or artifact checks. Control resolves
+dataset and artifact access when reconciling work so storage faults do not
+become process-wide startup prerequisites. Serving checks its artifact root
+when materializing a model. A verified cache hit uses read access. A cache
+miss requires writable staging before requesting remote artifact bytes.
+
+## External MLflow network contract
+
+MLflow consumers validate their endpoint and local HTTP timeout without contacting
+the server. Production requires HTTPS, matching SDK tracking and registry aliases,
+and the approved CA file. Non-MLflow roles can initialize without this network configuration. A configured `REQUESTS_CA_BUNDLE` or `SSL_CERT_FILE` must
+select the same path. Tracking proxy inputs are the standard upper- or lowercase
+HTTP, HTTPS, ALL and NO proxy keys with matching aliases if both are supplied.
+Use the external Compose profile's `ML_EXTERNAL_HTTP_PROXY`,
+`ML_EXTERNAL_HTTPS_PROXY`, `ML_EXTERNAL_ALL_PROXY` and `ML_EXTERNAL_NO_PROXY`
+for explicit proxy selection. This production contract accepts HTTP(S) proxy URLs
+without inline credentials. Kubernetes can supply the approved inputs through
+the runtime ConfigMap. Use separate qualification for site routing and CA trust.
+
+The MLflow SDK helper and reader qualification receive only approved network
+settings, the scoped MLflow identity and the process settings needed to start
+Python. Helpers use a private HOME and disable netrc, alternate MLflow auth
+providers, cloud credential discovery inputs, SDK retries and HTTP redirects.
+Production artifact operations require an implicit-authority
+`mlflow-artifacts:/...` URI provided by the approved tracking store. Serving
+uses its dedicated reader and receives no tracking writer credentials. Internal
+Gateway and Serving probes continue to use direct HTTP.
+
+## Deadline and shutdown reference
+
+| Operation and source | Default / unit | Deadline and expiry |
+| --- | --- | --- |
+| Queue admission, SQL Training | `ML_QUEUE_TIMEOUT_SECONDS` 600 s | Persisted wall-clock eligibility from submission. Control resolves an unstarted queued job after expiry. |
+| Training compute, executor/guardian | `ML_TRAINING_TIMEOUT_SECONDS` 300 s | Fit-specific elapsed/CPU enforcement depending on adapter, also bounded by the original SQL wall-clock deadline. Stop requires physical evidence. |
+| Total training and finalization, SQL Training | Queue + training budgets | Original admission wall-clock deadline. Control retains reconciliation responsibility. Remote work can remain ambiguous. |
+| Ownership, Supervisor | Heartbeat 2 s, stale threshold 15 s | `ML_HEARTBEAT_SECONDS` and `ML_STALE_AFTER_SECONDS`. The latter exceeds two heartbeats. Takeover remains fenced. |
+| Cancellation, execution adapter | `ML_CANCEL_GRACE_SECONDS` 5 s | Physical stop uses adapter-specific verification. Expiry alone provides no stop evidence. |
+| Broker ACK and deferral, Worker and Outbox | `ML_ACK_TIMEOUT_MS` 1,800,000 ms; deferral uses stale threshold | ACK timeout governs broker delivery. Durable deferral preserves the original command. Control reconciles ownership independently. |
+| Taskiq Worker | Compose and Kubernetes base task wait 330 s; Pod Training overlay task wait 60 s and shutdown bound 90 s | Starts at Worker drain. Container grace can expire first. No transport result follows from a shutdown timeout. |
+| MLflow helper | HTTP request 5 s maximum; 12 s metadata and 30 s artifact/metrics wall budgets | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
+| SQL runtime engine | 5 s pool/connect/lock; 15 s statement and TCP user timeout | Limits apply to individual actions. Multi-step readiness and transactions have multiple actions. |
+| Gateway HTTP and Local readiness | 10 s HTTPX; 2 s local probe | HTTP client operation timeouts. Route and runtime ownership checks still apply. |
+| Serving inference | `ML_PREDICTION_TIMEOUT_SECONDS` 5 s | Finite positive timeout checked before model loading. Physical capacity remains owned until the work finishes. |
+| Serving rollout | Local startup 60 s; Kubernetes Deployment progress 180 s | Observation or rollout expiry invokes existing fencing. Capacity release requires verified stop. |
+| Orchestrator grace | Compose Worker 40 s, Control 45 s; K8s base 360 s; generated Serving 40 s | Grace begins at termination. Forced process exit remains a fallback under PR-D recovery. Preserve outbox, journal and ownership evidence. |
+| Kubernetes probe | Management/Gateway readiness 5 s; generated Serving probe default 1 s | Probe failures affect readiness/liveness according to manifest thresholds. Neither expiry nor a failed probe grants capacity. |
+
+Use [lifecycle diagnostics](runtime-observability.md) to distinguish managed
+drain from interrupted shutdown. Application deadlines do not extend on restart.

@@ -131,6 +131,17 @@ Graceful polling-loop termination emits stopped after its cleanup boundary. A
 SIGKILL, container/node crash or failed cleanup cannot guarantee a shutdown event.
 Missing summaries require investigation; absence alone does not prove a dead loop.
 
+## Startup and readiness diagnosis
+
+The production entrypoint reports safe configuration codes on stderr.
+`RELEASE_REVISION_MISMATCH` means the declared revision did not match a usable
+image record. `INVALID_RUNTIME_CONFIGURATION` includes the setting name for
+typed setting failures. `STORAGE_ACCESS_DENIED` identifies execution HOME setup.
+Management and Gateway readiness keep their public boolean contract. Debug
+failure events distinguish the SQL/schema path from the Identity path. Model
+readiness remains an endpoint-level decision. A Control lane in flight is
+reported independently from progress in the other lanes.
+
 ## Operator workflow
 
 Use the approved project/context, namespace and access controls. Do not print
