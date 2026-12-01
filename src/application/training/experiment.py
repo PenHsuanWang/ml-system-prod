@@ -4,9 +4,16 @@ import math
 import re
 from typing import Any
 
-from src.application.model_registry.ports import ExperimentRecord
 from src.domain.ml import MLError, canonical_json, digest
-from src.domain.training.execution import EBM_METRICS, MLP_METRICS, MetricSnapshot
+from src.domain.training.execution import (
+    EBM_METRICS,
+    MAX_EXPERIMENT_PARAMS,
+    MAX_FIT_EPOCHS,
+    MAX_PARAM_BYTES,
+    MLP_METRICS,
+    ExperimentRecord,
+    MetricSnapshot,
+)
 from src.domain.training.workloads import EBM_WORKLOAD, MLP_WORKLOAD, WorkloadContract
 
 COMMON_TRAINING = ("epochs", "batch_size", "learning_rate", "seed")
@@ -25,9 +32,6 @@ EBM_TRAINING = (
 )
 EBM_MODEL = ("channels", "kernel_sizes", "strides", "features_per_pad", "dropout", "seed_size")
 ARRAY_FIELDS = frozenset({"hidden_units", "channels", "kernel_sizes", "strides", "seed_size"})
-MAX_EXPERIMENT_PARAMS = 32
-MAX_PARAM_BYTES = 256
-MAX_FIT_EPOCHS = 1000
 
 
 def _numeric_parameter(field: str, value: Any) -> str:

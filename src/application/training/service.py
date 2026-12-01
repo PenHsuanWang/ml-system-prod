@@ -23,6 +23,7 @@ from src.domain.training.workloads import (
 
 logger = logging.getLogger(__name__)
 
+
 def _verified_spec(job: Job) -> dict[str, object]:
     try:
         value = json.loads(job.spec_json)

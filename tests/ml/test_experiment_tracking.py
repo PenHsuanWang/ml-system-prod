@@ -10,7 +10,7 @@ import pytest
 from bootstrap.ml_wiring import build_components
 from src.application.training.experiment import experiment_record
 from src.domain.ml import Conflict, MLError, digest
-from src.domain.training.execution import ExecutionHandle, MetricSnapshot
+from src.domain.training.execution import ExecutionHandle, ExperimentRecord, MetricSnapshot
 from src.domain.training.workloads import workload_for_spec
 from src.infrastructure.mlflow.tracking import HISTORY_TAG, MLflowAttemptTracker
 from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
@@ -66,7 +66,6 @@ def test_resolved_record_has_only_approved_fields_and_requires_complete_history(
 
 
 def test_local_experiment_writes_compatible_files_and_rejects_conflict(tmp_path):
-    from src.application.model_registry.ports import ExperimentRecord
     from src.infrastructure.mlflow.tracking import LocalExperimentTracker
 
     tracker = LocalExperimentTracker(tmp_path / "records")

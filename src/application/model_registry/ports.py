@@ -1,9 +1,8 @@
-from dataclasses import dataclass
 from typing import Protocol
 
 from src.domain.ml import Actor
 from src.domain.model_registry.models import Approval, Evaluation, ModelBinding
-from src.domain.training.execution import MetricSnapshot
+from src.domain.training.execution import ExperimentRecord
 from src.domain.training.models import Claim
 
 
@@ -18,13 +17,6 @@ class RegistryRepository(Protocol):
                 environment: str) -> Approval: ...
 
     def get_approval(self, actor: Actor, approval_id: str) -> Approval: ...
-
-
-@dataclass(frozen=True)
-class ExperimentRecord:
-    run_name: str
-    params: tuple[tuple[str, str], ...]
-    history: tuple[MetricSnapshot, ...]
 
 
 class ExperimentTracker(Protocol):

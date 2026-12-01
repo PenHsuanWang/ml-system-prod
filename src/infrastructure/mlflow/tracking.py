@@ -10,8 +10,8 @@ from threading import Lock
 from typing import Any
 from uuid import uuid4
 
-from src.application.model_registry.ports import ExperimentRecord
 from src.domain.ml import Conflict, TransientDependency, canonical_json, digest
+from src.domain.training.execution import ExperimentRecord
 from src.infrastructure.mlflow.diagnostics import observe_mlflow
 from src.infrastructure.mlflow.transport import (
     METRIC_BATCH_SIZE,

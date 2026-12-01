@@ -465,7 +465,11 @@ class TrainingSupervisor:
         )
         name = "tenant-" + digest(claim.job.tenant_id)[:16] + "-nn"
         version, artifact_ref = tracker.register(
-            run_id, name, result.bundle_ref, result.manifest_digest, claim.job.attempt_id,
+            run_id,
+            name,
+            result.bundle_ref,
+            result.manifest_digest,
+            claim.job.attempt_id,
             experiment=experiment,
         )
         body = {

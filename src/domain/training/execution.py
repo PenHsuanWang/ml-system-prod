@@ -4,6 +4,9 @@ MLP_METRICS = frozenset({"loss", "validation_accuracy"})
 EBM_METRICS = frozenset(
     {"loss", "cdf_anchor_loss", "lot_mean_corr_loss", "wafer_rank_loss", "reconstruction_loss"}
 )
+MAX_EXPERIMENT_PARAMS = 32
+MAX_PARAM_BYTES = 256
+MAX_FIT_EPOCHS = 1000
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,13 @@ class ExecutionObservation:
 class MetricSnapshot:
     step: int
     values: tuple[tuple[str, float], ...]
+
+
+@dataclass(frozen=True)
+class ExperimentRecord:
+    run_name: str
+    params: tuple[tuple[str, str], ...]
+    history: tuple[MetricSnapshot, ...]
 
 
 @dataclass(frozen=True)

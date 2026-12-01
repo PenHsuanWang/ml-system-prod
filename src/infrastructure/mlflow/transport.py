@@ -13,12 +13,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from src.application.training.experiment import (
-    MAX_EXPERIMENT_PARAMS,
-    MAX_FIT_EPOCHS,
-    MAX_PARAM_BYTES,
-)
 from src.domain.ml import Unavailable
+from src.domain.training.execution import MAX_EXPERIMENT_PARAMS, MAX_FIT_EPOCHS, MAX_PARAM_BYTES
 from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
 from src.infrastructure.mlflow.environment import (
     AUTH_KEYS,

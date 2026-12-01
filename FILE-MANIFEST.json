@@ -1564,8 +1564,8 @@
     },
     {
       "path": "src/application/model_registry/ports.py",
-      "bytes": 1645,
-      "sha256": "d2d99705c999981c785cd63d42ba392c694ea65c6b055922b785ce33817c2bde"
+      "bytes": 1465,
+      "sha256": "d0efb0cc64f0bf5f3d7fab12ef138e2d67202a39572e0f1dc5d4ddccad2ed7f2"
     },
     {
       "path": "src/application/model_registry/service.py",
@@ -1614,8 +1614,8 @@
     },
     {
       "path": "src/application/training/experiment.py",
-      "bytes": 5262,
-      "sha256": "c9b4f9fa26eb1f77949c179dde2edd1444b6809e2e67c0ab0e24c8dc0fb4b4ee"
+      "bytes": 5232,
+      "sha256": "412ce00b3939dbdff4254d4fc0f8b8a9ab39cb583220dd7fd7e132e887194ba3"
     },
     {
       "path": "src/application/training/outbox.py",
@@ -1634,13 +1634,13 @@
     },
     {
       "path": "src/application/training/service.py",
-      "bytes": 7684,
-      "sha256": "e16f09329fae60787fb4e649f4c8303095c72a01cb80487b01cafddd4cba90bb"
+      "bytes": 7685,
+      "sha256": "e63ed3ab9d889450d3e7898ea1b09d94a3013f23b8a1c1a766a0900f1a8824f5"
     },
     {
       "path": "src/application/training/supervisor.py",
-      "bytes": 25122,
-      "sha256": "59d4c17a367ab3588a3cd55b967334fc02e28dbe4a21fa9fec5348de606d2899"
+      "bytes": 25170,
+      "sha256": "ba4cc26c433d48da5fc3969eab9fcc457fe5ac224809f211c0f7f51794614b96"
     },
     {
       "path": "src/application/use_cases.py",
@@ -1904,8 +1904,8 @@
     },
     {
       "path": "src/domain/training/execution.py",
-      "bytes": 721,
-      "sha256": "00466302c614dc80c234adb5b86befd43a3f3e3027a4da9c43274e8c35169b56"
+      "bytes": 940,
+      "sha256": "3d0254ab337a76ffec93923feb96c9928b408ceb562ac74b95408e8da783b9c3"
     },
     {
       "path": "src/domain/training/models.py",
@@ -2199,13 +2199,13 @@
     },
     {
       "path": "src/infrastructure/mlflow/tracking.py",
-      "bytes": 16051,
-      "sha256": "66804b86914c647628cee58e0c2baf93ca20eb32c268851abea953023b4aea71"
+      "bytes": 16044,
+      "sha256": "8b014f1f6204a01141bc5abdc3fed648c022b0b57a8095426118ed3794974d26"
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
-      "bytes": 12410,
-      "sha256": "003dbd34373129852f1aa13248e81d80da29882efcb02e76ed51078ed54d9dae"
+      "bytes": 12387,
+      "sha256": "0f3cf5201d51dcf576168052f0cdd78b6dcd93955bbe9944d40d3eb6e7635eaf"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -2929,8 +2929,8 @@
     },
     {
       "path": "tests/ml/test_experiment_tracking.py",
-      "bytes": 17374,
-      "sha256": "91a3e04f3860671ff43fc72783634e94f42f688a20b59c8916740fbcdc7c340e"
+      "bytes": 17322,
+      "sha256": "9da99ac099acb7129ac0d297adb353d429804846ea6cd468a625ed0531ade7be"
     },
     {
       "path": "tests/ml/test_governance_discovery.py",
