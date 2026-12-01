@@ -47,9 +47,7 @@ class PayloadTooLargeError(BaseModel):
     )
 
 
-MANAGEMENT_AUTH_ERROR = (
-    CollectionAuthenticationError | CollectionError | PlatformErrorEnvelope
-)
+MANAGEMENT_AUTH_ERROR = CollectionAuthenticationError | CollectionError | PlatformErrorEnvelope
 MANAGEMENT_UNAVAILABLE_ERROR = CollectionError | PlatformErrorEnvelope
 IDENTITY_HTTP_ERROR = PlatformErrorEnvelope | CollectionAuthenticationError
 IDENTITY_VALIDATION_ERROR = CollectionError | PlatformErrorEnvelope
@@ -63,6 +61,8 @@ def management_responses(
     conflict: str | None = None,
     validation: str | None = None,
     capacity_exceeded: str | None = None,
+    unavailable: str | None = None,
+    gateway_timeout: str | None = None,
 ) -> dict[int | str, dict[str, Any]]:
     """Build an accurate OpenAPI error-response map for a Core Management route.
 
@@ -72,6 +72,8 @@ def management_responses(
     :param conflict: Description when HTTP 409 state or idempotency conflicts can occur.
     :param validation: Description when HTTP 422 ``SCHEMA_MISMATCH`` responses can occur.
     :param capacity_exceeded: Description when HTTP 429 ``CAPACITY_EXCEEDED`` can occur.
+    :param unavailable: Custom HTTP 503 description overriding the default read-retry guidance.
+    :param gateway_timeout: Description when HTTP 504 timeout errors (such as Catalog) can occur.
     :return: FastAPI ``responses`` mapping documenting only supported error statuses.
     """
     responses: dict[int | str, dict[str, Any]] = {
@@ -92,9 +94,8 @@ def management_responses(
             "model": PayloadTooLargeError,
         },
         503: {
-            "description": (
-                "Identity or SQL storage is unavailable. Retry with bounded backoff."
-            ),
+            "description": unavailable
+            or "Identity or SQL storage is unavailable. Retry with bounded backoff.",
             "model": MANAGEMENT_UNAVAILABLE_ERROR,
         },
     }
@@ -110,6 +111,8 @@ def management_responses(
         responses[422] = {"description": validation, "model": CollectionError}
     if capacity_exceeded is not None:
         responses[429] = {"description": capacity_exceeded, "model": CollectionError}
+    if gateway_timeout is not None:
+        responses[504] = {"description": gateway_timeout, "model": CollectionError}
     return responses
 
 

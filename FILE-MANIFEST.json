@@ -651,8 +651,6 @@
       "path": "docs/developer-guide.md",
       "bytes": 59891,
       "sha256": "b957f16a5b440c7bf949bad196950fa712744bd9b4fdcca2fb9ccce964eb4885"
-      "bytes": 59851,
-      "sha256": "69d60891a2f66932b96938539a0706ec110e8b1f7e5c023e610c51743f8ddb16"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -1368,8 +1366,6 @@
       "path": "src/api/ml_error_schemas.py",
       "bytes": 8221,
       "sha256": "1f537f2807d121d9370ba6467d3c704035353a3332816744220ef4382e06079a"
-      "bytes": 7844,
-      "sha256": "31d1223184eeba168af599af92bd13ee5fd67bfb0f5414255e028adfa542ed4f"
     },
     {
       "path": "src/api/ml_http.py",
