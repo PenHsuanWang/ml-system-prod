@@ -54,8 +54,8 @@
     },
     {
       "path": "AGENTS.md",
-      "bytes": 2241,
-      "sha256": "e800a06712565e942b4d8de610e7c889d56b01a7fd6f5edc0e107990a82ba726"
+      "bytes": 2889,
+      "sha256": "304e92976451b2d21a0199089165600de641ae41ae4b83b25ed8c24cf12ae1de"
     },
     {
       "path": "Dockerfile",
@@ -649,8 +649,8 @@
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 59565,
-      "sha256": "49606d9713d85de12458b282a8d94b1544cf7ff9c7f10029a294f22c31528c7f"
+      "bytes": 59851,
+      "sha256": "69d60891a2f66932b96938539a0706ec110e8b1f7e5c023e610c51743f8ddb16"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -804,8 +804,8 @@
     },
     {
       "path": "docs/standards/api-design-standard.md",
-      "bytes": 4676,
-      "sha256": "fe21b58d757459a0be9afd1d00674c9154fe51b1776f3e119d6788418876b83b"
+      "bytes": 7136,
+      "sha256": "f4818cdf931f27add6546b89c7e05842622ea8a290812f99aab3d0217946983d"
     },
     {
       "path": "docs/standards/documentation-standard.md",
@@ -1289,13 +1289,13 @@
     },
     {
       "path": "src/api/identity/routers.py",
-      "bytes": 3308,
-      "sha256": "71f6adb1c162b403abf386514ab7c0fc1bb919c49ba9404e11ea6cd8c824646a"
+      "bytes": 11817,
+      "sha256": "cea91dc3dad611db18e61b2f061172cf33f5e5aa0b36812474a50976ff310f89"
     },
     {
       "path": "src/api/identity/schemas.py",
-      "bytes": 1882,
-      "sha256": "e17ee28275ecdff0ba8ec0f5d981b8585f1bceb981039b9d8034c5b7959ac4bf"
+      "bytes": 4385,
+      "sha256": "c784a625bc10c67ee781f4e7d77af03d1d46f8a5c30b1435143fb4a70eb92676"
     },
     {
       "path": "src/api/ingestion/__init__.py",
@@ -1363,9 +1363,14 @@
       "sha256": "1f658c4bee5b84bc47e7627c2c1648b76873464ba5b1268c00c7765f638b05b2"
     },
     {
+      "path": "src/api/ml_error_schemas.py",
+      "bytes": 7844,
+      "sha256": "31d1223184eeba168af599af92bd13ee5fd67bfb0f5414255e028adfa542ed4f"
+    },
+    {
       "path": "src/api/ml_http.py",
-      "bytes": 9942,
-      "sha256": "a93180ad4df035ecdd6e5053e620100f3298f12776aeccf460c9e7e43192101d"
+      "bytes": 33326,
+      "sha256": "4be275575a7926a7c8a43461c5a1fdb30fed7bfa90981b944cdd443f6ad6f333"
     },
     {
       "path": "src/api/ml_platform.py",
@@ -1373,9 +1378,14 @@
       "sha256": "1f45d4637b8f1413a511bfad5840e27281e35b88b06c4836151579b83b547474"
     },
     {
+      "path": "src/api/ml_response_schemas.py",
+      "bytes": 11125,
+      "sha256": "2ddc892a889f51a18458f9e888bb22c51757e40f2455661e4e1127b26f3bb7ca"
+    },
+    {
       "path": "src/api/ml_schemas.py",
-      "bytes": 6126,
-      "sha256": "2a964eb56a01f169368b1a46fda54d6cdfc4862ba011f3fd05deaceb275eb3b2"
+      "bytes": 11472,
+      "sha256": "0a7126d71fbcbd537698501a0b11500ce0268ef4b08e3bc44d6accbf4d38f28d"
     },
     {
       "path": "src/api/prediction_catalog.py",
@@ -2971,6 +2981,11 @@
       "path": "tests/ml/test_model_governance.py",
       "bytes": 8385,
       "sha256": "01e042a46051dd79628088238d87eaf6532e44cc73b7d845c2a7a8b107f56d0c"
+    },
+    {
+      "path": "tests/ml/test_openapi_contract.py",
+      "bytes": 44936,
+      "sha256": "961d9abdbd1cfbafe94bdb58b94d83b279b0d8043d906a6e7e4660ef04715aca"
     },
     {
       "path": "tests/ml/test_platform_portal.py",
