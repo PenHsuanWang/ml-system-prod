@@ -96,11 +96,23 @@ An RWX request does not guarantee rename-no-replace, hard links, fsync or
 visibility semantics. Do not change those contracts to accommodate a backend
 that fails them; review a different backend or a separate storage-adapter design.
 
-The final reader tests sequential remount/recovery. It does not test overlapping
-publishers on different nodes, device persistence after power loss, controller
-failover, snapshots, backup/restore or HA. Those need site-specific fault
-injection and evidence from the target site. All reports retain explicit
-`power_loss_qualified: false` and `production_qualified: false`.
+The final reader tests sequential remount/recovery and attempts a write to
+prove the read-only mount. `sequential_cross_node_qualified` requires distinct
+observed writer and reader nodes. The legacy `cross_node_qualified` field
+continues to represent that sequential test.
+
+For a concurrent test, add `--concurrent --writer-node APPROVED_WRITER_NODE`
+to the RWX command above and supply a distinct `--reader-node`. The values
+are Kubernetes hostname selectors. Supply `--revision` when the pinned image
+comes from a different reviewed checkout. The runner verifies the actually
+bound RWX CSI volume and records the actual nodes and Pod UIDs. Two independent
+publisher Pods meet at both rename boundaries, verifying visibility, identical
+publisher replay, conflicting immutable publication, and shared lock
+contention and release. `concurrent_cross_node_qualified` requires both Pods
+to complete on different actual nodes. This does not certify distributed
+Local Serving ownership. All reports keep power loss and production
+qualification false. Controller failover, backups and device persistence
+require separate site evidence.
 
 ## Application storage rollout
 

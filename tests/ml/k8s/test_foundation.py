@@ -202,7 +202,7 @@ def test_native_serving_profile_scopes_secrets_and_control_token(tmp_path, monke
     assert "minikube-serving" in config["resources"][0]
     literals = config["configMapGenerator"][1]["literals"]
     assert "ML_SERVING_NAMESPACE=ml-k8s-serving-runtime" in literals
-    root = ROOT / "deploy/k8s/overlays/minikube-serving"
+    root = ROOT / "deploy/k8s/components/native-serving"
     role = next(
         r for r in yaml.safe_load_all((root / "rbac.yaml").read_text()) if r["kind"] == "Role"
     )
@@ -225,7 +225,7 @@ def test_pod_training_profile_preserves_scoped_identity_and_manual_ack(tmp_path,
         in config["configMapGenerator"][1]["literals"]
     )
     assert (directory / "serving.json").is_file()
-    root = ROOT / "deploy/k8s/overlays/minikube-training"
+    root = ROOT / "deploy/k8s/components/pod-training"
     role = next(
         r
         for r in yaml.safe_load_all((root / "training-rbac.yaml").read_text())

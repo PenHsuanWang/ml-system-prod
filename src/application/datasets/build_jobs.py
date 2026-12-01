@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, time
 from typing import Protocol
 
 from src.application.datasets.builder import EBMDatasetPreparationService, approve_build_inputs
@@ -57,7 +57,9 @@ class DatasetBuildService:
         if not 1 <= len(key) <= 128 or any(not 33 <= ord(char) <= 126 for char in key):
             raise SchemaMismatch("Idempotency-Key must be 1..128 visible ASCII characters")
         try:
-            approve_build_inputs(self.snapshots, actor, spec.inputs)
+            approve_build_inputs(
+                self.snapshots, actor, spec.inputs, builder_version=spec.builder_version
+            )
         except EBMBuildInputLimitExceeded as error:
             for dimension, observed, limit in error.overflows:
                 logger.warning(
@@ -122,6 +124,10 @@ class DatasetBuildWorker:
                 raise Forbidden("DatasetBuilder principal changed")
             return current
 
+        def check_claim() -> None:
+            if lost.is_set() or time() >= job.deadline:
+                raise Conflict("Dataset build claim expired")
+
         heartbeat = Thread(target=renew_lease, name="dataset-build-lease", daemon=True)
         heartbeat.start()
         context = job_id_context.set(job.job_id)
@@ -158,6 +164,8 @@ class DatasetBuildWorker:
                 spec.inputs,
                 spec.config,
                 authorize_publication=authorize,
+                builder_version=spec.builder_version,
+                check_claim=check_claim,
             )
         except TransientDependency:
             # If publication committed before a disconnect, this fenced write is a no-op.

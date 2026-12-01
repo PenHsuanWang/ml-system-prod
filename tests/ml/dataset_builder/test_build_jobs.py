@@ -7,6 +7,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from threading import Event
+from time import time
 from types import SimpleNamespace
 
 import httpx
@@ -19,6 +20,7 @@ from bootstrap.dataset_build_wiring import build_preparation, build_worker
 from bootstrap.ml_api import create_app
 from src.api.datasets.build_jobs import BuildRequest
 from src.application.datasets.build_jobs import DatasetBuildService
+from src.domain.datasets.ebm_native import EBM_NATIVE_BUILDER_VERSION
 from src.domain.ml import Conflict, NotFound, TransientDependency
 from src.infrastructure.datasets.ebm_builder import LocalEBMDatasetPublisher
 from src.infrastructure.ingestion.storage import raw_snapshot_writer
@@ -33,6 +35,8 @@ from src.infrastructure.persistence.dataset_build_jobs import (
 from src.infrastructure.persistence.dataset_build_schema import dataset_build_jobs
 from src.infrastructure.persistence.dataset_lineage_schema import dataset_lineage
 from src.infrastructure.persistence.ml_database import Database, audit, datasets
+from tests.ml.dataset_builder.conftest import raw_records
+from tests.ml.dataset_builder.test_native import _publish, _references
 from tests.ml.test_api import Identity
 
 JOBS = "/api/v1/datasets/build-jobs"
@@ -481,24 +485,43 @@ def test_only_known_shared_storage_errors_retry(
 
 
 @pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("builder_version", ["1.0.0", EBM_NATIVE_BUILDER_VERSION])
 def test_publication_commit_disconnect_resolves_without_duplicate_rows(
-    components, published_builder_inputs, monkeypatch, tmp_path, committed
+    components, actor, request, monkeypatch, tmp_path, committed, builder_version
 ):
-    fixture = published_builder_inputs
-    actor = fixture.operator
-    now = [1000.0]
+    if builder_version == EBM_NATIVE_BUILDER_VERSION:
+        actor, ingress, snapshots = _publish(components, actor, tmp_path, *raw_records(lot_count=3))
+        references = _references(snapshots)
+    else:
+        fixture = request.getfixturevalue("published_builder_inputs")
+        actor, ingress, references = fixture.operator, fixture.ingress, fixture.references
+    now = [time()]
     queue = SQLDatasetBuildJobs(components.database, clock=lambda: now[0])
-    service = DatasetBuildService(queue, fixture.ingress.jobs)
-    spec = BuildRequest.model_validate(request_body(fixture)).spec()
+    service = DatasetBuildService(queue, ingress.jobs)
+    spec = BuildRequest.model_validate(
+        {
+            "builder_version": builder_version,
+            "dataset_id": "async-built",
+            "version": "v1",
+            "inputs": [ref.to_dict() for ref in references],
+            "configuration": {"recipe_id": "recipe-a", "segment_id": 1},
+        }
+    ).spec()
     job = service.submit(actor, "commit-disconnect", spec)
-    worker = build_worker(components.settings, queue, tmp_path / "raw-snapshots", lambda *_: actor)
+    raw_root = ingress.store.root
+    worker = build_worker(components.settings, queue, raw_root, lambda *_: actor)
     dialect = components.database.engine.dialect
     commit, complete = dialect.do_commit, queue.complete
     armed = False
+    publications = []
+
+    def observe_publication(claim, connection, publisher, dataset, receipt):
+        complete(claim, connection, publisher, dataset, receipt)
+        publications.append((claim, receipt))
 
     def arm_commit(*args):
         nonlocal armed
-        complete(*args)
+        observe_publication(*args)
         armed = True
 
     def disconnect(connection):
@@ -521,21 +544,55 @@ def test_publication_commit_disconnect_resolves_without_duplicate_rows(
 
     observed = service.get(actor, job.job_id)
     assert observed.state == ("SUCCEEDED" if committed else "QUEUED")
+    stale, first_receipt = publications[0]
     now[0] += 5
-    assert worker.run_once() == (None if committed else job.job_id)
+    stale_service = build_preparation(
+        components.settings,
+        components.database,
+        raw_root,
+        complete_build=partial(queue.complete, stale),
+    )
+    with pytest.raises(Conflict, match="lease"):
+        stale_service.build(
+            actor,
+            spec.dataset_id,
+            spec.version,
+            spec.inputs,
+            spec.config,
+            builder_version=builder_version,
+        )
+    if committed:
+        assert worker.run_once() is None
+    else:
+        with pytest.raises(NotFound):
+            components.services.datasets.metadata(actor, spec.dataset_id, spec.version)
+        with components.database.transaction() as connection:
+            assert connection.execute(select(dataset_lineage)).first() is None
+        with monkeypatch.context() as context:
+            context.setattr(queue, "complete", observe_publication)
+            assert worker.run_once() == job.job_id
+        assert publications[1][0].token != stale.token
+        assert publications[1][1] == first_receipt
     result = service.get(actor, job.job_id)
     assert result.state == "SUCCEEDED"
     assert result.attempt_count == (1 if committed else 2)
+    assert result.receipt_digest == first_receipt.receipt_digest
     with components.database.transaction() as connection:
-        assert (
-            len(
-                connection.execute(
-                    select(datasets).where(datasets.c.dataset_key == spec.dataset_id)
-                ).all()
+        dataset_id = connection.execute(
+            select(datasets.c.id).where(datasets.c.dataset_key == spec.dataset_id)
+        ).scalar_one()
+        lineage = connection.execute(select(dataset_lineage)).mappings().one()
+        assert lineage["dataset_version_id"] == dataset_id
+        assert lineage["receipt_digest"] == first_receipt.receipt_digest
+        assert lineage["receipt_json"] == first_receipt.receipt_json
+        if builder_version == EBM_NATIVE_BUILDER_VERSION:
+            canonical_digest = first_receipt.document()["transformation"][
+                "canonical_content_digest"
+            ]
+            assert (
+                json.loads(lineage["receipt_json"])["transformation"]["canonical_content_digest"]
+                == canonical_digest
             )
-            == 1
-        )
-        assert connection.execute(select(dataset_lineage)).scalar_one() is not None
         assert list(
             connection.scalars(
                 select(audit.c.action).where(

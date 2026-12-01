@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
 from src.domain.datasets.ebm import (
@@ -122,54 +122,58 @@ class EBMDatasetBuilderV1:
         self, snapshot_set: EBMRawSnapshotSet, config: EBMDatasetBuilderConfig
     ) -> tuple[EBMDatasetMetadata, NDArray[np.float32]]:
         """Return validated metadata and unnormalized finite float32 features."""
-        import numpy as np
-
         if not isinstance(snapshot_set, EBMRawSnapshotSet) or not isinstance(
             config, EBMDatasetBuilderConfig
         ):
             raise MLError("EBM DatasetBuilder requires validated inputs and configuration")
-        traces_by_lot: dict[str, dict[tuple[str, str], FDCTraceRecord]] = {}
-        targets_by_lot: dict[str, list[WaferTargetRecord]] = {}
-        sample_ids: set[str] = set()
-        lot_wafers: set[tuple[str, str]] = set()
+        return self.build_canonical(self._records(snapshot_set), config)
 
+    @staticmethod
+    def _records(snapshot_set: EBMRawSnapshotSet) -> Iterator[FDCTraceRecord | WaferTargetRecord]:
         for resolved in sorted(
             snapshot_set.snapshots,
             key=lambda item: (item.reference.role, item.reference.snapshot_id),
         ):
             for raw in resolved.records:
-                if not isinstance(raw, Mapping):
-                    raise MLError("EBM raw records must be JSON objects")
                 if resolved.reference.role == "fdc":
-                    record = FDCTraceRecord.parse(raw)
-                    if (
-                        record.recipe_id != config.recipe_id
-                        or record.segment_id != config.segment_id
-                    ):
-                        continue
-                    key = (record.signal, record.pad)
-                    lot = traces_by_lot.setdefault(record.lot_id, {})
-                    if key in lot:
-                        raise MLError("Duplicate or conflicting EBM FDC trace")
-                    lot[key] = record
-                elif resolved.reference.role == "wafer":
-                    target = WaferTargetRecord.parse(raw)
-                    sample = target.sample
-                    if (
-                        sample.recipe_id != config.recipe_id
-                        or sample.segment_id != config.segment_id
-                    ):
-                        continue
-                    lot_wafer = (sample.lot_id, sample.wafer_id)
-                    if sample.sample_id in sample_ids or lot_wafer in lot_wafers:
-                        raise MLError("Duplicate or conflicting EBM wafer target")
-                    if len(sample_ids) >= EBM_MAX_ROWS:
-                        raise MLError("EBM DatasetBuilder selected too many wafer targets")
-                    sample_ids.add(sample.sample_id)
-                    lot_wafers.add(lot_wafer)
-                    targets_by_lot.setdefault(sample.lot_id, []).append(target)
-                else:  # The validated set currently makes this unreachable.
-                    raise MLError("Unsupported EBM RawSnapshot role")
+                    yield FDCTraceRecord.parse(raw)
+                else:
+                    yield WaferTargetRecord.parse(raw)
+
+    def build_canonical(
+        self,
+        records: Iterable[FDCTraceRecord | WaferTargetRecord],
+        config: EBMDatasetBuilderConfig,
+        *,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> tuple[EBMDatasetMetadata, NDArray[np.float32]]:
+        import numpy as np
+
+        traces_by_lot: dict[str, dict[tuple[str, str], FDCTraceRecord]] = {}
+        targets_by_lot: dict[str, list[WaferTargetRecord]] = {}
+        sample_ids: set[str] = set()
+        lot_wafers: set[tuple[str, str]] = set()
+        for record in records:
+            if isinstance(record, FDCTraceRecord):
+                if (record.recipe_id, record.segment_id) != (config.recipe_id, config.segment_id):
+                    continue
+                key = (record.signal, record.pad)
+                lot = traces_by_lot.setdefault(record.lot_id, {})
+                if key in lot:
+                    raise MLError("Duplicate or conflicting EBM FDC trace")
+                lot[key] = record
+            else:
+                sample = record.sample
+                if (sample.recipe_id, sample.segment_id) != (config.recipe_id, config.segment_id):
+                    continue
+                lot_wafer = (sample.lot_id, sample.wafer_id)
+                if sample.sample_id in sample_ids or lot_wafer in lot_wafers:
+                    raise MLError("Duplicate or conflicting EBM wafer target")
+                if len(sample_ids) >= EBM_MAX_ROWS:
+                    raise MLError("EBM DatasetBuilder selected too many wafer targets")
+                sample_ids.add(sample.sample_id)
+                lot_wafers.add(lot_wafer)
+                targets_by_lot.setdefault(sample.lot_id, []).append(record)
 
         if not traces_by_lot or not targets_by_lot:
             raise EBMBuildInputRejected(
@@ -185,6 +189,8 @@ class EBMDatasetBuilderV1:
 
         aligned_lots = []
         for lot_id in lot_ids:
+            if checkpoint is not None:
+                checkpoint()
             aligned, aligned_end = self._aligned_lot(lot_id, traces_by_lot[lot_id])
             aligned_lots.append(aligned)
             for target in targets_by_lot[lot_id]:
@@ -201,6 +207,8 @@ class EBMDatasetBuilderV1:
             ).transform_batch(aligned_lots)
         except (ValueError, OverflowError, FloatingPointError) as error:
             raise MLError("EBM FDC spectrogram generation failed") from error
+        if checkpoint is not None:
+            checkpoint()
         if (
             lot_features.dtype != np.dtype("float32")
             or lot_features.shape != (len(lot_ids), *EBM_FEATURE_SHAPE)

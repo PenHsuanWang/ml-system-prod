@@ -74,6 +74,13 @@ Verified MLflow artifact caches use disposable volumes in the relevant profiles.
 avoiding migration-version-table collisions. Stateful single-replica development
 Deployments are not an HA or backup design.
 
+The independent [Production foundation](../deployment/kubernetes-production-foundation.md)
+reuses both native runtime components with site-owned services and a bound
+CSI RWX claim. It retains the shared Control/Gateway Pod and singleton
+ownership. Its separate preflight is read-only and generates a private phased
+plan. The Minikube helper remains scoped to its disposable contexts and
+namespaces.
+
 ## Qualification boundary
 
 Preserve application-owned SQL, outbox, artifact identity, approval and route

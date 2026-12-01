@@ -12,11 +12,14 @@ from sqlalchemy import select, update
 
 from bootstrap.ml_control_lanes import run_lanes
 from src.application.training.reconciliation import TrainingReconciler
-from src.domain.ml import CapacityExceeded, Conflict
-from src.domain.training.execution import ExecutionHandle
-from src.infrastructure.persistence.ml_database import attempts, outbox
+from src.domain.ml import CapacityExceeded, Conflict, canonical_json
+from src.domain.training.execution import ExecutionHandle, MetricSnapshot, TrainingOutput
+from src.infrastructure.mlflow.finalization import MLflowFinalization
+from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
+from src.infrastructure.persistence.ml_database import attempts, jobs, outbox
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
 from src.infrastructure.persistence.ml_training import SQLTrainingRepository
+from src.infrastructure.persistence.tracking_operations import row
 
 
 def submit(components, actor, intent, key):
@@ -132,6 +135,70 @@ def test_malformed_reference_keeps_reservation_and_next_record_progresses(
         assert not connection.scalar(
             select(attempts.c.physical_stopped).where(attempts.c.id == a.attempt_id)
         )
+
+
+def test_invalid_experiment_evidence_keeps_control_and_deadlines_running(
+    components, actor, intent, monkeypatch, caplog
+):
+    job, command = submit(components, actor, intent, "invalid-experiment")
+    other, _ = submit(components, actor, intent, "deadline-can-progress")
+    training = components.training
+    supervisor = components.supervisor()
+    tracking = MLflowFinalization(MLflowExperimentTracker("http://127.0.0.1:1"), training)
+    monkeypatch.setattr(supervisor, "tracking", tracking)
+    owner = training.claim(command)
+    handle = ExecutionHandle(
+        "stopped-fit",
+        "/synthetic",
+        canonical_json(
+            {
+                "execution_id": "stopped-fit",
+                "attempt_id": job.attempt_id,
+            }
+        ),
+    )
+    training.prepare_execution(owner, canonical_json(asdict(handle)))
+    training.execution_stopped(owner)
+    tracker = tracking.begin(owner)
+    assert tracker.journal.dispatch("RUN", "f" * 64)
+    with components.database.transaction() as connection:
+        connection.execute(
+            update(attempts).where(attempts.c.id == job.attempt_id).values(heartbeat_at=0)
+        )
+        connection.execute(update(jobs).where(jobs.c.id == other.job_id).values(queue_deadline=0))
+        journal = dict(row(connection, job.attempt_id, "RUN"))
+    result = TrainingOutput("/synthetic/bundle", "a" * 64, (MetricSnapshot(9, ()),), "b" * 64)
+    monkeypatch.setattr(supervisor.executor, "result", lambda _: result)
+    reconciler = TrainingReconciler(training, supervisor, 4)
+    observed = threading.Event()
+
+    def recover():
+        outcome = reconciler.tick()
+        assert outcome == (1, True)
+        assert reconciler.tick() == (0, False)
+        observed.set()
+        return outcome
+
+    def deadlines():
+        assert observed.wait(5)
+        return training.expire_queued(), False
+
+    run_lanes({"training": recover, "deadlines": deadlines}, threading.Event(), once=True)
+    blocked = training.get(job.job_id)
+    assert blocked.state == "NEEDS_RECONCILIATION"
+    assert blocked.error_code == "EXPERIMENT_EVIDENCE_INVALID"
+    assert training.get(other.job_id).state == "FAILED"
+    with components.database.transaction() as connection:
+        attempt = (
+            connection.execute(select(attempts).where(attempts.c.id == job.attempt_id))
+            .mappings()
+            .one()
+        )
+        assert attempt["owner_token"] is None and attempt["physical_stopped"]
+        assert attempt["execution_ref"] == canonical_json(asdict(handle))
+        assert attempt["result_json"] == canonical_json(asdict(result))
+        assert dict(row(connection, job.attempt_id, "RUN")) == journal
+    assert any(getattr(item, "error_code", None) == blocked.error_code for item in caplog.records)
 
 
 def test_deferral_survives_relay_restart_and_lost_confirmation(

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from src.domain.datasets.ebm import EBMDatasetMetadata
@@ -6,8 +7,9 @@ from src.domain.datasets.ebm_builder import (
     EBMDatasetBuildResult,
     EBMRawSnapshotSet,
 )
+from src.domain.datasets.ebm_native import CanonicalTransformation
 from src.domain.datasets.models import DatasetVersion
-from src.domain.ingestion.models import RawSnapshot
+from src.domain.ingestion.models import ExtractionLimits, RawSnapshot
 from src.domain.ml import Actor
 from src.domain.pagination import CollectionWindow
 
@@ -21,13 +23,25 @@ class PublishedRawSnapshotCatalog(Protocol):
 
 
 class RawSnapshotReader(Protocol):
-    def read_records(self, snapshot: RawSnapshot) -> tuple[dict[str, Any], ...]: ...
+    def read_records(
+        self, snapshot: RawSnapshot, *, limits: ExtractionLimits | None = None
+    ) -> tuple[dict[str, Any], ...]: ...
 
 
 class EBMDatasetTransformer(Protocol):
     def build(
         self, snapshot_set: EBMRawSnapshotSet, config: EBMDatasetBuilderConfig
     ) -> tuple[EBMDatasetMetadata, Any]: ...
+
+
+class EBMNativeTransformer(Protocol):
+    def build(
+        self,
+        snapshot_set: EBMRawSnapshotSet,
+        config: EBMDatasetBuilderConfig,
+        *,
+        checkpoint: Callable[[], None],
+    ) -> tuple[EBMDatasetMetadata, Any, CanonicalTransformation]: ...
 
 
 class EBMDatasetPublisher(Protocol):
@@ -40,6 +54,10 @@ class EBMDatasetPublisher(Protocol):
         config: EBMDatasetBuilderConfig,
         metadata: EBMDatasetMetadata,
         spectrograms: Any,
+        *,
+        transformation: CanonicalTransformation | None = None,
+        checkpoint: Callable[[], None] | None = None,
+        authorize_publication: Callable[[], Actor] | None = None,
     ) -> EBMDatasetBuildResult: ...
 
 

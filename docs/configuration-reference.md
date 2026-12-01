@@ -167,6 +167,12 @@ remain unchanged and missing SQL provenance stays incomplete. See
 
 ## Role startup and operation dependencies
 
+The production entrypoint supports `ML_RUNTIME_HOME_ROOT` as an absolute,
+owned, nonsymlink root for its `runtime-homes/<role>` directory. The default is
+`ML_EXECUTION_ROOT`. The independent Production Kubernetes profile sets it to
+`/tmp` and retains the durable execution root. See its [private preparation
+and operator inputs](deployment/kubernetes-production-foundation.md#prepare-privately).
+
 Production reads credentials from the role's private JSON. The process checks
 its built source revision and creates an owned mode-0700 HOME under the approved
 execution root before executing the role command. Existing dataset and execution
@@ -235,7 +241,7 @@ Gateway and Serving probes continue to use direct HTTP.
 | Cancellation, execution adapter | `ML_CANCEL_GRACE_SECONDS` 5 s | Physical stop uses adapter-specific verification. Expiry alone provides no stop evidence. |
 | Broker ACK and deferral, Worker and Outbox | `ML_ACK_TIMEOUT_MS` 1,800,000 ms; deferral uses stale threshold | ACK timeout governs broker delivery. Durable deferral preserves the original command. Control reconciles ownership independently. |
 | Taskiq Worker | Compose and Kubernetes base task wait 330 s; Pod Training overlay task wait 60 s and shutdown bound 90 s | Starts at Worker drain. Container grace can expire first. No transport result follows from a shutdown timeout. |
-| MLflow helper | HTTP request 5 s maximum; 12 s metadata and 30 s artifact/metrics wall budgets | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
+| MLflow helper | HTTP request 5 s maximum; 12 s metadata and history observation, 30 s artifact and metric/parameter batch writes | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
 | SQL runtime engine | 5 s pool/connect/lock; 15 s statement and TCP user timeout | Limits apply to individual actions. Multi-step readiness and transactions have multiple actions. |
 | Gateway HTTP and Local readiness | 10 s HTTPX; 2 s local probe | HTTP client operation timeouts. Route and runtime ownership checks still apply. |
 | Serving inference | `ML_PREDICTION_TIMEOUT_SECONDS` 5 s | Finite positive timeout checked before model loading. Physical capacity remains owned until the work finishes. |
@@ -245,3 +251,24 @@ Gateway and Serving probes continue to use direct HTTP.
 
 Use [lifecycle diagnostics](runtime-observability.md) to distinguish managed
 drain from interrupted shutdown. Application deadlines do not extend on restart.
+
+## Native EBM build profile
+
+| Budget | Builder 2.0.0 |
+| --- | ---: |
+| Aggregate raw input | 16 MiB, 50,000 rows, 32 snapshots |
+| Exact native JSONL line including newline | 4,096 bytes |
+| FDC trace groups, selected Lots | 280 groups, 10 Lots |
+| Observations per trace | 1,024, within the aggregate row budget |
+| Native wafer rows | 512 |
+| Canonical serialized records and version header | 8 MiB |
+| Materialized feature array | 15,998,976 bytes at 512 samples |
+| Cooperative build window | 120 seconds |
+
+These fixed budgets apply after ingestion and to the explicit native version.
+Builder 1.0.0 retains its canonical-record budget. The worker deployment
+continues to use its existing 2 GiB limit. The native worker checks time and
+ownership at stage boundaries. Numeric operations can run between checkpoints.
+The SQL lease/deadline fence and current authorization still govern catalog
+publication. Use bounded source predicates to partition at complete Lot
+boundaries.

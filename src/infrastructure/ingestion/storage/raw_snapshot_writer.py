@@ -410,7 +410,14 @@ class LocalRawSnapshotStore:
         except (ValueError, TypeError, KeyError, IngestionError) as error:
             raise SnapshotInvalid("Invalid immutable raw snapshot manifest") from error
 
-    def lookup(self, tenant_id: str, snapshot_id: str, manifest_digest: str) -> RawSnapshot | None:
+    def lookup(
+        self,
+        tenant_id: str,
+        snapshot_id: str,
+        manifest_digest: str,
+        *,
+        limits: ExtractionLimits | None = None,
+    ) -> RawSnapshot | None:
         sha256(manifest_digest)
         path = self._final(tenant_id, snapshot_id)
         identity_observed = False
@@ -427,9 +434,11 @@ class LocalRawSnapshotStore:
             snapshot = self._snapshot(_json(data), manifest_digest, path)
             if snapshot.tenant_id != tenant_id or snapshot.snapshot_id != snapshot_id:
                 raise SnapshotInvalid("Raw snapshot identity does not match its storage location")
-            limits = ExtractionLimits(
+            limits = limits or ExtractionLimits(
                 max_bytes=_MAX_BYTES, max_records=1_000_000, max_line_bytes=4 * 1024 * 1024
             )
+            if snapshot.size_bytes > limits.max_bytes or snapshot.record_count > limits.max_records:
+                raise SnapshotInvalid("Raw snapshot metadata exceeds its input limits")
             if _evidence(path, limits) != (
                 snapshot.content_digest,
                 snapshot.size_bytes,
@@ -447,26 +456,32 @@ class LocalRawSnapshotStore:
         except OSError as error:
             raise SnapshotInvalid("Immutable raw snapshot cannot be verified") from error
 
-    def verify(self, snapshot: RawSnapshot) -> RawSnapshot:
+    def verify(
+        self, snapshot: RawSnapshot, *, limits: ExtractionLimits | None = None
+    ) -> RawSnapshot:
         expected = self._final(snapshot.tenant_id, snapshot.snapshot_id) / "manifest.json"
         if Path(snapshot.snapshot_ref) != expected:
             raise SnapshotInvalid("Raw snapshot reference is outside the approved store")
-        actual = self.lookup(snapshot.tenant_id, snapshot.snapshot_id, snapshot.manifest_digest)
+        actual = self.lookup(
+            snapshot.tenant_id, snapshot.snapshot_id, snapshot.manifest_digest, limits=limits
+        )
         if actual is None or actual != snapshot:
             raise SnapshotInvalid("Raw snapshot metadata does not match the immutable artifact")
         return actual
 
-    def read_records(self, snapshot: RawSnapshot) -> tuple[dict[str, Any], ...]:
+    def read_records(
+        self, snapshot: RawSnapshot, *, limits: ExtractionLimits | None = None
+    ) -> tuple[dict[str, Any], ...]:
         """Return verified JSONL records from this store's immutable snapshot namespace."""
 
         try:
-            snapshot = self.verify(snapshot)
+            snapshot = self.verify(snapshot, limits=limits)
         except SnapshotInvalid as error:
             # lookup preserves its ingestion error contract and chains read failures.
             raise_if_transient_storage_error(error.__cause__)
             raise
         path = self._final(snapshot.tenant_id, snapshot.snapshot_id)
-        limits = ExtractionLimits(
+        limits = limits or ExtractionLimits(
             max_bytes=_MAX_BYTES,
             max_records=1_000_000,
             max_line_bytes=4 * 1024 * 1024,
@@ -474,7 +489,7 @@ class LocalRawSnapshotStore:
         try:
             with relative_file_fd(path, _PART_NAME) as descriptor:
                 before = os.fstat(descriptor)
-                if not 0 < before.st_size <= limits.max_bytes:
+                if not 0 < before.st_size == snapshot.size_bytes <= limits.max_bytes:
                     raise SnapshotInvalid("Raw snapshot payload exceeds its size limit")
                 checksum = hashlib.sha256()
                 total = 0

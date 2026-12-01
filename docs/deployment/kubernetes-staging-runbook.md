@@ -144,6 +144,15 @@ qualification entry point; health/TLS smoke does not replace its evidence.
 
 ## 5. Operational limits and handoff
 
+The reference RabbitMQ Deployment mounts broker state on its own PVC and
+uses the default node identity derived from the Pod hostname. Pod recreation
+can select a different broker database directory despite retaining the PVC.
+Avoid assuming durable queue/message recovery across recreation. Existing
+PVCs require a separately approved broker identity and data migration plan.
+Qualify stable naming on a fresh disposable claim and verify vhosts, grants,
+queues and confirmed messages after a normal restart before adopting any
+identity change.
+
 - Fixed two global serving reservations, with rollout headroom required.
 - Control/Gateway share networking and files; shared networking does not share PID namespaces.
 - The idle-role smoke does not exercise native Serving or cross-Pod Training recovery. Use the corresponding runtime procedures.

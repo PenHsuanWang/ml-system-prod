@@ -330,7 +330,10 @@ and `Idempotency-Key`, then follow the returned status/result URLs. Discovery ne
 data nor proves that a table is currently reachable. Select snapshots for all approved input roles and retain
 their exact manifest digests. Submit an explicit [dataset build job](#dataset-build-jobs)
 or use the authorized operator CLI after checking current builder inputs.
-Successful builds register the dataset and verified receipt together in SQL.
+The native builder (2.0.0) registers the dataset and verified receipt together in SQL.
+The synchronous CLI can replay an identical native receipt. If an existing dataset
+version has no verified lineage, select a new version for the native build, even
+when the feature bytes match. A receipt file alone does not establish catalog lineage.
 
 After a synthetic `built`, `v1` dataset has been published, a reader can discover and inspect it:
 
@@ -476,6 +479,11 @@ values, and units for those values are unspecified. Final evaluation metrics rem
 existing model registry. A metrics response can contain recorded fit output even when a later
 evaluation or registration failed. Check the job state separately.
 
+The Supervisor publishes approved MLflow parameters and epoch history after the
+fit output is checkpointed. Live local progress can advance before any remote
+run or metric is available. For missing or conflicting remote history, inspect
+the exact attempt and original result using the [post-fit tracking contract](dependency-recovery.md#post-fit-experiment-tracking).
+
 Authentication failure is 401. Recipe/profile reads return 403 without `ml:train`. Unknown
 recipes or invisible job details return 404. Invalid query fields, state or bounds return 422.
 Unavailable or invalid stored evidence returns 503 with the existing retryable error envelope.
@@ -569,6 +577,11 @@ and an aggregate build limit violation returns 400. A full tenant queue returns 
 For a dependency outage or ambiguous submission, retry using the original key.
 
 1. List published snapshots using `GET /api/v1/ingestion/snapshots`. Select unique inputs matching the builder's published input roles, aggregate limits, schemas and output shape. The builder validates the inner records and publishes an immutable dataset.
+
+   Builder `1.0.0` is the default for canonical records. Select `2.0.0`
+   explicitly for [native scalar rows](databricks-ingestion-runbook.md#native-ebm-dataset-builds).
+   Both versions publish the same EBM feature schema. The native receipt separately
+   reports original input counts and selected canonical observations and targets.
 2. Read builder detail and copy its `submit_example`. Replace each snapshot ID and manifest
    digest with the selected values, select a new dataset ID/version, and set the requested
    builder-specific configuration. Submit with a visible ASCII `Idempotency-Key` of 1–128 characters.

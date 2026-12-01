@@ -31,6 +31,10 @@ jobs:
           echo "$RUNNER_TEMP/k8s-bin" >> "$GITHUB_PATH"
       - name: Build actual runtime, bounded operator and source-pinned infrastructure
         run: |
+          timeout 15s df -h . /var/lib/docker || true
+          timeout 30s docker system df || true
+          minikube version
+          kubectl version --client
           docker build -f Dockerfile.ml --target production --build-arg "ML_RELEASE_CODE_REVISION=$ML_K8S_SOURCE_REVISION" -t ml-k8s-acceptance:ci .
           docker build -f Dockerfile.ml --target k8s-acceptance --build-arg "ML_RELEASE_CODE_REVISION=$ML_K8S_SOURCE_REVISION" -t ml-k8s-acceptance-tools:ci .
           docker build -f Dockerfile.mlflow -t ml-k8s-mlflow:ci .
@@ -39,9 +43,12 @@ jobs:
       - name: Start a disposable single-node cluster and load exact images
         run: |
           minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version=v1.37.2 --cpus=2 --memory=6144
+          timeout 15s kubectl --context=minikube version || true
           for image in ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci ml-k8s-minio:ci ml-k8s-mc:ci postgres:17 rabbitmq:4.4-management redis:7 mongo:7 nginx:1.28-alpine; do
+            echo "Loading $image"
             docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
             minikube -p minikube image load "$image"
+            echo "Loaded $image"
           done
       - name: Prepare private namespace and immutable manifest locks
         run: |
@@ -56,7 +63,13 @@ jobs:
         if: always()
         run: |
           mkdir -p var/k8s-acceptance-evidence
-          kubectl --context=minikube --namespace=ml-k8s-acceptance get pods -o wide > var/k8s-acceptance-evidence/pods.txt 2>&1 || true
+          {
+            timeout 15s df -h . /var/lib/docker || true
+            timeout 30s docker system df || true
+            timeout 15s minikube -p minikube status || true
+            timeout 15s kubectl --context=minikube version || true
+          } > var/k8s-acceptance-evidence/bootstrap.txt 2>&1
+          timeout 15s kubectl --context=minikube --namespace=ml-k8s-acceptance get pods -o wide > var/k8s-acceptance-evidence/pods.txt 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -65,6 +78,7 @@ jobs:
             var/k8s-acceptance-evidence/result.json
             var/k8s-acceptance-evidence/training.json
             var/k8s-acceptance-evidence/pods.txt
+            var/k8s-acceptance-evidence/bootstrap.txt
             var/k8s-acceptance/smoke.json
             var/k8s-acceptance-images.json
             var/k8s-acceptance-tools.txt

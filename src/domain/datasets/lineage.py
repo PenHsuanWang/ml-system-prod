@@ -2,13 +2,24 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, cast
 
+from src.domain.datasets.build_jobs import MAX_INPUT_BYTES
 from src.domain.datasets.ebm_builder import (
     EBM_DATASET_BUILDER_ID,
     EBM_DATASET_BUILDER_VERSION,
     EBMDatasetBuilderConfig,
+)
+from src.domain.datasets.ebm_native import (
+    EBM_NATIVE_BUILDER_VERSION,
+    EBM_NATIVE_RECEIPT,
+    NATIVE_LOTS,
+    NATIVE_ROWS,
+    NATIVE_TRACE_OBSERVATIONS,
+    NATIVE_WAFERS,
+    TRACES_PER_LOT,
+    CanonicalTransformation,
 )
 from src.domain.ingestion.models import identifier, sha256
 from src.domain.ml import SchemaMismatch, canonical_json
@@ -31,6 +42,41 @@ INPUT_KEYS = frozenset(
 )
 
 
+def _validate_transformation(value: dict[str, Any]) -> None:
+    recorded = value["transformation"]
+    evidence = CanonicalTransformation(
+        **{field.name: recorded[field.name] for field in fields(CanonicalTransformation)}
+    )
+    sha256(evidence.canonical_content_digest)
+    counts = [
+        getattr(evidence, field.name)
+        for field in fields(evidence)
+        if field.name != "canonical_content_digest"
+    ]
+    if any(type(count) is not int or count <= 0 for count in counts):
+        raise ValueError
+    inputs = value["inputs"]
+    if (
+        recorded != evidence.to_dict()
+        or evidence.native_fdc_rows
+        != sum(item["record_count"] for item in inputs if item["role"] == "fdc")
+        or evidence.native_wafer_rows
+        != sum(item["record_count"] for item in inputs if item["role"] == "wafer")
+        or evidence.native_fdc_rows + evidence.native_wafer_rows > NATIVE_ROWS
+        or sum(item["size_bytes"] for item in inputs) > MAX_INPUT_BYTES
+        or not 3 <= evidence.selected_lots <= NATIVE_LOTS
+        or not evidence.selected_lots
+        <= evidence.selected_wafers
+        <= evidence.native_wafer_rows
+        <= NATIVE_WAFERS
+        or evidence.canonical_traces != evidence.selected_lots * TRACES_PER_LOT
+        or not evidence.canonical_traces * 2
+        <= evidence.selected_observations
+        <= min(evidence.native_fdc_rows, evidence.canonical_traces * NATIVE_TRACE_OBSERVATIONS)
+    ):
+        raise ValueError
+
+
 @dataclass(frozen=True)
 class DatasetBuildReceipt:
     receipt_json: str
@@ -45,20 +91,24 @@ class DatasetBuildReceipt:
             raise SchemaMismatch("Dataset build receipt digest mismatch")
         try:
             value = json.loads(self.receipt_json)
-            if set(value) != {
+            native = value["receipt_version"] == EBM_NATIVE_RECEIPT
+            expected_fields = {
                 "receipt_version",
                 "builder",
                 "tenant_id",
                 "dataset",
                 "inputs",
                 "configuration",
-            }:
+            }
+            if native:
+                expected_fields.add("transformation")
+            if set(value) != expected_fields:
                 raise ValueError
-            if value["receipt_version"] != "ebm-dataset-build-receipt-v1":
+            if not native and value["receipt_version"] != "ebm-dataset-build-receipt-v1":
                 raise ValueError
             if value["builder"] != {
                 "id": EBM_DATASET_BUILDER_ID,
-                "version": EBM_DATASET_BUILDER_VERSION,
+                "version": EBM_NATIVE_BUILDER_VERSION if native else EBM_DATASET_BUILDER_VERSION,
             }:
                 raise ValueError
             identifier(value["tenant_id"])
@@ -98,6 +148,8 @@ class DatasetBuildReceipt:
                 seen.add(item["snapshot_id"])
             if {item["role"] for item in inputs} != {"fdc", "wafer"}:
                 raise ValueError
+            if native:
+                _validate_transformation(value)
             config = value["configuration"]
             expected_policies = {
                 "raw_input_schema": "ebm-raw-input-v1",

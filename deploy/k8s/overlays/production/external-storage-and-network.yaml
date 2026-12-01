@@ -1,0 +1,19 @@
+# Production references a prepared ml-runtime claim. It never manages that claim.
+$patch: delete
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ml-runtime
+---
+# The production preflight supplies destination-scoped API and dependency egress.
+$patch: delete
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: serving-controller-api
+---
+$patch: delete
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: training-supervisor-api

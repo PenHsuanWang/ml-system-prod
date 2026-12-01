@@ -23,6 +23,10 @@ in [source management](runtime-source-management.md) and
 [`DatasetBuildService` and `DatasetBuildWorker`](../src/application/datasets/build_jobs.py)
 separate HTTP admission from compute. SQL stores the request, lease and result.
 Worker execution rechecks the original actor and referenced input snapshots.
+The [native transformer](../src/plugins/features/ebm_canonical_transform_v1.py)
+runs only for builder 2.0.0 after verified reads. It sends derived canonical
+records to the same feature and split code as 1.0.0. Its v2 receipt preserves the
+original source references and separately binds derived content and counts.
 The builder publishes immutable files with a receipt. The [SQL catalog](../src/infrastructure/persistence/ml_datasets.py)
 verifies registration and binds dataset version, lineage and successful job
 publication through the live lease. Removed permissions, lease loss and deadlines
@@ -109,7 +113,12 @@ With MLflow enabled, [`TrackingJournal` and `SQLTrackingSync`](../src/infrastruc
 record scoped run/version mutations and recoverable FINISH. The Supervisor
 uses [`MLflowFinalization`](../src/infrastructure/mlflow/finalization.py), and
 the bounded [transport](../src/infrastructure/mlflow/transport.py) preserves
-ambiguity when a remote action may have been sent. SQL success and its pending
+ambiguity when a remote action may have been sent. The
+[post-fit experiment projection](../src/application/training/experiment.py)
+uses the resolved spec and immutable output to derive authorized parameters
+and complete metric history. The verified run retains the original mutation
+identity when the tracker reconciles new metadata and history before upload.
+SQL success and its pending
 FINISH obligation commit together. Control's independent Tracking lane later verifies and synchronizes
 the remote run, separately from Training, Deployment and queue deadlines. The [recovery guide](dependency-recovery.md) covers
 authorization and historical qualification. The local tracker uses local

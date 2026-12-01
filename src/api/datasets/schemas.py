@@ -101,14 +101,38 @@ class ReceiptConfiguration(BaseModel):
     feature_version: Literal["fdc_spectrogram_v1"]
 
 
-class BuildReceipt(BaseModel):
+class ReceiptFields(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    receipt_version: Literal["ebm-dataset-build-receipt-v1"]
     builder: BuilderIdentity
     tenant_id: str
     dataset: ReceiptDataset
     inputs: list[ReceiptInput]
     configuration: ReceiptConfiguration
+
+
+class BuildReceipt(ReceiptFields):
+    receipt_version: Literal["ebm-dataset-build-receipt-v1"]
+
+
+class TransformationEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: Literal["ebm-canonical-transform"]
+    version: Literal["1.0.0"]
+    input_contract: Literal["ebm-native-row-v1"]
+    canonical_contract: Literal["ebm-raw-input-v1"]
+    quality_policy: Literal["ebm-native-strict-v1"]
+    canonical_content_digest: str
+    native_fdc_rows: int
+    native_wafer_rows: int
+    selected_observations: int
+    canonical_traces: int
+    selected_lots: int
+    selected_wafers: int
+
+
+class NativeBuildReceipt(ReceiptFields):
+    receipt_version: Literal["ebm-dataset-build-receipt-v2"]
+    transformation: TransformationEvidence
 
 
 class DatasetLineage(BaseModel):
@@ -124,4 +148,4 @@ class DatasetLineage(BaseModel):
     receipt_digest: str | None = Field(
         description="Canonical receipt SHA-256; withheld for incomplete or restricted evidence."
     )
-    receipt: BuildReceipt | None
+    receipt: BuildReceipt | NativeBuildReceipt | None
