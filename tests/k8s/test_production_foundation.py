@@ -213,6 +213,23 @@ def test_rejects_unqualified_contracts(site_inputs, case):
     assert not output.exists()
 
 
+@pytest.mark.parametrize("case", ["adapter", "infrastructure"])
+def test_preflight_rejects_misrendered_template(site_inputs, monkeypatch, case):
+    _, inputs, output, _ = site_inputs
+    rendered = list(yaml.safe_load_all(production.kubectl("kustomize", str(production.PROFILE))))
+    if case == "adapter":
+        config = next(doc["data"] for doc in rendered if doc["metadata"]["name"] == "ml-runtime")
+        config["ML_SERVING_BACKEND"] = "local"
+        reason = "native release profile"
+    else:
+        rendered.append({"kind": "Deployment", "metadata": {"name": "postgres"}})
+        reason = "Unexpected resource"
+    monkeypatch.setattr(production, "kubectl", lambda *_: yaml.safe_dump_all(rendered))
+    with pytest.raises(production.PreflightError, match=reason):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("invalid", [False, True])
 def test_live_storage_inspection_is_read_only_and_checks_claim_uid(
     site_inputs, monkeypatch, invalid

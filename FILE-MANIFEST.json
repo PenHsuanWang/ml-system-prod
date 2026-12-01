@@ -2609,8 +2609,8 @@
     },
     {
       "path": "tests/k8s/test_production_foundation.py",
-      "bytes": 13488,
-      "sha256": "871a254e861caaa6f3e513cfde14f02e97b398af6ecc8a6420cfc2e36db9797b"
+      "bytes": 14343,
+      "sha256": "f0db3a4bb7a3e54e7124d2fb87ed471cc0c07402d3767ee85ec64607e99f868c"
     },
     {
       "path": "tests/ml/__init__.py",
