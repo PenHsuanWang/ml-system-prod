@@ -1120,6 +1120,24 @@ if __name__ == "__main__":
         for (method, path), op_id in expected_gateway_ops.items():
             assert path in pred_spec["paths"], f"Missing required Gateway path: {path}"
             assert pred_spec["paths"][path][method]["operationId"] == op_id
+
+        # Verify integrated PR #36 Dataset Builder v1/v2 and lineage receipt union schemas.
+        schemas = mgmt_spec["components"]["schemas"]
+        builder_ver = schemas["BuildRequest"]["properties"]["builder_version"]
+        assert builder_ver["enum"] == ["1.0.0", "2.0.0"]
+        assert builder_ver["default"] == "1.0.0"
+        assert "native_limits" in schemas["BuilderDetail"]["properties"]
+        assert "NativeBuildReceipt" in schemas
+        assert "TransformationEvidence" in schemas
+        receipt_refs = {
+            item.get("$ref")
+            for item in schemas["DatasetLineage"]["properties"]["receipt"]["anyOf"]
+            if "$ref" in item
+        }
+        assert receipt_refs == {
+            "#/components/schemas/BuildReceipt",
+            "#/components/schemas/NativeBuildReceipt",
+        }
     finally:
         proc.terminate()
         try:

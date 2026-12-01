@@ -50,8 +50,8 @@ python scripts/export_openapi.py \
 Interpret `manifest.json` fields strictly:
 
 - **`deployment_profile`:** Optional routes depend on server configuration. Do not use a schema exported from one profile (for example, base Management without ingestion) to drive a deployment running a different profile.
-- **`provenance_status` (`VERIFIED` vs. `UNVERIFIED`):** Local exports without build/container evidence — or self-declared JSON files supplied outside a matching trusted CI run (`GITHUB_ACTIONS=true` with matching `GITHUB_RUN_ID`) — are marked `UNVERIFIED` with `source_revision: null` and cannot satisfy `--require-verified-provenance`. CI Compose acceptance exports bind the exact checked-out Git revision and verify that running container local Docker image IDs match the Compose-built image IDs (`local_docker_image_id`, not registry digests) to achieve `VERIFIED`.
-- **Integrity vs. authenticity:** Offline `--verify-only` checks SHA-256 byte integrity, OpenAPI structure, and internal manifest provenance consistency; it does not provide cryptographic publisher authentication or supply-chain signatures.
+- **`provenance_status` (`VERIFIED` vs. `UNVERIFIED`):** Local exports without build/container evidence — or self-declared JSON files supplied outside a matching CI run (`GITHUB_ACTIONS=true` with matching `GITHUB_RUN_ID`) — are marked `UNVERIFIED` with `source_revision: null` and cannot satisfy `--require-verified-provenance`. CI Compose acceptance builds the stack images once, records the checked-out Git revision (`git rev-parse HEAD`) and built local Docker image IDs (`local_docker_image_id`, not registry digests) before container startup, starts services with `--no-build`, and compares the running containers' `.Image` IDs against those independently recorded expected build image IDs before exporting `VERIFIED` provenance.
+- **Contextual CI evidence and integrity boundaries:** GitHub Actions environment variables (`GITHUB_ACTIONS`, `GITHUB_RUN_ID`) serve as contextual execution evidence, not cryptographic proof of execution origin. Offline `--verify-only` checks SHA-256 byte integrity, OpenAPI structure, and internal manifest consistency; it does not provide cryptographic publisher authentication or supply-chain signatures.
 
 ## 2. Frontend Architecture Boundary
 
@@ -206,6 +206,17 @@ Dataset builds are explicit asynchronous operations and are never triggered auto
 
 Pass the exact `snapshot_id` and `manifest_digest` returned by published raw snapshot metadata when submitting a dataset build.
 
+### Builder versions (`1.0.0` vs. `2.0.0`), native inputs, and lineage receipts
+
+- **Version discovery and per-version schemas:** `GET /api/v1/datasets/builders` returns both approved versions of `ebm-dataset-builder`:
+  - **`1.0.0`** (`input_schema_version: "ebm-raw-input-v1"`): canonical raw JSONL input contract; remains the backward-compatible default when `builder_version` is omitted on `POST /api/v1/datasets/build-jobs`.
+  - **`2.0.0`** (`input_schema_version: "ebm-native-row-v1"`): native tabular row input contract with integrated canonical transformation (`ebm-canonical-transform` `1.0.0`) prior to dataset building; requires explicit `"builder_version": "2.0.0"`.
+  Query `GET /api/v1/datasets/builders/{builder_id}/versions/{version}` before rendering a submission form to obtain the version-specific `request_schema`, `submit_example`, `input_roles` (`["fdc", "wafer"]`), aggregate bounds (`max_input_snapshots`, `max_input_bytes`, `max_input_records`), and (for `2.0.0` only) `native_limits` (`row_bytes`, `trace_groups`, `selected_lots`, `observations_per_trace`, `wafer_rows`, `canonical_bytes`, `feature_array_bytes`, `build_seconds`). For detailed canonical transformation rules, see [data-ingress-implementation.md](data-ingress-implementation.md) and [ADR 025](adr/025-self-service-and-dataset-build.md).
+- **Expanded lineage receipt union:** `GET /api/v1/datasets/{dataset_id}/versions/{version}/lineage` returns `DatasetLineage.receipt` as `BuildReceipt | NativeBuildReceipt | None`:
+  - `BuildReceipt` (`receipt_version: "ebm-dataset-build-receipt-v1"`) records v1.0.0 builds.
+  - `NativeBuildReceipt` (`receipt_version: "ebm-dataset-build-receipt-v2"`) extends the shared receipt fields with `transformation: TransformationEvidence` (`id: "ebm-canonical-transform"`, `version: "1.0.0"`, `input_contract`, `canonical_contract`, `quality_policy`, `canonical_content_digest`, and selected row/trace/lot/wafer counts).
+- **Generated-client compatibility:** Because `BuildRequest.builder_version` is an enum (`"1.0.0" | "2.0.0"`), `BuilderDetail.native_limits` is omitted on v1 responses (`response_model_exclude_none=True`), and `DatasetLineage.receipt` is a tagged union keyed by `receipt_version`, regenerate typed clients from the latest verified OpenAPI bundle and narrow receipt handling on `receipt.receipt_version` with a safe fallback for future versions.
+
 ## 9. Training Workflow
 
 ```text
@@ -219,7 +230,7 @@ Pass the exact `snapshot_id` and `manifest_digest` returned by published raw sna
 Keep lifecycle dimensions distinct in the UI:
 
 - **`state` vs. `phase` vs. attempt state:** A job's durable `state` (such as `QUEUED`, `RUNNING`, `NEEDS_RECONCILIATION`, `SUCCEEDED`, `FAILED`, `CANCELLED`) is separate from execution `phase` and per-attempt records.
-- **Fit completion is not publication:** Model registration occurs only after full training, exact-bundle verification, and MLflow/SQL publication commit. Do not assume upcoming Phase 4 MLflow experiment-tracking additions exist until they appear in the target deployment's exported OpenAPI schema.
+- **Fit completion is not publication:** Model registration occurs only after full training, exact-bundle verification, and MLflow/SQL publication commit. MLflow experiment parameters and metric history are recorded on the backend tracking store; do not assume public HTTP experiment-query routes exist unless they appear in the target deployment's exported OpenAPI schema.
 
 ## 10. Model Governance
 

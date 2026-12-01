@@ -39,8 +39,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 19386,
-      "sha256": "c353d282f855383732f0d87e72a4ed503f26cea167d53536b48eca22997727a9"
+      "bytes": 21025,
+      "sha256": "9be56187fe7770cf8606506533ca9b1a11d3f55410693e7c97f0b21ff75ddbd5"
     },
     {
       "path": ".gitignore",
@@ -774,8 +774,8 @@
     },
     {
       "path": "docs/frontend-integration.md",
-      "bytes": 19439,
-      "sha256": "fc68723d697aa2406cf8eb0979425d406db8f36f8de5f78dec27e718c5f3a393"
+      "bytes": 22237,
+      "sha256": "17ab24332c2f375517caa56dfedea6dcd2b3a12b8e3914fbd78944c18e35b898"
     },
     {
       "path": "docs/glossary.md",
@@ -1039,8 +1039,8 @@
     },
     {
       "path": "scripts/export_openapi.py",
-      "bytes": 52323,
-      "sha256": "b90a15b17ce0fa057961285ef6ee83b2ad2e0a2e021eeadbd705bf7c4f625ee4"
+      "bytes": 52436,
+      "sha256": "b393790503882bd1e524852740b98d1d21afe9de94de6ce3ece4601b9ae6c8d2"
     },
     {
       "path": "scripts/fixtures/developer-guide/test_items_background_contract.py.txt",
@@ -3049,8 +3049,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 44531,
-      "sha256": "9686ebef2e153c48d2e055d7a4620bbb9400b7b655cafc6c052b2cb7a19494c7"
+      "bytes": 45358,
+      "sha256": "46fdef3bb73354cadfc564fc1e4246e6c4f43900fad287ee2eb0c46f989f7cd3"
     },
     {
       "path": "tests/ml/test_platform_portal.py",

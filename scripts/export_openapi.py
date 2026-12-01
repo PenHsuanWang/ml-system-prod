@@ -9,9 +9,11 @@ Trust boundary:
 - HTTP OpenAPI retrieval alone establishes neither runtime source revision nor
   frontend readiness; exports without trusted CI build-to-container evidence are
   marked ``UNVERIFIED`` with ``source_revision: null``.
-- Self-declared provenance JSON files supplied outside a matching trusted CI
-  execution context (``GITHUB_ACTIONS=true`` with matching ``GITHUB_RUN_ID``)
-  cannot independently establish ``VERIFIED`` status.
+- Self-declared provenance JSON files supplied outside a matching CI execution
+  context (``GITHUB_ACTIONS=true`` with matching ``GITHUB_RUN_ID``) cannot
+  independently establish ``VERIFIED`` status. GitHub Actions environment
+  variables are contextual execution evidence, not cryptographic proof of
+  execution origin.
 - Offline ``--verify-only`` checks artifact SHA-256 integrity, OpenAPI
   structure, and internal manifest consistency; it does not provide
   cryptographic publisher authentication.
