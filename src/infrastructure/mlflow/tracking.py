@@ -203,9 +203,11 @@ class MLflowAttemptTracker:
             **identity,
         )
 
-    def _create(self, kind: str, fingerprint: str, method: str, *args: Any) -> dict[str, Any]:
+    def _create(
+        self, kind: str, fingerprint: str, method: str, *args: Any, evidence: str | None = None
+    ) -> dict[str, Any]:
         self.adapter.transport.validate_local_configuration()
-        if not self.journal.dispatch(kind, fingerprint):
+        if not self.journal.dispatch(kind, fingerprint, evidence=evidence):
             raise TransientDependency("MLflow mutation outcome remains unknown")
         try:
             result: dict[str, Any] = self._call(method, *args)
@@ -227,18 +229,35 @@ class MLflowAttemptTracker:
         experiment = self.adapter.ensure_experiment(self.journal, self.deadline)
         tags = {**tags, "attempt_id": attempt_id}
         fingerprint = digest([experiment, tags])
+        evidence = (
+            canonical_json({"history_contract": HISTORY_CONTRACT, "run_name": run_name})
+            if run_name is not None
+            else None
+        )
         run = _matches(self._call("run.lookup", experiment, attempt_id), attempt_id)
         if run is None:
             remote_tags = {**tags, HISTORY_TAG: HISTORY_CONTRACT} if run_name is not None else tags
-            run = self._create("RUN", fingerprint, "run.create", experiment, remote_tags, run_name)
-            if run_name is not None and (
-                run["run_name"] != run_name or run["tags"].get(HISTORY_TAG) != HISTORY_CONTRACT
-            ):
-                raise Conflict("MLflow run did not retain its tracking configuration")
+            run = self._create(
+                "RUN",
+                fingerprint,
+                "run.create",
+                experiment,
+                remote_tags,
+                run_name,
+                evidence=evidence,
+            )
         _verify_run(run, run["run_id"], tags)
         if run["experiment_id"] != experiment or run["status"] != "RUNNING":
             raise Conflict("MLflow run is outside the authorized experiment or state")
-        self.journal.confirm("RUN", fingerprint, run["run_id"])
+        marker = run["tags"].get(HISTORY_TAG)
+        named = run_name is not None and run.get("run_name") == run_name
+        if (marker is not None or named) and (marker != HISTORY_CONTRACT or not named):
+            raise Conflict("MLflow run name or history contract changed")
+        # Older qualified runs can acquire evidence when both attributes agree.
+        # A previously journaled contract can never be confirmed as legacy.
+        self.journal.confirm(
+            "RUN", fingerprint, run["run_id"], evidence=evidence if named else None
+        )
         self.identity_tags = tags
         self.run = run
         return str(run["run_id"])
@@ -274,6 +293,7 @@ class MLflowAttemptTracker:
                 or remote["start_time"] != timestamp
                 or remote["status"] != "RUNNING"
                 or remote["tags"].get(HISTORY_TAG) != marker
+                or (marker is not None and remote["run_name"] != self.run["run_name"])
             ):
                 raise Conflict("MLflow experiment run changed during observation")
             remote_params = observed["params"]

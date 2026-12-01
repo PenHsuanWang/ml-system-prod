@@ -604,8 +604,8 @@
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 12355,
-      "sha256": "2856fecc128c2aea62d7c4d221cec5fbecd58ebdd9292b142cffaa324b6076b0"
+      "bytes": 13419,
+      "sha256": "b7da8767e1bc4fcc84b6b54ea98ad9cd355b3fc0fa5a0b59c4d0a62805a25960"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
@@ -1614,8 +1614,8 @@
     },
     {
       "path": "src/application/training/experiment.py",
-      "bytes": 5303,
-      "sha256": "8a80576507346f1ccd12e034bfb140b70ebe3de0581f670895f81a844b1ba0de"
+      "bytes": 5972,
+      "sha256": "4bba47d49e68599efc146532ad9a1cb3f821e3caca81508c5db8dc41d31f3db8"
     },
     {
       "path": "src/application/training/outbox.py",
@@ -1629,8 +1629,8 @@
     },
     {
       "path": "src/application/training/reconciliation.py",
-      "bytes": 6403,
-      "sha256": "238e79239259eedba059905d3d0ed6b52c0215b0535a8bd8d4f72a6615845a63"
+      "bytes": 6986,
+      "sha256": "ee275fe7ccba177cdad550f9c991393bdf13e0ab224469fbf00155a20a746882"
     },
     {
       "path": "src/application/training/service.py",
@@ -1639,8 +1639,8 @@
     },
     {
       "path": "src/application/training/supervisor.py",
-      "bytes": 25170,
-      "sha256": "ba4cc26c433d48da5fc3969eab9fcc457fe5ac224809f211c0f7f51794614b96"
+      "bytes": 25373,
+      "sha256": "4ed23a47a7d8524b821e1f684f6f2eca9a659aa36ba4248663209cc6d5d0bf91"
     },
     {
       "path": "src/application/use_cases.py",
@@ -2199,8 +2199,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/tracking.py",
-      "bytes": 16044,
-      "sha256": "8b014f1f6204a01141bc5abdc3fed648c022b0b57a8095426118ed3794974d26"
+      "bytes": 16774,
+      "sha256": "58763a1420a8ef4b0f808cf8dfdda90071b61c9b9b380aaf2f8facee06a628ec"
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
@@ -2289,8 +2289,8 @@
     },
     {
       "path": "src/infrastructure/persistence/tracking_operations.py",
-      "bytes": 19289,
-      "sha256": "13b0e3776d5ee842c6fc537ad9e1cb2e6289244f1b95d4bfd968a1d3289b2172"
+      "bytes": 19831,
+      "sha256": "79447eb2f88f3507bd8673a48e899c65e21fdade3482d424160e1777f0d04048"
     },
     {
       "path": "src/infrastructure/security.py",
@@ -2929,8 +2929,8 @@
     },
     {
       "path": "tests/ml/test_experiment_tracking.py",
-      "bytes": 17322,
-      "sha256": "9da99ac099acb7129ac0d297adb353d429804846ea6cd468a625ed0531ade7be"
+      "bytes": 22148,
+      "sha256": "a7b9844ed6ff15f229d702d2a0c2c5ce248f89425266b93d5dd3fa5835b65bf4"
     },
     {
       "path": "tests/ml/test_governance_discovery.py",
@@ -2989,8 +2989,8 @@
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
-      "bytes": 23126,
-      "sha256": "062893a2c8cc9cfaaeb9956c689ae1249ceb7486e98cf995d0a1b421996d3ffa"
+      "bytes": 26173,
+      "sha256": "4330e52092d07afaec1e15dfadd9398e53d5b3dc3bbc08e9b2d42c2863d85457"
     },
     {
       "path": "tests/ml/test_runtime_logging.py",

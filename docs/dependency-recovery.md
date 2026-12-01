@@ -72,7 +72,9 @@ precision and `model.hidden_units`. EBM exports the approved objective and
 sampling parameters, weight decay, risk coefficient and CNN configuration.
 Numbers and integer arrays use canonical JSON text. Fixed identifiers use their
 string values. The record allows up to 32 parameters with values of at most
-256 UTF-8 bytes each. Invalid or oversized values are rejected.
+256 UTF-8 bytes each. A finite scalar whose decimal expansion exceeds the
+limit uses exact scientific notation for tracking. The stored spec and its
+digest remain the source of truth. Invalid or oversized evidence is rejected.
 
 The `dataset.ref` digest is scoped to the dataset's tenant and ID. Additional
 parameters expose feature schema, split strategy and digest, recipe ID, model
@@ -90,16 +92,30 @@ each epoch's wall-clock time. The helper requests one history page per expected
 key and rejects excess pages, unexpected points or divergent values. SDK writes
 contain up to 1,000 total metric points and parameter entries. After an upload
 interruption or lost reply, the next finalizer observes the verified run and
-publishes only missing entries. An immutable mismatch stops finalization and
-retains the training result and journal for investigation. A verified existing
-version with the v1 marker permits a read-only check.
+publishes only missing entries. Invalid local experiment evidence has the
+attempt-specific code `EXPERIMENT_EVIDENCE_INVALID`. Control preserves the
+available checkpoint, execution evidence and journal and retries at the
+existing recovery pace. Other lanes continue. A remote conflict also retains
+the result and journal for investigation.
+
+New RUN dispatch records persist the expected history version and deterministic
+name in the existing SQL journal before the MLflow call. Finalization compares
+both remote attributes on recovery, including read-only checks of registered
+v1 versions. The journal entry preserves the contract independently of changes
+to the remote tag or name. These attributes leave the original fingerprints
+and mutation authorization unchanged.
 
 An unregistered run from an earlier release can resume with the original name
 and journal. Matching legacy points retain their timestamps, including
 same-value duplicates within the bounded observation window of twice the
 expected count per key. Missing points use the run start timestamp. Registered
-legacy runs skip enrichment. Legacy histories carry no v1 qualification, and
-terminal command replay does not publish metadata. The local tracker preserves
+legacy runs skip enrichment. A run from an earlier PR-F release can establish
+its journal evidence when its deterministic name and v1 marker both match. If
+only one matches, recovery blocks. If both attributes were erased before any
+SQL evidence was recorded, the original contract cannot be distinguished from
+legacy history and has no v1 qualification. Limit external MLflow metadata
+writes to authorized operators. Terminal command replay does not publish
+metadata. The local tracker preserves
 its epoch files and records immutable `run-metadata.json` next to its bundle.
 Native MLflow dataset inputs are unsupported. See the [runbook](ml-runbook.md#training-recipe-and-job-discovery)
 for SQL fit-metric visibility and [runtime diagnostics](runtime-observability.md#diagnosing-training-and-mlflow-operation-failures)

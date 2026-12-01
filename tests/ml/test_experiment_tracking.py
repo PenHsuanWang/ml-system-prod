@@ -3,13 +3,14 @@
 import json
 import os
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from bootstrap.ml_wiring import build_components
-from src.application.training.experiment import experiment_record
-from src.domain.ml import Conflict, MLError, digest
+from src.application.training.experiment import InvalidExperimentEvidence, experiment_record
+from src.domain.ml import Conflict, digest
 from src.domain.training.execution import ExecutionHandle, ExperimentRecord, MetricSnapshot
 from src.domain.training.workloads import workload_for_spec
 from src.infrastructure.mlflow.tracking import HISTORY_TAG, MLflowAttemptTracker
@@ -46,7 +47,7 @@ def test_resolved_record_has_only_approved_fields_and_requires_complete_history(
         (replace(history, values=(("loss", 1.0), ("loss", 1.0))),),
         (replace(history, values=(("loss", float("inf")), ("validation_accuracy", 0.5))),),
     ):
-        with pytest.raises(MLError, match="history"):
+        with pytest.raises(InvalidExperimentEvidence, match="history"):
             experiment_record(spec, workload, job.attempt_id, invalid)
     for field, value in (
         ("hidden_units", [8] * 100),
@@ -54,15 +55,27 @@ def test_resolved_record_has_only_approved_fields_and_requires_complete_history(
         ("hidden_units", [True]),
     ):
         spec["model"]["config"][field] = value
-        with pytest.raises(MLError, match="parameter array"):
+        with pytest.raises(InvalidExperimentEvidence, match="parameter array"):
             experiment_record(spec, workload, job.attempt_id, (history,))
     spec["model"]["config"]["hidden_units"] = [8]
     spec["training"]["learning_rate"] = float("nan")
-    with pytest.raises(MLError, match="Non-finite"):
+    with pytest.raises(InvalidExperimentEvidence, match="Non-finite"):
         experiment_record(spec, workload, job.attempt_id, (history,))
-    spec["training"]["learning_rate"] = 1e-300
-    with pytest.raises(MLError, match="payload"):
-        experiment_record(spec, workload, job.attempt_id, (history,))
+
+
+def test_admitted_mlp_learning_rate_keeps_exact_meaning_in_tracking(components, actor, intent):
+    request = json.loads(intent)
+    request["training"].update(epochs=1, learning_rate=1e-300)
+    job = components.services.training.submit(actor, "tiny-learning-rate", json.dumps(request))
+    spec = json.loads(job.spec_json)
+    expected = Decimal("1e-300")
+    history = MetricSnapshot(0, (("loss", 0.25), ("validation_accuracy", 0.75)))
+    record = experiment_record(spec, workload_for_spec(spec), job.attempt_id, (history,))
+    parameter = dict(record.params)["training.learning_rate"]
+    assert parameter == "1e-300" and Decimal(parameter) == expected
+    assert Decimal(str(spec["training"]["learning_rate"])) == expected
+    assert json.loads(job.spec_json) == spec
+    assert job.spec_digest == digest(["training-spec-v1", job.spec_json])
 
 
 def test_local_experiment_writes_compatible_files_and_rejects_conflict(tmp_path):
@@ -107,6 +120,93 @@ def mlflow_runtime(components):
         yield runtime, runtime.supervisor(), MlflowClient(tracking_uri=uri, registry_uri=uri)
     finally:
         runtime.database.close()
+
+
+@pytest.mark.parametrize("durable", [False, True], ids=["previous-pr-f", "journaled-contract"])
+def test_real_history_contract_cannot_downgrade_during_recovery(
+    mlflow_runtime, actor, intent, monkeypatch, durable
+):
+    runtime, supervisor, remote = mlflow_runtime
+    job = runtime.services.training.submit(actor, "contract-identity", intent)
+    command = SQLOutboxRepository(runtime.database).lease(1)[0].command
+    claim = runtime.training.claim(command)
+    name = f"nn_classifier-mlp_v1-{job.attempt_id[:8]}"
+    tags = pr_e_identity(job)
+    tracker = supervisor.tracking.begin(claim)
+    experiment = tracker.adapter.ensure_experiment(tracker.journal, tracker.deadline)
+    fingerprint = digest([experiment, tags])
+    if durable:
+        transport = MLflowTransport.call
+
+        def lose_response(self, operation, *args, **kwargs):
+            response = transport(self, operation, *args, **kwargs)
+            if operation == "run.create":
+                raise RemoteFailure("DEPENDENCY_TIMEOUT")
+            return response
+
+        with monkeypatch.context() as scope:
+            scope.setattr(MLflowTransport, "call", lose_response)
+            with pytest.raises(RemoteFailure):
+                tracker.start(job.attempt_id, tags, run_name=name)
+        (run,) = remote.search_runs([experiment], f"tags.attempt_id = '{job.attempt_id}'")
+    else:
+        run = remote.create_run(experiment, tags={**tags, HISTORY_TAG: "v1"}, run_name=name)
+        tracker.journal.confirm("RUN", fingerprint, run.info.run_id)
+    run_id = run.info.run_id
+
+    def resume():
+        return supervisor.tracking.begin(claim).start(job.attempt_id, tags, run_name=name)
+
+    with runtime.database.transaction() as connection:
+        evidence = row(connection, job.attempt_id, "RUN")
+        assert (evidence["evidence"] is not None) is durable
+        assert evidence["state"] == ("DISPATCH_POSSIBLE" if durable else "CONFIRMED")
+    remote.delete_tag(run_id, HISTORY_TAG)
+    with pytest.raises(Conflict, match="name or history contract"):
+        resume()
+    if durable:
+        remote.update_run(run_id, name="renamed")
+        with pytest.raises(Conflict, match="operation evidence changed"):
+            resume()
+        remote.update_run(run_id, name=name)
+    remote.set_tag(run_id, HISTORY_TAG, "unknown")
+    with pytest.raises(Conflict, match="name or history contract"):
+        resume()
+    remote.set_tag(run_id, HISTORY_TAG, "v1")
+    remote.update_run(run_id, name="renamed")
+    with pytest.raises(Conflict, match="name or history contract"):
+        resume()
+    remote.update_run(run_id, name=name)
+    assert resume() == run_id
+    with runtime.database.transaction() as connection:
+        resumed = row(connection, job.attempt_id, "RUN")
+        assert resumed["identity"] == fingerprint and resumed["store_id"] == evidence["store_id"]
+        assert resumed["state"] == "CONFIRMED" and resumed["remote_id"] == run_id
+        assert json.loads(resumed["evidence"]) == {"history_contract": "v1", "run_name": name}
+    assert len(remote.search_runs([experiment], f"tags.attempt_id = '{job.attempt_id}'")) == 1
+
+
+def test_real_mlflow_metric_identity_replay(mlflow_runtime):
+    from mlflow.entities import Metric
+
+    _, _, remote = mlflow_runtime
+    run = remote.create_run("0")
+    run_id, timestamp = run.info.run_id, run.info.start_time
+    points = [Metric("loss", 0.25, timestamp, 0), Metric("loss", 0.5, timestamp, 1)]
+    remote.log_batch(run_id, metrics=points)
+    remote.log_batch(run_id, metrics=points)
+    observed = remote.get_metric_history(run_id, "loss")
+    assert sorted((m.step, m.value, m.timestamp) for m in observed) == [
+        (0, 0.25, timestamp),
+        (1, 0.5, timestamp),
+    ]
+    remote.log_batch(run_id, metrics=[Metric("loss", 0.25, timestamp + 1, 0)])
+    observed = remote.get_metric_history(run_id, "loss")
+    assert sorted((m.step, m.value, m.timestamp) for m in observed) == [
+        (0, 0.25, timestamp),
+        (0, 0.25, timestamp + 1),
+        (1, 0.5, timestamp),
+    ]
 
 
 def _record_one_fit(supervisor, monkeypatch):

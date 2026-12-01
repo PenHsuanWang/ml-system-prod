@@ -15,9 +15,9 @@ from src.application.model_registry.ports import (
     RegistryRepository,
     TrackingFinalization,
 )
-from src.application.training.experiment import experiment_record
+from src.application.training.experiment import InvalidExperimentEvidence, experiment_record
 from src.application.training.ports import TrainingExecutor, TrainingRepository
-from src.domain.ml import Conflict, Unavailable, canonical_json, digest
+from src.domain.ml import Conflict, MLError, Unavailable, canonical_json, digest
 from src.domain.model_registry.models import Evaluation, ModelBinding
 from src.domain.training.execution import ExecutionHandle, ExecutionObservation, TrainingOutput
 from src.domain.training.models import Claim, TrainingCommand
@@ -437,7 +437,11 @@ class TrainingSupervisor:
         tracker = self.tracking.begin(claim) if self.tracking is not None else self.tracker
         assert tracker is not None
         # A transient external failure leaves recoverable phase evidence; no second fit.
-        self.repository.checkpoint_phase(claim, "REGISTER", canonical_json(asdict(result)))
+        try:
+            checkpoint = canonical_json(asdict(result))
+        except MLError:
+            raise InvalidExperimentEvidence("Completed fit cannot be checkpointed") from None
+        self.repository.checkpoint_phase(claim, "REGISTER", checkpoint)
         spec = json.loads(claim.job.spec_json)
         if digest(["training-spec-v1", claim.job.spec_json]) != claim.job.spec_digest:
             raise Conflict("Stored training specification differs from the claimed identity")
