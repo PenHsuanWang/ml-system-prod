@@ -1079,8 +1079,8 @@
     },
     {
       "path": "scripts/k8s_production.py",
-      "bytes": 23191,
-      "sha256": "e21c571a55d24f03654c2bf266135fcc17e0a1a073b3cc0b3d97ee5b1defd23b"
+      "bytes": 23404,
+      "sha256": "73f99cda249b62468215e178b0dc47195909eb31177347f2401874abab3f78d4"
     },
     {
       "path": "scripts/k8s_serving_fixture.py",
@@ -2609,8 +2609,8 @@
     },
     {
       "path": "tests/k8s/test_production_foundation.py",
-      "bytes": 12990,
-      "sha256": "c99b2007e5bfd603035bb23786f43c05355e6a24a14b0f77d6694d1676d181a1"
+      "bytes": 13488,
+      "sha256": "871a254e861caaa6f3e513cfde14f02e97b398af6ecc8a6420cfc2e36db9797b"
     },
     {
       "path": "tests/ml/__init__.py",

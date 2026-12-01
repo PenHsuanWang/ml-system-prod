@@ -11,7 +11,9 @@ import pytest
 import yaml
 
 from scripts import k8s_production as production
-from tests.ml.test_serving_runtime import deployment as serving_deployment  # noqa: F401
+from tests.ml import test_serving_runtime
+
+serving_deployment = test_serving_runtime.deployment
 
 
 @pytest.fixture
@@ -268,7 +270,7 @@ def test_live_storage_inspection_is_read_only_and_checks_claim_uid(
         assert production.live_preflight(site, site["context"]) == "BOUND_CSI_CONTRACT_MATCHED"
 
 
-def test_fixed_serving_resources_are_an_explicit_profile_input(serving_deployment):  # noqa: F811
+def test_fixed_serving_resources_are_an_explicit_profile_input(serving_deployment):
     from src.infrastructure.deployment.kubernetes_serving import KubernetesServingExecutor
 
     executor = KubernetesServingExecutor(None, "serving-fixture", "registry.example.test/app")
@@ -288,3 +290,13 @@ def test_ca_file_cannot_publish_private_keys_as_a_configmap(site_inputs):
     with pytest.raises(production.PreflightError, match="certificates only"):
         production.prepare(inputs, output)
     assert not output.exists()
+
+
+def test_generated_role_secret_preserves_utf8_and_runtime_size_limit():
+    value = {"MLFLOW_TRACKING_TOKEN": "é" * 8000}
+    secret = production.role_secret("supervisor", value, "fixture")
+    payload = base64.b64decode(secret["data"]["runtime.json"])
+    assert json.loads(payload) == value
+    assert len(payload) < 17_000
+    with pytest.raises(production.PreflightError, match="runtime size limit"):
+        production.role_secret("supervisor", {"MLFLOW_TRACKING_TOKEN": "é" * 32768}, "fixture")

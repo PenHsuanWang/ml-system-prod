@@ -405,6 +405,18 @@ def check_workload_references(stages):
             )
 
 
+def role_secret(role, values, namespace):
+    data = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
+    require(len(data) <= 65536, "Rendered role configuration exceeds the runtime size limit")
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": "ml-runtime-" + role, "namespace": namespace},
+        "type": "Opaque",
+        "data": {"runtime.json": base64.b64encode(data).decode("ascii")},
+    }
+
+
 def prepare(directory: Path, output: Path, *, context: str | None = None):
     directory = checked_directory(directory, existing=True)
     output = checked_directory(output, existing=False)
@@ -545,14 +557,7 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         not PLACEHOLDER.search(yaml.safe_dump(stages)), "Unresolved rendered production settings"
     )
     stages["common"].extend(
-        {
-            "apiVersion": "v1",
-            "kind": "Secret",
-            "metadata": {"name": "ml-runtime-" + role, "namespace": namespace},
-            "type": "Opaque",
-            "data": {"runtime.json": base64.b64encode(json.dumps(values).encode()).decode("ascii")},
-        }
-        for role, values in private.items()
+        role_secret(role, values, namespace) for role, values in private.items()
     )
     stages["common"].append(
         {
