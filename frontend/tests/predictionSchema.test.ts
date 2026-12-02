@@ -442,7 +442,11 @@ describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared dra
     };
     for (let i = 1; i <= 13; i += 1) {
       diamondDefs[`L${i}`] = {
-        anyOf: [{ $ref: `#/$defs/L${i - 1}` }, { $ref: `#/$defs/L${i - 1}` }],
+        type: "object",
+        properties: {
+          left: { $ref: `#/$defs/L${i - 1}` },
+          right: { $ref: `#/$defs/L${i - 1}` },
+        },
       };
     }
     const diamondRes = preparePredictionContract(
@@ -453,6 +457,55 @@ describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared dra
     expect(diamondRes.supported).toBe(false);
     if (!diamondRes.supported) {
       expect(diamondRes.code).toBe("REF_EXPANSION_EXCEEDED");
+    }
+
+    // F05-A: Unreviewed / ReDoS patterns and expensive O(n^2) uniqueItems / unused combinators rejected fail-closed
+    for (const unsafePattern of ["(a+)+$", ".*foo.*", `^[a-z]{0,${"9".repeat(130)}}$`]) {
+      const badPat = preparePredictionContract(
+        {
+          type: "object",
+          properties: {
+            endpoint_id: { type: "string", pattern: unsafePattern },
+          },
+        },
+        "ep-1",
+        null,
+      );
+      expect(badPat.supported).toBe(false);
+      if (!badPat.supported) {
+        expect(badPat.code).toBe("UNSAFE_SCHEMA_PATTERN");
+      }
+    }
+
+    const withUniqueItems = preparePredictionContract(
+      {
+        type: "object",
+        properties: {
+          endpoint_id: { type: "string" },
+          instances: { type: "array", items: { type: "number" }, uniqueItems: true },
+        },
+      },
+      "ep-1",
+      null,
+    );
+    expect(withUniqueItems.supported).toBe(false);
+    if (!withUniqueItems.supported) {
+      expect(withUniqueItems.code).toBe("UNSUPPORTED_SCHEMA_KEYWORD");
+    }
+
+    const withAnyOf = preparePredictionContract(
+      {
+        type: "object",
+        properties: {
+          endpoint_id: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+      },
+      "ep-1",
+      null,
+    );
+    expect(withAnyOf.supported).toBe(false);
+    if (!withAnyOf.supported) {
+      expect(withAnyOf.code).toBe("UNSUPPORTED_SCHEMA_KEYWORD");
     }
 
     // Over-limit payload MUST NOT invoke compiled Ajv validator
@@ -538,5 +591,50 @@ describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared dra
       extra_meta: "preserve-me",
     });
     expect(evaluatePredictionDraft(updated, prepared).canSubmit).toBe(true);
+  });
+
+  it("never silently converts non-finite numeric values to null across raw-text-to-structured edits (F05-A)", () => {
+    const prepared = preparePredictionContract(ACTUAL_MLP_SCHEMA, "synthetic-mlp", "1");
+    expect(prepared.supported).toBe(true);
+    if (!prepared.supported) return;
+
+    const rawText = JSON.stringify(
+      {
+        endpoint_id: "synthetic-mlp",
+        schema_version: "1",
+        instances: [{ features: { sensor_a: 0.25, sensor_b: -0.5 } }],
+      },
+      null,
+      2,
+    );
+    const fromRaw = updateDraftFromRawText(rawText);
+    expect(fromRaw.parseError).toBeNull();
+
+    // Updating a structured field with NaN or Infinity must NEVER serialize to null
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const edited = updateDraftInstanceField(fromRaw, 0, "features", "sensor_a", nonFinite);
+      expect(edited.parseError).not.toBeNull();
+      expect(edited.parsedValue).toBeNull();
+      expect(edited.rawText).toBe(rawText);
+      expect(edited.rawText).not.toContain("null");
+      expect(evaluatePredictionDraft(edited, prepared).canSubmit).toBe(false);
+    }
+
+    // Appending a template containing NaN or creating from non-finite example must NEVER serialize to null
+    const badAppend = appendDraftInstance(fromRaw, {
+      features: { sensor_a: Number.NaN, sensor_b: 0.1 },
+    });
+    expect(badAppend.parseError).not.toBeNull();
+    expect(badAppend.rawText).not.toContain("null");
+    expect(evaluatePredictionDraft(badAppend, prepared).canSubmit).toBe(false);
+
+    const badExample = createPredictionDraftFromExample({
+      endpoint_id: "synthetic-mlp",
+      schema_version: "1",
+      instances: [{ features: { sensor_a: Number.POSITIVE_INFINITY, sensor_b: 0.1 } }],
+    });
+    expect(badExample.parseError).not.toBeNull();
+    expect(badExample.rawText).not.toContain("null");
+    expect(evaluatePredictionDraft(badExample, prepared).canSubmit).toBe(false);
   });
 });

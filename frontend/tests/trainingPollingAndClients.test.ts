@@ -355,7 +355,7 @@ describe("FE03-V16 / V31 / V32–V35 / V38: Operation URLs, typed clients, train
     session.dispose();
   });
 
-  it("enforces Prediction capability gate and stale-contract submission locks (F04-A / F04-C)", () => {
+  it("enforces Prediction capability gate, stale-contract locks, and ordinary detail-refresh failure blocking (F04-A / F04-C)", () => {
     const base = {
       capabilityGate: "available" as const,
       contractComplete: true,
@@ -363,6 +363,7 @@ describe("FE03-V16 / V31 / V32–V35 / V38: Operation URLs, typed clients, train
       draftKey: "synthetic-mlp:1:digest-a",
       staleState: "fresh" as const,
       detailRefreshing: false,
+      detailFailed: false,
       schemaSupported: true,
       draftCanSubmit: true,
       hasSerializedBody: true,
@@ -381,6 +382,10 @@ describe("FE03-V16 / V31 / V32–V35 / V38: Operation URLs, typed clients, train
       expect(evaluatePredictionSubmissionGuard({ ...base, staleState }).allowed).toBe(false);
     }
     expect(evaluatePredictionSubmissionGuard({ ...base, detailRefreshing: true }).allowed).toBe(false);
+    // F04-A: Ordinary detail refetch failure blocks submission even when cached detail remains and staleState is fresh
+    const failedDetailRes = evaluatePredictionSubmissionGuard({ ...base, detailFailed: true });
+    expect(failedDetailRes.allowed).toBe(false);
+    expect(failedDetailRes.reason).toContain("detail retrieval failed");
     expect(
       evaluatePredictionSubmissionGuard({ ...base, draftKey: "synthetic-mlp:0:old" }).allowed,
     ).toBe(false);

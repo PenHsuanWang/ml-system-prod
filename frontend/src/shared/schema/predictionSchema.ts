@@ -18,6 +18,7 @@ export const MAX_SCHEMA_NODES = 2_000;
 export const MAX_SCHEMA_DEPTH = 24;
 export const MAX_REF_DEPTH = 16;
 export const MAX_REF_EXPANSIONS = 2_000;
+export const MAX_SCHEMA_PATTERN_LENGTH = 128;
 
 const SUPPORTED_DIALECTS = new Set([
   "https://json-schema.org/draft/2020-12/schema",
@@ -27,6 +28,9 @@ const SUPPORTED_DIALECTS = new Set([
   "https://json-schema.org/draft-07/schema#",
 ]);
 
+// Narrow supported keyword subset aligned to actual emitted MLP and EBM schemas.
+// Intentionally excludes O(n^2) array uniqueness (`uniqueItems`), `format`, and
+// backtracking combinators (`anyOf`/`oneOf`/`allOf`/`not`) that are unused by current models.
 const SUPPORTED_SCHEMA_KEYWORDS = new Set([
   // Core & references
   "$schema",
@@ -43,14 +47,10 @@ const SUPPORTED_SCHEMA_KEYWORDS = new Set([
   "deprecated",
   "readOnly",
   "writeOnly",
-  // Type & combinators
+  // Type & value assertions
   "type",
   "enum",
   "const",
-  "anyOf",
-  "oneOf",
-  "allOf",
-  "not",
   // Object constraints
   "properties",
   "required",
@@ -59,10 +59,8 @@ const SUPPORTED_SCHEMA_KEYWORDS = new Set([
   "maxProperties",
   // Array constraints
   "items",
-  "prefixItems",
   "minItems",
   "maxItems",
-  "uniqueItems",
   // Numeric constraints
   "minimum",
   "maximum",
@@ -76,11 +74,14 @@ const SUPPORTED_SCHEMA_KEYWORDS = new Set([
 ]);
 
 const SCHEMA_MAP_KEYWORDS = new Set(["properties", "$defs", "definitions"]);
-const SCHEMA_ARRAY_KEYWORDS = new Set(["anyOf", "oneOf", "allOf", "prefixItems"]);
-const SCHEMA_CHILD_KEYWORDS = new Set(["items", "not", "additionalProperties"]);
+const SCHEMA_CHILD_KEYWORDS = new Set(["items", "additionalProperties"]);
 const DATA_VALUE_KEYWORDS = new Set(["default", "examples", "enum", "const", "required"]);
 
 const LOCAL_DEF_REF = /^#\/(?:\$defs|definitions)\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+// Anchored linear character-class patterns only (zero grouping, alternation, lookaround, or unbounded quantifiers).
+// Covers actual emitted endpoint_id pattern `^[a-z][a-z0-9-]{0,63}$` while rejecting unreviewed/ReDoS regexes.
+const SAFE_LINEAR_SCHEMA_PATTERN =
+  /^\^(?:\[[A-Za-z0-9_.-]+\](?:\{\d+(?:,\d+)?\}|\?)?)+\$$/;
 
 export class SchemaSecurityError extends Error {
   readonly code: string;
@@ -294,6 +295,19 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
         }
         continue;
       }
+      if (key === "pattern") {
+        if (
+          typeof value !== "string" ||
+          value.length > MAX_SCHEMA_PATTERN_LENGTH ||
+          !SAFE_LINEAR_SCHEMA_PATTERN.test(value)
+        ) {
+          throw new SchemaSecurityError(
+            "UNSAFE_SCHEMA_PATTERN",
+            "Only reviewed bounded linear character-class regular expressions are permitted in runtime schemas",
+          );
+        }
+        continue;
+      }
 
       if (SCHEMA_MAP_KEYWORDS.has(key)) {
         if (!isPlainObject(value)) {
@@ -304,20 +318,6 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
         }
         bumpNodeCount(depth + 1);
         for (const subSchema of Object.values(value)) {
-          visitSchemaNode(subSchema, depth + 2);
-        }
-        continue;
-      }
-
-      if (SCHEMA_ARRAY_KEYWORDS.has(key)) {
-        if (!Array.isArray(value)) {
-          throw new SchemaSecurityError(
-            "INVALID_SCHEMA",
-            `Keyword '${key}' must be an array of subschemas`,
-          );
-        }
-        bumpNodeCount(depth + 1);
-        for (const subSchema of value) {
           visitSchemaNode(subSchema, depth + 2);
         }
         continue;
@@ -390,10 +390,6 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
       if (key === "properties" && isPlainObject(value)) {
         for (const propSchema of Object.values(value)) {
           validateRefGraph(propSchema, activeRefs, refDepth);
-        }
-      } else if (SCHEMA_ARRAY_KEYWORDS.has(key) && Array.isArray(value)) {
-        for (const subSchema of value) {
-          validateRefGraph(subSchema, activeRefs, refDepth);
         }
       } else if (SCHEMA_CHILD_KEYWORDS.has(key)) {
         validateRefGraph(value, activeRefs, refDepth);
@@ -795,7 +791,14 @@ export interface EvaluatedPredictionDraft {
 export function createPredictionDraftFromExample(
   requestExample: Record<string, unknown>,
 ): SharedPredictionDraft {
-  const cloned = JSON.parse(JSON.stringify(requestExample)) as unknown;
+  if (hasNonFiniteNumber(requestExample)) {
+    return {
+      rawText: "",
+      parsedValue: null,
+      parseError: "Request example contains non-finite numeric values (NaN or Infinity).",
+    };
+  }
+  const cloned = structuredClone(requestExample) as unknown;
   return {
     rawText: JSON.stringify(cloned, null, 2),
     parsedValue: cloned,
@@ -822,7 +825,7 @@ export function updateDraftFromRawText(rawText: string): SharedPredictionDraft {
 
 /**
  * Update a single scalar field inside an instance without dropping unknown fields,
- * changing array ordering, or silently coercing invalid numbers into null.
+ * changing array ordering, or silently converting non-finite numeric values to null.
  */
 export function updateDraftInstanceField(
   draft: SharedPredictionDraft,
@@ -834,7 +837,21 @@ export function updateDraftInstanceField(
   if (draft.parseError !== null || !isPlainObject(draft.parsedValue)) {
     return draft;
   }
-  const clone = JSON.parse(JSON.stringify(draft.parsedValue)) as Record<string, unknown>;
+  if (typeof nextValue === "number" && !Number.isFinite(nextValue)) {
+    return {
+      rawText: draft.rawText,
+      parsedValue: null,
+      parseError: "Non-finite numeric value (NaN or Infinity) is not permitted in JSON payloads.",
+    };
+  }
+  if (hasNonFiniteNumber(draft.parsedValue)) {
+    return {
+      rawText: draft.rawText,
+      parsedValue: null,
+      parseError: "Draft contains non-finite numeric values (NaN or Infinity).",
+    };
+  }
+  const clone = structuredClone(draft.parsedValue) as Record<string, unknown>;
   const instances = clone["instances"];
   if (!Array.isArray(instances) || !isPlainObject(instances[instanceIndex])) {
     return draft;
@@ -862,11 +879,18 @@ export function appendDraftInstance(
   if (draft.parseError !== null || !isPlainObject(draft.parsedValue)) {
     return draft;
   }
-  const clone = JSON.parse(JSON.stringify(draft.parsedValue)) as Record<string, unknown>;
+  if (hasNonFiniteNumber(draft.parsedValue) || hasNonFiniteNumber(templateInstance)) {
+    return {
+      rawText: draft.rawText,
+      parsedValue: null,
+      parseError: "Cannot append instance containing non-finite numeric values (NaN or Infinity).",
+    };
+  }
+  const clone = structuredClone(draft.parsedValue) as Record<string, unknown>;
   if (!Array.isArray(clone["instances"])) {
     return draft;
   }
-  clone["instances"].push(JSON.parse(JSON.stringify(templateInstance)));
+  clone["instances"].push(structuredClone(templateInstance));
   return {
     rawText: JSON.stringify(clone, null, 2),
     parsedValue: clone,
@@ -881,7 +905,14 @@ export function removeDraftInstance(
   if (draft.parseError !== null || !isPlainObject(draft.parsedValue)) {
     return draft;
   }
-  const clone = JSON.parse(JSON.stringify(draft.parsedValue)) as Record<string, unknown>;
+  if (hasNonFiniteNumber(draft.parsedValue)) {
+    return {
+      rawText: draft.rawText,
+      parsedValue: null,
+      parseError: "Draft contains non-finite numeric values (NaN or Infinity).",
+    };
+  }
+  const clone = structuredClone(draft.parsedValue) as Record<string, unknown>;
   if (!Array.isArray(clone["instances"]) || clone["instances"].length <= 1) {
     return draft;
   }

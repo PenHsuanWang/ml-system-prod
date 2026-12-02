@@ -199,6 +199,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
     draftKey,
     staleState,
     detailRefreshing: detailQuery.isFetching,
+    detailFailed: detailQuery.isError,
     schemaSupported: Boolean(prepared?.supported),
     draftCanSubmit: Boolean(evaluated?.canSubmit),
     hasSerializedBody: evaluated?.serializedBody !== null && evaluated !== null,

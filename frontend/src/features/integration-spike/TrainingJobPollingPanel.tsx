@@ -62,6 +62,8 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
   const [timeline, setTimeline] = useState<readonly TimelineEntry[]>([]);
   const [lastObservedIso, setLastObservedIso] = useState<string | null>(null);
   const statusUrlRef = useRef<string | undefined>(undefined);
+  const observingStateRef = useRef(observing);
+  observingStateRef.current = observing;
   const observingRef = useRef(true);
   const observationStartedAtRef = useRef<number>(observationStartedAt);
   const mountedRef = useRef(true);
@@ -83,6 +85,9 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
 
   useEffect(() => {
     mountedRef.current = true;
+    // Restore observingRef from authoritative React state so StrictMode setup/cleanup/setup
+    // replay does not leave a live remounted observer permanently disabled.
+    observingRef.current = observingStateRef.current;
     return () => {
       mountedRef.current = false;
       observingRef.current = false;
@@ -231,6 +236,7 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
   const handleResume = () => {
     const now = Date.now();
     observationStartedAtRef.current = now;
+    observingStateRef.current = true;
     observingRef.current = true;
     setObservationStartedAt(now);
     setStopReason(null);
@@ -239,6 +245,7 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
   };
 
   const handleStop = () => {
+    observingStateRef.current = false;
     observingRef.current = false;
     setObserving(false);
     setStopReason("user_stopped");

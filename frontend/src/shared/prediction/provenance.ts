@@ -90,6 +90,7 @@ export interface PredictionSubmissionGuardInput {
   readonly draftKey: string | null;
   readonly staleState: StaleContractState;
   readonly detailRefreshing: boolean;
+  readonly detailFailed: boolean;
   readonly schemaSupported: boolean;
   readonly draftCanSubmit: boolean;
   readonly hasSerializedBody: boolean;
@@ -139,6 +140,13 @@ export function evaluatePredictionSubmissionGuard(
       allowed: false,
       reason:
         "Endpoint detail refresh failed after a provenance mismatch; retry refresh before submitting again.",
+    };
+  }
+  if (input.detailFailed) {
+    return {
+      allowed: false,
+      reason:
+        "Endpoint detail retrieval failed; cached endpoint detail cannot be used for submission until refresh succeeds.",
     };
   }
   if (input.staleState === "awaiting_review") {

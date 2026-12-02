@@ -286,7 +286,8 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
 
     const cancelRequests: string[] = [];
     page.on("request", (req) => {
-      if (req.url().includes("/cancel")) {
+      const pathname = new URL(req.url()).pathname;
+      if (pathname.includes("/training/jobs/") && pathname.endsWith("/cancel")) {
         cancelRequests.push(`${req.method()} ${req.url()}`);
       }
     });

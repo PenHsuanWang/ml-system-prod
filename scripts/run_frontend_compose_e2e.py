@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -312,6 +313,27 @@ def _check_docker_ready(env: dict[str, str]) -> None:
             )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Forbid automatic HTTP redirects on loopback fixture requests."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+_LOOPBACK_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
+
+
 def _http_json(
     method: str,
     url: str,
@@ -320,6 +342,9 @@ def _http_json(
     headers: dict[str, str] | None = None,
     timeout: float = 15.0,
 ) -> tuple[int, Any]:
+    parsed_url = urllib.parse.urlsplit(url)
+    if parsed_url.scheme != "http" or parsed_url.hostname != "127.0.0.1":
+        raise ValueError("Fixture HTTP helper permits only loopback http://127.0.0.1 URLs")
     req_headers = {"Accept": "application/json", **(headers or {})}
     data: bytes | None = None
     if body is not None:
@@ -327,7 +352,7 @@ def _http_json(
         req_headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with _LOOPBACK_OPENER.open(request, timeout=timeout) as resp:
             raw = resp.read()
             parsed = json.loads(raw.decode("utf-8")) if raw else None
             return resp.status, parsed
@@ -567,6 +592,56 @@ def _wait_training_job_succeeded(
     raise TimeoutError(f"Timed out waiting for training job '{job_id}' to succeed (last={last_state})")
 
 
+def _find_approved_evaluation_http(
+    base_url: str,
+    admin_token: str,
+    *,
+    binding_id: str,
+    max_pages: int = 10,
+) -> str:
+    """Query paginated governance evaluation-results (`MetadataPage[EvaluationRecord]`) for an approved evaluation."""
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    offset = 0
+    for _ in range(max_pages):
+        eval_status, eval_payload = _http_json(
+            "GET",
+            f"{base_url}/mgmt/api/v1/model_registry/bindings/{binding_id}/evaluation-results"
+            f"?limit=50&offset={offset}",
+            headers=headers,
+        )
+        if eval_status != 200 or not isinstance(eval_payload, dict):
+            raise RuntimeError(
+                f"Listing evaluation-results for binding '{binding_id}' failed (HTTP {eval_status})"
+            )
+        items = eval_payload.get("items")
+        if not isinstance(items, list):
+            raise RuntimeError(
+                f"Invalid MetadataPage response from evaluation-results for binding '{binding_id}'"
+            )
+        approved_eval = next(
+            (
+                item
+                for item in items
+                if isinstance(item, dict)
+                and item.get("decision") == "APPROVED_BY_POLICY"
+                and isinstance(item.get("evaluation_id"), str)
+                and item["evaluation_id"]
+            ),
+            None,
+        )
+        if approved_eval is not None:
+            return str(approved_eval["evaluation_id"])
+        next_offset = eval_payload.get("next_offset")
+        if next_offset is None:
+            break
+        if not isinstance(next_offset, int) or next_offset <= offset:
+            raise RuntimeError(
+                f"Invalid next_offset returned by evaluation-results for binding '{binding_id}'"
+            )
+        offset = next_offset
+    raise RuntimeError(f"No APPROVED_BY_POLICY evaluation found for binding '{binding_id}'")
+
+
 def _approve_and_deploy_http(
     base_url: str,
     admin_token: str,
@@ -575,30 +650,17 @@ def _approve_and_deploy_http(
     endpoint_id: str,
 ) -> tuple[str, int]:
     headers = {"Authorization": f"Bearer {admin_token}"}
-    eval_status, eval_payload = _http_json(
-        "GET",
-        f"{base_url}/mgmt/api/v1/model_registry/bindings/{binding_id}/evaluations",
-        headers=headers,
+    evaluation_id = _find_approved_evaluation_http(
+        base_url, admin_token, binding_id=binding_id
     )
-    if eval_status != 200 or not isinstance(eval_payload, dict):
-        raise RuntimeError(
-            f"Listing evaluations for binding '{binding_id}' failed (HTTP {eval_status})"
-        )
-    items = eval_payload.get("items", [])
-    approved_eval = next(
-        (item for item in items if isinstance(item, dict) and item.get("decision") == "APPROVED_BY_POLICY"),
-        None,
-    )
-    if not approved_eval or not approved_eval.get("evaluation_id"):
-        raise RuntimeError(f"No APPROVED_BY_POLICY evaluation found for binding '{binding_id}'")
 
     app_status, app_payload = _http_json(
         "POST",
         f"{base_url}/mgmt/api/v1/model_registry/bindings/{binding_id}/approvals",
         headers=headers,
-        body={"evaluation_id": approved_eval["evaluation_id"], "environment": "dev"},
+        body={"evaluation_id": evaluation_id, "environment": "dev"},
     )
-    if app_status not in (200, 201) or not isinstance(app_payload, dict) or not app_payload.get("approval_id"):
+    if app_status != 201 or not isinstance(app_payload, dict) or not app_payload.get("approval_id"):
         raise RuntimeError(
             f"Approving binding '{binding_id}' for dev failed (HTTP {app_status})"
         )
@@ -613,7 +675,7 @@ def _approve_and_deploy_http(
             "approval_id": app_payload["approval_id"],
         },
     )
-    if dep_status not in (200, 201, 202) or not isinstance(dep_payload, dict) or not dep_payload.get("deployment_id"):
+    if dep_status != 202 or not isinstance(dep_payload, dict) or not dep_payload.get("deployment_id"):
         raise RuntimeError(f"Creating deployment for '{endpoint_id}' failed (HTTP {dep_status})")
     return str(dep_payload["deployment_id"]), int(dep_payload["generation"])
 
@@ -752,6 +814,71 @@ def _start_supervisor_trigger_server(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, f"http://127.0.0.1:{port}/trigger-worker"
+
+
+def teardown_compose_project(
+    *,
+    compose: list[str],
+    compose_env: dict[str, str],
+    project: str,
+    work_dir: Path,
+    env_file: Path,
+    raw_report_path: Path,
+    run_cmd: Any = subprocess.run,
+    err_stream: Any = sys.stderr,
+) -> bool:
+    """Tear down only this Compose project and remove isolated directories only after down succeeds.
+
+    Always removes raw temporary Playwright reports before exiting. If `docker compose down` fails,
+    preserves `work_dir` (`.env.ml` and mounted runtime directories) so exact-project manual cleanup
+    can complete safely without removing files still mounted by surviving containers.
+    """
+    try:
+        raw_report_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    down_cmd = [
+        *compose,
+        "--profile",
+        "frontend",
+        "--profile",
+        "contract-export",
+        "down",
+        "--volumes",
+        "--remove-orphans",
+    ]
+    down_res = run_cmd(
+        down_cmd,
+        cwd=REPO_ROOT,
+        env=compose_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if down_res.returncode != 0:
+        print(
+            f"TEARDOWN ERROR: docker compose down failed for project '{project}' "
+            f"(exit={down_res.returncode}). Preserving isolated directory '{work_dir}' "
+            f"for exact-project cleanup (do not remove mounted runtime directories while containers remain).\n"
+            f"Manual cleanup command:\n"
+            f"  docker compose --env-file {env_file} -f compose.ml.yaml -f compose.ml.frontend.yaml "
+            f"-p {project} --profile frontend --profile contract-export down --volumes --remove-orphans\n"
+            f"Remove '{work_dir}' only after the command above exits 0.",
+            file=err_stream,
+        )
+        return False
+
+    try:
+        shutil.rmtree(work_dir)
+    except OSError as exc:
+        print(
+            f"TEARDOWN ERROR: docker compose down succeeded for '{project}', but removing "
+            f"isolated directory '{work_dir.name}' failed: {type(exc).__name__}",
+            file=err_stream,
+        )
+        return False
+    return True
 
 
 def main() -> int:
@@ -1058,39 +1185,21 @@ def main() -> int:
         if trigger_server is not None:
             trigger_server.shutdown()
             trigger_server.server_close()
-        if not args.keep_stack:
-            down_res = subprocess.run(
-                [
-                    *compose,
-                    "--profile",
-                    "frontend",
-                    "--profile",
-                    "contract-export",
-                    "down",
-                    "--volumes",
-                    "--remove-orphans",
-                ],
-                cwd=REPO_ROOT,
-                env=compose_env,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            if down_res.returncode != 0:
-                teardown_failed = True
-                print(
-                    f"TEARDOWN ERROR: docker compose down failed for project '{project}' "
-                    f"(exit={down_res.returncode}). Manual cleanup required for this project only.",
-                    file=sys.stderr,
-                )
+        if args.keep_stack:
             try:
-                shutil.rmtree(work_dir)
-            except OSError as exc:
+                raw_pw_report.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            if not teardown_compose_project(
+                compose=compose,
+                compose_env=compose_env,
+                project=project,
+                work_dir=work_dir,
+                env_file=env_file,
+                raw_report_path=raw_pw_report,
+            ):
                 teardown_failed = True
-                print(
-                    f"TEARDOWN ERROR: could not remove isolated directory '{work_dir.name}': {type(exc).__name__}",
-                    file=sys.stderr,
-                )
         if teardown_failed and exit_code == 0:
             exit_code = 1
     return exit_code

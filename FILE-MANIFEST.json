@@ -809,8 +809,8 @@
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
-      "bytes": 13831,
-      "sha256": "93cec064115b7f159f8c321f4f94afe09d0ca91dd5f91db3bf45aa9387d498af"
+      "bytes": 14654,
+      "sha256": "744e203be06134ec18db19d6d3fb29917a13946e5b1fac5e7033bf7373da804c"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -924,8 +924,8 @@
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
-      "bytes": 18798,
-      "sha256": "f77625b5854f3330347630b7e2d2b76b37d7d74395b2d7cb1a514313912ef3fb"
+      "bytes": 18889,
+      "sha256": "d027af0347dcc092d966acb457560df7db63ba8444808004ef0bdb364bd8123a"
     },
     {
       "path": "frontend/index.html",
@@ -1014,8 +1014,8 @@
     },
     {
       "path": "frontend/src/features/integration-spike/PredictionSpikePanel.tsx",
-      "bytes": 41076,
-      "sha256": "386aa8ed948b40f7a8d22a56bbba2b936e6236aa9bbe8c5f5218e733464931bc"
+      "bytes": 41115,
+      "sha256": "61a62654499594a1ae84b5df68d139b4ea241f8011913a7f72c68ed0b3551461"
     },
     {
       "path": "frontend/src/features/integration-spike/ResourceDiscoveryPanel.tsx",
@@ -1024,8 +1024,8 @@
     },
     {
       "path": "frontend/src/features/integration-spike/TrainingJobPollingPanel.tsx",
-      "bytes": 14752,
-      "sha256": "fb92a82fe387ff42ec4f39bb5c1fbbcc9e1f8db0b7afa0f1a8916a9ec5e699a6"
+      "bytes": 15141,
+      "sha256": "3eef92736344fcea81b331234efc185806b45a2986e8f57f69743340e8d1e018"
     },
     {
       "path": "frontend/src/main.tsx",
@@ -1064,8 +1064,8 @@
     },
     {
       "path": "frontend/src/shared/prediction/provenance.ts",
-      "bytes": 5827,
-      "sha256": "f0ab31126bea378a4b2bce928dc948297cd819d5270d1ad17900a76f8b5e0ec9"
+      "bytes": 6071,
+      "sha256": "8187d067519e4981c6aafaf7195ef3545635f6f6d8a1790238027c075e708475"
     },
     {
       "path": "frontend/src/shared/query/sessionQueryCache.ts",
@@ -1079,8 +1079,8 @@
     },
     {
       "path": "frontend/src/shared/schema/predictionSchema.ts",
-      "bytes": 32725,
-      "sha256": "43bdc5023a20f195861262d2899f44f5d897339dc8ca71951cdf3d375ac54f35"
+      "bytes": 34131,
+      "sha256": "c8fa9903c667ba906b30b7ec0ba9c638f71bca4c7557752931a99b6be43f9407"
     },
     {
       "path": "frontend/src/shared/training/jobPolling.ts",
@@ -1104,8 +1104,8 @@
     },
     {
       "path": "frontend/tests/predictionSchema.test.ts",
-      "bytes": 19487,
-      "sha256": "cba35229ac882a7b5539d7eb47685008ca3fb421c5e1995052abc6abb4056285"
+      "bytes": 22965,
+      "sha256": "83a0b78ac69ffdc406d67608feeb45e8f347173a1792c7312cc4bd768d679b26"
     },
     {
       "path": "frontend/tests/returnTo.test.ts",
@@ -1119,8 +1119,8 @@
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",
-      "bytes": 16811,
-      "sha256": "1495dc1bcb76956d381ab108c705fb18a4cd767d234ecefd0ceccae6b7a362f5"
+      "bytes": 17208,
+      "sha256": "df2f302a54183d55e92ef4c52c7ab9ec7a9c525c1bfd3f7e68d093bf7d59af1e"
     },
     {
       "path": "frontend/tests/transport.test.ts",
@@ -1399,8 +1399,8 @@
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
-      "bytes": 40634,
-      "sha256": "7cbc27fa6b91edb3b92ae527b3eca1932014da39e6a6a187949fce2f7aae09e4"
+      "bytes": 44020,
+      "sha256": "c4840ee94d563e505d0b241b07a065ee7be1e2b6cc56422a1882175074eb2557"
     },
     {
       "path": "scripts/storage_contracts.py",
@@ -3464,8 +3464,8 @@
     },
     {
       "path": "tests/test_frontend_compose_e2e_runner.py",
-      "bytes": 7231,
-      "sha256": "1e0eed76681b19ee9057d9bbfc6f00284996090f8c9ceb12e85153337bb37a33"
+      "bytes": 15200,
+      "sha256": "b566b2322a8fbd749f5957276239c29bcf646afe2bc862e30c0525e84b677e2f"
     },
     {
       "path": "tests/test_health_boundary.py",
