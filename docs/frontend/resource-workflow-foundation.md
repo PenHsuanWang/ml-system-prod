@@ -187,7 +187,7 @@ Navigation validation is fail-closed across four layers (`routeRegistry.ts`, `ro
   2. If the route introduces a new `:param` segment, register its strict validator in `ROUTE_PARAM_VALIDATORS` (`frontend/src/app/routeRegistry.ts`).
   3. If `allowReturnTo: true`, add the corresponding static path to `ALLOWED_UI_ROUTES` or parameterized regex to `ALLOWED_PARAM_UI_ROUTES` in `frontend/src/shared/auth/returnTo.ts`.
   4. Wire the route `id` branch in `frontend/src/app/App.tsx` and update the cross-layer consistency test in `frontend/tests/routeRegistryAndGuard.test.ts` (which enforces alignment across `IMPLEMENTED_ROUTES`, `PLANNED_FEATURE_ROUTES`, `ALLOWED_UI_ROUTES`, `parseInternalLocation`, `validateReturnTo`, and `buildValidatedHandoffUrl`).
-  5. **B1 rebase note (`feature/frontend-model-service-portal`):** B1 promotes `portal-endpoint-playground` (`/portal/endpoints/:endpointId/playground`) in `routeRegistry.ts` and `returnTo.ts`. When rebasing B1 onto FE-PR05, retain `allowReturnTo: true` on `portal-endpoint-playground`, preserve `ROUTE_PARAM_VALIDATORS` and `ReadonlyMap` lookups, and keep the F09 consistency test passing.
+  5. **B1 integration status (PR #48):** `portal-endpoint-playground` (`/portal/endpoints/:endpointId/playground`) is now integrated in `IMPLEMENTED_ROUTES` with `allowReturnTo: true`, mirrored in `ALLOWED_PARAM_UI_ROUTES` and `ALLOWED_QUERY_PARAMS` (`tab` includes `overview|contract|integration`), and verified continuously by the F09 cross-layer consistency test.
 
 ## 9. Agent C Real Runtime Verification Requirements
 

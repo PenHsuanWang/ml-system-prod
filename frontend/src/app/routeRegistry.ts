@@ -68,6 +68,7 @@ export type ImplementedRouteId =
   | "studio-overview"
   | "portal-catalog"
   | "portal-endpoint-detail"
+  | "portal-endpoint-playground"
   | "operations-status"
   | "diagnostics"
   | "spike";
@@ -141,8 +142,22 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     navGroup: "Prediction Services",
     showInSidebar: false,
     allowReturnTo: true,
-    summary: "Inspect endpoint technical contract, schema-validated draft, and inference provenance.",
+    summary: "Inspect endpoint routing metadata, technical contract, and integration guide.",
     requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }],
+  },
+  {
+    id: "portal-endpoint-playground",
+    pathPattern: "/portal/endpoints/:endpointId/playground",
+    workspace: "portal",
+    label: "Prediction Playground",
+    navGroup: "Prediction Services",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Dedicated schema-driven prediction playground, execution, and provenance.",
+    requiredCapabilities: [
+      { service: "prediction", anyOf: ["prediction-discovery"] },
+      { service: "prediction", anyOf: ["prediction"] },
+    ],
   },
   {
     id: "operations-status",
@@ -314,20 +329,6 @@ export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.
       { service: "management", anyOf: ["deployment-read", "deployment-submit"] },
     ],
     summary: "Fixed-generation model deployments, routes, and rollbacks.",
-  },
-  {
-    id: "portal-endpoint-playground",
-    pathPattern: "/portal/endpoints/:endpointId/playground",
-    workspace: "portal",
-    label: "Prediction Playground",
-    navGroup: "Prediction Services",
-    targetWorkPackage: "FE-PR06",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "prediction", anyOf: ["prediction-discovery"] },
-      { service: "prediction", anyOf: ["prediction"] },
-    ],
-    summary: "Dedicated Prediction Playground and integration guide.",
   },
   {
     id: "operations-audit",
@@ -532,6 +533,16 @@ export function buildBreadcrumbs(match: RouteMatchResult): readonly BreadcrumbIt
       { label: workspace.label, to: "/portal" },
       { label: "Service Catalog", to: "/portal" },
       { label: endpointId, to: null },
+    ]);
+  }
+
+  if (match.route.id === "portal-endpoint-playground") {
+    const endpointId = match.params["endpointId"] ?? "unknown";
+    return Object.freeze([
+      { label: workspace.label, to: "/portal" },
+      { label: "Service Catalog", to: "/portal" },
+      { label: endpointId, to: `/portal/endpoints/${endpointId}` },
+      { label: "Playground", to: null },
     ]);
   }
 

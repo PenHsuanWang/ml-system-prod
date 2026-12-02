@@ -25,6 +25,7 @@ export const ALLOWED_UI_ROUTES = Object.freeze([
 /** Allowlisted parameterized UI routes with strict resource-ID segment validation. */
 const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
   /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
+  /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}\/playground$/,
 ]);
 
 function isAllowedUiPathname(pathname: string): boolean {
@@ -37,7 +38,7 @@ function isAllowedUiPathname(pathname: string): boolean {
 /** Allowlisted non-sensitive query parameters permitted on restored UI routes (Map avoids prototype lookups). */
 const ALLOWED_QUERY_PARAMS: ReadonlyMap<string, RegExp> = new Map<string, RegExp>([
   ["section", /^(?:overview|session|capabilities|resources|prediction|training)$/],
-  ["tab", /^(?:management|prediction)$/],
+  ["tab", /^(?:management|prediction|overview|contract|integration)$/],
   ["endpoint", /^[a-z][a-z0-9-]{0,63}$/],
   ["job", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],
   ["dataset", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],

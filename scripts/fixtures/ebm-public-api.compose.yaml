@@ -1,0 +1,22 @@
+# Disposable C2 ports and paths. Runtime definitions and security limits come from the base profiles.
+x-runtime: &runtime
+  volumes: ["${C2_RUNTIME_DIR:?set disposable runtime directory}:/app/var"]
+services:
+  migrate: *runtime
+  management:
+    <<: *runtime
+    ports: !override ["127.0.0.1:${C2_MANAGEMENT_PORT:?}:8000"]
+  relay: *runtime
+  supervisor: *runtime
+  control:
+    <<: *runtime
+    ports: !override ["127.0.0.1:${C2_GATEWAY_PORT:?}:8001"]
+  gateway: *runtime
+  ingestion-worker: *runtime
+  dataset-build-worker:
+    volumes:
+      - "${C2_RUNTIME_DIR:?}/datasets:/app/var/datasets"
+      - "${C2_RUNTIME_DIR:?}/executions:/app/var/executions"
+      - "${C2_RUNTIME_DIR:?}/raw-snapshots:/app/var/raw-snapshots:ro"
+  mlflow:
+    ports: ["127.0.0.1:${C2_MLFLOW_PORT:?}:5000"]

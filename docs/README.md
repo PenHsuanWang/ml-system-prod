@@ -8,7 +8,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 | --- | --- |
 | Platform design | [Architecture](architecture.md), [HLD](pytorch-ml-system-hld.md), [LLD](pytorch-ml-system-lld.md), [ADRs](adr/README.md) |
 | Current capabilities and limitations | [Implementation status](implementation-status.md) |
-| API and discovery | [API standard](standards/api-design-standard.md), [frontend integration](frontend-integration.md), [frontend foundation contract](frontend/integration-contract.md), [frontend shell architecture](frontend/architecture.md), [frontend resource workflow foundation](frontend/resource-workflow-foundation.md), [prediction contract](prediction-contract.md), [runtime operations](ml-runbook.md) |
+| API and discovery | [API standard](standards/api-design-standard.md), [frontend integration](frontend-integration.md), [frontend foundation contract](frontend/integration-contract.md), [frontend shell architecture](frontend/architecture.md), [frontend resource workflow foundation](frontend/resource-workflow-foundation.md), [model service portal](frontend/model-service-portal.md), [prediction contract](prediction-contract.md), [runtime operations](ml-runbook.md) |
 | Data ingress and source governance | [Ingress](data-ingress-implementation.md), [Databricks](databricks-ingestion-runbook.md), [source management](runtime-source-management.md) |
 | Workload extension | [Extension contract](workload-extension-contract.md), [validation boundaries](workload-validation.md) |
 | Runtime and configuration | [Compatibility](ml-runtime-compatibility.md), [configuration](configuration-reference.md) |
@@ -21,7 +21,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Independent Kubernetes Production foundation](deployment/kubernetes-production-foundation.md) for site preparation, storage and dependency enrollment.
 - [Kubernetes Production Day-1 deployment](deployment/kubernetes-day1-deployment.md) for prerequisites, private inputs, staged deployment and IT/DevOps handover.
 - [Integrated Production qualification](deployment/kubernetes-production-acceptance.md) for enrolled, read-only release observation and reviewed live evidence.
-- [Backend verification](docker-validation.md). Engineering verification is not production qualification.
+- [Backend verification](docker-validation.md), [EBM public HTTP acceptance](ebm-public-api-acceptance.md). Engineering verification is not production qualification.
 
 ## 設計與開發參考
 

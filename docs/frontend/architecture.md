@@ -17,7 +17,7 @@ flowchart TB
   Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
   Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
   Guard -- "Allow: Management Studio" --> Studio["LifecycleOverviewPage (/ , /studio)"]
-  Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal) & PortalEndpointDetailPage (/portal/endpoints/:endpointId)"]
+  Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal), PortalEndpointDetailPage (/portal/endpoints/:endpointId) & PortalEndpointPlaygroundPage (/portal/endpoints/:endpointId/playground)"]
   Guard -- "Allow: Platform Operations" --> Ops["PlatformOperationsPage (/operations, /diagnostics) & Spike Harness (/spike)"]
   Guard -- "Planned M3 Route" --> Planned["PlannedFeatureNotice (Never Fake UI)"]
   Guard -- "Forbidden / Unavailable / Invalid / 404" --> States["ForbiddenState / UnavailableState / ErrorState / NotFoundState"]
@@ -30,13 +30,14 @@ flowchart TB
 
 The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
 
-### 2.1 Implemented Routes (FE-PR04)
+### 2.1 Implemented Routes (FE-PR04 & FE-PR06)
 
 | Route Pattern | Workspace | Route ID | Required Capabilities | Implementation |
 | --- | --- | --- | --- | --- |
 | `/`, `/studio` | Management Studio | `root`, `studio-overview` | Authenticated session (per-card authorized reads) | [LifecycleOverviewPage.tsx](../../frontend/src/features/overview/LifecycleOverviewPage.tsx) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
-| `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
+| `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
+| `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/operations`, `/diagnostics` | Platform Operations | `operations-status`, `diagnostics` | Authenticated session | [PlatformOperationsPage.tsx](../../frontend/src/features/operations/PlatformOperationsPage.tsx) |
 | `/spike` | Platform Operations | `spike` | Authenticated session | Preserved FE-PR03 [IntegrationSpikeWorkspace.tsx](../../frontend/src/features/integration-spike/IntegrationSpikeWorkspace.tsx) |
 
@@ -45,7 +46,6 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
 - **Management Studio (FE-PR07–FE-PR11):** `/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`, `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
-- **Model Service Portal (FE-PR06):** `/portal/endpoints/:endpointId/playground`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
@@ -107,4 +107,5 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 
 - **Unqualified pre-gate status:** Formal M1 real Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain required before merging FE-PR04 or declaring M2 accepted.
 - **Implemented in FE-PR05:** Generalized domain-parameterized bounded job observation, targeted session-fenced cache invalidation, schema-driven configuration validation and editor (Dataset Builder + MLP/EBM Training Recipes), controlled `ResourcePicker`, domain-preserving immutable `ResourceRef` + context handoff, operation-aware mutation safety + synchronous double-submit mutex, and sanitized diagnostics / `RoleHandoffCard` — see [resource-workflow-foundation.md](resource-workflow-foundation.md).
-- **Deferred to M3 (Agent B):** Complete Model Service Portal (FE-PR06), Data Discovery & Ingestion (FE-PR07), Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+- **Implemented in FE-PR06 (PR #48):** Complete Model Service Portal, Technical Contract Inspector, Integration Guide, and Dedicated Prediction Playground (`/portal/endpoints/:endpointId/playground`) — see [model-service-portal.md](model-service-portal.md).
+- **Deferred to M3 (Agent B):** Data Discovery & Ingestion (FE-PR07), Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
