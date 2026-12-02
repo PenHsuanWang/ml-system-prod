@@ -23,6 +23,7 @@ import http.server
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -816,6 +817,49 @@ def _start_supervisor_trigger_server(
     return server, f"http://127.0.0.1:{port}/trigger-worker"
 
 
+def format_manual_cleanup_command(
+    *,
+    compose_env: dict[str, str],
+    env_file: Path,
+    project: str,
+) -> str:
+    """Format an executable, shell-quoted exact-project Compose teardown command without secrets."""
+    safe_env_keys = (
+        "ML_FRONTEND_VAR_DIR",
+        "ML_FRONTEND_CONTRACTS_ROOT",
+        "ML_FRONTEND_PORT",
+        "ML_UID",
+        "ML_GID",
+    )
+    env_prefix = " ".join(
+        f"{key}={shlex.quote(compose_env[key])}"
+        for key in safe_env_keys
+        if key in compose_env and compose_env[key] != ""
+    )
+    compose_cmd = " ".join(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            shlex.quote(str(env_file)),
+            "-f",
+            "compose.ml.yaml",
+            "-f",
+            "compose.ml.frontend.yaml",
+            "-p",
+            shlex.quote(project),
+            "--profile",
+            "frontend",
+            "--profile",
+            "contract-export",
+            "down",
+            "--volumes",
+            "--remove-orphans",
+        ]
+    )
+    return f"{env_prefix} {compose_cmd}" if env_prefix else compose_cmd
+
+
 def teardown_compose_project(
     *,
     compose: list[str],
@@ -857,14 +901,18 @@ def teardown_compose_project(
         check=False,
     )
     if down_res.returncode != 0:
+        manual_cmd = format_manual_cleanup_command(
+            compose_env=compose_env,
+            env_file=env_file,
+            project=project,
+        )
         print(
             f"TEARDOWN ERROR: docker compose down failed for project '{project}' "
-            f"(exit={down_res.returncode}). Preserving isolated directory '{work_dir}' "
+            f"(exit={down_res.returncode}). Preserving isolated directory {shlex.quote(str(work_dir))} "
             f"for exact-project cleanup (do not remove mounted runtime directories while containers remain).\n"
             f"Manual cleanup command:\n"
-            f"  docker compose --env-file {env_file} -f compose.ml.yaml -f compose.ml.frontend.yaml "
-            f"-p {project} --profile frontend --profile contract-export down --volumes --remove-orphans\n"
-            f"Remove '{work_dir}' only after the command above exits 0.",
+            f"  {manual_cmd}\n"
+            f"Remove {shlex.quote(str(work_dir))} only after the command above exits 0.",
             file=err_stream,
         )
         return False

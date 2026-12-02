@@ -459,8 +459,17 @@ describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared dra
       expect(diamondRes.code).toBe("REF_EXPANSION_EXCEEDED");
     }
 
-    // F05-A: Unreviewed / ReDoS patterns and expensive O(n^2) uniqueItems / unused combinators rejected fail-closed
-    for (const unsafePattern of ["(a+)+$", ".*foo.*", `^[a-z]{0,${"9".repeat(130)}}$`]) {
+    // F05-A: Unreviewed patterns (including overlapping variable-length character classes and ReDoS),
+    // expensive O(n^2) uniqueItems, and unused combinators are rejected fail-closed;
+    // only explicitly reviewed backend DTO patterns (`^[a-z][a-z0-9-]{0,63}$`) are permitted.
+    for (const unsafePattern of [
+      "^[a-z]{0,10}[a-z]{0,10}$",
+      "^[a-z0-9-]{1,32}[a-z]{1,32}$",
+      "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+      "(a+)+$",
+      ".*foo.*",
+      `^[a-z]{0,${"9".repeat(130)}}$`,
+    ]) {
       const badPat = preparePredictionContract(
         {
           type: "object",

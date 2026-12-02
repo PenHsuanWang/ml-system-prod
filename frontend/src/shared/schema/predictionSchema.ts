@@ -78,10 +78,11 @@ const SCHEMA_CHILD_KEYWORDS = new Set(["items", "additionalProperties"]);
 const DATA_VALUE_KEYWORDS = new Set(["default", "examples", "enum", "const", "required"]);
 
 const LOCAL_DEF_REF = /^#\/(?:\$defs|definitions)\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
-// Anchored linear character-class patterns only (zero grouping, alternation, lookaround, or unbounded quantifiers).
-// Covers actual emitted endpoint_id pattern `^[a-z][a-z0-9-]{0,63}$` while rejecting unreviewed/ReDoS regexes.
-const SAFE_LINEAR_SCHEMA_PATTERN =
-  /^\^(?:\[[A-Za-z0-9_.-]+\](?:\{\d+(?:,\d+)?\}|\?)?)+\$$/;
+// Exact allowlist of reviewed patterns emitted by actual backend MLP and EBM request DTOs
+// (`src/api/ml_schemas.py::PredictionRequest`, `src/api/ebm_schemas.py::EBMPredictionRequest`).
+const REVIEWED_SCHEMA_PATTERNS: ReadonlySet<string> = new Set([
+  "^[a-z][a-z0-9-]{0,63}$",
+]);
 
 export class SchemaSecurityError extends Error {
   readonly code: string;
@@ -299,11 +300,11 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
         if (
           typeof value !== "string" ||
           value.length > MAX_SCHEMA_PATTERN_LENGTH ||
-          !SAFE_LINEAR_SCHEMA_PATTERN.test(value)
+          !REVIEWED_SCHEMA_PATTERNS.has(value)
         ) {
           throw new SchemaSecurityError(
             "UNSAFE_SCHEMA_PATTERN",
-            "Only reviewed bounded linear character-class regular expressions are permitted in runtime schemas",
+            "Only explicitly reviewed regular expression patterns are permitted in runtime schemas",
           );
         }
         continue;

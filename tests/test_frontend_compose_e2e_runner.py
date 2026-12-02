@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import io
 import json
+import shlex
 import socket
 import subprocess
 import threading
@@ -344,18 +345,30 @@ def test_http_json_ignores_host_proxy_forbids_redirects_and_rejects_non_loopback
 def test_teardown_preserves_work_dir_on_compose_down_failure_and_deletes_only_on_success(
     tmp_path: Path,
 ) -> None:
-    """F07-A: failed teardown preserves `.env.ml`/runtime dirs while removing raw secret-bearing reports; success deletes work_dir."""
-    work_fail = tmp_path / "work-fail"
-    (work_fail / "runtime").mkdir(parents=True)
+    """F07-A: failed teardown preserves `.env.ml`/runtime dirs while removing raw reports and emits an executable shell-quoted recovery command without secrets."""
+    work_fail = tmp_path / "work fail dir"
+    var_dir = work_fail / "runtime"
+    contracts_root = work_fail / "contracts-out"
+    var_dir.mkdir(parents=True)
+    contracts_root.mkdir(parents=True)
     env_fail = work_fail / ".env.ml"
     env_fail.write_text("ML_DB_PASSWORD=synthetic\n", encoding="utf-8")
     raw_fail = work_fail / "playwright-raw.json"
     raw_fail.write_text('{"raw":"secret-bearing"}\n', encoding="utf-8")
 
+    fail_compose_env = {
+        "ML_FRONTEND_VAR_DIR": str(var_dir),
+        "ML_FRONTEND_CONTRACTS_ROOT": str(contracts_root),
+        "ML_FRONTEND_PORT": "18080",
+        "ML_UID": "1001",
+        "ML_GID": "1002",
+        "ML_DB_PASSWORD": "must-never-appear-in-output",
+    }
+
     err_buf = io.StringIO()
     ok_fail = teardown_compose_project(
         compose=["docker", "compose", "-p", "proj-fail"],
-        compose_env={},
+        compose_env=fail_compose_env,
         project="proj-fail",
         work_dir=work_fail,
         env_file=env_fail,
@@ -367,9 +380,25 @@ def test_teardown_preserves_work_dir_on_compose_down_failure_and_deletes_only_on
     assert not raw_fail.exists()
     assert work_fail.is_dir()
     assert env_fail.is_file()
-    assert (work_fail / "runtime").is_dir()
-    assert "Manual cleanup command:" in err_buf.getvalue()
-    assert "-p proj-fail" in err_buf.getvalue()
+    assert var_dir.is_dir()
+
+    err_text = err_buf.getvalue()
+    assert "must-never-appear-in-output" not in err_text
+    assert "Manual cleanup command:" in err_text
+    cmd_line = next(
+        line.strip()
+        for line in err_text.splitlines()
+        if "docker compose" in line and "--env-file" in line
+    )
+    tokens = shlex.split(cmd_line)
+    assert f"ML_FRONTEND_VAR_DIR={var_dir}" in tokens
+    assert f"ML_FRONTEND_CONTRACTS_ROOT={contracts_root}" in tokens
+    assert "ML_FRONTEND_PORT=18080" in tokens
+    assert "ML_UID=1001" in tokens
+    assert "ML_GID=1002" in tokens
+    assert "--env-file" in tokens and str(env_fail) in tokens
+    assert "-p" in tokens and "proj-fail" in tokens
+    assert tokens[-4:] == ["contract-export", "down", "--volumes", "--remove-orphans"]
 
     work_ok = tmp_path / "work-ok"
     (work_ok / "runtime").mkdir(parents=True)
