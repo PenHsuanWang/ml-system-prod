@@ -15,6 +15,7 @@ import {
   type JsonResponse,
 } from "../transport/httpClient";
 import {
+  assertValidJobId,
   resolveAdvertisedUrl,
   resolveOperationUrl,
   resolveTrustedTrainingJobStatusUrl,
@@ -219,16 +220,17 @@ export class ManagementApiClient {
     jobId: string,
     options: RequestOptions & { readonly advertisedUrl?: string } = {},
   ): Promise<JsonResponse<TrainingJobDetailResponse>> {
+    const safeJobId = assertValidJobId(jobId);
     const url = options.advertisedUrl
       ? resolveTrustedTrainingJobStatusUrl(
           options.advertisedUrl,
-          jobId,
+          safeJobId,
           this.config,
           this.origin,
         )
       : resolveOperationUrl(
           "management",
-          `/api/v1/training/jobs/${jobId}`,
+          `/api/v1/training/jobs/${safeJobId}`,
           this.config,
           this.origin,
         );

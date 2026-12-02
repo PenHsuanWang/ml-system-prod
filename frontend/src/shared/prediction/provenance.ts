@@ -69,3 +69,99 @@ export function compareProvenanceWithDiscovery(
     diffs,
   };
 }
+
+export type StaleContractState =
+  | "fresh"
+  | "refreshing"
+  | "refresh_failed"
+  | "awaiting_review";
+
+export type PredictionCapabilityGate =
+  | "loading"
+  | "available"
+  | "missing"
+  | "denied"
+  | "unavailable";
+
+export interface PredictionSubmissionGuardInput {
+  readonly capabilityGate: PredictionCapabilityGate;
+  readonly contractComplete: boolean;
+  readonly detailKey: string | null;
+  readonly draftKey: string | null;
+  readonly staleState: StaleContractState;
+  readonly detailRefreshing: boolean;
+  readonly schemaSupported: boolean;
+  readonly draftCanSubmit: boolean;
+  readonly hasSerializedBody: boolean;
+  readonly submitting: boolean;
+}
+
+export interface PredictionSubmissionGuardResult {
+  readonly allowed: boolean;
+  readonly reason: string | null;
+}
+
+/**
+ * Single authoritative submission guard for PredictionSpikePanel (F04-A / F04-C).
+ * Blocks submission when Prediction capability is unavailable, while detail is stale,
+ * refreshing, refresh-failed, awaiting user review, or when the draft belongs to a
+ * different endpoint/contract revision.
+ */
+export function evaluatePredictionSubmissionGuard(
+  input: PredictionSubmissionGuardInput,
+): PredictionSubmissionGuardResult {
+  if (input.capabilityGate !== "available") {
+    const reasons: Record<Exclude<PredictionCapabilityGate, "available">, string> = {
+      loading: "Waiting for Prediction Gateway capability discovery before enabling submission.",
+      missing:
+        "Prediction capability is not granted for this account on Prediction Gateway; submission is disabled.",
+      denied:
+        "Prediction Gateway denied capability discovery (403); submission is disabled.",
+      unavailable:
+        "Prediction Gateway capabilities are currently unavailable; submission is disabled until capability discovery succeeds.",
+    };
+    return { allowed: false, reason: reasons[input.capabilityGate] };
+  }
+  if (!input.contractComplete) {
+    return {
+      allowed: false,
+      reason: "Endpoint contract is incomplete; submission is disabled.",
+    };
+  }
+  if (input.staleState === "refreshing" || input.detailRefreshing) {
+    return {
+      allowed: false,
+      reason: "Refreshing endpoint contract detail; submission is blocked until refresh completes.",
+    };
+  }
+  if (input.staleState === "refresh_failed") {
+    return {
+      allowed: false,
+      reason:
+        "Endpoint detail refresh failed after a provenance mismatch; retry refresh before submitting again.",
+    };
+  }
+  if (input.staleState === "awaiting_review") {
+    return {
+      allowed: false,
+      reason:
+        "Endpoint detail was refreshed after a route/model change; acknowledge the refreshed contract before submitting again.",
+    };
+  }
+  if (input.detailKey === null || input.draftKey !== input.detailKey) {
+    return {
+      allowed: false,
+      reason: "Request draft does not match the currently loaded endpoint contract.",
+    };
+  }
+  if (!input.schemaSupported || !input.draftCanSubmit || !input.hasSerializedBody) {
+    return {
+      allowed: false,
+      reason: "Request payload does not satisfy the active runtime input contract.",
+    };
+  }
+  if (input.submitting) {
+    return { allowed: false, reason: "Prediction request is already in flight." };
+  }
+  return { allowed: true, reason: null };
+}

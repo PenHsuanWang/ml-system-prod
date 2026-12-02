@@ -15,6 +15,7 @@ import {
   type JsonResponse,
 } from "../transport/httpClient";
 import {
+  assertValidEndpointId,
   resolveAdvertisedUrl,
   resolveOperationUrl,
   resolveTrustedEndpointDetailUrl,
@@ -221,16 +222,17 @@ export class PredictionApiClient {
     endpointId: string,
     options: RequestOptions & { readonly advertisedUrl?: string } = {},
   ): Promise<JsonResponse<EndpointDetail>> {
+    const safeEndpointId = assertValidEndpointId(endpointId);
     const url = options.advertisedUrl
       ? resolveTrustedEndpointDetailUrl(
           options.advertisedUrl,
-          endpointId,
+          safeEndpointId,
           this.config,
           this.origin,
         )
       : resolveOperationUrl(
           "prediction",
-          `/api/v1/prediction/endpoints/${endpointId}`,
+          `/api/v1/prediction/endpoints/${safeEndpointId}`,
           this.config,
           this.origin,
         );

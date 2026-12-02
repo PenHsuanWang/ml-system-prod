@@ -5,8 +5,8 @@
  * Stopping observation or exhausting the local observation budget never calls `/cancel`.
  */
 
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type {
@@ -19,10 +19,13 @@ import { normalizeApiFailure } from "../../shared/errors/apiFailure";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
 import {
+  computeRemainingObservationMs,
   DEFAULT_JOB_OBSERVATION_BUDGET_MS,
   DEFAULT_JOB_POLL_INTERVAL_MS,
   evaluateTrainingPollDecision,
   isTerminalTrainingJobState,
+  ObservationBudgetExceededError,
+  ObservationStoppedError,
 } from "../../shared/training/jobPolling";
 
 export interface TrainingJobPollingPanelProps {
@@ -52,24 +55,19 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
   } = props;
   const principal = session.principal;
 
+  const queryClient = useQueryClient();
   const [observing, setObserving] = useState(true);
   const [observationStartedAt, setObservationStartedAt] = useState<number>(() => Date.now());
   const [stopReason, setStopReason] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<readonly TimelineEntry[]>([]);
   const [lastObservedIso, setLastObservedIso] = useState<string | null>(null);
   const statusUrlRef = useRef<string | undefined>(undefined);
+  const observingRef = useRef(true);
+  const observationStartedAtRef = useRef<number>(observationStartedAt);
+  const mountedRef = useRef(true);
 
-  useEffect(() => {
-    setObserving(true);
-    setObservationStartedAt(Date.now());
-    setStopReason(null);
-    setTimeline([]);
-    setLastObservedIso(null);
-    statusUrlRef.current = undefined;
-  }, [jobId, session.epoch]);
-
-  const jobQuery = useQuery({
-    queryKey:
+  const queryKey = useMemo(
+    () =>
       principal && jobId
         ? buildProtectedQueryKeyFromPrincipal(
             CONTRACT_BUILD_METADATA.deployment_profile,
@@ -79,29 +77,96 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
             "training-job-detail",
             [jobId],
           )
-        : ["anonymous", "management", "training-job-detail"],
-    enabled: Boolean(principal && session.status === "authenticated" && jobId),
-    queryFn: async ({ signal }) =>
-      executeReadWithRetry(
+        : (["anonymous", "management", "training-job-detail"] as const),
+    [principal, session.epoch, jobId],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      observingRef.current = false;
+      void queryClient.cancelQueries({ queryKey, exact: true });
+    };
+  }, [queryClient, queryKey]);
+
+  // Hard observation budget guard (F06-B): cancels any in-flight status read when local budget elapses
+  // without cancelling the backend job or labelling timeout as backend job failure.
+  useEffect(() => {
+    if (!observing || !principal || session.status !== "authenticated" || !jobId) {
+      return;
+    }
+    const remainingMs = computeRemainingObservationMs(
+      observationStartedAtRef.current,
+      observationBudgetMs,
+    );
+    const stopForBudget = () => {
+      if (!mountedRef.current || !observingRef.current) return;
+      observingRef.current = false;
+      setObserving(false);
+      setStopReason("observation_budget_elapsed");
+      void queryClient.cancelQueries({ queryKey, exact: true });
+    };
+    if (remainingMs <= 0) {
+      stopForBudget();
+      return;
+    }
+    const timer = setTimeout(stopForBudget, remainingMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [observing, principal, session.status, jobId, observationStartedAt, observationBudgetMs, queryClient, queryKey]);
+
+  const jobQuery = useQuery({
+    queryKey,
+    enabled: Boolean(principal && session.status === "authenticated" && jobId && observing),
+    queryFn: async ({ signal }) => {
+      if (!observingRef.current) {
+        throw new ObservationStoppedError();
+      }
+      const remainingObservationMs = computeRemainingObservationMs(
+        observationStartedAtRef.current,
+        observationBudgetMs,
+      );
+      if (remainingObservationMs <= 0) {
+        if (mountedRef.current) {
+          observingRef.current = false;
+          setObserving(false);
+          setStopReason("observation_budget_elapsed");
+        }
+        throw new ObservationBudgetExceededError(observationBudgetMs);
+      }
+      return executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.getTrainingJob(jobId!, {
             signal: ctx.signal,
             timeoutMs: ctx.remainingMs,
             ...(statusUrlRef.current ? { advertisedUrl: statusUrlRef.current } : {}),
           }),
-        { service: "management", signal },
-      ),
+        {
+          service: "management",
+          signal,
+          maxTotalElapsedMs: Math.min(8_000, remainingObservationMs),
+        },
+      );
+    },
     refetchInterval: (query) => {
+      if (!observingRef.current) {
+        return false;
+      }
       const latestData = query.state.data?.data ?? null;
-      const latestFailure = query.state.error
-        ? normalizeApiFailure(query.state.error, { service: "management", operationKind: "read" })
-        : null;
+      const latestFailure =
+        query.state.error &&
+        !(query.state.error instanceof ObservationBudgetExceededError) &&
+        !(query.state.error instanceof ObservationStoppedError)
+          ? normalizeApiFailure(query.state.error, { service: "management", operationKind: "read" })
+          : null;
       const decision = evaluateTrainingPollDecision({
-        observing,
+        observing: observingRef.current,
         sessionActive: session.status === "authenticated",
         latestState: latestData?.state ?? null,
         latestFailure,
-        elapsedObservationMs: Date.now() - observationStartedAt,
+        elapsedObservationMs: Date.now() - observationStartedAtRef.current,
         options: { intervalMs: pollIntervalMs, maxObservationMs: observationBudgetMs },
       });
       if (!decision.continuePolling) {
@@ -112,12 +177,16 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
   });
 
   const job: TrainingJobDetailResponse | null = jobQuery.data?.data ?? null;
-  const failure = jobQuery.isError
-    ? normalizeApiFailure(jobQuery.error, { service: "management", operationKind: "read" })
-    : null;
+  const isLocalObservationNoticeError =
+    jobQuery.error instanceof ObservationBudgetExceededError ||
+    jobQuery.error instanceof ObservationStoppedError;
+  const failure =
+    jobQuery.isError && !isLocalObservationNoticeError && stopReason !== "user_stopped" && stopReason !== "observation_budget_elapsed"
+      ? normalizeApiFailure(jobQuery.error, { service: "management", operationKind: "read" })
+      : null;
 
   useEffect(() => {
-    if (!job) return;
+    if (!job || job.job_id !== jobId) return;
     statusUrlRef.current = job.status_url;
     const nowIso = new Date().toISOString();
     setLastObservedIso(nowIso);
@@ -129,10 +198,11 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
       return [...prev, { state: job.state, phase: job.phase, revision: job.revision, observedAtIso: nowIso }];
     });
     if (isTerminalTrainingJobState(job.state)) {
+      observingRef.current = false;
       setObserving(false);
       setStopReason("terminal_state");
     }
-  }, [job]);
+  }, [job, jobId]);
 
   useEffect(() => {
     if (!observing) return;
@@ -141,29 +211,39 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
       sessionActive: session.status === "authenticated",
       latestState: job?.state ?? null,
       latestFailure: failure,
-      elapsedObservationMs: Date.now() - observationStartedAt,
+      elapsedObservationMs: Date.now() - observationStartedAtRef.current,
       options: { intervalMs: pollIntervalMs, maxObservationMs: observationBudgetMs },
     });
     if (!decision.continuePolling && decision.reason !== "user_stopped") {
+      observingRef.current = false;
       setObserving(false);
       setStopReason(decision.reason);
+      if (decision.reason === "observation_budget_elapsed") {
+        void queryClient.cancelQueries({ queryKey, exact: true });
+      }
     }
-  }, [observing, session.status, job?.state, failure, observationStartedAt, pollIntervalMs, observationBudgetMs]);
+  }, [observing, session.status, job?.state, failure, observationStartedAt, pollIntervalMs, observationBudgetMs, queryClient, queryKey]);
 
   if (!principal || session.status !== "authenticated" || !jobId) {
     return null;
   }
 
   const handleResume = () => {
-    setObservationStartedAt(Date.now());
+    const now = Date.now();
+    observationStartedAtRef.current = now;
+    observingRef.current = true;
+    setObservationStartedAt(now);
     setStopReason(null);
     setObserving(true);
     void jobQuery.refetch();
   };
 
   const handleStop = () => {
+    observingRef.current = false;
     setObserving(false);
     setStopReason("user_stopped");
+    // Immediately abort any in-flight status GET without calling backend /cancel (F06-A).
+    void queryClient.cancelQueries({ queryKey, exact: true });
   };
 
   return (
@@ -201,7 +281,27 @@ export function TrainingJobPollingPanel(props: TrainingJobPollingPanelProps) {
         </span>
       </div>
 
-      {jobQuery.isPending && <p data-testid="job-detail-loading">Reading training job status...</p>}
+      {stopReason === "observation_budget_elapsed" && (
+        <div
+          role="status"
+          data-testid="observation-budget-notice"
+          style={{
+            padding: 10,
+            marginBottom: 10,
+            backgroundColor: "#fffbeb",
+            border: "1px solid #fde68a",
+            borderRadius: 4,
+            color: "#92400e",
+            fontSize: 13,
+          }}
+        >
+          Local observation budget elapsed; polling stopped locally. The backend training job was{" "}
+          <strong>not</strong> cancelled and has <strong>not</strong> failed. Click{" "}
+          <em>Resume / Refresh Observation</em> to re-read authoritative status.
+        </div>
+      )}
+
+      {jobQuery.isPending && observing && <p data-testid="job-detail-loading">Reading training job status...</p>}
 
       {failure && (
         <div

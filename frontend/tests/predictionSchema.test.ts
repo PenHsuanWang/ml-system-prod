@@ -1,3 +1,4 @@
+import type { ValidateFunction } from "ajv/dist/2020";
 import { describe, expect, it } from "vitest";
 
 import type { EndpointDetail, PredictionProvenance } from "../src/api/prediction/client";
@@ -16,6 +17,7 @@ import {
   preparePredictionContract,
   removeDraftInstance,
   SchemaSecurityError,
+  selectEnumOptionByIndex,
   updateDraftFromRawText,
   updateDraftInstanceField,
 } from "../src/shared/schema/predictionSchema";
@@ -376,5 +378,165 @@ describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared dra
     expect(cmp.matched).toBe(false);
     expect(cmp.diffs.map((d) => d.field)).toEqual(["generation", "model_version"]);
     cache.clear();
+  });
+
+  it("rejects unsupported validation keywords, unsupported format keywords, nested circular/pathological $ref graphs, and skips Ajv on oversized or non-finite payloads (F05-A / F05-B)", () => {
+    // Unknown validation keyword fails closed instead of being silently ignored
+    const unknownKw = preparePredictionContract(
+      {
+        type: "object",
+        properties: {
+          endpoint_id: { type: "string" },
+          instances: { type: "array", customConstraint: "strict-only" },
+        },
+      },
+      "ep-1",
+      null,
+    );
+    expect(unknownKw.supported).toBe(false);
+    if (!unknownKw.supported) {
+      expect(unknownKw.code).toBe("UNSUPPORTED_SCHEMA_KEYWORD");
+    }
+
+    // Unsupported format keyword fails closed
+    const withFormat = preparePredictionContract(
+      {
+        type: "object",
+        properties: {
+          endpoint_id: { type: "string" },
+          timestamp: { type: "string", format: "date-time" },
+        },
+      },
+      "ep-1",
+      null,
+    );
+    expect(withFormat.supported).toBe(false);
+    if (!withFormat.supported) {
+      expect(withFormat.code).toBe("UNSUPPORTED_FORMAT_KEYWORD");
+    }
+
+    // Recursive nested property $ref cycle caught across full schema BEFORE Ajv compiles
+    const recursiveGraph = {
+      $defs: {
+        Node: {
+          type: "object",
+          properties: {
+            next: { $ref: "#/$defs/Node" },
+          },
+        },
+      },
+      type: "object",
+      properties: {
+        root: { $ref: "#/$defs/Node" },
+      },
+    };
+    const recRes = preparePredictionContract(recursiveGraph, "ep-1", null);
+    expect(recRes.supported).toBe(false);
+    if (!recRes.supported) {
+      expect(recRes.code).toBe("CIRCULAR_SCHEMA_REF");
+    }
+
+    // Exponential diamond $ref expansion bomb rejected upfront
+    const diamondDefs: Record<string, unknown> = {
+      L0: { type: "number" },
+    };
+    for (let i = 1; i <= 13; i += 1) {
+      diamondDefs[`L${i}`] = {
+        anyOf: [{ $ref: `#/$defs/L${i - 1}` }, { $ref: `#/$defs/L${i - 1}` }],
+      };
+    }
+    const diamondRes = preparePredictionContract(
+      { $defs: diamondDefs, $ref: "#/$defs/L13" },
+      "ep-1",
+      null,
+    );
+    expect(diamondRes.supported).toBe(false);
+    if (!diamondRes.supported) {
+      expect(diamondRes.code).toBe("REF_EXPANSION_EXCEEDED");
+    }
+
+    // Over-limit payload MUST NOT invoke compiled Ajv validator
+    let validatorInvocations = 0;
+    const spyValidate = Object.assign(
+      () => {
+        validatorInvocations += 1;
+        return true;
+      },
+      { errors: null },
+    ) as unknown as ValidateFunction;
+    const fakePrepared = {
+      supported: true as const,
+      validate: spyValidate,
+      form: { supported: false as const, reason: "raw" },
+      maxBodyBytes: 32,
+      expectedEndpointId: "ep-1",
+      expectedSchemaVersion: null,
+    };
+    const overDraft = createPredictionDraftFromExample({
+      endpoint_id: "ep-1",
+      instances: [{ text: "x".repeat(200) }],
+    });
+    const overResult = evaluatePredictionDraft(overDraft, fakePrepared);
+    expect(overResult.exceedsByteLimit).toBe(true);
+    expect(overResult.canSubmit).toBe(false);
+    expect(validatorInvocations).toBe(0);
+
+    // Non-finite numbers fail closed without invoking Ajv
+    const nanResult = evaluatePredictionDraft(
+      { rawText: "{}", parsedValue: { endpoint_id: "ep-1", val: Number.NaN }, parseError: null },
+      fakePrepared,
+    );
+    expect(nanResult.canSubmit).toBe(false);
+    expect(validatorInvocations).toBe(0);
+  });
+
+  it("preserves original numeric and boolean enum scalar types when selecting options by index (F05-C)", () => {
+    const numEnum = [1, 2, 3.5] as const;
+    expect(selectEnumOptionByIndex(numEnum, "0")).toBe(1);
+    expect(typeof selectEnumOptionByIndex(numEnum, "0")).toBe("number");
+    expect(selectEnumOptionByIndex(numEnum, "2")).toBe(3.5);
+    expect(selectEnumOptionByIndex(numEnum, "9")).toBeUndefined();
+    expect(selectEnumOptionByIndex(numEnum, "-1")).toBeUndefined();
+
+    const boolEnum = [true, false] as const;
+    expect(selectEnumOptionByIndex(boolEnum, "0")).toBe(true);
+    expect(selectEnumOptionByIndex(boolEnum, "1")).toBe(false);
+
+    // Updating a numeric enum field on a draft keeps strict number type so Ajv accepts it
+    const enumSchema = {
+      type: "object",
+      properties: {
+        endpoint_id: { type: "string" },
+        instances: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: {
+              level: { type: "integer", enum: [1, 2, 3] },
+              extra_meta: { type: "string" },
+            },
+            required: ["level"],
+          },
+        },
+      },
+      required: ["endpoint_id", "instances"],
+    };
+    const prepared = preparePredictionContract(enumSchema, "ep-enum", null);
+    expect(prepared.supported).toBe(true);
+    if (!prepared.supported) return;
+    expect(prepared.form.supported).toBe(true);
+
+    const draft = createPredictionDraftFromExample({
+      endpoint_id: "ep-enum",
+      instances: [{ level: 1, extra_meta: "preserve-me" }],
+    });
+    const selected = selectEnumOptionByIndex([1, 2, 3], "1")!;
+    const updated = updateDraftInstanceField(draft, 0, null, "level", selected);
+    expect((updated.parsedValue as { instances: { level: unknown; extra_meta: string }[] }).instances[0]).toEqual({
+      level: 2,
+      extra_meta: "preserve-me",
+    });
+    expect(evaluatePredictionDraft(updated, prepared).canSubmit).toBe(true);
   });
 });

@@ -17,6 +17,7 @@ export const MAX_SCHEMA_BYTES = 262_144; // 256 KiB
 export const MAX_SCHEMA_NODES = 2_000;
 export const MAX_SCHEMA_DEPTH = 24;
 export const MAX_REF_DEPTH = 16;
+export const MAX_REF_EXPANSIONS = 2_000;
 
 const SUPPORTED_DIALECTS = new Set([
   "https://json-schema.org/draft/2020-12/schema",
@@ -25,6 +26,59 @@ const SUPPORTED_DIALECTS = new Set([
   "http://json-schema.org/draft-07/schema#",
   "https://json-schema.org/draft-07/schema#",
 ]);
+
+const SUPPORTED_SCHEMA_KEYWORDS = new Set([
+  // Core & references
+  "$schema",
+  "$defs",
+  "definitions",
+  "$ref",
+  "$id",
+  "$comment",
+  // Annotations
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  // Type & combinators
+  "type",
+  "enum",
+  "const",
+  "anyOf",
+  "oneOf",
+  "allOf",
+  "not",
+  // Object constraints
+  "properties",
+  "required",
+  "additionalProperties",
+  "minProperties",
+  "maxProperties",
+  // Array constraints
+  "items",
+  "prefixItems",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  // Numeric constraints
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  // String constraints
+  "minLength",
+  "maxLength",
+  "pattern",
+]);
+
+const SCHEMA_MAP_KEYWORDS = new Set(["properties", "$defs", "definitions"]);
+const SCHEMA_ARRAY_KEYWORDS = new Set(["anyOf", "oneOf", "allOf", "prefixItems"]);
+const SCHEMA_CHILD_KEYWORDS = new Set(["items", "not", "additionalProperties"]);
+const DATA_VALUE_KEYWORDS = new Set(["default", "examples", "enum", "const", "required"]);
 
 const LOCAL_DEF_REF = /^#\/(?:\$defs|definitions)\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 
@@ -100,10 +154,39 @@ export function measureUtf8Bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
+function lookupLocalRefTarget(
+  root: Record<string, unknown>,
+  ref: string,
+): Record<string, unknown> {
+  if (!LOCAL_DEF_REF.test(ref)) {
+    throw new SchemaSecurityError(
+      "UNSAFE_SCHEMA_REF",
+      "Only local #/$defs/... or #/definitions/... references are permitted",
+    );
+  }
+  const segments = ref.slice(2).split("/");
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (!isPlainObject(current) || !(segment in current)) {
+      throw new SchemaSecurityError("UNRESOLVED_SCHEMA_REF", `Unresolved local reference '${ref}'`);
+    }
+    current = current[segment];
+  }
+  if (!isPlainObject(current)) {
+    throw new SchemaSecurityError(
+      "INVALID_SCHEMA_REF",
+      `Reference '${ref}' does not target a schema object`,
+    );
+  }
+  return current;
+}
+
 /**
  * Inspect an untrusted runtime JSON Schema before compiling it.
  * Rejects external/remote `$ref`, unknown dialects, `$dynamicRef`/`$recursiveRef`,
- * remote `$id` URIs, oversized payloads, excessive node counts, and deep nesting.
+ * remote `$id` URIs, unsupported validation keywords (including `format`),
+ * circular/unresolved/pathological `$ref` graphs across the entire schema,
+ * oversized payloads, excessive node counts, and deep nesting.
  */
 export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown> {
   if (!isPlainObject(schema)) {
@@ -135,7 +218,7 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
 
   let nodeCount = 0;
 
-  const visit = (node: unknown, depth: number): void => {
+  const bumpNodeCount = (depth: number): void => {
     if (depth > MAX_SCHEMA_DEPTH) {
       throw new SchemaSecurityError(
         "SCHEMA_TOO_DEEP",
@@ -149,50 +232,185 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
         `Input schema exceeds maximum node count (${MAX_SCHEMA_NODES})`,
       );
     }
+  };
 
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        visit(item, depth + 1);
+  const visitDataValue = (value: unknown, depth: number): void => {
+    bumpNodeCount(depth);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        visitDataValue(item, depth + 1);
       }
       return;
     }
-
-    if (!isPlainObject(node)) {
-      return;
-    }
-
-    if ("$dynamicRef" in node || "$recursiveRef" in node) {
-      throw new SchemaSecurityError(
-        "UNSUPPORTED_DYNAMIC_REF",
-        "Dynamic or recursive JSON Schema references are not permitted",
-      );
-    }
-
-    if (typeof node["$id"] === "string" && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(node["$id"])) {
-      throw new SchemaSecurityError(
-        "REMOTE_SCHEMA_ID_FORBIDDEN",
-        "Remote URI $id declarations are not permitted in runtime schemas",
-      );
-    }
-
-    if ("$ref" in node) {
-      const ref = node["$ref"];
-      if (typeof ref !== "string" || !LOCAL_DEF_REF.test(ref)) {
-        throw new SchemaSecurityError(
-          "UNSAFE_SCHEMA_REF",
-          "Only local #/$defs/... or #/definitions/... references are permitted",
-        );
-      }
-    }
-
-    for (const value of Object.values(node)) {
-      if (typeof value === "object" && value !== null) {
-        visit(value, depth + 1);
+    if (isPlainObject(value)) {
+      for (const child of Object.values(value)) {
+        if (typeof child === "object" && child !== null) {
+          visitDataValue(child, depth + 1);
+        }
       }
     }
   };
 
-  visit(schema, 0);
+  const visitSchemaNode = (node: unknown, depth: number): void => {
+    bumpNodeCount(depth);
+    if (typeof node === "boolean") {
+      return;
+    }
+    if (!isPlainObject(node)) {
+      throw new SchemaSecurityError("INVALID_SCHEMA", "Schema node must be an object or boolean");
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "$dynamicRef" || key === "$recursiveRef") {
+        throw new SchemaSecurityError(
+          "UNSUPPORTED_DYNAMIC_REF",
+          "Dynamic or recursive JSON Schema references are not permitted",
+        );
+      }
+      if (key === "format") {
+        throw new SchemaSecurityError(
+          "UNSUPPORTED_FORMAT_KEYWORD",
+          "JSON Schema 'format' keyword is not enforced by this runtime validator",
+        );
+      }
+      if (!SUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+        throw new SchemaSecurityError(
+          "UNSUPPORTED_SCHEMA_KEYWORD",
+          `Unsupported JSON Schema keyword '${key}' cannot be safely enforced`,
+        );
+      }
+      if (key === "$id" && typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) {
+        throw new SchemaSecurityError(
+          "REMOTE_SCHEMA_ID_FORBIDDEN",
+          "Remote URI $id declarations are not permitted in runtime schemas",
+        );
+      }
+      if (key === "$ref") {
+        if (typeof value !== "string" || !LOCAL_DEF_REF.test(value)) {
+          throw new SchemaSecurityError(
+            "UNSAFE_SCHEMA_REF",
+            "Only local #/$defs/... or #/definitions/... references are permitted",
+          );
+        }
+        continue;
+      }
+
+      if (SCHEMA_MAP_KEYWORDS.has(key)) {
+        if (!isPlainObject(value)) {
+          throw new SchemaSecurityError(
+            "INVALID_SCHEMA",
+            `Keyword '${key}' must map names to schema objects`,
+          );
+        }
+        bumpNodeCount(depth + 1);
+        for (const subSchema of Object.values(value)) {
+          visitSchemaNode(subSchema, depth + 2);
+        }
+        continue;
+      }
+
+      if (SCHEMA_ARRAY_KEYWORDS.has(key)) {
+        if (!Array.isArray(value)) {
+          throw new SchemaSecurityError(
+            "INVALID_SCHEMA",
+            `Keyword '${key}' must be an array of subschemas`,
+          );
+        }
+        bumpNodeCount(depth + 1);
+        for (const subSchema of value) {
+          visitSchemaNode(subSchema, depth + 2);
+        }
+        continue;
+      }
+
+      if (SCHEMA_CHILD_KEYWORDS.has(key)) {
+        visitSchemaNode(value, depth + 1);
+        continue;
+      }
+
+      if (DATA_VALUE_KEYWORDS.has(key) && typeof value === "object" && value !== null) {
+        visitDataValue(value, depth + 1);
+        continue;
+      }
+
+      if (typeof value === "object" && value !== null) {
+        visitDataValue(value, depth + 1);
+      }
+    }
+  };
+
+  visitSchemaNode(schema, 0);
+
+  // Validate the entire local $ref graph across all schema nodes for unresolved targets,
+  // direct/indirect cycles, excessive ref depth, and exponential diamond expansion.
+  let refExpansions = 0;
+
+  const validateRefGraph = (
+    node: unknown,
+    activeRefs: ReadonlySet<string>,
+    refDepth: number,
+  ): void => {
+    if (!isPlainObject(node)) {
+      return;
+    }
+
+    if (typeof node["$ref"] === "string") {
+      const ref = node["$ref"];
+      if (activeRefs.has(ref)) {
+        throw new SchemaSecurityError(
+          "CIRCULAR_SCHEMA_REF",
+          `Circular $ref detected in input schema ('${ref}')`,
+        );
+      }
+      if (refDepth + 1 > MAX_REF_DEPTH) {
+        throw new SchemaSecurityError(
+          "REF_DEPTH_EXCEEDED",
+          "JSON Schema $ref nesting exceeded limit",
+        );
+      }
+      refExpansions += 1;
+      if (refExpansions > MAX_REF_EXPANSIONS) {
+        throw new SchemaSecurityError(
+          "REF_EXPANSION_EXCEEDED",
+          `JSON Schema $ref expansion exceeded safety limit (${MAX_REF_EXPANSIONS})`,
+        );
+      }
+      const target = lookupLocalRefTarget(schema, ref);
+      const nextActive = new Set(activeRefs);
+      nextActive.add(ref);
+      validateRefGraph(target, nextActive, refDepth + 1);
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "$defs" || key === "definitions") {
+        // Definitions are checked directly from root below so root-level cycles inside
+        // unreferenced definitions are still caught without re-expanding on every hop.
+        continue;
+      }
+      if (key === "properties" && isPlainObject(value)) {
+        for (const propSchema of Object.values(value)) {
+          validateRefGraph(propSchema, activeRefs, refDepth);
+        }
+      } else if (SCHEMA_ARRAY_KEYWORDS.has(key) && Array.isArray(value)) {
+        for (const subSchema of value) {
+          validateRefGraph(subSchema, activeRefs, refDepth);
+        }
+      } else if (SCHEMA_CHILD_KEYWORDS.has(key)) {
+        validateRefGraph(value, activeRefs, refDepth);
+      }
+    }
+  };
+
+  validateRefGraph(schema, new Set(), 0);
+  for (const defsKey of ["$defs", "definitions"] as const) {
+    const defsObj = schema[defsKey];
+    if (isPlainObject(defsObj)) {
+      for (const [defName, defSchema] of Object.entries(defsObj)) {
+        validateRefGraph(defSchema, new Set([`#/${defsKey}/${defName}`]), 0);
+      }
+    }
+  }
+
   return schema;
 }
 
@@ -502,12 +720,13 @@ export function preparePredictionContract(
   let validate: ValidateFunction;
   try {
     const ajv = new Ajv2020({
-      strict: false,
+      strict: true,
+      allowUnionTypes: true,
       allErrors: true,
       coerceTypes: false,
       useDefaults: false,
       removeAdditional: false,
-      validateFormats: false,
+      validateFormats: true,
     });
     validate = ajv.compile(clonedSchema);
   } catch {
@@ -674,23 +893,74 @@ export function removeDraftInstance(
   };
 }
 
+function hasNonFiniteNumber(value: unknown, depth = 0): boolean {
+  if (depth > 64) {
+    return true;
+  }
+  if (typeof value === "number") {
+    return !Number.isFinite(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasNonFiniteNumber(item, depth + 1));
+  }
+  if (isPlainObject(value)) {
+    return Object.values(value).some((child) => hasNonFiniteNumber(child, depth + 1));
+  }
+  return false;
+}
+
+/**
+ * Resolve an enum option by its index while preserving original scalar type
+ * (number, boolean, or string) rather than coercing to string.
+ */
+export function selectEnumOptionByIndex(
+  enumValues: readonly (string | number | boolean)[],
+  rawIndex: string,
+): string | number | boolean | undefined {
+  if (!/^\d+$/.test(rawIndex)) {
+    return undefined;
+  }
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index) || index < 0 || index >= enumValues.length) {
+    return undefined;
+  }
+  return enumValues[index];
+}
+
 /**
  * Validate the shared draft against the compiled runtime schema, verify endpoint identity,
  * and measure exact UTF-8 byte length of the serialized body to be transmitted.
+ * Enforces byte limits and finite-number checks BEFORE invoking the compiled validator.
  */
 export function evaluatePredictionDraft(
   draft: SharedPredictionDraft,
   prepared: PreparedPredictionContract,
 ): EvaluatedPredictionDraft {
   if (draft.parseError !== null) {
+    const rawBytes = measureUtf8Bytes(draft.rawText);
     return {
       validJson: false,
       schemaValid: false,
       validationErrors: [`JSON syntax error: ${draft.parseError}`],
       serializedBody: null,
-      byteLength: measureUtf8Bytes(draft.rawText),
+      byteLength: rawBytes,
       maxBodyBytes: prepared.maxBodyBytes,
-      exceedsByteLimit: measureUtf8Bytes(draft.rawText) > prepared.maxBodyBytes,
+      exceedsByteLimit: rawBytes > prepared.maxBodyBytes,
+      endpointIdentityMismatch: false,
+      canSubmit: false,
+    };
+  }
+
+  if (hasNonFiniteNumber(draft.parsedValue)) {
+    const rawBytes = measureUtf8Bytes(draft.rawText);
+    return {
+      validJson: false,
+      schemaValid: false,
+      validationErrors: ["Payload contains non-finite numeric values (NaN or Infinity)."],
+      serializedBody: null,
+      byteLength: rawBytes,
+      maxBodyBytes: prepared.maxBodyBytes,
+      exceedsByteLimit: rawBytes > prepared.maxBodyBytes,
       endpointIdentityMismatch: false,
       canSubmit: false,
     };
@@ -714,8 +984,32 @@ export function evaluatePredictionDraft(
     };
   }
 
-  const schemaValid = Boolean(prepared.validate(draft.parsedValue));
-  const validationErrors = schemaValid ? [] : formatAjvErrors(prepared.validate.errors);
+  // Enforce payload size limit BEFORE running runtime schema validation (F05-B).
+  if (exceedsByteLimit) {
+    return {
+      validJson: true,
+      schemaValid: false,
+      validationErrors: [
+        `Serialized UTF-8 payload (${byteLength} bytes) exceeds limit (${prepared.maxBodyBytes} bytes). Reduce payload size before schema validation and submission.`,
+      ],
+      serializedBody,
+      byteLength,
+      maxBodyBytes: prepared.maxBodyBytes,
+      exceedsByteLimit: true,
+      endpointIdentityMismatch: false,
+      canSubmit: false,
+    };
+  }
+
+  let schemaValid = false;
+  let validationErrors: string[] = [];
+  try {
+    schemaValid = Boolean(prepared.validate(draft.parsedValue));
+    validationErrors = schemaValid ? [] : formatAjvErrors(prepared.validate.errors);
+  } catch {
+    schemaValid = false;
+    validationErrors = ["Runtime JSON Schema validation failed unexpectedly; submission blocked."];
+  }
 
   let endpointIdentityMismatch = false;
   if (isPlainObject(draft.parsedValue)) {
@@ -739,12 +1033,6 @@ export function evaluatePredictionDraft(
     endpointIdentityMismatch = true;
   }
 
-  if (exceedsByteLimit) {
-    validationErrors.push(
-      `Serialized UTF-8 payload (${byteLength} bytes) exceeds limit (${prepared.maxBodyBytes} bytes).`,
-    );
-  }
-
   return {
     validJson: true,
     schemaValid,
@@ -752,8 +1040,8 @@ export function evaluatePredictionDraft(
     serializedBody,
     byteLength,
     maxBodyBytes: prepared.maxBodyBytes,
-    exceedsByteLimit,
+    exceedsByteLimit: false,
     endpointIdentityMismatch,
-    canSubmit: schemaValid && !exceedsByteLimit && !endpointIdentityMismatch,
+    canSubmit: schemaValid && !endpointIdentityMismatch,
   };
 }

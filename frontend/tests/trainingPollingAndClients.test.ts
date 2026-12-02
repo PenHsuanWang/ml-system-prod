@@ -10,7 +10,10 @@ import {
 } from "../src/api/transport/urlResolver";
 import { validateReturnTo } from "../src/shared/auth/returnTo";
 import { SessionManager } from "../src/shared/auth/sessionManager";
+import { evaluatePredictionSubmissionGuard } from "../src/shared/prediction/provenance";
+import { executeReadWithRetry } from "../src/shared/retry/retryPolicy";
 import {
+  computeRemainingObservationMs,
   evaluateTrainingPollDecision,
   isNonterminalTrainingJobState,
   isTerminalTrainingJobState,
@@ -289,5 +292,163 @@ describe("FE03-V16 / V31 / V32–V35 / V38: Operation URLs, typed clients, train
     expect(validateReturnTo("/spike?job=job-123", undefined, ORIGIN)).toBe("/spike?job=job-123");
     expect(validateReturnTo("/spike?endpoint=../evil", undefined, ORIGIN)).toBeNull();
     expect(validateReturnTo("/spike?token=secret", undefined, ORIGIN)).toBeNull();
+  });
+
+  it("rejects malformed endpointId and jobId BEFORE fallback URL construction or attaching credentials (F07-A)", async () => {
+    let protectedFetchCalls = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/login")) {
+        return jsonRes({ access_token: "tok-id-guard", token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/me")) {
+        return jsonRes({
+          user_id: "u1",
+          tenant_id: "t1",
+          username: "alice",
+          permissions: ["ml.predict", "ml.train"],
+        });
+      }
+      protectedFetchCalls += 1;
+      return new Response(null, { status: 500 });
+    };
+
+    const session = new SessionManager({ origin: ORIGIN, fetchImpl: mockFetch });
+    const predClient = new PredictionApiClient({
+      origin: ORIGIN,
+      sessionManager: session,
+      fetchImpl: mockFetch,
+    });
+    const mgmtClient = new ManagementApiClient({
+      origin: ORIGIN,
+      sessionManager: session,
+      fetchImpl: mockFetch,
+    });
+    await session.login({ tenant_id: "t1", username: "alice", password: "synthetic-password-123" });
+
+    for (const badEndpoint of [
+      "../admin",
+      "ep/subpath",
+      "ep?foo=bar",
+      "ep#frag",
+      "ep%2fsub",
+      "UPPERCASE",
+      "",
+    ]) {
+      await expect(predClient.getEndpointDetail(badEndpoint)).rejects.toThrow(UrlResolutionError);
+    }
+
+    for (const badJob of [
+      "../secret",
+      "job/cancel",
+      "job?x=1",
+      "job#hash",
+      "job%2fcancel",
+      "job with space",
+      "",
+    ]) {
+      await expect(mgmtClient.getTrainingJob(badJob)).rejects.toThrow(UrlResolutionError);
+    }
+
+    // Credentials were never attached and zero protected requests were sent.
+    expect(protectedFetchCalls).toBe(0);
+    session.dispose();
+  });
+
+  it("enforces Prediction capability gate and stale-contract submission locks (F04-A / F04-C)", () => {
+    const base = {
+      capabilityGate: "available" as const,
+      contractComplete: true,
+      detailKey: "synthetic-mlp:1:digest-a",
+      draftKey: "synthetic-mlp:1:digest-a",
+      staleState: "fresh" as const,
+      detailRefreshing: false,
+      schemaSupported: true,
+      draftCanSubmit: true,
+      hasSerializedBody: true,
+      submitting: false,
+    };
+
+    expect(evaluatePredictionSubmissionGuard(base).allowed).toBe(true);
+
+    // F04-C: Capability unavailable/denied/missing/loading blocks submission
+    for (const gate of ["loading", "missing", "denied", "unavailable"] as const) {
+      expect(evaluatePredictionSubmissionGuard({ ...base, capabilityGate: gate }).allowed).toBe(false);
+    }
+
+    // F04-A: Provenance mismatch states block submission until refresh succeeds & user acknowledges
+    for (const staleState of ["refreshing", "refresh_failed", "awaiting_review"] as const) {
+      expect(evaluatePredictionSubmissionGuard({ ...base, staleState }).allowed).toBe(false);
+    }
+    expect(evaluatePredictionSubmissionGuard({ ...base, detailRefreshing: true }).allowed).toBe(false);
+    expect(
+      evaluatePredictionSubmissionGuard({ ...base, draftKey: "synthetic-mlp:0:old" }).allowed,
+    ).toBe(false);
+  });
+
+  it("enforces local observation budget across Retry-After, in-flight reads, and immediate Stop cancellation without /cancel (F06-A / F06-B)", async () => {
+    // Retry-After exceeding remaining budget stops with observation_budget_elapsed (never clamps early)
+    const retryAfterOverBudget = evaluateTrainingPollDecision({
+      observing: true,
+      sessionActive: true,
+      latestState: "RUNNING",
+      latestFailure: {
+        service: "management",
+        status: 429,
+        code: "RATE_LIMITED",
+        message: "slow down",
+        requestId: "r-429",
+        retryable: true,
+        retryAfterSeconds: 30,
+        outcome: "unavailable",
+        isCursorError: false,
+        causeKind: "http_error",
+      },
+      elapsedObservationMs: 110_000,
+      options: { intervalMs: 1_500, maxObservationMs: 120_000 },
+    });
+    expect(retryAfterOverBudget).toEqual({
+      continuePolling: false,
+      reason: "observation_budget_elapsed",
+    });
+
+    // Remaining observation budget helper clamps at 0
+    expect(computeRemainingObservationMs(1_000, 5_000, 4_200)).toBe(1_800);
+    expect(computeRemainingObservationMs(1_000, 5_000, 9_000)).toBe(0);
+
+    // In-flight status read is aborted immediately when Stop Observing cancels AbortController (F06-A)
+    const stopController = new AbortController();
+    let observedAbort = false;
+    const stopPromise = executeReadWithRetry(
+      (_attempt, ctx) =>
+        new Promise<string>((_resolve, reject) => {
+          ctx.signal.addEventListener("abort", () => {
+            observedAbort = true;
+            reject(new Error("aborted"));
+          });
+        }),
+      { service: "management", signal: stopController.signal, maxTotalElapsedMs: 5_000 },
+    );
+    stopController.abort();
+    await expect(stopPromise).rejects.toMatchObject({ kind: "aborted" });
+    expect(observedAbort).toBe(true);
+
+    // Tight remaining observation budget aborts an in-flight slow status read (F06-B)
+    let budgetAbort = false;
+    const budgetPromise = executeReadWithRetry(
+      (_attempt, ctx) =>
+        new Promise<string>((_resolve, reject) => {
+          ctx.signal.addEventListener("abort", () => {
+            budgetAbort = true;
+            reject(new Error("deadline"));
+          });
+        }),
+      { service: "management", maxTotalElapsedMs: 40 },
+    );
+    await expect(budgetPromise).rejects.toMatchObject({
+      kind: "timeout",
+      errorCode: "RETRY_DEADLINE_EXCEEDED",
+    });
+    expect(budgetAbort).toBe(true);
   });
 });

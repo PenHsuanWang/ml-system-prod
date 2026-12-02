@@ -163,6 +163,28 @@ const SAFE_ENDPOINT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const SAFE_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 /**
+ * Validate a Prediction endpoint identifier before interpolating it into any URL path.
+ * Rejects path separators, queries, fragments, traversal, and encoded separators.
+ */
+export function assertValidEndpointId(endpointId: string): string {
+  if (typeof endpointId !== "string" || !SAFE_ENDPOINT_ID.test(endpointId)) {
+    throw new UrlResolutionError("INVALID_ENDPOINT_ID", "Endpoint ID does not match expected format");
+  }
+  return endpointId;
+}
+
+/**
+ * Validate a Management Training Job identifier before interpolating it into any URL path.
+ * Rejects path separators, queries, fragments, traversal, and encoded separators.
+ */
+export function assertValidJobId(jobId: string): string {
+  if (typeof jobId !== "string" || !SAFE_JOB_ID.test(jobId)) {
+    throw new UrlResolutionError("INVALID_JOB_ID", "Training job ID does not match expected format");
+  }
+  return jobId;
+}
+
+/**
  * Validate an advertised Prediction endpoint detail URL against the exact operation path
  * and expected endpoint identity, rejecting arbitrary paths, queries, or fragments.
  */
@@ -172,9 +194,7 @@ export function resolveTrustedEndpointDetailUrl(
   config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
   origin: string = globalThis.location?.origin ?? "http://localhost",
 ): string {
-  if (!SAFE_ENDPOINT_ID.test(expectedEndpointId)) {
-    throw new UrlResolutionError("INVALID_ENDPOINT_ID", "Endpoint ID does not match expected format");
-  }
+  assertValidEndpointId(expectedEndpointId);
   const validated = validatePublicServicesConfig(config);
   const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Endpoint detail URL");
   if (rawQuery !== "") {
@@ -229,9 +249,7 @@ export function resolveTrustedTrainingJobStatusUrl(
   config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
   origin: string = globalThis.location?.origin ?? "http://localhost",
 ): string {
-  if (!SAFE_JOB_ID.test(expectedJobId)) {
-    throw new UrlResolutionError("INVALID_JOB_ID", "Training job ID does not match expected format");
-  }
+  assertValidJobId(expectedJobId);
   const validated = validatePublicServicesConfig(config);
   const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Training job status URL");
   if (rawQuery !== "") {

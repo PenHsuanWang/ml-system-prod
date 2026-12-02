@@ -25,6 +25,7 @@ import {
   type ValidatedCapability,
 } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
+import type { PredictionCapabilityGate } from "../shared/prediction/provenance";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { buildProtectedQueryKeyFromPrincipal } from "../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../shared/retry/retryPolicy";
@@ -254,13 +255,30 @@ function CapabilityCard(props: {
   );
 }
 
+function derivePredictionCapabilityGate(state: CapabilityLoadState): PredictionCapabilityGate {
+  if (state.status === "idle" || state.status === "loading") {
+    return "loading";
+  }
+  if (state.status === "forbidden") {
+    return "denied";
+  }
+  if (state.status === "unavailable" || state.status === "unsupported" || state.status === "invalid") {
+    return "unavailable";
+  }
+  if (state.status === "empty") {
+    return "missing";
+  }
+  return state.items.some((item) => item.id === "prediction") ? "available" : "missing";
+}
+
 function AuthenticatedCapabilitiesSection(props: {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly mgmtCapabilitiesUrl: string | undefined;
   readonly gwCapabilitiesUrl: string | undefined;
+  readonly restoredRoute: string | null;
 }) {
-  const { runtime, session, mgmtCapabilitiesUrl, gwCapabilitiesUrl } = props;
+  const { runtime, session, mgmtCapabilitiesUrl, gwCapabilitiesUrl, restoredRoute } = props;
 
   const isAuthenticated = session.status === "authenticated" && session.principal !== null;
   const principal = session.principal;
@@ -338,25 +356,37 @@ function AuthenticatedCapabilitiesSection(props: {
     return null;
   }
 
+  const mgmtState = toState("management", mgmtQuery);
+  const gwState = toState("prediction", gwQuery);
+  const predictionCapabilityGate = derivePredictionCapabilityGate(gwState);
+
   return (
-    <section data-testid="capabilities-panel" style={{ marginBottom: 16 }}>
-      <h2>Authenticated Capability Discovery</h2>
-      <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
-        Capabilities are queried independently per service under session epoch{" "}
-        <code>{session.epoch}</code>. Presence of an entry point does not attest to worker, model,
-        or resource-level eligibility.
-      </p>
-      <CapabilityCard
-        title="Management Capabilities"
-        testId="capabilities-management"
-        state={toState("management", mgmtQuery)}
+    <>
+      <section data-testid="capabilities-panel" style={{ marginBottom: 16 }}>
+        <h2>Authenticated Capability Discovery</h2>
+        <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
+          Capabilities are queried independently per service under session epoch{" "}
+          <code>{session.epoch}</code>. Presence of an entry point does not attest to worker, model,
+          or resource-level eligibility.
+        </p>
+        <CapabilityCard
+          title="Management Capabilities"
+          testId="capabilities-management"
+          state={mgmtState}
+        />
+        <CapabilityCard
+          title="Prediction Gateway Capabilities"
+          testId="capabilities-prediction"
+          state={gwState}
+        />
+      </section>
+      <IntegrationSpikeWorkspace
+        runtime={runtime}
+        session={session}
+        restoredRoute={restoredRoute}
+        predictionCapabilityGate={predictionCapabilityGate}
       />
-      <CapabilityCard
-        title="Prediction Gateway Capabilities"
-        testId="capabilities-prediction"
-        state={toState("prediction", gwQuery)}
-      />
-    </section>
+    </>
   );
 }
 
@@ -801,19 +831,13 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
           {session.status === "authenticated" &&
             session.principal !== null &&
             queryState.epoch === session.epoch && (
-              <>
-                <AuthenticatedCapabilitiesSection
-                  runtime={runtime}
-                  session={session}
-                  mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
-                  gwCapabilitiesUrl={gwCapabilitiesUrl}
-                />
-                <IntegrationSpikeWorkspace
-                  runtime={runtime}
-                  session={session}
-                  restoredRoute={restoredRoute}
-                />
-              </>
+              <AuthenticatedCapabilitiesSection
+                runtime={runtime}
+                session={session}
+                mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
+                gwCapabilitiesUrl={gwCapabilitiesUrl}
+                restoredRoute={restoredRoute}
+              />
             )}
         </QueryClientProvider>
 

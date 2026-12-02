@@ -53,6 +53,38 @@ export interface PollingPolicyOptions {
 export const DEFAULT_JOB_POLL_INTERVAL_MS = 1_500;
 export const DEFAULT_JOB_OBSERVATION_BUDGET_MS = 120_000;
 
+/** Local sentinel indicating observation stopped because the local budget elapsed (not job failure). */
+export class ObservationBudgetExceededError extends Error {
+  readonly code = "OBSERVATION_BUDGET_ELAPSED";
+  readonly budgetMs: number;
+
+  constructor(budgetMs: number) {
+    super(
+      `Local observation budget (${budgetMs}ms) elapsed; backend job was not cancelled and has not failed.`,
+    );
+    this.name = "ObservationBudgetExceededError";
+    this.budgetMs = budgetMs;
+  }
+}
+
+/** Local sentinel indicating the user stopped observing locally (not a backend error or cancel). */
+export class ObservationStoppedError extends Error {
+  readonly code = "OBSERVATION_STOPPED";
+
+  constructor() {
+    super("Local job observation stopped by user; backend job was not cancelled.");
+    this.name = "ObservationStoppedError";
+  }
+}
+
+export function computeRemainingObservationMs(
+  observationStartedAtMs: number,
+  maxObservationMs: number = DEFAULT_JOB_OBSERVATION_BUDGET_MS,
+  nowMs: number = Date.now(),
+): number {
+  return Math.max(0, maxObservationMs - Math.max(0, nowMs - observationStartedAtMs));
+}
+
 export type PollingDecision =
   | { readonly continuePolling: true; readonly nextDelayMs: number }
   | {
@@ -68,6 +100,8 @@ export type PollingDecision =
 
 /**
  * Evaluate whether a non-overlapping Training Job status polling cycle should schedule another read.
+ * Respects Retry-After and stops cleanly if Retry-After or the next poll interval would exceed the
+ * remaining local observation budget.
  */
 export function evaluateTrainingPollDecision(params: {
   readonly observing: boolean;
@@ -107,7 +141,12 @@ export function evaluateTrainingPollDecision(params: {
     params.latestFailure?.retryAfterSeconds !== undefined
       ? params.latestFailure.retryAfterSeconds * 1000
       : 0;
-  const nextDelayMs = Math.min(Math.max(intervalMs, retryAfterMs), remaining);
+  const desiredDelayMs = Math.max(intervalMs, retryAfterMs);
 
-  return { continuePolling: true, nextDelayMs };
+  // Never shorten Retry-After or schedule a poll at/after budget exhaustion.
+  if (desiredDelayMs >= remaining) {
+    return { continuePolling: false, reason: "observation_budget_elapsed" };
+  }
+
+  return { continuePolling: true, nextDelayMs: desiredDelayMs };
 }

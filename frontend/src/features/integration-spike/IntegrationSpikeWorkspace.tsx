@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import type { TrainingJobSummary } from "../../api/management/client";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
+import type { PredictionCapabilityGate } from "../../shared/prediction/provenance";
 import { PredictionSpikePanel } from "./PredictionSpikePanel";
 import { ResourceDiscoveryPanel } from "./ResourceDiscoveryPanel";
 import { TrainingJobPollingPanel } from "./TrainingJobPollingPanel";
@@ -19,6 +20,7 @@ export interface IntegrationSpikeWorkspaceProps {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly restoredRoute: string | null;
+  readonly predictionCapabilityGate: PredictionCapabilityGate;
 }
 
 const SAFE_ENDPOINT_PARAM = /^[a-z][a-z0-9-]{0,63}$/;
@@ -38,7 +40,7 @@ function extractInitialParam(route: string | null, key: string, pattern: RegExp)
 }
 
 export function IntegrationSpikeWorkspace(props: IntegrationSpikeWorkspaceProps) {
-  const { runtime, session, restoredRoute } = props;
+  const { runtime, session, restoredRoute, predictionCapabilityGate } = props;
 
   const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(() =>
     extractInitialParam(restoredRoute, "endpoint", SAFE_ENDPOINT_PARAM),
@@ -84,13 +86,16 @@ export function IntegrationSpikeWorkspace(props: IntegrationSpikeWorkspaceProps)
       />
 
       <PredictionSpikePanel
+        key={selectedEndpointId ?? "none"}
         runtime={runtime}
         session={session}
         endpointId={selectedEndpointId}
         advertisedDetailUrl={selectedEndpointUrl}
+        predictionCapabilityGate={predictionCapabilityGate}
       />
 
       <TrainingJobPollingPanel
+        key={selectedJobId ?? "none"}
         runtime={runtime}
         session={session}
         jobId={selectedJobId}

@@ -3,10 +3,14 @@
  *
  * Uses 100% real HTTP requests through the configured same-origin Web reverse proxy
  * (`PLAYWRIGHT_BASE_URL`). Zero `page.route()` success mocks, zero HAR replay, zero fake responses.
+ *
+ * Strict acceptance mode (`SPIKE_STRICT_ACCEPTANCE=1`, default in Compose runner) fails closed
+ * when any mandatory fixture input is missing and forbids skipping S07 or incomplete-contract checks.
  */
 
 import { expect, test, type Page } from "@playwright/test";
 
+const STRICT_ACCEPTANCE = process.env["SPIKE_STRICT_ACCEPTANCE"] === "1";
 const TENANT_A = process.env["SPIKE_TENANT_A"] ?? "tenant-alpha";
 const TENANT_B = process.env["SPIKE_TENANT_B"] ?? "tenant-beta";
 const PREDICTOR_USER = process.env["SPIKE_PREDICTOR_USER"] ?? "alpha_predictor";
@@ -14,14 +18,36 @@ const TRAINER_USER = process.env["SPIKE_TRAINER_USER"] ?? "alpha_trainer";
 const TENANT_B_USER = process.env["SPIKE_TENANT_B_USER"] ?? "beta_predictor";
 const PASSWORD = process.env["SPIKE_PASSWORD"] ?? "";
 const COMPLETE_ENDPOINT_ID = process.env["SPIKE_COMPLETE_ENDPOINT_ID"] ?? "synthetic-mlp";
+const COMPLETE_DEPLOYMENT_ID = process.env["SPIKE_COMPLETE_DEPLOYMENT_ID"] ?? "";
+const COMPLETE_GENERATION = process.env["SPIKE_COMPLETE_GENERATION"] ?? "";
 const INCOMPLETE_ENDPOINT_ID = process.env["SPIKE_INCOMPLETE_ENDPOINT_ID"] ?? "legacy-incomplete";
 const NONTERMINAL_JOB_ID = process.env["SPIKE_TRAINING_JOB_ID"] ?? "";
 const EXPECTED_DATASET_ID = process.env["SPIKE_DATASET_ID"] ?? "dataset-demo";
 const TRIGGER_WORKER_URL = process.env["SPIKE_TRIGGER_WORKER_URL"] ?? "";
 
-function requireEnv(): void {
-  if (!PASSWORD) {
-    throw new Error("SPIKE_PASSWORD environment variable must be set to a disposable synthetic password");
+const NONTERMINAL_STATES = new Set([
+  "ACCEPTED",
+  "QUEUED",
+  "RUNNING",
+  "RETRY_WAIT",
+  "CANCEL_REQUESTED",
+  "NEEDS_RECONCILIATION",
+]);
+
+function requireMandatoryEnv(): void {
+  const missing: string[] = [];
+  if (!PASSWORD) missing.push("SPIKE_PASSWORD");
+  if (!COMPLETE_ENDPOINT_ID) missing.push("SPIKE_COMPLETE_ENDPOINT_ID");
+  if (!INCOMPLETE_ENDPOINT_ID) missing.push("SPIKE_INCOMPLETE_ENDPOINT_ID");
+  if (STRICT_ACCEPTANCE) {
+    if (!NONTERMINAL_JOB_ID) missing.push("SPIKE_TRAINING_JOB_ID");
+    if (!COMPLETE_DEPLOYMENT_ID) missing.push("SPIKE_COMPLETE_DEPLOYMENT_ID");
+    if (!COMPLETE_GENERATION) missing.push("SPIKE_COMPLETE_GENERATION");
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing mandatory FE-PR03 acceptance environment variable(s): ${missing.join(", ")}`,
+    );
   }
 }
 
@@ -53,23 +79,52 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     expect(mgmtInfo.headers()["x-request-id"]).toBeTruthy();
     const mgmtBody = await mgmtInfo.json();
     expect(mgmtBody.service).toBe("management");
-    expect(mgmtBody.identity.login_url).toBe("/mgmt/api/v1/identity/login");
+    expect(mgmtBody.openapi_url).toBe("/mgmt/openapi.json");
+    expect(mgmtBody.swagger_url).toBe("/mgmt/docs");
+    expect(mgmtBody.redoc_url).toBe("/mgmt/redoc");
+    expect(mgmtBody.capabilities_url).toBe("/mgmt/api/v1/platform/capabilities");
+    expect(mgmtBody.identity).toEqual({
+      login_url: "/mgmt/api/v1/identity/login",
+      me_url: "/mgmt/api/v1/identity/me",
+      logout_url: "/mgmt/api/v1/identity/logout",
+    });
 
     const gwInfo = await request.get(`${baseURL}/gateway/api/v1/platform/info`);
     expect(gwInfo.status()).toBe(200);
     expect(gwInfo.headers()["x-request-id"]).toBeTruthy();
     const gwBody = await gwInfo.json();
     expect(gwBody.service).toBe("prediction-gateway");
-    expect(gwBody.identity.login_url).toBe("/mgmt/api/v1/identity/login");
+    expect(gwBody.openapi_url).toBe("/gateway/openapi.json");
+    expect(gwBody.swagger_url).toBe("/gateway/docs");
+    expect(gwBody.redoc_url).toBe("/gateway/redoc");
+    expect(gwBody.capabilities_url).toBe("/gateway/api/v1/platform/capabilities");
+    expect(gwBody.identity).toEqual({
+      login_url: "/mgmt/api/v1/identity/login",
+      me_url: "/mgmt/api/v1/identity/me",
+      logout_url: "/mgmt/api/v1/identity/logout",
+    });
+
+    // OpenAPI 3.1.x role verification (non-swapped service schemas) + liveness & readiness probes
+    const mgmtOaRes = await request.get(`${baseURL}/mgmt/openapi.json`);
+    expect(mgmtOaRes.status()).toBe(200);
+    const mgmtOa = await mgmtOaRes.json();
+    expect(String(mgmtOa.openapi)).toMatch(/^3\.1\./);
+    expect(mgmtOa.paths).toHaveProperty("/api/v1/training/jobs");
+    expect(mgmtOa.paths).not.toHaveProperty("/api/v1/prediction/predict");
+
+    const gwOaRes = await request.get(`${baseURL}/gateway/openapi.json`);
+    expect(gwOaRes.status()).toBe(200);
+    const gwOa = await gwOaRes.json();
+    expect(String(gwOa.openapi)).toMatch(/^3\.1\./);
+    expect(gwOa.paths).toHaveProperty("/api/v1/prediction/predict");
+    expect(gwOa.paths).not.toHaveProperty("/api/v1/training/jobs");
 
     for (const prefix of ["/mgmt", "/gateway"]) {
-      const oa = await request.get(`${baseURL}${prefix}/openapi.json`);
-      expect(oa.status()).toBe(200);
-      const oaJson = await oa.json();
-      expect(String(oaJson.openapi)).toMatch(/^3\.1\./);
-
       const live = await request.get(`${baseURL}${prefix}/health/live`);
       expect(live.status()).toBe(200);
+
+      const ready = await request.get(`${baseURL}${prefix}/health/ready`);
+      expect(ready.status()).toBe(200);
     }
 
     // Unknown API routes must return JSON 404, never SPA index.html
@@ -84,7 +139,7 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     page,
     baseURL,
   }) => {
-    requireEnv();
+    requireMandatoryEnv();
     const targetOrigin = new URL(baseURL!).origin;
     const unapprovedOrigins: string[] = [];
     const consoleErrors: string[] = [];
@@ -99,7 +154,7 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     page.on("console", (msg) => {
       if (msg.type() === "error") {
         const text = msg.text();
-        // Chromium logs expected negative-test HTTP 403/404 responses (and missing favicon) as console errors.
+        // Chromium logs expected negative-test HTTP 403/404 responses as console errors.
         if (
           text.includes("status of 403 (Forbidden)") ||
           text.includes("status of 404 (Not Found)")
@@ -130,15 +185,16 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     await expect(page.getByTestId("capabilities-management-status")).toHaveText("Status: empty");
     await expect(page.getByTestId("capabilities-prediction-status")).toHaveText("Status: available");
 
-    // Management datasets list returns 403 -> displayed as Restricted while preserving session!
+    // Management datasets list returns 403 -> displayed as Restricted while preserving session
     await expect(page.getByTestId("datasets-error")).toContainText("HTTP 403");
     await expect(page.getByTestId("session-status")).toContainText("authenticated");
 
     // S05: Endpoint list shows both complete and incomplete contracts with readiness=unknown
     await expect(page.getByTestId("endpoints-list")).toContainText(COMPLETE_ENDPOINT_ID);
+    await expect(page.getByTestId("endpoints-list")).toContainText(INCOMPLETE_ENDPOINT_ID);
     await expect(page.getByTestId("endpoints-list")).toContainText("readiness: unknown");
 
-    // Restored deep-link automatically re-read endpoint detail WITHOUT auto-submitting prediction!
+    // Restored deep-link automatically re-read endpoint detail WITHOUT auto-submitting prediction
     await expect(page.getByTestId("detail-endpoint-id")).toHaveText(COMPLETE_ENDPOINT_ID);
     await expect(page.getByTestId("detail-contract-status")).toHaveText("complete");
     await expect(page.getByTestId("prediction-result-panel")).toHaveCount(0);
@@ -158,10 +214,19 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     await page.getByTestId("mode-form-button").click();
 
     // S06: Explicit user submission executes REAL model inference through Web proxy -> Gateway -> Serving
+    await expect(page.getByTestId("submit-prediction-button")).toBeEnabled();
     await page.getByTestId("submit-prediction-button").click();
     await expect(page.getByTestId("prediction-result-panel")).toBeVisible();
     await expect(page.getByTestId("prediction-result-panel")).toContainText("HTTP 200");
     await expect(page.getByTestId("provenance-endpoint-id")).toHaveText(COMPLETE_ENDPOINT_ID);
+    if (COMPLETE_DEPLOYMENT_ID) {
+      await expect(page.getByTestId("provenance-deployment")).toContainText(COMPLETE_DEPLOYMENT_ID);
+    }
+    if (COMPLETE_GENERATION) {
+      await expect(page.getByTestId("provenance-deployment")).toContainText(
+        `gen ${COMPLETE_GENERATION}`,
+      );
+    }
     await expect(page.getByTestId("prediction-request-id")).not.toHaveText("none");
     const outputJson = await page.getByTestId("prediction-outputs-json").textContent();
     const predictions = JSON.parse(outputJson ?? "[]");
@@ -170,13 +235,16 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     expect(predictions[0]).toHaveProperty("class_id");
     expect(predictions[0]).toHaveProperty("score_kind", "uncalibrated_softmax");
 
-    // S05 / FE03-V17: Inspect incomplete legacy contract -> visible, submission disabled
-    if (await page.getByTestId(`select-endpoint-${INCOMPLETE_ENDPOINT_ID}`).count()) {
-      await page.getByTestId(`select-endpoint-${INCOMPLETE_ENDPOINT_ID}`).click();
-      await expect(page.getByTestId("detail-contract-status")).toHaveText("incomplete");
-      await expect(page.getByTestId("incomplete-contract-notice")).toBeVisible();
-      await expect(page.getByTestId("submit-prediction-button")).toHaveCount(0);
-    }
+    // S05 / FE03-V17 (Mandatory — never skipped): Inspect incomplete legacy contract -> visible, submission disabled
+    const incompleteSelect = page.getByTestId(`select-endpoint-${INCOMPLETE_ENDPOINT_ID}`);
+    await expect(incompleteSelect).toBeVisible();
+    await incompleteSelect.click();
+    await expect(page.getByTestId("detail-endpoint-id")).toHaveText(INCOMPLETE_ENDPOINT_ID);
+    await expect(page.getByTestId("detail-contract-status")).toHaveText("incomplete");
+    await expect(page.getByTestId("incomplete-contract-notice")).toBeVisible();
+    await expect(page.getByTestId("submit-prediction-button")).toHaveCount(0);
+    // Switching endpoint cleanly cleared prior endpoint's prediction result panel (F04-B)
+    await expect(page.getByTestId("prediction-result-panel")).toHaveCount(0);
 
     await assertZeroPersistentStorage(page);
 
@@ -209,8 +277,19 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     page,
     request,
   }) => {
-    requireEnv();
-    test.skip(!NONTERMINAL_JOB_ID, "SPIKE_TRAINING_JOB_ID not provided for S07");
+    requireMandatoryEnv();
+    if (!NONTERMINAL_JOB_ID) {
+      throw new Error(
+        "SPIKE_TRAINING_JOB_ID must be provided for mandatory S07 nonterminal-to-terminal observation (skipping is forbidden).",
+      );
+    }
+
+    const cancelRequests: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/cancel")) {
+        cancelRequests.push(`${req.method()} ${req.url()}`);
+      }
+    });
 
     await page.goto("/");
     await expect(page.getByTestId("identity-management")).toHaveText("management");
@@ -222,34 +301,44 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     // S07: Select real nonterminal training job
     await page.getByTestId(`select-job-${NONTERMINAL_JOB_ID}`).click();
     await expect(page.getByTestId("job-id")).toHaveText(NONTERMINAL_JOB_ID);
-    const initialState = (await page.getByTestId("job-state").textContent())?.trim();
-    expect(["ACCEPTED", "QUEUED", "RUNNING"]).toContain(initialState);
+    const initialState = (await page.getByTestId("job-state").textContent())?.trim() ?? "";
+    expect(NONTERMINAL_STATES.has(initialState)).toBe(true);
+    const initialRevision = Number((await page.getByTestId("job-revision").textContent())?.trim());
+    expect(Number.isInteger(initialRevision)).toBe(true);
 
-    // FE03-V34: Stop observing does NOT cancel backend job; Resume refreshes cleanly
+    // FE03-V34 / F06-A: Stop observing cancels local reads only and NEVER calls backend /cancel
     await page.getByTestId("stop-polling-button").click();
     await expect(page.getByTestId("polling-status")).toContainText("stopped (user_stopped)");
+    await page.waitForTimeout(250);
+    expect(cancelRequests).toEqual([]);
+
     await page.getByTestId("resume-polling-button").click();
     await expect(page.getByTestId("polling-status")).toContainText("polling");
 
-    // Coordinate real worker execution if harness exposes a trigger hook
+    // Coordinate real worker execution if harness exposes a loopback trigger hook
     if (TRIGGER_WORKER_URL) {
       const triggerRes = await request.post(TRIGGER_WORKER_URL);
       expect(triggerRes.status()).toBe(200);
     }
 
-    // Observe real progression to terminal SUCCEEDED + registered model_binding_id
-    await expect(page.getByTestId("job-state")).toHaveText("SUCCEEDED", { timeout: 45_000 });
+    // Observe real progression to terminal SUCCEEDED + revision advancement + registered model_binding_id
+    await expect(page.getByTestId("job-state")).toHaveText("SUCCEEDED", { timeout: 90_000 });
     await expect(page.getByTestId("polling-status")).toContainText("stopped (terminal_state)");
     await expect(page.getByTestId("job-binding-id")).not.toContainText("none");
+
+    const finalRevision = Number((await page.getByTestId("job-revision").textContent())?.trim());
+    expect(finalRevision).toBeGreaterThan(initialRevision);
+
     const timelineItems = await page.getByTestId("job-timeline").locator("li").count();
     expect(timelineItems).toBeGreaterThanOrEqual(2);
+    expect(cancelRequests).toEqual([]);
   });
 
   test("FE03-V29 / V30 / V36: isolated negative HTTP checks (422 invalid input, 413 oversized payload, 401 revoked token) bypassing UI gate", async ({
     request,
     baseURL,
   }) => {
-    requireEnv();
+    requireMandatoryEnv();
 
     // Login as predictor
     const loginRes = await request.post(`${baseURL}/mgmt/api/v1/identity/login`, {

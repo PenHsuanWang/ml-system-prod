@@ -17,7 +17,10 @@ import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFai
 import {
   captureEndpointIdentity,
   compareProvenanceWithDiscovery,
+  evaluatePredictionSubmissionGuard,
+  type PredictionCapabilityGate,
   type ProvenanceComparison,
+  type StaleContractState,
 } from "../../shared/prediction/provenance";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
@@ -27,6 +30,7 @@ import {
   evaluatePredictionDraft,
   PredictionSchemaCache,
   removeDraftInstance,
+  selectEnumOptionByIndex,
   updateDraftFromRawText,
   updateDraftInstanceField,
   type BasicFormScalarField,
@@ -38,6 +42,7 @@ export interface PredictionSpikePanelProps {
   readonly session: SessionSnapshot;
   readonly endpointId: string | null;
   readonly advertisedDetailUrl?: string | undefined;
+  readonly predictionCapabilityGate: PredictionCapabilityGate;
 }
 
 interface ExecutedPredictionState {
@@ -72,7 +77,7 @@ function readInstanceFieldValue(
 }
 
 export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
-  const { runtime, session, endpointId, advertisedDetailUrl } = props;
+  const { runtime, session, endpointId, advertisedDetailUrl, predictionCapabilityGate } = props;
   const principal = session.principal;
 
   const schemaCacheRef = useRef<PredictionSchemaCache | null>(null);
@@ -92,13 +97,20 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<ApiFailure | null>(null);
   const [execution, setExecution] = useState<ExecutedPredictionState | null>(null);
-  const [detailStaleWarning, setDetailStaleWarning] = useState(false);
+  const [staleState, setStaleState] = useState<StaleContractState>("fresh");
+  const [staleRefreshError, setStaleRefreshError] = useState<ApiFailure | null>(null);
 
   const submitSeqRef = useRef(0);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const activeEndpointIdRef = useRef<string | null>(endpointId);
+  activeEndpointIdRef.current = endpointId;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      submitSeqRef.current += 1;
       submitAbortRef.current?.abort();
     };
   }, []);
@@ -174,20 +186,58 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
     ? normalizeApiFailure(detailQuery.error, { service: "prediction", operationKind: "read" })
     : null;
 
-  const canSubmit = Boolean(
-    detail &&
-      detail.contract_status === "complete" &&
-      prepared?.supported &&
-      evaluated?.canSubmit &&
-      evaluated.serializedBody !== null &&
-      !submitting,
-  );
+  const currentDetailKey = detail
+    ? `${detail.endpoint_id}:${detail.generation}:${detail.contract_digest ?? "none"}`
+    : null;
+
+  const submissionGuard = evaluatePredictionSubmissionGuard({
+    capabilityGate: predictionCapabilityGate,
+    contractComplete: Boolean(
+      detail && detail.contract_status === "complete" && detail.contract && detail.request_example,
+    ),
+    detailKey: currentDetailKey,
+    draftKey,
+    staleState,
+    detailRefreshing: detailQuery.isFetching,
+    schemaSupported: Boolean(prepared?.supported),
+    draftCanSubmit: Boolean(evaluated?.canSubmit),
+    hasSerializedBody: evaluated?.serializedBody !== null && evaluated !== null,
+    submitting,
+  });
+  const canSubmit = submissionGuard.allowed;
+
+  const triggerStaleDetailRefresh = async (initiatingEpoch: number, submitSeq: number) => {
+    setStaleState("refreshing");
+    setStaleRefreshError(null);
+    const refreshResult = await detailQuery.refetch();
+    if (
+      !mountedRef.current ||
+      submitSeqRef.current !== submitSeq ||
+      activeEndpointIdRef.current !== endpointId ||
+      runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
+    ) {
+      return;
+    }
+    if (refreshResult.isError || !refreshResult.data) {
+      setStaleState("refresh_failed");
+      setStaleRefreshError(
+        normalizeApiFailure(refreshResult.error ?? new Error("Endpoint detail refresh failed"), {
+          service: "prediction",
+          operationKind: "read",
+        }),
+      );
+      return;
+    }
+    setStaleState("awaiting_review");
+    setStaleRefreshError(null);
+  };
 
   const handleSubmitPrediction = async () => {
-    if (!detail || !evaluated || !evaluated.canSubmit || evaluated.serializedBody === null) {
+    if (!canSubmit || !detail || !evaluated || !evaluated.canSubmit || evaluated.serializedBody === null) {
       return;
     }
     const initiatingEpoch = runtime.sessionManager.getSnapshot().epoch;
+    const targetEndpointId = detail.endpoint_id;
     const capturedIdentity = captureEndpointIdentity(detail);
     const submitSeq = ++submitSeqRef.current;
 
@@ -197,7 +247,6 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
 
     setSubmitting(true);
     setSubmitError(null);
-    setDetailStaleWarning(false);
 
     try {
       // Zero automatic retries on Prediction POST (FE03-T07).
@@ -206,27 +255,31 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
         signal: controller.signal,
       });
       if (
+        !mountedRef.current ||
         submitSeqRef.current !== submitSeq ||
+        activeEndpointIdRef.current !== targetEndpointId ||
         runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
       ) {
         return;
       }
       const comparison = compareProvenanceWithDiscovery(capturedIdentity, res.data.provenance);
       setExecution({
-        endpointId: detail.endpoint_id,
+        endpointId: targetEndpointId,
         result: res.data,
         httpStatus: res.status,
         requestId: res.requestId ?? res.data.request_id,
         provenanceComparison: comparison,
       });
       if (!comparison.matched) {
-        setDetailStaleWarning(true);
-        // Re-read current endpoint detail via authorized GET without replaying prediction.
-        void detailQuery.refetch();
+        // Re-read current endpoint detail via authorized GET without replaying prediction;
+        // keep submission blocked until refresh succeeds and user explicitly acknowledges.
+        void triggerStaleDetailRefresh(initiatingEpoch, submitSeq);
       }
     } catch (error) {
       if (
+        !mountedRef.current ||
         submitSeqRef.current !== submitSeq ||
+        activeEndpointIdRef.current !== targetEndpointId ||
         runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
       ) {
         return;
@@ -235,7 +288,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
         normalizeApiFailure(error, { service: "prediction", operationKind: "mutation" }),
       );
     } finally {
-      if (submitSeqRef.current === submitSeq) {
+      if (mountedRef.current && submitSeqRef.current === submitSeq) {
         setSubmitting(false);
       }
     }
@@ -519,21 +572,40 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                                     <select
                                       id={`field-${idx}-${field.name}`}
                                       data-testid={`input-${idx}-${field.name}`}
-                                      value={String(currentVal ?? "")}
-                                      onChange={(e) =>
+                                      value={(() => {
+                                        const matchIdx = field.enumValues.findIndex((opt) =>
+                                          Object.is(opt, currentVal),
+                                        );
+                                        return matchIdx >= 0 ? String(matchIdx) : "";
+                                      })()}
+                                      onChange={(e) => {
+                                        const selected = selectEnumOptionByIndex(
+                                          field.enumValues!,
+                                          e.target.value,
+                                        );
+                                        if (selected === undefined) {
+                                          return;
+                                        }
                                         setDraft(
                                           updateDraftInstanceField(
                                             draft,
                                             idx,
                                             basicForm.instanceWrapperKey,
                                             field.name,
-                                            e.target.value,
+                                            selected,
                                           ),
-                                        )
-                                      }
+                                        );
+                                      }}
                                     >
-                                      {field.enumValues.map((opt) => (
-                                        <option key={String(opt)} value={String(opt)}>
+                                      {!field.enumValues.some((opt) =>
+                                        Object.is(opt, currentVal),
+                                      ) && (
+                                        <option value="" disabled>
+                                          Select value...
+                                        </option>
+                                      )}
+                                      {field.enumValues.map((opt, optIdx) => (
+                                        <option key={`${optIdx}-${String(opt)}`} value={String(optIdx)}>
                                           {String(opt)}
                                         </option>
                                       ))}
@@ -683,6 +755,86 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                 </div>
               )}
 
+              {predictionCapabilityGate !== "available" && (
+                <div
+                  role="status"
+                  data-testid="prediction-capability-blocked-notice"
+                  style={{
+                    padding: 8,
+                    marginBottom: 10,
+                    backgroundColor: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    color: "#92400e",
+                    fontSize: 12,
+                  }}
+                >
+                  {submissionGuard.reason} (Backend authorization remains authoritative.)
+                </div>
+              )}
+
+              {staleState !== "fresh" && (
+                <div
+                  role="alert"
+                  data-testid="stale-contract-gate-notice"
+                  style={{
+                    padding: 10,
+                    marginBottom: 10,
+                    backgroundColor: staleState === "refresh_failed" ? "#fef2f2" : "#fffbeb",
+                    border:
+                      staleState === "refresh_failed"
+                        ? "1px solid #fecaca"
+                        : "1px solid #fde68a",
+                    borderRadius: 4,
+                    color: staleState === "refresh_failed" ? "#991b1b" : "#92400e",
+                    fontSize: 13,
+                  }}
+                >
+                  {staleState === "refreshing" && (
+                    <span>
+                      <strong>Refreshing Endpoint Detail:</strong> Provenance changed during
+                      execution; submission is blocked until the updated contract finishes loading.
+                    </span>
+                  )}
+                  {staleState === "refresh_failed" && (
+                    <div>
+                      <strong>Endpoint Detail Refresh Failed:</strong>{" "}
+                      {staleRefreshError?.message ?? "Could not reload endpoint contract."} (HTTP{" "}
+                      {staleRefreshError?.status ?? "n/a"}, Request-ID:{" "}
+                      <code>{staleRefreshError?.requestId ?? "none"}</code>). Submission remains
+                      blocked until refresh succeeds.{" "}
+                      <button
+                        type="button"
+                        data-testid="retry-detail-refresh-button"
+                        onClick={() =>
+                          void triggerStaleDetailRefresh(
+                            runtime.sessionManager.getSnapshot().epoch,
+                            submitSeqRef.current,
+                          )
+                        }
+                        style={{ marginLeft: 8 }}
+                      >
+                        Retry Detail Refresh
+                      </button>
+                    </div>
+                  )}
+                  {staleState === "awaiting_review" && (
+                    <div>
+                      <strong>Updated Contract Ready for Review:</strong> Endpoint detail was
+                      reloaded after a route/model change. Inspect the updated metadata and draft
+                      before submitting again (no automatic replay).{" "}
+                      <button
+                        type="button"
+                        data-testid="acknowledge-refreshed-contract-button"
+                        onClick={() => setStaleState("fresh")}
+                        style={{ marginLeft: 8 }}
+                      >
+                        Acknowledge Refreshed Contract
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 data-testid="submit-prediction-button"
@@ -740,7 +892,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                 Prediction Result (HTTP <code>{execution.httpStatus}</code>)
               </h3>
 
-              {detailStaleWarning && !execution.provenanceComparison.matched && (
+              {!execution.provenanceComparison.matched && (
                 <div
                   role="alert"
                   data-testid="provenance-mismatch-warning"
@@ -758,7 +910,14 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                   {execution.provenanceComparison.diffs
                     .map((d) => `${d.field}: ${String(d.discovered)} -> ${String(d.executed)}`)
                     .join(", ")}
-                  ). Endpoint detail has been refreshed; review before submitting again.
+                  ).{" "}
+                  {staleState === "refreshing"
+                    ? "Refreshing endpoint detail now..."
+                    : staleState === "refresh_failed"
+                      ? "Endpoint detail refresh failed; retry refresh before submitting again."
+                      : staleState === "awaiting_review"
+                        ? "Endpoint detail has been refreshed; acknowledge the updated contract before submitting again."
+                        : "Previous result provenance is preserved above for comparison."}
                 </div>
               )}
 
