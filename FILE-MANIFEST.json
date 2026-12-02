@@ -45,7 +45,7 @@
     {
       "path": ".github/workflows/ml-ci.yml",
       "bytes": 22458,
-      "sha256": "8f0d8055cf0471d01470d31b52464ff2ffdf634fd1ae1e982bd1d78c9db2c0bf"
+      "sha256": "6531ea49fc09c853b0ab55f8c1b5c3c1e30fd3b742c7685d5284e24393e654db"
     },
     {
       "path": ".gitignore",
@@ -79,8 +79,8 @@
     },
     {
       "path": "Dockerfile.mlflow",
-      "bytes": 751,
-      "sha256": "e5b5b381b08b40a56655c340fa97a20875a36b667a6f8f9a8fab0ae68cd759a4"
+      "bytes": 821,
+      "sha256": "c118ebeaf2aebc8f37249650e3cae36aa4335cea3f447694d704c19adead4dea"
     },
     {
       "path": "README.md",
@@ -149,8 +149,8 @@
     },
     {
       "path": "bootstrap/ebm_e2e.py",
-      "bytes": 10108,
-      "sha256": "5eacd97a4be954e0e2a428f277de8cd793f6e232eee8727453d5101965381b0f"
+      "bytes": 10445,
+      "sha256": "a4592d4d1a1e74e5a61e005ecb41176d1d126c30bbcaf8b6b4e0911c5edfc373"
     },
     {
       "path": "bootstrap/identity.py",
@@ -329,8 +329,8 @@
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 6060,
-      "sha256": "6b3454e01c72315eb71b1dc63493938ab691a6b200df92ea1757a987626671b1"
+      "bytes": 6061,
+      "sha256": "565bd5466ce1a938c753d5ee15d6a0db59c1184e37e03c4ce8e89b429f1fea26"
     },
     {
       "path": "compose.validation.yaml",
@@ -674,8 +674,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-day1-deployment.md",
-      "bytes": 22545,
-      "sha256": "b8573e32ddfa4d510c204d4fe25ab2b085064d7ccc8d7931753f2a19643b1573"
+      "bytes": 22544,
+      "sha256": "b5733b3bf06c3c981d7a04af4001b2d478febd22f3aa400afb4bb140d81d0475"
     },
     {
       "path": "docs/deployment/kubernetes-production-acceptance.md",
@@ -834,13 +834,13 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 52775,
-      "sha256": "359033ea3a89c04e6b48c773aab70a988bae244524a796c1c8d3046507b1a7fd"
+      "bytes": 53006,
+      "sha256": "999845f19fdccea07554246de145b4377b22adc26bd5bff4176769d3d2672824"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
-      "bytes": 1626,
-      "sha256": "dbf61c73c302402d8d72ef8b54f55c38304a1162d2f2302440f87dd2152dd0bb"
+      "bytes": 1792,
+      "sha256": "f32af3e4a86b57d94d3f7381f75dd062b68cef087b506021514428d236a9c706"
     },
     {
       "path": "docs/module-spec.md",
@@ -1469,8 +1469,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 10079,
-      "sha256": "0d3d11247f055cbd161ab31fcea691860ade51e42a1aaf91a562bed85a5c522b"
+      "bytes": 12459,
+      "sha256": "fc63d1fe2054783b332cf2033e8ebe9a90246f62b28ee3e9392e951557ea2491"
     },
     {
       "path": "scripts/verify_package.py",
@@ -3279,8 +3279,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 16812,
-      "sha256": "47eefb7bb731ae9a6e91a74b67bfd592429f4df771bbbef48c7c1b6f6bc5f817"
+      "bytes": 19707,
+      "sha256": "59af96b9197490d1e0044d6634e738b5a5bafca1c4536e6510f107e4e1db9278"
     },
     {
       "path": "tests/ml/test_api.py",
@@ -3299,8 +3299,8 @@
     },
     {
       "path": "tests/ml/test_backend_acceptance_startup.py",
-      "bytes": 3405,
-      "sha256": "aab401af3a178bd0455b65aa5f41f7a751bd04eb9dda1f4cf5882a9f5300b018"
+      "bytes": 3915,
+      "sha256": "e7c2eb62a96e33568820996a5ec531a1b573e7c1491eb2378f7d8d1b6f806348"
     },
     {
       "path": "tests/ml/test_checkpoint.py",

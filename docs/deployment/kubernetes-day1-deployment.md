@@ -186,4 +186,4 @@ Ingress/TLS would serve the UI and proxies from one origin, strip `/mgmt` and `/
 and set the backend ASGI `root_path` to `/mgmt` or `/gateway` for generated links. The Gateway trusts the configured Identity prefix
 `ML_GATEWAY_IDENTITY_PREFIX=/mgmt/api/v1/identity` for the specific advertised Management Identity routes. Site security must enroll
 the actual proxy peers in NetworkPolicy, verify prefix rewriting and same-origin behavior, and qualify TLS and CNI. The current
-Kubernetes deployment does not generate these Frontend components. [Frontend integration contract](../frontend/integration-contract.md#16-kubernetes-production-compatibility-constraints)
+Kubernetes deployment does not generate these Frontend components. [Frontend integration contract](../frontend/integration-contract.md#9-kubernetes-production-compatibility-constraints)
