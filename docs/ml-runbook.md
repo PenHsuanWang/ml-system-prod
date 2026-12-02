@@ -411,10 +411,12 @@ mkdir "$ML_ACCEPTANCE_VAR_DIR"
 compose=(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "$PROJECT")
 "${compose[@]}" --profile acceptance build \
   migrate management relay supervisor control gateway acceptance mlflow minio minio-init
-"${compose[@]}" run --rm --no-deps -T acceptance sh -ec '
-  test "$(id -u)" -ne 0
-  python -m pytest tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q'
 python scripts/prepare_backend_acceptance.py --project "$PROJECT"
+"${compose[@]}" run --rm --no-deps -T acceptance \
+  python -c 'import os; from pathlib import Path; print(f"Acceptance uid: {os.geteuid()}"); assert os.geteuid() != 0; Path("/app/.github/workflows/k8s-acceptance.yml").read_bytes()'
+"${compose[@]}" run --rm --no-deps -T -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 acceptance \
+  python -m pytest --noconftest -p no:cacheprovider \
+    tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q
 "${compose[@]}" run --rm --no-deps -T acceptance
 ```
 

@@ -272,14 +272,19 @@ jobs:
               encoding="utf-8",
           )
           PY
-      - name: Verify workflow fixture as the non-root Acceptance user
-        run: |
-          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
-            -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps -T acceptance sh -ec '
-              test "$(id -u)" -ne 0
-              python -m pytest tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q'
       - name: Start real dependencies and verify Backend readiness
         run: python scripts/prepare_backend_acceptance.py --project "ml-acceptance-${GITHUB_RUN_ID}"
+      - name: Verify non-root Acceptance fixture access
+        run: |
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
+            -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps -T acceptance \
+            python -c 'import os; from pathlib import Path; print(f"Acceptance uid: {os.geteuid()}"); assert os.geteuid() != 0; Path("/app/.github/workflows/k8s-acceptance.yml").read_bytes()'
+      - name: Execute the in-image workflow confidentiality regression
+        run: |
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
+            -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps -T \
+            -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 acceptance python -m pytest --noconftest -p no:cacheprovider \
+              tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q
       - name: Require supported runtime and zero skipped integration cases
         run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance
       - name: Report acceptance counts and durations
