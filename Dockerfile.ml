@@ -41,7 +41,9 @@ COPY scripts ./scripts
 COPY deploy/k8s ./deploy/k8s
 COPY --chmod=0644 .github/workflows/k8s-acceptance.yml ./.github/workflows/k8s-acceptance.yml
 COPY .gitignore .env.ml.production.example compose.ml*.yaml ./
-RUN pip install --no-cache-dir '.[dev,training,ebm,observability]'
+# COPY --chmod can also set the mode on newly created parent directories.
+RUN chmod 0755 .github .github/workflows \
+    && pip install --no-cache-dir '.[dev,training,ebm,observability]'
 USER mlapp
 CMD ["python", "scripts/verify_ml_acceptance.py", "--require-stack", "--output-dir", "/app/var/acceptance"]
 

@@ -74,8 +74,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4214,
-      "sha256": "976f0593245e3a86e80616855c0d7990bc3578dc912ee0e77a3bbe6c2a8bfbdf"
+      "bytes": 4334,
+      "sha256": "5bd2a0a6f5b4bbaf7098545dd9982d91e5bf35b7a94fb6d266788821dfba9aae"
     },
     {
       "path": "Dockerfile.mlflow",
