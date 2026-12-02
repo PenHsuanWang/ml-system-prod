@@ -21,7 +21,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Independent Kubernetes Production foundation](deployment/kubernetes-production-foundation.md) for site preparation, storage and dependency enrollment.
 - [Kubernetes Production Day-1 deployment](deployment/kubernetes-day1-deployment.md) for prerequisites, private inputs, staged deployment and IT/DevOps handover.
 - [Integrated Production qualification](deployment/kubernetes-production-acceptance.md) for enrolled, read-only release observation and reviewed live evidence.
-- [Backend verification](docker-validation.md). Engineering verification is not production qualification.
+- [Backend verification](docker-validation.md), [EBM public HTTP acceptance](ebm-public-api-acceptance.md). Engineering verification is not production qualification.
 
 ## 設計與開發參考
 
