@@ -357,3 +357,62 @@ def test_stack_acceptance_rejects_skipped_required_case_and_compiles_readonly_so
         assert list((output / "pycache").rglob("module.*.pyc"))
     finally:
         source.chmod(0o755)
+
+
+def test_acceptance_pytest_diagnostics_preserve_bounded_progress_on_timeout(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    from scripts import verify_ml_acceptance as runner
+
+    command = runner.pytest_command(tmp_path, require_stack=True)
+    assert "-v" in command and "--durations=30" in command and "--tb=short" in command
+    assert "-o" in command and "faulthandler_timeout=45" in command
+    assert "--junitxml=" + str(tmp_path / "junit.xml") in command
+
+    output = tmp_path / "acceptance"
+    for name in ("ML_TEST_DATABASE_URL", "ML_TEST_AMQP_URL", "ML_TEST_REDIS_URL",
+                 "ML_TEST_MANAGEMENT_URL", "ML_TEST_PREDICTION_URL"):
+        monkeypatch.setenv(name, "isolated-test-endpoint")
+    monkeypatch.setattr(sys, "argv", ["verify_ml_acceptance.py", "--require-stack",
+                                      "--output-dir", str(output)])
+
+    def timeout_main_suite(argv, **options):
+        if argv[1:4] == ["-m", "pytest", "tests/ml"]:
+            assert options["timeout"] == runner.PYTEST_CHECK_TIMEOUT_SECONDS
+            assert options["env"]["PYTHONUNBUFFERED"] == "1"
+            options["stdout"].write(
+                "tests/ml/test_one.py::test_pass PASSED [ 33%]\n"
+                "tests/ml/test_two.py::test_fail FAILED [ 66%]\n"
+                "Authorization: Bearer synthetic-secret-must-not-appear\n"
+                "tests/ml/test_three.py::test_active Timeout (0:00:45)!\n"
+            )
+            options["stdout"].flush()
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        if argv[1:4] == ["-m", "pytest", runner.EBM_LIVE_CASE]:
+            (output / "ebm-junit.xml").write_text(
+                '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+                '<testcase name="ebm_live"/></testsuite>'
+            )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, "run", timeout_main_suite)
+    assert runner.main() == 1
+    raw = (output / "result.json").read_text()
+    assert "synthetic-secret-must-not-appear" not in raw
+    report = json.loads(raw)
+    assert report["status"] == "FULL_BACKEND_NOT_ACCEPTED"
+    assert report["functional_backend_accepted"] is False
+    assert "Required suite did not produce its execution report" in report["acceptance_blockers"]
+    assert "One or more executable checks failed" in report["acceptance_blockers"]
+    assert report["incomplete_pytest"] == {
+        "completed_outcomes": {
+            "passed": 1, "failed": 1, "error": 0, "skipped": 0, "xfail": 0, "xpass": 0,
+        },
+        "completed_total": 2,
+        "failed_nodeids": ["tests/ml/test_two.py::test_fail"],
+        "failed_nodeids_truncated": False,
+        "last_completed_nodeid": "tests/ml/test_two.py::test_fail",
+        "last_active_nodeid": "tests/ml/test_three.py::test_active",
+    }

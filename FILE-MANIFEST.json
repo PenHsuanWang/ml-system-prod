@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 21025,
-      "sha256": "9be56187fe7770cf8606506533ca9b1a11d3f55410693e7c97f0b21ff75ddbd5"
+      "bytes": 22458,
+      "sha256": "67ce5c6de23de7bdb77724d292551e129c41de820783e75270930d2539712973"
     },
     {
       "path": ".gitignore",
@@ -74,13 +74,13 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4120,
-      "sha256": "985f9205f8c13ab4b9b2c33157bb2f1ddbc7773510e40124e79eb8429cc5ea15"
+      "bytes": 4334,
+      "sha256": "5bd2a0a6f5b4bbaf7098545dd9982d91e5bf35b7a94fb6d266788821dfba9aae"
     },
     {
       "path": "Dockerfile.mlflow",
-      "bytes": 751,
-      "sha256": "e5b5b381b08b40a56655c340fa97a20875a36b667a6f8f9a8fab0ae68cd759a4"
+      "bytes": 821,
+      "sha256": "c118ebeaf2aebc8f37249650e3cae36aa4335cea3f447694d704c19adead4dea"
     },
     {
       "path": "README.md",
@@ -149,8 +149,8 @@
     },
     {
       "path": "bootstrap/ebm_e2e.py",
-      "bytes": 10108,
-      "sha256": "5eacd97a4be954e0e2a428f277de8cd793f6e232eee8727453d5101965381b0f"
+      "bytes": 10445,
+      "sha256": "a4592d4d1a1e74e5a61e005ecb41176d1d126c30bbcaf8b6b4e0911c5edfc373"
     },
     {
       "path": "bootstrap/identity.py",
@@ -329,8 +329,8 @@
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 6060,
-      "sha256": "6b3454e01c72315eb71b1dc63493938ab691a6b200df92ea1757a987626671b1"
+      "bytes": 6061,
+      "sha256": "565bd5466ce1a938c753d5ee15d6a0db59c1184e37e03c4ce8e89b429f1fea26"
     },
     {
       "path": "compose.validation.yaml",
@@ -834,13 +834,13 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 51115,
-      "sha256": "9692c0c9fb9c1ea1f389d573d27567704b6eb390b51daa3384da43a06c478e09"
+      "bytes": 53006,
+      "sha256": "999845f19fdccea07554246de145b4377b22adc26bd5bff4176769d3d2672824"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
-      "bytes": 1626,
-      "sha256": "dbf61c73c302402d8d72ef8b54f55c38304a1162d2f2302440f87dd2152dd0bb"
+      "bytes": 1792,
+      "sha256": "f32af3e4a86b57d94d3f7381f75dd062b68cef087b506021514428d236a9c706"
     },
     {
       "path": "docs/module-spec.md",
@@ -1393,6 +1393,11 @@
       "sha256": "ce09c18d4b3d4e8c7ad33fb77011528b1ce9a7e180ff6d8a329908f9e9bbdbaf"
     },
     {
+      "path": "scripts/prepare_backend_acceptance.py",
+      "bytes": 9308,
+      "sha256": "265a2e6bb44c30749b737e71c7534b0a3055a6647c5e5b1371de55fbbdad54c9"
+    },
+    {
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 15445,
       "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
@@ -1464,8 +1469,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 10079,
-      "sha256": "0d3d11247f055cbd161ab31fcea691860ade51e42a1aaf91a562bed85a5c522b"
+      "bytes": 12459,
+      "sha256": "08d1bb2b66791eab0a36ccacc60dc0538572b62e80a9f13626e62bc03e30a885"
     },
     {
       "path": "scripts/verify_package.py",
@@ -3274,8 +3279,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 16812,
-      "sha256": "47eefb7bb731ae9a6e91a74b67bfd592429f4df771bbbef48c7c1b6f6bc5f817"
+      "bytes": 19707,
+      "sha256": "59af96b9197490d1e0044d6634e738b5a5bafca1c4536e6510f107e4e1db9278"
     },
     {
       "path": "tests/ml/test_api.py",
@@ -3291,6 +3296,11 @@
       "path": "tests/ml/test_backend_acceptance.py",
       "bytes": 11895,
       "sha256": "9a39dc19a674327a8b8e82e462b11a52abce439568fdfcadd892f9546b16d7e5"
+    },
+    {
+      "path": "tests/ml/test_backend_acceptance_startup.py",
+      "bytes": 3915,
+      "sha256": "e7c2eb62a96e33568820996a5ec531a1b573e7c1491eb2378f7d8d1b6f806348"
     },
     {
       "path": "tests/ml/test_checkpoint.py",

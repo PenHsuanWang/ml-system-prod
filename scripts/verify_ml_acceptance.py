@@ -9,6 +9,7 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -36,9 +37,57 @@ EBM_LIVE_CASE = (
     "test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway"
 )
 
+DEFAULT_CHECK_TIMEOUT_SECONDS = 900
+PYTEST_CHECK_TIMEOUT_SECONDS = 2400
+MAX_REPORTED_FAILED_NODEIDS = 25
+NODEID_OUTCOME_RE = re.compile(
+    r"^(tests/[^\s:]+::[^\s]+)\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b"
+)
+NODEID_ACTIVE_RE = re.compile(r"^(tests/[^\s:]+::[^\s]+)(?:\s+Timeout\b|\s*$)")
+
+
+def summarize_pytest_log(log_path: Path) -> dict[str, object] | None:
+    """Extract bounded, credential-free progress when a timeout prevents JUnit output."""
+    if not log_path.is_file():
+        return None
+    outcomes = {name: 0 for name in ("passed", "failed", "error", "skipped", "xfail", "xpass")}
+    failed_nodeids: list[str] = []
+    failed_truncated = False
+    last_completed: str | None = None
+    last_active: str | None = None
+    with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+        for raw_line in stream:
+            line = raw_line.strip()
+            match = NODEID_OUTCOME_RE.match(line)
+            if match:
+                nodeid = match.group(1)[:300]
+                status = match.group(2).lower()
+                outcomes[status] += 1
+                last_completed = nodeid
+                last_active = None
+                if status in {"failed", "error"}:
+                    if len(failed_nodeids) < MAX_REPORTED_FAILED_NODEIDS:
+                        failed_nodeids.append(nodeid)
+                    else:
+                        failed_truncated = True
+                continue
+            active = NODEID_ACTIVE_RE.match(line)
+            if active:
+                last_active = active.group(1)[:300]
+    total_completed = sum(outcomes.values())
+    return {
+        "completed_outcomes": outcomes,
+        "completed_total": total_completed,
+        "failed_nodeids": failed_nodeids,
+        "failed_nodeids_truncated": failed_truncated,
+        "last_completed_nodeid": last_completed,
+        "last_active_nodeid": last_active,
+    }
+
 
 def pytest_command(output: Path, *, require_stack: bool) -> list[str]:
-    command = [sys.executable, "-m", "pytest", "tests/ml", "tests/test_boundaries.py", "-q",
+    command = [sys.executable, "-m", "pytest", "tests/ml", "tests/test_boundaries.py",
+               "-v", "--durations=30", "--tb=short",
                "-p", "pytest_asyncio.plugin", "-p", "no:cacheprovider", "-o", "faulthandler_timeout=45",
                "--junitxml="+str(output/"junit.xml")]
     if require_stack:
@@ -61,6 +110,7 @@ def main() -> int:
     (output/"ebm-junit.xml").unlink(missing_ok=True)
     environment = dict(os.environ)
     environment["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    environment["PYTHONUNBUFFERED"] = "1"
     environment["MYPY_CACHE_DIR"] = str(output/"mypy-cache")
     environment["RUFF_CACHE_DIR"] = str(output/"ruff-cache")
     # Explicit compileall also writes bytecode despite PYTHONDONTWRITEBYTECODE.
@@ -108,15 +158,17 @@ def main() -> int:
                 ("pytest", pytest)]
     if args.require_stack:
         commands.append(("ebm-live-e2e", [sys.executable, "-m", "pytest", EBM_LIVE_CASE,
-            "-q", "-p", "pytest_asyncio.plugin", "-p", "no:cacheprovider",
+            "-v", "--durations=10", "--tb=short",
+            "-p", "pytest_asyncio.plugin", "-p", "no:cacheprovider",
             "--junitxml="+str(output/"ebm-junit.xml")]))
     checks = []
     for name, command in commands:
         started = time.monotonic()
+        timeout = PYTEST_CHECK_TIMEOUT_SECONDS if name == "pytest" else DEFAULT_CHECK_TIMEOUT_SECONDS
         with (output/(name+".log")).open("w") as stream:
             try:
                 result = subprocess.run(command, cwd=ROOT, env=environment,
-                                        stdout=stream, stderr=subprocess.STDOUT, timeout=900, check=False)
+                                        stdout=stream, stderr=subprocess.STDOUT, timeout=timeout, check=False)
                 code = result.returncode
             except subprocess.TimeoutExpired:
                 code = 124
@@ -156,13 +208,18 @@ def main() -> int:
     if not checks_passed:
         blockers.append("One or more executable checks failed")
     accepted = checks_passed and counts["tests"] > 0 and not blockers
-    report = {"status": "FUNCTIONAL_BACKEND_ACCEPTED" if accepted else "FULL_BACKEND_NOT_ACCEPTED",
+    report: dict[str, object] = {
+              "status": "FUNCTIONAL_BACKEND_ACCEPTED" if accepted else "FULL_BACKEND_NOT_ACCEPTED",
               "local_checks_passed": checks_passed, "functional_backend_accepted": accepted,
               "production_accepted": False, "python": sys.version.split()[0], "torch": torch,
               "pytest": counts, "checks": checks, "acceptance_blockers": blockers,
               "separate_qualifications": SEPARATE_QUALIFICATIONS if args.require_stack else {},
               "production_gates": ["Qualified immutable images/dependency locks and security evidence",
                                    "Approved capacity/SLO/retention/restore objectives and executed qualification"]}
+    if not (output/"junit.xml").exists():
+        incomplete = summarize_pytest_log(output/"pytest.log")
+        if incomplete is not None:
+            report["incomplete_pytest"] = incomplete
     (output/"result.json").write_text(json.dumps(report, indent=2)+"\n")
     print(report["status"]+"; report: "+str(output/"result.json"))
     return 0 if accepted or checks_passed and not args.require_stack else 1
