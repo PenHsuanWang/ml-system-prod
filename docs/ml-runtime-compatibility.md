@@ -7,7 +7,7 @@ source／image／artifact、對應測試及明確 Approval。
 | --- | --- |
 | Production role image | [Dockerfile.ml](../Dockerfile.ml) 的 `production` target；Torch 2.6.0 CPU、MLflow skinny 3.6.0，須提供完整 source SHA |
 | Dev／acceptance tooling | 同檔案的 `acceptance`／`k8s-acceptance` targets；額外工具依各 target 安裝，不推定與 production 的所有套件版本一致 |
-| MLflow server | [Dockerfile.mlflow](../Dockerfile.mlflow) 的 3.6.0／SQLAlchemy／PostgreSQL driver 組合；外部服務另行驗證 |
+| MLflow server | [Dockerfile.mlflow](../Dockerfile.mlflow) 的 3.6.0／SQLAlchemy／PostgreSQL driver 組合（Compose 參考堆疊的 MLflow backend store 使用 `postgresql+psycopg2://` 以相容 Registry `get_model_version`，應用角色維持 `postgresql+psycopg://`）；外部服務另行驗證 |
 | Approved workloads | [Workload Contract v1](workload-extension-contract.md)；未知 Recipe／handler／schema fail closed |
 | 真實受驗 source／manifest | [implementation status](implementation-status.md) and current executed profile evidence |
 

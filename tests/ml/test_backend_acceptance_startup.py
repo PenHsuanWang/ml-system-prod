@@ -92,3 +92,16 @@ def test_stack_readiness_requires_http_from_acceptance_network(monkeypatch, tmp_
     report = json.loads((tmp_path / "startup.json").read_text())
     assert report["http"] == {"mlflow": "unreachable", "management": 200, "control": 200}
     assert report["error_code"] == "http_readiness_failed"
+
+
+def test_compose_mlflow_server_uses_psycopg2_while_application_keeps_psycopg():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((root / "compose.ml.yaml").read_text())
+    mlflow_uri = compose["services"]["mlflow"]["environment"]["MLFLOW_BACKEND_STORE_URI"]
+    app_uri = compose["x-ml-environment"]["ML_DATABASE_URL"]
+    assert mlflow_uri.startswith("postgresql+psycopg2://")
+    assert app_uri.startswith("postgresql+psycopg://")

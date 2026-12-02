@@ -44,6 +44,15 @@ async def wait_state(client: httpx.AsyncClient, path: str, state: str) -> dict[s
     raise TimeoutError("LIFECYCLE_DEADLINE")
 
 
+async def wait_run_finished(client: Any, run_id: str, timeout: float = 30.0) -> Any:
+    deadline = time.monotonic() + timeout
+    run = client.get_run(run_id)
+    while run.info.status == "RUNNING" and time.monotonic() < deadline:
+        await asyncio.sleep(0.25)
+        run = client.get_run(run_id)
+    return run
+
+
 async def verify_engineering_lifecycle(
     components: Components,
     actor: Actor,
@@ -136,7 +145,7 @@ async def verify_engineering_lifecycle(
     client = MlflowClient(
         tracking_uri=components.settings.tracking_uri, registry_uri=components.settings.tracking_uri
     )
-    run = client.get_run(binding.run_id)
+    run = await wait_run_finished(client, binding.run_id)
     versions = client.search_model_versions(f"name = '{binding.registered_name}'")
     (version,) = [item for item in versions if str(item.version) == binding.version]
     require(run.info.status == "FINISHED", "MLFLOW_RUN_NOT_FINISHED")

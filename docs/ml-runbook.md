@@ -428,7 +428,9 @@ RabbitMQ、MongoDB 與 MLflow 為 healthy，MinIO、Redis 與各應用角色為 
 停止驗收並保留證據。正式驗收容器使用 `--no-deps`，因此上述檢查必須先通過。
 
 `verify_ml_acceptance.py --require-stack` 缺少端點、runtime 不符、必要案例跳過或任一檢查失敗均
-回傳非零。核對 `result.json` 的 `FUNCTIONAL_BACKEND_ACCEPTED`、兩份 JUnit 的實際執行數與
+回傳非零；主套件以 `-v --durations=30 --tb=short` 輸出每筆 node ID 與耗時至 `pytest.log`，若逾時
+未產生 `junit.xml` 仍會 fail closed 並在 `result.json` 保留有界且不含憑證的 `incomplete_pytest`
+進度摘要。核對 `result.json` 的 `FUNCTIONAL_BACKEND_ACCEPTED`、兩份 JUnit 的實際執行數與
 零失敗／錯誤／跳過，以及 EBM E2E 報告。`production_accepted` 仍為 `false`。Protected
 Databricks 與 Docker host-only 檢查保留獨立範圍。[Backend Stack CI](../.github/workflows/ml-ci.yml)
 在成功後以執行中 Management／Gateway 映像 ID 與原始 build 記錄驗證來源，從實際 HTTP 端點匯出並
