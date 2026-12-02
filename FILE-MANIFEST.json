@@ -824,8 +824,8 @@
     },
     {
       "path": "docs/frontend/resource-workflow-foundation.md",
-      "bytes": 28419,
-      "sha256": "55c1c36492764d6e43b564721be23a41caf873d02c9d36c46cdf7fb8ebe7134c"
+      "bytes": 29860,
+      "sha256": "0530f6317550a91442e3bb0231f9eadb7ca7312b1b9cb6115da1653f61b0e165"
     },
     {
       "path": "docs/glossary.md",
@@ -1119,13 +1119,13 @@
     },
     {
       "path": "frontend/src/shared/mutation/mutationSafety.ts",
-      "bytes": 15242,
-      "sha256": "750b65caf343cef3c8a89fda49c74d1e31d8ff78460b116a87c36491121196c4"
+      "bytes": 22596,
+      "sha256": "1f0353c8b0edcbdf9fd256a8087270af33dbe634db553036baa11f6ee0641109"
     },
     {
       "path": "frontend/src/shared/mutation/useSafeMutation.ts",
-      "bytes": 20424,
-      "sha256": "28c250f413d9471939d41b47d499f73794c8cccccbe27ce14cec26b06de8d9f6"
+      "bytes": 24744,
+      "sha256": "a324a5d82098b42cf6ed47aa4fdb2d169db50427affff9d6e91d096f6a00ad5a"
     },
     {
       "path": "frontend/src/shared/observation/jobObservation.ts",
@@ -1134,8 +1134,8 @@
     },
     {
       "path": "frontend/src/shared/observation/useBoundedJobObservation.ts",
-      "bytes": 22971,
-      "sha256": "f582a555c7d3ea7325d42b224e1d502f6db07d258023dd59cbf86456a8358bb0"
+      "bytes": 24232,
+      "sha256": "7d7b474b26d7e20033199378f3c06a0a5305c79a42fff08e87c233c4f4aacce5"
     },
     {
       "path": "frontend/src/shared/pagination/pagination.ts",
@@ -1204,8 +1204,8 @@
     },
     {
       "path": "frontend/src/shared/ui/ConfigSchemaEditor.tsx",
-      "bytes": 20993,
-      "sha256": "c1dd3a5c85844c351bf24c27168c52e5225b423234793d5e605b5ac687e69b8d"
+      "bytes": 23181,
+      "sha256": "96e053c93cf632588451bf39f4f8bcf91eac0234c25fe400134de5d078add904"
     },
     {
       "path": "frontend/src/shared/ui/ConfirmDialog.tsx",
@@ -1274,13 +1274,18 @@
     },
     {
       "path": "frontend/tests/configurationSchema.test.tsx",
-      "bytes": 26619,
-      "sha256": "1cf41b624204692155bcfce6ed3a5908f91e5df278cb669e249b78f27bafdc91"
+      "bytes": 31079,
+      "sha256": "ff63a6b118ceb0f9f10d7433459643b54774baa6afbc43876dcbdad543b33625"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
       "bytes": 6381,
       "sha256": "bf734eb65391899fc0aed791678034ca2a0454571853714b51868ff20db12eaa"
+    },
+    {
+      "path": "frontend/tests/helpers/reactStrictModeDom.ts",
+      "bytes": 12168,
+      "sha256": "b2a782ef21e862cebfaf43021c66e522becb653b3d4e47ba9727ab7fce394d80"
     },
     {
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
@@ -1289,8 +1294,8 @@
     },
     {
       "path": "frontend/tests/mutationAndHandoff.test.tsx",
-      "bytes": 32319,
-      "sha256": "79533163954d7b28b6f055acc4546b1aa9e061f4b072e13f057ed04a5ed8f3c6"
+      "bytes": 42555,
+      "sha256": "8732a204a3935c3bec533353f79dcc9f9de83da24f1bd34c9175ec2038cab80e"
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
@@ -1301,6 +1306,11 @@
       "path": "frontend/tests/predictionSchema.test.ts",
       "bytes": 23272,
       "sha256": "4dc4e1d06826aa5319335c16ac0274e11b5a3cfdd4c42360bb478d6787f5f9bd"
+    },
+    {
+      "path": "frontend/tests/reactHookLifecycle.test.tsx",
+      "bytes": 26460,
+      "sha256": "8615d41e03142230bbc9f7f8f0e6cbc7b5bda6d5ccafc4098b446705fb1ff317"
     },
     {
       "path": "frontend/tests/returnTo.test.ts",

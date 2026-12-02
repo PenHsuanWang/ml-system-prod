@@ -240,6 +240,34 @@ function formatBoundsHint(field: Extract<ConfigFieldNode, { readonly kind: "scal
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+interface RawFieldOverride {
+  readonly rawText: string;
+  readonly expectedDraftRawText: string;
+  readonly expectedIncompleteError: string | undefined;
+  readonly emittedDraft: ConfigurationDraft;
+}
+
+function isRawFieldOverrideCurrent(
+  override: RawFieldOverride | undefined,
+  draft: ConfigurationDraft,
+  fieldKey: string,
+): boolean {
+  if (!override) {
+    return false;
+  }
+  if (draft.rawText !== override.expectedDraftRawText) {
+    return false;
+  }
+  const currentFieldError = draft.incompleteFields?.[fieldKey];
+  if (currentFieldError !== override.expectedIncompleteError) {
+    return false;
+  }
+  if (override.expectedIncompleteError === undefined && draft !== override.emittedDraft) {
+    return false;
+  }
+  return true;
+}
+
 export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
   const {
     prepared,
@@ -254,12 +282,35 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
   const [requestedMode, setRequestedMode] = useState<"structured" | "json">(
     structuredAvailable ? "structured" : "json",
   );
-  const [rawFieldInputs, setRawFieldInputs] = useState<Readonly<Record<string, string>>>({});
+  const [rawFieldInputs, setRawFieldInputs] = useState<Readonly<Record<string, RawFieldOverride>>>(
+    {},
+  );
 
   // Reset local raw text overrides when schema identity changes.
   useEffect(() => {
     setRawFieldInputs({});
   }, [prepared.schemaIdentity]);
+
+  // F05-R1: Prune any local raw overrides invalidated by parent-driven draft replacement
+  // (even when `prepared.schemaIdentity` stays identical) so stale text can never linger or resurface.
+  useEffect(() => {
+    setRawFieldInputs((prev) => {
+      const entries = Object.entries(prev);
+      if (entries.length === 0) {
+        return prev;
+      }
+      let changed = false;
+      const next: Record<string, RawFieldOverride> = {};
+      for (const [key, override] of entries) {
+        if (isRawFieldOverrideCurrent(override, draft, key)) {
+          next[key] = override;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [draft]);
 
   const effectiveMode: "structured" | "json" =
     structuredAvailable && draft.parseError === null ? requestedMode : "json";
@@ -325,8 +376,10 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
     if (node.kind === "scalar_array") {
       const currentVal = readValueAtPath(rootTarget, node.path);
       const formattedVal = Array.isArray(currentVal) ? currentVal.join(", ") : "";
-      const displayText =
-        fieldKey in rawFieldInputs ? rawFieldInputs[fieldKey]! : formattedVal;
+      const activeOverride = rawFieldInputs[fieldKey];
+      const displayText = isRawFieldOverrideCurrent(activeOverride, draft, fieldKey)
+        ? activeOverride!.rawText
+        : formattedVal;
       const boundsText = [
         node.description,
         node.minItems !== null || node.maxItems !== null
@@ -363,7 +416,12 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
               });
               setRawFieldInputs((prev) => ({
                 ...prev,
-                [fieldKey]: res.preservedRawText ?? e.target.value,
+                [fieldKey]: {
+                  rawText: res.preservedRawText ?? e.target.value,
+                  expectedDraftRawText: res.nextDraft.rawText,
+                  expectedIncompleteError: res.nextDraft.incompleteFields?.[fieldKey],
+                  emittedDraft: res.nextDraft,
+                },
               }));
               onDraftChange(res.nextDraft);
             }}
@@ -471,8 +529,11 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
     const isNumeric = node.type === "integer" || node.type === "number";
     const formattedScalar =
       currentVal === undefined || currentVal === null ? "" : String(currentVal);
+    const activeScalarOverride = isNumeric ? rawFieldInputs[fieldKey] : undefined;
     const displayScalar =
-      isNumeric && fieldKey in rawFieldInputs ? rawFieldInputs[fieldKey]! : formattedScalar;
+      isNumeric && isRawFieldOverrideCurrent(activeScalarOverride, draft, fieldKey)
+        ? activeScalarOverride!.rawText
+        : formattedScalar;
 
     return (
       <FieldPrimitive
@@ -500,7 +561,12 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
             if (isNumeric) {
               setRawFieldInputs((prev) => ({
                 ...prev,
-                [fieldKey]: res.preservedRawText ?? e.target.value,
+                [fieldKey]: {
+                  rawText: res.preservedRawText ?? e.target.value,
+                  expectedDraftRawText: res.nextDraft.rawText,
+                  expectedIncompleteError: res.nextDraft.incompleteFields?.[fieldKey],
+                  emittedDraft: res.nextDraft,
+                },
               }));
             }
             onDraftChange(res.nextDraft);

@@ -476,6 +476,14 @@ export class BoundedJobObservationController<TDetail> {
     return this.#snapshot;
   };
 
+  /** Pure check indicating whether queryClient or resource/session context differs from active state. */
+  isContextMismatch(
+    queryClient: QueryClient,
+    nextOptions: UseBoundedJobObservationOptions<TDetail>,
+  ): boolean {
+    return buildContextKey(nextOptions) !== this.#contextKey || queryClient !== this.#queryClient;
+  }
+
   /**
    * Synchronously reconcile QueryClient, session, resourceId, or policy changes.
    * Immediately clears per-resource state when context changes so stale timelines, status URLs,
@@ -602,7 +610,9 @@ export class BoundedJobObservationController<TDetail> {
     this.#syncObserverOptions();
     this.#armBudgetTimer();
     this.#emit();
-    void this.#observer.refetch();
+    if (!this.#observer.getCurrentResult().isFetching) {
+      void this.#observer.refetch({ cancelRefetch: false });
+    }
   };
 }
 
@@ -617,14 +627,35 @@ export function useBoundedJobObservation<TDetail>(
   }
   const controller = controllerRef.current;
 
-  // Synchronously reconcile context changes before snapshot read (zero stale-render frame).
-  controller.syncOptions(queryClient, options, false);
-
-  const snapshot = useSyncExternalStore(
+  const storeSnapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
+
+  // Purely mask stale prior-context state during the render frame before commit so we never
+  // execute QueryClient cancellations, observer subscriptions, or timers during speculative renders.
+  const contextMismatched = controller.isContextMismatch(queryClient, options);
+  const nextContextActive = buildContextKey(options) !== null;
+  const snapshot: BoundedJobObservationSnapshot<TDetail> = contextMismatched
+    ? Object.freeze({
+        detail: null,
+        requestId: null,
+        failure: null,
+        isPending: nextContextActive && (options.autoStart ?? true),
+        isFetching: false,
+        observing: Boolean((options.autoStart ?? true) && nextContextActive),
+        stopReason: null,
+        suppressProtectedState: false,
+        resultAvailable: false,
+        lastObservedIso: null,
+        timeline: [],
+      })
+    : storeSnapshot;
+
+  useEffect(() => {
+    controller.syncOptions(queryClient, options, true);
+  }, [controller, queryClient, options]);
 
   useEffect(() => {
     controller.mount();

@@ -683,6 +683,7 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
     ).toBe(true);
     expect(controller.getSnapshot().outcome).toMatchObject({
       kind: "completed",
+      status: null,
       data: { approval_id: "appr-from-readback" },
       reconciledFromReadback: true,
     });
@@ -834,6 +835,275 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
     const lateResult = await latePromise;
     expect(lateResult).toBeNull();
     expect(controller.getSnapshot().outcome.kind).toBe("idle");
+
+    controller.dispose();
+    runtime.dispose();
+  });
+
+  it("F01-R1: rejects explicit Idempotency-Key reuse for changed payloads and preserves unresolved ambiguous intent across conflicts", async () => {
+    const tracker = new IdempotentIntentTracker();
+    const authority = { sessionEpoch: 1, tenantId: "tenant-alpha", actorId: "u-1" };
+    const nowMs = 1_700_000_000_000;
+
+    // 1. Fresh intent with explicit key K1 and payload P1
+    const first = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":5}',
+      explicitKey: "key-explicit-1",
+      nowMs,
+    });
+    expect(first.kind).toBe("fresh");
+    if (first.kind !== "fresh") return;
+    expect(first.intent.idempotencyKey).toBe("key-explicit-1");
+
+    // 2. Reusing the SAME explicit key K1 with DIFFERENT serialized payload MUST be blocked!
+    const reuseChanged = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":10}',
+      explicitKey: "key-explicit-1",
+      nowMs: nowMs + 1000,
+    });
+    expect(reuseChanged).toMatchObject({
+      kind: "blocked",
+      code: "IDEMPOTENCY_KEY_REUSE_CONFLICT",
+    });
+    // Original intent remains intact for exact replay
+    expect(tracker.currentIntent?.idempotencyKey).toBe("key-explicit-1");
+    expect(tracker.currentIntent?.canonicalPayload).toBe('{"epochs":5}');
+
+    // 3. Mark intent ambiguous -> reusing K1 with changed payload OR passing a different explicit key
+    //    MUST block WITHOUT discarding the unresolved ambiguous intent!
+    tracker.markAmbiguous();
+    const reuseWhileAmbiguous = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":99}',
+      explicitKey: "key-explicit-1",
+      nowMs: nowMs + 2000,
+    });
+    expect(reuseWhileAmbiguous).toMatchObject({
+      kind: "blocked",
+      code: "IDEMPOTENCY_KEY_REUSE_CONFLICT",
+    });
+    expect(tracker.hasAmbiguousIntent).toBe(true);
+    expect(tracker.currentIntent?.idempotencyKey).toBe("key-explicit-1");
+
+    const diffKeyWhileAmbiguous = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":5}',
+      explicitKey: "key-explicit-2",
+      nowMs: nowMs + 2500,
+    });
+    expect(diffKeyWhileAmbiguous).toMatchObject({
+      kind: "blocked",
+      code: "AMBIGUOUS_INTENT_UNRESOLVED",
+    });
+    expect(tracker.hasAmbiguousIntent).toBe(true);
+
+    // 4. Permitted exact replay with identical payload & key succeeds
+    const exactReplay = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":5}',
+      explicitKey: "key-explicit-1",
+      explicitReplayOnly: true,
+      nowMs: nowMs + 3000,
+    });
+    expect(exactReplay).toMatchObject({
+      kind: "replay",
+      intent: { idempotencyKey: "key-explicit-1", canonicalPayload: '{"epochs":5}' },
+    });
+
+    // 5. After confirmation, reusing K1 for a different payload STILL blocks within the same session
+    tracker.markConfirmed();
+    const reuseAfterConfirm = tracker.prepare({
+      operation: "training.submit",
+      authority,
+      canonicalPayload: '{"epochs":20}',
+      explicitKey: "key-explicit-1",
+      nowMs: nowMs + 4000,
+    });
+    expect(reuseAfterConfirm).toMatchObject({
+      kind: "blocked",
+      code: "IDEMPOTENCY_KEY_REUSE_CONFLICT",
+    });
+
+    // 6. In SafeMutationController: HTTP 409 IDEMPOTENCY_CONFLICT after an ambiguous outcome
+    //    MUST preserve unresolved recovery info (`requiresRecovery=true`, `currentIntent` retained)
+    //    while blocking blind replay (`canReplayLastIntent=false`).
+    const runtime = await createAuthedRuntime();
+    const session = runtime.sessionManager.getSnapshot();
+    const executeSpy = vi.fn<
+      (
+        payload: { epochs: number },
+        ctx: MutationExecutionContext,
+      ) => Promise<{ status: number; data: { job_id: string }; requestId: string | null }>
+    >();
+
+    executeSpy
+      .mockRejectedValueOnce(
+        new TransportError({
+          kind: "timeout",
+          status: null,
+          errorCode: "REQUEST_TIMEOUT",
+          message: "Gateway timed out",
+          requestId: "req-timeout-1",
+          contentType: null,
+        }),
+      )
+      .mockRejectedValueOnce(
+        new TransportError({
+          kind: "http_error",
+          status: 409,
+          errorCode: "IDEMPOTENCY_CONFLICT",
+          message: "Idempotency key conflict",
+          requestId: "req-conflict-1",
+          contentType: "application/json",
+        }),
+      );
+
+    const controller = new SafeMutationController<{ epochs: number }, { job_id: string }>({
+      session,
+      queryCache: runtime.queryCache,
+      service: "management",
+      operation: "training.submit",
+      executeRequest: executeSpy,
+    });
+
+    const firstOut = await controller.submit({ epochs: 5 });
+    expect(firstOut?.kind).toBe("ambiguous");
+    const originalKey = controller.getSnapshot().currentIntent?.idempotencyKey;
+    expect(originalKey).toBeTruthy();
+
+    const replayConflict = await controller.replayLastIntent();
+    expect(replayConflict).toMatchObject({
+      kind: "rejected",
+      isIdempotencyConflict: true,
+    });
+    // Recovery information is preserved — NOT silently wiped!
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+    expect(controller.getSnapshot().canReplayLastIntent).toBe(false);
+    expect(controller.getSnapshot().currentIntent?.idempotencyKey).toBe(originalKey);
+
+    // Further replay attempts with the conflicted key are blocked until explicit reconciliation
+    const blockedRetry = await controller.replayLastIntent();
+    expect(blockedRetry).toMatchObject({
+      kind: "rejected",
+      failure: { code: "AMBIGUOUS_INTENT_UNRESOLVED" },
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+
+    controller.dispose();
+    runtime.dispose();
+  });
+
+  it("F02-R2: preserves HTTP 202 admission when extractAsyncHandle throws and reconciles async readback without fabricating HTTP status or completion", async () => {
+    const runtime = await createAuthedRuntime();
+    const session = runtime.sessionManager.getSnapshot();
+    const executeSpy = vi.fn<
+      (
+        payload: { dataset: string },
+        ctx: MutationExecutionContext,
+      ) => Promise<{ status: number; data: { job_id: string; status_url: string }; requestId: string | null }>
+    >();
+
+    // 1. HTTP 202 followed by throwing extractAsyncHandle AND failing cache invalidation
+    executeSpy.mockResolvedValueOnce({
+      status: 202,
+      data: { job_id: "job-202-extract-fail", status_url: "/mgmt/api/v1/training/jobs/job-202-extract-fail" },
+      requestId: "req-202-extract",
+    });
+
+    const invalidateSpy = vi
+      .spyOn(runtime.queryCache.client, "invalidateQueries")
+      .mockRejectedValueOnce(new Error("Cache invalidation boom"));
+
+    const controller = new SafeMutationController<
+      { dataset: string },
+      { job_id: string; status_url: string }
+    >({
+      session,
+      queryCache: runtime.queryCache,
+      service: "management",
+      operation: "training.submit",
+      executeRequest: executeSpy,
+      extractAsyncHandle: () => {
+        throw new Error("Unexpected response shape");
+      },
+      invalidationTargets: [PROTECTED_RESOURCE_SCOPES.trainingJobs],
+    });
+
+    const admitted = await controller.submit({ dataset: "ebm-v1" });
+    expect(admitted).toMatchObject({
+      kind: "accepted_async",
+      status: 202,
+      requestId: "req-202-extract",
+      jobId: null,
+      statusUrl: null,
+      data: { job_id: "job-202-extract-fail" },
+      responseInterpretationError:
+        "Async handle extraction failed after HTTP 202 admission: Unexpected response shape",
+      postProcessingError: "Cache invalidation warning: Cache invalidation boom",
+    });
+    expect(controller.getSnapshot().busy).toBe(false);
+    expect(controller.getSnapshot().requiresRecovery).toBe(false);
+    invalidateSpy.mockRestore();
+
+    // 2. Ambiguous async submission -> readback confirms job exists:
+    //    - MUST reject `confirmed_applied` (never classify admitted async job as `completed`!)
+    //    - MUST accept `confirmed_accepted_async` with `status: null` (never invent 200/202!)
+    //      while preserving recovery evidence and original failure requestId.
+    executeSpy.mockRejectedValueOnce(
+      new TransportError({
+        kind: "timeout",
+        status: null,
+        errorCode: "REQUEST_TIMEOUT",
+        message: "Timed out waiting for 202",
+        requestId: "req-orig-ambig-202",
+        contentType: null,
+      }),
+    );
+
+    const ambig = await controller.submit({ dataset: "ebm-v2" });
+    expect(ambig?.kind).toBe("ambiguous");
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+
+    // Refuses to falsely mark an async job operation as `completed`
+    expect(
+      controller.resolveAmbiguousOutcome({
+        kind: "confirmed_applied",
+        data: { job_id: "job-readback-1", status_url: "/mgmt/api/v1/training/jobs/job-readback-1" },
+      }),
+    ).toBe(false);
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+    expect(controller.getSnapshot().outcome.kind).toBe("ambiguous");
+
+    // Accepts `confirmed_accepted_async` without fabricating HTTP status
+    expect(
+      controller.resolveAmbiguousOutcome({
+        kind: "confirmed_accepted_async",
+        data: { job_id: "job-readback-1", status_url: "/mgmt/api/v1/training/jobs/job-readback-1" },
+        jobId: "job-readback-1",
+        statusUrl: "/mgmt/api/v1/training/jobs/job-readback-1",
+        requestId: "req-readback-check",
+        note: "Observed QUEUED job via GET /training/jobs readback",
+      }),
+    ).toBe(true);
+
+    expect(controller.getSnapshot().requiresRecovery).toBe(false);
+    expect(controller.getSnapshot().outcome).toMatchObject({
+      kind: "accepted_async",
+      status: null,
+      jobId: "job-readback-1",
+      statusUrl: "/mgmt/api/v1/training/jobs/job-readback-1",
+      requestId: "req-readback-check",
+      originalFailureRequestId: "req-orig-ambig-202",
+      reconciledFromReadback: true,
+      recoveryNote: "Observed QUEUED job via GET /training/jobs readback",
+    });
 
     controller.dispose();
     runtime.dispose();

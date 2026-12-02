@@ -22,6 +22,7 @@ import {
   getMutationPolicy,
   IdempotentIntentTracker,
   InFlightMutationGuard,
+  isAsyncAdmissionOperation,
   isIdempotentSubmissionOperation,
   type AmbiguousRecoveryResolution,
   type MutationExecutionContext,
@@ -35,6 +36,8 @@ export interface UseSafeMutationOptions<TPayload, TData> {
   readonly queryCache: SessionQueryCacheManager;
   readonly service: ServiceKey;
   readonly operation: MutationOperation;
+  /** Optional resource/workflow context identifier; changing it fences in-flight work and clears prior mutation state. */
+  readonly contextKey?: string | null | undefined;
   /** Serialize payload deterministically for idempotency intent checks when `usesIdempotencyKey` is true. */
   readonly serializePayload?: ((payload: TPayload) => string) | undefined;
   readonly executeRequest: (
@@ -87,12 +90,16 @@ export class SafeMutationController<TPayload, TData> {
   #activeSessionEpoch: number;
   #activeSessionStatus: SessionSnapshot["status"];
   #activeOperation: MutationOperation;
+  #activeContextKey: string | null;
+  #activeQueryCache: SessionQueryCacheManager;
   #executionSeq = 0;
+  #deactivated = false;
   #disposed = false;
 
   #busy = false;
   #outcome: SafeMutationOutcome<TData> = { kind: "idle" };
   #unresolvedAmbiguous = false;
+  #lastAmbiguousFailureRequestId: string | null = null;
   #snapshot: SafeMutationSnapshot<TData>;
 
   constructor(options: UseSafeMutationOptions<TPayload, TData>) {
@@ -100,6 +107,8 @@ export class SafeMutationController<TPayload, TData> {
     this.#activeSessionEpoch = options.session.epoch;
     this.#activeSessionStatus = options.session.status;
     this.#activeOperation = options.operation;
+    this.#activeContextKey = options.contextKey ?? null;
+    this.#activeQueryCache = options.queryCache;
     this.#snapshot = this.#buildSnapshot();
   }
 
@@ -143,6 +152,7 @@ export class SafeMutationController<TPayload, TData> {
   #isExecutionCurrent(initiatingEpoch: number, execSeq: number): boolean {
     return (
       !this.#disposed &&
+      !this.#deactivated &&
       this.#executionSeq === execSeq &&
       !this.#options.queryCache.isEpochFenced(initiatingEpoch)
     );
@@ -158,6 +168,7 @@ export class SafeMutationController<TPayload, TData> {
     this.#busy = false;
     this.#outcome = { kind: "idle" };
     this.#unresolvedAmbiguous = false;
+    this.#lastAmbiguousFailureRequestId = null;
     if (shouldEmit) {
       this.#emit();
     } else {
@@ -165,35 +176,70 @@ export class SafeMutationController<TPayload, TData> {
     }
   }
 
+  /** Pure check indicating whether committed options differ from the controller's active context. */
+  isContextMismatch(nextOptions: UseSafeMutationOptions<TPayload, TData>): boolean {
+    return (
+      nextOptions.session.epoch !== this.#activeSessionEpoch ||
+      nextOptions.session.status !== this.#activeSessionStatus ||
+      nextOptions.operation !== this.#activeOperation ||
+      (nextOptions.contextKey ?? null) !== this.#activeContextKey ||
+      nextOptions.queryCache !== this.#activeQueryCache
+    );
+  }
+
   /**
    * Synchronize latest React options. Immediately fences and clears protected state when
-   * session epoch, authentication status, or operation kind changes.
+   * session epoch, authentication status, operation kind, resource context, or QueryCache changes.
    */
   updateOptions(
     nextOptions: UseSafeMutationOptions<TPayload, TData>,
     notifyListeners = true,
   ): void {
-    const contextChanged =
-      nextOptions.session.epoch !== this.#activeSessionEpoch ||
-      nextOptions.session.status !== this.#activeSessionStatus ||
-      nextOptions.operation !== this.#activeOperation;
-
+    const contextChanged = this.isContextMismatch(nextOptions);
     this.#options = nextOptions;
 
     if (contextChanged) {
       this.#activeSessionEpoch = nextOptions.session.epoch;
       this.#activeSessionStatus = nextOptions.session.status;
       this.#activeOperation = nextOptions.operation;
+      this.#activeContextKey = nextOptions.contextKey ?? null;
+      this.#activeQueryCache = nextOptions.queryCache;
       this.#clearContextState("MUTATION_CONTEXT_CHANGED", notifyListeners);
     }
   }
 
-  /** Abort in-flight work and fence all future completions on unmount/disposal. */
+  /** Activate controller for a mounted React lifecycle (repeatable under React StrictMode). */
+  activate(): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#deactivated = false;
+  }
+
+  /**
+   * Abort in-flight work and fence late completions on React effect cleanup / unmount without
+   * permanently disabling the controller across React StrictMode mount/cleanup/remount replay.
+   */
+  deactivate(): void {
+    if (this.#deactivated) {
+      return;
+    }
+    this.#deactivated = true;
+    this.#executionSeq += 1;
+    this.#abortController?.abort("COMPONENT_UNMOUNTED");
+    this.#abortController = null;
+    this.#guard.resetOnSessionEnd();
+    this.#busy = false;
+    this.#snapshot = this.#buildSnapshot();
+  }
+
+  /** Permanently abort in-flight work, clear protected state, and detach all listeners. */
   dispose(): void {
     if (this.#disposed) {
       return;
     }
     this.#disposed = true;
+    this.#deactivated = true;
     this.#clearContextState("COMPONENT_UNMOUNTED", false);
     this.#listeners.clear();
   }
@@ -227,7 +273,7 @@ export class SafeMutationController<TPayload, TData> {
     payload: TPayload,
     explicitReplayOnly: boolean,
   ): Promise<SafeMutationOutcome<TData> | null> {
-    if (this.#disposed) {
+    if (this.#disposed || this.#deactivated) {
       return null;
     }
     const {
@@ -399,13 +445,18 @@ export class SafeMutationController<TPayload, TData> {
 
         if (classified.kind === "ambiguous") {
           this.#unresolvedAmbiguous = true;
+          this.#lastAmbiguousFailureRequestId = classified.failure.requestId;
           if (isIdempotentSubmissionOperation(operation)) {
             this.#intentTracker.markAmbiguous();
           }
         } else if (isIdempotentSubmissionOperation(operation)) {
-          if (classified.isIdempotencyConflict) {
-            this.#intentTracker.clear();
-            this.#lastPayloadSnapshot = null;
+          if (classified.isIdempotencyConflict && idempotencyKey !== undefined) {
+            // F01-R1: Mark key conflicted so it can never be reused, while preserving any
+            // pre-existing unresolved ambiguous intent so recovery context is never discarded.
+            this.#intentTracker.markKeyConflicted(idempotencyKey);
+            if (!this.#unresolvedAmbiguous && !this.#intentTracker.hasAmbiguousIntent) {
+              this.#lastPayloadSnapshot = null;
+            }
           }
         }
 
@@ -419,10 +470,11 @@ export class SafeMutationController<TPayload, TData> {
         return null;
       }
 
-      // Authoritative backend mutation succeeded: clear ambiguous/idempotent state immediately
-      // BEFORE post-processing so a cache invalidation failure cannot negate backend success.
+      // F02-R2: Authoritative backend mutation succeeded. `classifyMutationSuccess` isolates
+      // consumer `extractAsyncHandle` exceptions so known HTTP 202 admission is never erased.
       const baseSuccess = classifyMutationSuccess(response, extractAsyncHandle);
       this.#unresolvedAmbiguous = false;
+      this.#lastAmbiguousFailureRequestId = null;
       if (isIdempotentSubmissionOperation(operation)) {
         this.#intentTracker.markConfirmed();
         this.#lastPayloadSnapshot = null;
@@ -486,10 +538,15 @@ export class SafeMutationController<TPayload, TData> {
 
   /**
    * Explicitly resolve an unresolved ambiguous mutation outcome using consumer-supplied
-   * authoritative readback or explicit operator review.
+   * authoritative readback or explicit operator review (F02-R2).
+   *
+   * - Never fabricates an unobserved HTTP status code (uses `observedHttpStatus ?? null`).
+   * - Refuses to mark an asynchronous admission operation (`ingestion.submit`, `dataset_build.submit`,
+   *   `training.submit`, `deployment.create`, `deployment.rollback`) as `completed` via
+   *   `confirmed_applied`; requires `confirmed_accepted_async` instead.
    */
   resolveAmbiguousOutcome = (resolution: AmbiguousRecoveryResolution<TData>): boolean => {
-    if (this.#disposed || this.#guard.isLocked) {
+    if (this.#disposed || this.#deactivated || this.#guard.isLocked) {
       return false;
     }
     if (!this.#unresolvedAmbiguous && !this.#intentTracker.hasAmbiguousIntent) {
@@ -498,20 +555,46 @@ export class SafeMutationController<TPayload, TData> {
     if (resolution.kind === "abandoned_after_review" && resolution.note.trim().length === 0) {
       return false;
     }
+    if (
+      resolution.kind === "confirmed_applied" &&
+      isAsyncAdmissionOperation(this.#options.operation)
+    ) {
+      return false;
+    }
 
+    const originalFailureRequestId = this.#lastAmbiguousFailureRequestId;
     this.#unresolvedAmbiguous = false;
+    this.#lastAmbiguousFailureRequestId = null;
     this.#intentTracker.clear();
     this.#lastPayloadSnapshot = null;
 
     if (resolution.kind === "confirmed_applied") {
       this.#outcome = {
         kind: "completed",
-        status: 200,
+        status: resolution.observedHttpStatus ?? null,
         data: resolution.data,
-        requestId: resolution.requestId ?? null,
+        requestId: resolution.requestId ?? originalFailureRequestId ?? null,
         observedAtIso: new Date().toISOString(),
+        responseInterpretationError: null,
         postProcessingError: null,
         reconciledFromReadback: true,
+        recoveryNote: resolution.note ?? null,
+        originalFailureRequestId,
+      };
+    } else if (resolution.kind === "confirmed_accepted_async") {
+      this.#outcome = {
+        kind: "accepted_async",
+        status: resolution.observedHttpStatus ?? null,
+        data: resolution.data,
+        requestId: resolution.requestId ?? originalFailureRequestId ?? null,
+        jobId: resolution.jobId,
+        statusUrl: resolution.statusUrl,
+        observedAtIso: new Date().toISOString(),
+        responseInterpretationError: null,
+        postProcessingError: null,
+        reconciledFromReadback: true,
+        recoveryNote: resolution.note ?? null,
+        originalFailureRequestId,
       };
     } else {
       this.#outcome = { kind: "idle" };
@@ -528,6 +611,7 @@ export class SafeMutationController<TPayload, TData> {
   reset = (): void => {
     if (
       this.#disposed ||
+      this.#deactivated ||
       this.#guard.isLocked ||
       this.#unresolvedAmbiguous ||
       this.#intentTracker.hasAmbiguousIntent
@@ -550,21 +634,35 @@ export function useSafeMutation<TPayload, TData>(
   }
   const controller = controllerRef.current;
 
-  // Synchronously reconcile session/operation changes before returning snapshot so stale
-  // state from a prior session or operation is never rendered for even one frame.
-  controller.updateOptions(options, false);
-
-  const snapshot = useSyncExternalStore(
+  const storeSnapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
 
+  // Purely mask stale prior-context state during the render frame before commit so we never
+  // execute abort/clear side effects during speculative React renders (F02-R1).
+  const snapshot: SafeMutationSnapshot<TData> = controller.isContextMismatch(options)
+    ? Object.freeze({
+        busy: false,
+        outcome: { kind: "idle" } as SafeMutationOutcome<TData>,
+        currentIntent: null,
+        requiresRecovery: false,
+        canReplayLastIntent: false,
+        recoveryGuidance: getMutationPolicy(options.operation).recoveryGuidance,
+      })
+    : storeSnapshot;
+
   useEffect(() => {
+    controller.activate();
     return () => {
-      controller.dispose();
+      controller.deactivate();
     };
   }, [controller]);
+
+  useEffect(() => {
+    controller.updateOptions(options, true);
+  }, [controller, options]);
 
   const submit = useCallback(
     (payload: TPayload) => controller.submit(payload),

@@ -207,7 +207,7 @@ const REAL_MLP_RECIPE_SPEC_SCHEMA = {
     schema_version: { const: "1", default: "1", title: "Schema Version", type: "string" },
     recipe: {
       $ref: "#/$defs/VersionRef",
-      const: { id: "mlp_v1", version: "1.0.0" },
+      const: { id: "nn_classifier", version: "1.0.0" },
     },
     dataset: { $ref: "#/$defs/VersionRef" },
     model: { $ref: "#/$defs/ModelIntent" },
@@ -227,7 +227,7 @@ const REAL_MLP_RECIPE_SPEC_SCHEMA = {
 const REAL_MLP_SUBMIT_EXAMPLE = {
   spec: {
     schema_version: "1",
-    recipe: { id: "mlp_v1", version: "1.0.0" },
+    recipe: { id: "nn_classifier", version: "1.0.0" },
     dataset: { id: "dataset-demo", version: "2026-10-28-v1" },
     model: { architecture: "mlp_v1", config: { hidden_units: [16, 8] } },
     training: {
@@ -421,10 +421,10 @@ describe("FE05-T03: Configuration schema foundation (Builder, MLP & EBM Recipes,
   });
 
   it("A2-V12 / A2-V14: validates actual MLP and EBM Training Recipe spec_schema with wrapped_spec SubmitRequest envelope and safe Raw JSON fallback", () => {
-    // 1. MLP recipe: supports structured form + wrapped_spec envelope
+    // 1. Approved MLP recipe (nn_classifier@1.0.0, architecture mlp_v1): supports structured form + wrapped_spec envelope
     const mlpPrepared = prepareConfigurationSchema({
       schema: REAL_MLP_RECIPE_SPEC_SCHEMA,
-      schemaIdentity: "recipe:mlp_v1@1.0.0",
+      schemaIdentity: "recipe:nn_classifier@1.0.0",
       envelopeMode: "wrapped_spec",
     });
     expect(mlpPrepared.supported).toBe(true);
@@ -433,7 +433,7 @@ describe("FE05-T03: Configuration schema foundation (Builder, MLP & EBM Recipes,
 
     const mlpDraft = createConfigDraftFromExample(
       REAL_MLP_SUBMIT_EXAMPLE,
-      "recipe:mlp_v1@1.0.0",
+      "recipe:nn_classifier@1.0.0",
     );
     expect(evaluateConfigDraft(mlpDraft, mlpPrepared).canSubmit).toBe(true);
 
@@ -655,93 +655,211 @@ describe("FE05-T03: Configuration schema foundation (Builder, MLP & EBM Recipes,
     expect(evaluateConfigDraft(reentered.nextDraft, builderPrepared).canSubmit).toBe(true);
   });
 
-  it("Finding 07: verifies live Python backend-generated Builder (1.0.0 & 2.0.0) and Training Recipe (MLP & EBM) schemas against prepareConfigurationSchema", () => {
-    const pythonBin = process.env["ML_PYTHON_BIN"];
-    if (!pythonBin) {
-      // Only run live Python DTO contract extraction when ML_PYTHON_BIN is configured.
-      return;
-    }
+  const pythonBin = process.env["ML_PYTHON_BIN"]?.trim() ?? "";
+  const requirePythonSchemaVerification =
+    process.env["REQUIRE_PYTHON_SCHEMA_VERIFICATION"] === "1";
 
-    const repoRoot = path.resolve(import.meta.dirname, "../..");
-    const script = `
+  it.skipIf(!pythonBin && !requirePythonSchemaVerification)(
+    "F07-R1 [source-contract]: verifies actual repository Builder (1.0.0 & 2.0.0) and Training Recipe (nn_classifier@1.0.0 & ebm_poc_replay_v1@1.0.0) discovery schemas and submit_examples",
+    () => {
+      if (!pythonBin) {
+        throw new Error(
+          "REQUIRE_PYTHON_SCHEMA_VERIFICATION=1 requires ML_PYTHON_BIN pointing to a Python interpreter with repository backend dependencies.",
+        );
+      }
+
+      const repoRoot = path.resolve(import.meta.dirname, "../..");
+      const script = `
 import json
-from src.api.datasets.build_jobs import BuildRequest, BuilderConfiguration, SnapshotInput
-from src.api.ml_schemas import TrainingIntent, EBMTrainingIntent, SubmitRequest
+from types import SimpleNamespace
+from src.api.datasets.build_jobs import builder, builders
+from src.api.training_discovery import recipe_version, recipes
+from src.application.training.service import TrainingService
+from src.domain.ml import Actor
+from src.infrastructure.datasets.ml_recipes import ApprovedRecipeResolver
 
-def make_builder(version, native):
-    schema = BuildRequest.model_json_schema()
-    schema["properties"]["builder_version"] = {"type": "string", "const": version}
-    if native:
-        schema["required"].append("builder_version")
-    else:
-        schema["properties"]["builder_version"]["default"] = "1.0.0"
-    example = BuildRequest(
-        builder_version=version,
-        dataset_id="example-ebm",
-        version="v1",
-        inputs=[
-            SnapshotInput(role="fdc", snapshot_id="example-fdc", manifest_digest="a" * 64),
-            SnapshotInput(role="wafer", snapshot_id="example-wafer", manifest_digest="b" * 64),
-        ],
-        configuration=BuilderConfiguration(recipe_id="recipe-a", segment_id=1),
+actor = Actor(
+    tenant_id="tenant-alpha",
+    actor_id="contract-verifier",
+    permissions=frozenset({"ml:dataset:manage", "ml:train"}),
+)
+
+builder_summaries = builders(actor)
+builder_details = {
+    f"{item.builder_id}@{item.builder_version}": builder(
+        item.builder_id, item.builder_version, actor
     ).model_dump()
-    return {"schema": schema, "example": example}
+    for item in builder_summaries
+}
 
-mlp_schema = TrainingIntent.model_json_schema()
-mlp_schema["properties"]["recipe"]["const"] = {"id": "mlp_v1", "version": "1.0.0"}
-mlp_example = SubmitRequest.model_validate({
-    "spec": {
-        "recipe": {"id": "mlp_v1", "version": "1.0.0"},
-        "dataset": {"id": "dataset-demo", "version": "2026-10-28-v1"},
-    }
-}).model_dump()
+resolver = ApprovedRecipeResolver(
+    code_revision="source-contract-check",
+    image_digest="sha256:" + "0" * 64,
+    catalog=SimpleNamespace(),
+)
+training_service = TrainingService(
+    repository=SimpleNamespace(),
+    recipes=resolver,
+)
+services = SimpleNamespace(training=training_service)
 
-ebm_schema = EBMTrainingIntent.model_json_schema()
-ebm_schema["properties"]["recipe"]["const"] = {"id": "ebm_poc_replay_v1", "version": "1.0.0"}
-ebm_example = SubmitRequest.model_validate({
-    "spec": {
-        "recipe": {"id": "ebm_poc_replay_v1", "version": "1.0.0"},
-        "dataset": {"id": "fdc", "version": "v1"},
-    }
-}).model_dump()
+recipe_summaries = recipes(actor, services)
+recipe_details = {
+    f"{item.recipe.id}@{item.recipe.version}": recipe_version(
+        item.recipe.id, item.recipe.version, actor, services
+    ).model_dump()
+    for item in recipe_summaries
+}
 
 print(json.dumps({
-    "builder_1_0_0": make_builder("1.0.0", False),
-    "builder_2_0_0": make_builder("2.0.0", True),
-    "mlp": {"schema": mlp_schema, "example": mlp_example},
-    "ebm": {"schema": ebm_schema, "example": ebm_example},
+    "builders": builder_details,
+    "recipes": recipe_details,
 }))
 `;
 
-    const raw = execFileSync(pythonBin, ["-c", script], {
-      cwd: repoRoot,
-      env: { ...process.env, PYTHONPATH: repoRoot },
-      encoding: "utf-8",
-    });
-    const generated = JSON.parse(raw) as Record<
-      "builder_1_0_0" | "builder_2_0_0" | "mlp" | "ebm",
-      { schema: Record<string, unknown>; example: Record<string, unknown> }
-    >;
-
-    for (const [key, envelopeMode, expectStructured] of [
-      ["builder_1_0_0", "direct", true],
-      ["builder_2_0_0", "direct", true],
-      ["mlp", "wrapped_spec", true],
-      ["ebm", "wrapped_spec", false],
-    ] as const) {
-      const entry = generated[key];
-      const prepared = prepareConfigurationSchema({
-        schema: entry.schema,
-        schemaIdentity: `live-dto:${key}`,
-        envelopeMode,
+      const raw = execFileSync(pythonBin, ["-c", script], {
+        cwd: repoRoot,
+        env: { ...process.env, PYTHONPATH: repoRoot },
+        encoding: "utf-8",
       });
-      expect(prepared.supported).toBe(true);
-      if (!prepared.supported) continue;
-      expect(prepared.structuredForm.supported).toBe(expectStructured);
 
-      const draft = createConfigDraftFromExample(entry.example, `live-dto:${key}`);
-      const evaluation = evaluateConfigDraft(draft, prepared);
-      expect(evaluation.canSubmit).toBe(true);
-    }
-  });
+      const discovered = JSON.parse(raw) as {
+        builders: Record<
+          string,
+          {
+            builder_id: string;
+            builder_version: string;
+            input_schema_version: string;
+            input_roles: string[];
+            request_schema: Record<string, unknown>;
+            submit_example: Record<string, unknown>;
+          }
+        >;
+        recipes: Record<
+          string,
+          {
+            recipe: { id: string; version: string };
+            architecture: string;
+            resource_profile_id: string;
+            dataset_schema_version: string | null;
+            feature_shape: number[];
+            evaluation_policy_configurable: boolean;
+            spec_schema: Record<string, unknown>;
+            submit_example: Record<string, unknown>;
+          }
+        >;
+      };
+
+      // 1. Both existing EBM Builder versions must be discovered directly from build_jobs.builders()
+      expect(Object.keys(discovered.builders).sort()).toEqual([
+        "ebm-dataset-builder@1.0.0",
+        "ebm-dataset-builder@2.0.0",
+      ]);
+
+      for (const builderKey of ["ebm-dataset-builder@1.0.0", "ebm-dataset-builder@2.0.0"] as const) {
+        const detail = discovered.builders[builderKey]!;
+        expect(detail.input_roles).toEqual(["fdc", "wafer"]);
+
+        const prepared = prepareConfigurationSchema({
+          schema: detail.request_schema,
+          schemaIdentity: `source-contract:builder:${builderKey}`,
+          envelopeMode: "direct",
+        });
+        expect(prepared.supported).toBe(true);
+        if (!prepared.supported) continue;
+        expect(prepared.structuredForm.supported).toBe(true);
+
+        const draft = createConfigDraftFromExample(
+          detail.submit_example,
+          `source-contract:builder:${builderKey}`,
+        );
+        expect(evaluateConfigDraft(draft, prepared).canSubmit).toBe(true);
+
+        // Negative check: mutating const builder_version fails Ajv validation
+        const wrongVersion = updateConfigDraftRawText(
+          draft,
+          JSON.stringify({
+            ...detail.submit_example,
+            builder_version: detail.builder_version === "1.0.0" ? "2.0.0" : "1.0.0",
+          }),
+        );
+        expect(evaluateConfigDraft(wrongVersion, prepared).canSubmit).toBe(false);
+      }
+
+      // 2. Approved training recipes: nn_classifier@1.0.0 (architecture mlp_v1) and ebm_poc_replay_v1@1.0.0 (architecture ebm_cnn_v1)
+      expect(Object.keys(discovered.recipes).sort()).toEqual([
+        "ebm_poc_replay_v1@1.0.0",
+        "nn_classifier@1.0.0",
+      ]);
+
+      const mlpDetail = discovered.recipes["nn_classifier@1.0.0"]!;
+      expect(mlpDetail.recipe).toEqual({ id: "nn_classifier", version: "1.0.0" });
+      expect(mlpDetail.architecture).toBe("mlp_v1");
+      expect(mlpDetail.resource_profile_id).toBe("cpu-small-v1");
+      expect(mlpDetail.evaluation_policy_configurable).toBe(false);
+
+      const mlpPrepared = prepareConfigurationSchema({
+        schema: mlpDetail.spec_schema,
+        schemaIdentity: "source-contract:recipe:nn_classifier@1.0.0",
+        envelopeMode: "wrapped_spec",
+      });
+      expect(mlpPrepared.supported).toBe(true);
+      if (mlpPrepared.supported) {
+        expect(mlpPrepared.structuredForm.supported).toBe(true);
+        const mlpDraft = createConfigDraftFromExample(
+          mlpDetail.submit_example,
+          "source-contract:recipe:nn_classifier@1.0.0",
+        );
+        expect(evaluateConfigDraft(mlpDraft, mlpPrepared).canSubmit).toBe(true);
+
+        // Negative check: confusing architecture id ("mlp_v1") with recipe id ("nn_classifier") MUST fail validation!
+        const confusedRecipeId = updateConfigDraftRawText(
+          mlpDraft,
+          JSON.stringify({
+            ...mlpDetail.submit_example,
+            spec: {
+              ...(mlpDetail.submit_example["spec"] as Record<string, unknown>),
+              recipe: { id: "mlp_v1", version: "1.0.0" },
+            },
+          }),
+        );
+        expect(evaluateConfigDraft(confusedRecipeId, mlpPrepared).canSubmit).toBe(false);
+      }
+
+      const ebmDetail = discovered.recipes["ebm_poc_replay_v1@1.0.0"]!;
+      expect(ebmDetail.recipe).toEqual({ id: "ebm_poc_replay_v1", version: "1.0.0" });
+      expect(ebmDetail.architecture).toBe("ebm_cnn_v1");
+      expect(ebmDetail.resource_profile_id).toBe("cpu-ebm-v1");
+      expect(ebmDetail.evaluation_policy_configurable).toBe(true);
+      expect(ebmDetail.dataset_schema_version).toBeTruthy();
+
+      const ebmPrepared = prepareConfigurationSchema({
+        schema: ebmDetail.spec_schema,
+        schemaIdentity: "source-contract:recipe:ebm_poc_replay_v1@1.0.0",
+        envelopeMode: "wrapped_spec",
+      });
+      expect(ebmPrepared.supported).toBe(true);
+      if (ebmPrepared.supported) {
+        expect(ebmPrepared.structuredForm.supported).toBe(false);
+        const ebmDraft = createConfigDraftFromExample(
+          ebmDetail.submit_example,
+          "source-contract:recipe:ebm_poc_replay_v1@1.0.0",
+        );
+        expect(evaluateConfigDraft(ebmDraft, ebmPrepared).canSubmit).toBe(true);
+
+        // Negative check: extra unknown property inside spec fails Ajv strict validation
+        const extraSpecProp = updateConfigDraftRawText(
+          ebmDraft,
+          JSON.stringify({
+            ...ebmDetail.submit_example,
+            spec: {
+              ...(ebmDetail.submit_example["spec"] as Record<string, unknown>),
+              unexpected_field: 1,
+            },
+          }),
+        );
+        expect(evaluateConfigDraft(extraSpecProp, ebmPrepared).canSubmit).toBe(false);
+      }
+    },
+  );
 });
