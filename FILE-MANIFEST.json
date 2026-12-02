@@ -45,7 +45,7 @@
     {
       "path": ".github/workflows/ml-ci.yml",
       "bytes": 22458,
-      "sha256": "6531ea49fc09c853b0ab55f8c1b5c3c1e30fd3b742c7685d5284e24393e654db"
+      "sha256": "67ce5c6de23de7bdb77724d292551e129c41de820783e75270930d2539712973"
     },
     {
       "path": ".gitignore",
@@ -1470,7 +1470,7 @@
     {
       "path": "scripts/verify_ml_acceptance.py",
       "bytes": 12459,
-      "sha256": "fc63d1fe2054783b332cf2033e8ebe9a90246f62b28ee3e9392e951557ea2491"
+      "sha256": "08d1bb2b66791eab0a36ccacc60dc0538572b62e80a9f13626e62bc03e30a885"
     },
     {
       "path": "scripts/verify_package.py",

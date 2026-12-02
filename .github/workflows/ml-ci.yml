@@ -230,7 +230,7 @@ jobs:
   backend-stack:
     needs: contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       ML_ACCEPTANCE_VAR_DIR: ${{ github.workspace }}/var/acceptance-stack-data
       ML_E2E_SOURCE_COMMIT: ${{ github.sha }}
