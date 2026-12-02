@@ -360,16 +360,33 @@ export type RouteMatchResult =
       readonly pathname: string;
     };
 
+function splitStrictPathSegments(pathname: string): string[] | null {
+  if (!pathname.startsWith("/") || pathname.includes("//")) {
+    return null;
+  }
+  if (pathname === "/") {
+    return [];
+  }
+  const segments = pathname.slice(1).split("/");
+  for (const seg of segments) {
+    if (seg === "" || seg === "." || seg === "..") {
+      return null;
+    }
+  }
+  return segments;
+}
+
 function matchPathPattern(
   pattern: string,
   pathname: string,
 ): Readonly<Record<string, string>> | null {
-  if (pattern === pathname) {
+  const hasParams = pattern.includes(":");
+  if (!hasParams && pattern === pathname) {
     return Object.freeze({});
   }
-  const patternParts = pattern.split("/").filter(Boolean);
-  const pathParts = pathname.split("/").filter(Boolean);
-  if (patternParts.length !== pathParts.length) {
+  const patternParts = splitStrictPathSegments(pattern);
+  const pathParts = splitStrictPathSegments(pathname);
+  if (!patternParts || !pathParts || patternParts.length !== pathParts.length) {
     return null;
   }
   const params: Record<string, string> = {};
@@ -378,6 +395,9 @@ function matchPathPattern(
     const actualSeg = pathParts[i]!;
     if (pSeg.startsWith(":")) {
       const paramName = pSeg.slice(1);
+      if (!paramName || actualSeg.startsWith(":")) {
+        return null;
+      }
       if (paramName === "endpointId") {
         try {
           assertValidEndpointId(actualSeg);
@@ -393,10 +413,13 @@ function matchPathPattern(
   return Object.freeze(params);
 }
 
-/** Normalize a browser pathname by collapsing trailing slashes (except root '/'). */
+/** Normalize a browser pathname by stripping at most one trailing slash (except root '/'). */
 export function normalizeRoutePath(rawPathname: string): string {
   if (!rawPathname || rawPathname === "/") {
     return "/";
+  }
+  if (rawPathname.includes("//")) {
+    return rawPathname;
   }
   return rawPathname.length > 1 && rawPathname.endsWith("/")
     ? rawPathname.slice(0, -1)

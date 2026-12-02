@@ -170,6 +170,7 @@ export interface WorkspaceAvailability {
   readonly status: WorkspaceStatusBadge;
   readonly capabilityCount: number;
   readonly accessible: boolean;
+  readonly reason: string;
 }
 
 /**
@@ -192,12 +193,20 @@ export function evaluateWorkspaceAvailability(
         status: "authorized",
         capabilityCount: mgmtCount + gwCount,
         accessible: true,
+        reason: "Platform status and diagnostics are available for this session.",
       };
     }
 
+    const serviceLabel = ws.id === "portal" ? "Prediction Gateway" : "Management API";
     const state = ws.id === "portal" ? capabilities.prediction : capabilities.management;
     if (state.status === "idle" || state.status === "loading") {
-      return { id: ws.id, status: "loading", capabilityCount: 0, accessible: true };
+      return {
+        id: ws.id,
+        status: "loading",
+        capabilityCount: 0,
+        accessible: true,
+        reason: `Loading ${serviceLabel} capability discovery.`,
+      };
     }
     if (state.status === "available") {
       const hasPortalDiscovery =
@@ -207,6 +216,9 @@ export function evaluateWorkspaceAvailability(
         status: hasPortalDiscovery ? "authorized" : "empty",
         capabilityCount: state.items.length,
         accessible: hasPortalDiscovery,
+        reason: hasPortalDiscovery
+          ? `${ws.label} is authorized via ${serviceLabel} capability discovery.`
+          : `${ws.label} requires the Prediction Gateway prediction-discovery capability.`,
       };
     }
     if (state.status === "empty") {
@@ -214,18 +226,40 @@ export function evaluateWorkspaceAvailability(
         id: ws.id,
         status: "empty",
         capabilityCount: 0,
-        // Studio Overview remains reachable (showing truthful empty/restricted notices)
-        // while Portal requires prediction-discovery.
+        // Studio Overview remains reachable (showing truthful empty/restricted notices and
+        // owner-based job visibility) while Portal requires prediction-discovery.
         accessible: ws.id === "studio",
+        reason:
+          ws.id === "studio"
+            ? "No Management business capabilities advertised; Studio overview shows restricted notices and owner-visible jobs."
+            : "This account has no granted Prediction Gateway capabilities.",
       };
     }
     if (state.status === "forbidden") {
-      return { id: ws.id, status: "forbidden", capabilityCount: 0, accessible: false };
+      return {
+        id: ws.id,
+        status: "forbidden",
+        capabilityCount: 0,
+        accessible: false,
+        reason: `${serviceLabel} denied capability discovery for this account.`,
+      };
     }
     if (state.status === "unavailable" || state.status === "unsupported") {
-      return { id: ws.id, status: "unavailable", capabilityCount: 0, accessible: false };
+      return {
+        id: ws.id,
+        status: "unavailable",
+        capabilityCount: 0,
+        accessible: false,
+        reason: `${serviceLabel} capability discovery is temporarily unavailable.`,
+      };
     }
-    return { id: ws.id, status: "invalid", capabilityCount: 0, accessible: false };
+    return {
+      id: ws.id,
+      status: "invalid",
+      capabilityCount: 0,
+      accessible: false,
+      reason: `${serviceLabel} returned an invalid capability discovery response; workspace is blocked fail-closed.`,
+    };
   });
 }
 

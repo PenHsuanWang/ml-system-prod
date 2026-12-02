@@ -36,33 +36,136 @@ interface RouterContextValue {
 }
 
 const FORBIDDEN_INTERNAL_PREFIXES = ["/mgmt", "/gateway", "/api", "/assets"] as const;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const ENCODED_SEPARATOR_OR_PERCENT_LOOP = /%(?:2f|5c|25)/i;
+const ROOT_LOCATION: RouterLocation = Object.freeze({
+  pathname: "/",
+  search: "",
+  fullPath: "/",
+});
 
-function parseLocationString(raw: string): RouterLocation {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
-    return { pathname: "/", search: "", fullPath: "/" };
-  }
-  const hashIdx = trimmed.indexOf("#");
-  const withoutHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
-  const qIdx = withoutHash.indexOf("?");
-  const rawPath = qIdx === -1 ? withoutHash : withoutHash.slice(0, qIdx);
-  const search = qIdx === -1 ? "" : withoutHash.slice(qIdx);
-  const pathname = normalizeRoutePath(rawPath);
+export interface ParsedInternalLocation {
+  readonly location: RouterLocation;
+  readonly rejected: boolean;
+}
 
-  // Never allow internal SPA navigation to hijack reverse-proxied API or asset prefixes.
+function hasForbiddenInternalPrefix(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
   for (const prefix of FORBIDDEN_INTERNAL_PREFIXES) {
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      return { pathname: "/", search: "", fullPath: "/" };
+    if (lower === prefix || lower.startsWith(`${prefix}/`)) {
+      return true;
     }
   }
-  return { pathname, search, fullPath: `${pathname}${search}` };
+  return false;
+}
+
+function hasDotSegment(pathname: string): boolean {
+  return pathname.split("/").some((segment) => segment === "." || segment === "..");
+}
+
+/**
+ * Validate and canonicalize an internal SPA route target consistently against browser URL
+ * normalization. Rejects traversal, duplicate separators, encoded separators/double-encoding,
+ * fragments, control characters, cross-origin URLs, normalization drift, and reverse-proxied
+ * API/asset prefixes (`/mgmt`, `/gateway`, `/api`, `/assets`).
+ */
+export function parseInternalLocation(
+  raw: string,
+  origin: string = typeof window !== "undefined" ? window.location.origin : "http://localhost",
+): ParsedInternalLocation {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+  if (raw.trim() !== raw || CONTROL_CHARS.test(raw)) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+  if (raw.includes("#") || raw.includes("\\")) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+  if (!raw.startsWith("/") || raw.startsWith("//") || SCHEME_PREFIX.test(raw)) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  const qIdx = raw.indexOf("?");
+  const rawPath = qIdx === -1 ? raw : raw.slice(0, qIdx);
+
+  if (
+    rawPath.includes("@") ||
+    rawPath.includes("//") ||
+    ENCODED_SEPARATOR_OR_PERCENT_LOOP.test(rawPath) ||
+    hasDotSegment(rawPath)
+  ) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  if (
+    CONTROL_CHARS.test(decodedPath) ||
+    decodedPath.includes("\\") ||
+    decodedPath.includes("//") ||
+    hasDotSegment(decodedPath)
+  ) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  if (hasForbiddenInternalPrefix(rawPath) || hasForbiddenInternalPrefix(decodedPath)) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  let expectedOrigin: string;
+  let parsed: URL;
+  try {
+    expectedOrigin = new URL(origin).origin;
+    parsed = new URL(raw, expectedOrigin);
+  } catch {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  if (
+    parsed.origin !== expectedOrigin ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.hash !== "" ||
+    parsed.pathname !== rawPath
+  ) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  const pathname = normalizeRoutePath(parsed.pathname);
+  if (hasForbiddenInternalPrefix(pathname)) {
+    return { location: ROOT_LOCATION, rejected: true };
+  }
+
+  const search = parsed.search;
+  return {
+    location: { pathname, search, fullPath: `${pathname}${search}` },
+    rejected: false,
+  };
+}
+
+function parseLocationString(raw: string): RouterLocation {
+  return parseInternalLocation(raw).location;
+}
+
+function readRawWindowFullPath(): string {
+  if (typeof window === "undefined") {
+    return "/";
+  }
+  return `${window.location.pathname}${window.location.search}`;
 }
 
 function readWindowLocation(): RouterLocation {
   if (typeof window === "undefined") {
-    return { pathname: "/", search: "", fullPath: "/" };
+    return ROOT_LOCATION;
   }
-  return parseLocationString(`${window.location.pathname}${window.location.search}`);
+  return parseLocationString(readRawWindowFullPath());
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null);
@@ -85,8 +188,22 @@ export function RouterProvider(props: RouterProviderProps) {
     if (memoryMode) {
       return;
     }
+
+    // Ensure browser History and router state represent the exact same validated canonical URL.
+    const syncWindowToValidated = (): RouterLocation => {
+      const rawFullPath = readRawWindowFullPath();
+      const validated = parseLocationString(rawFullPath);
+      if (rawFullPath !== validated.fullPath) {
+        window.history.replaceState(null, "", validated.fullPath);
+      }
+      return validated;
+    };
+
+    const initialValidated = syncWindowToValidated();
+    setLocation((prev) => (prev.fullPath === initialValidated.fullPath ? prev : initialValidated));
+
     const handlePopState = () => {
-      setLocation(readWindowLocation());
+      setLocation(syncWindowToValidated());
     };
     window.addEventListener("popstate", handlePopState);
     return () => {
@@ -98,8 +215,8 @@ export function RouterProvider(props: RouterProviderProps) {
     (to: string, options: NavigateOptions = {}) => {
       const next = parseLocationString(to);
       if (!memoryMode) {
-        const current = readWindowLocation();
-        if (current.fullPath !== next.fullPath) {
+        const rawCurrentFullPath = readRawWindowFullPath();
+        if (rawCurrentFullPath !== next.fullPath) {
           if (options.replace) {
             window.history.replaceState(null, "", next.fullPath);
           } else {

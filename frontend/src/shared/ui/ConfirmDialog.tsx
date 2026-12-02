@@ -1,13 +1,141 @@
 /**
  * Minimal accessible Confirmation Dialog presentation component (FE04-T04).
  *
- * Manages Escape-key dismissal and focus placement on open/close without adding
- * an external modal library. Never auto-confirms or reinterprets backend operations.
+ * Manages Escape-key dismissal, modal Tab/Shift+Tab focus containment, initial focus placement,
+ * and focus restoration on close without adding an external modal library. Keeps busy-state and
+ * callback updates decoupled from the open/close focus lifecycle so focus never resets mid-open.
+ * Never auto-confirms or reinterprets backend operations.
  */
 
 import { useEffect, useId, useRef } from "react";
 
 import { Button } from "./Button";
+
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "[href]",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"]):not([disabled])',
+].join(", ");
+
+export interface FocusableElementLike {
+  readonly isConnected?: boolean;
+  readonly disabled?: boolean;
+  focus(): void;
+}
+
+export interface DialogContainerLike extends FocusableElementLike {
+  querySelectorAll(selector: string): Iterable<FocusableElementLike> | ArrayLike<FocusableElementLike>;
+}
+
+export interface KeyDownEventLike {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  preventDefault(): void;
+}
+
+export interface DialogDocumentLike {
+  readonly activeElement: unknown;
+  addEventListener(type: "keydown", listener: (event: KeyDownEventLike) => void): void;
+  removeEventListener(type: "keydown", listener: (event: KeyDownEventLike) => void): void;
+}
+
+/**
+ * Determine the next focus target inside a modal dialog for a Tab/Shift+Tab press.
+ * Returns `null` when native browser Tab ordering can safely advance inside the modal,
+ * or the explicit element to focus (calling `preventDefault()`) when wrapping or pulling
+ * focus back inside the modal.
+ */
+export function computeDialogTabTarget<T extends FocusableElementLike>(
+  focusables: readonly T[],
+  activeElement: unknown,
+  shiftKey: boolean,
+): T | null {
+  if (focusables.length === 0) {
+    return null;
+  }
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const currentIndex = focusables.indexOf(activeElement as T);
+
+  if (currentIndex === -1) {
+    return shiftKey ? last : first;
+  }
+  if (shiftKey && currentIndex === 0) {
+    return last;
+  }
+  if (!shiftKey && currentIndex === focusables.length - 1) {
+    return first;
+  }
+  return null;
+}
+
+export interface AttachConfirmDialogOptions {
+  readonly doc: DialogDocumentLike;
+  readonly dialogEl: DialogContainerLike | null;
+  readonly initialFocusEl: FocusableElementLike | null;
+  readonly isBusy: () => boolean;
+  readonly getOnCancel: () => () => void;
+}
+
+/**
+ * Attach modal focus capture, initial focus placement, Tab/Shift+Tab containment, Escape
+ * handling, and focus restoration on close. Reads `isBusy` and `getOnCancel` dynamically so
+ * callers only run this on modal open/close transitions.
+ */
+export function attachConfirmDialogFocusTrap(options: AttachConfirmDialogOptions): () => void {
+  const { doc, dialogEl, initialFocusEl, isBusy, getOnCancel } = options;
+
+  const previousFocus =
+    doc.activeElement &&
+    typeof (doc.activeElement as FocusableElementLike).focus === "function"
+      ? (doc.activeElement as FocusableElementLike)
+      : null;
+
+  if (initialFocusEl && !initialFocusEl.disabled) {
+    initialFocusEl.focus();
+  } else {
+    dialogEl?.focus();
+  }
+
+  const onKeyDown = (event: KeyDownEventLike) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!isBusy()) {
+        getOnCancel()();
+      }
+      return;
+    }
+
+    if (event.key === "Tab") {
+      const focusables = dialogEl
+        ? Array.from(dialogEl.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+            (el) => !el.disabled,
+          )
+        : [];
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialogEl?.focus();
+        return;
+      }
+      const wrappedTarget = computeDialogTabTarget(focusables, doc.activeElement, event.shiftKey);
+      if (wrappedTarget !== null) {
+        event.preventDefault();
+        wrappedTarget.focus();
+      }
+    }
+  };
+
+  doc.addEventListener("keydown", onKeyDown);
+  return () => {
+    doc.removeEventListener("keydown", onKeyDown);
+    if (previousFocus && previousFocus.isConnected !== false) {
+      previousFocus.focus();
+    }
+  };
+}
 
 export interface ConfirmDialogProps {
   readonly open: boolean;
@@ -35,30 +163,28 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
   } = props;
   const titleId = useId();
   const descId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const busyRef = useRef(busy);
+  const onCancelRef = useRef(onCancel);
 
   useEffect(() => {
-    if (!open) {
+    busyRef.current = busy;
+    onCancelRef.current = onCancel;
+  }, [busy, onCancel]);
+
+  useEffect(() => {
+    if (!open || typeof document === "undefined") {
       return;
     }
-    previousFocusRef.current =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    cancelBtnRef.current?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
-        onCancel();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      previousFocusRef.current?.focus();
-    };
-  }, [open, busy, onCancel]);
+    return attachConfirmDialogFocusTrap({
+      doc: document as unknown as DialogDocumentLike,
+      dialogEl: dialogRef.current,
+      initialFocusEl: cancelBtnRef.current,
+      isBusy: () => busyRef.current,
+      getOnCancel: () => onCancelRef.current,
+    });
+  }, [open]);
 
   if (!open) {
     return null;
@@ -67,6 +193,8 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
   return (
     <div className="ml-dialog-backdrop" data-testid="confirm-dialog-backdrop">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -81,12 +209,21 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
           {description}
         </p>
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-          <Button ref={cancelBtnRef} onClick={onCancel} disabled={busy} data-testid="confirm-dialog-cancel">
+          <Button
+            ref={cancelBtnRef}
+            onClick={() => {
+              if (!busy) onCancel();
+            }}
+            disabled={busy}
+            data-testid="confirm-dialog-cancel"
+          >
             {cancelLabel}
           </Button>
           <Button
             variant={destructive ? "danger" : "primary"}
-            onClick={onConfirm}
+            onClick={() => {
+              if (!busy) onConfirm();
+            }}
             disabled={busy}
             data-testid="confirm-dialog-confirm"
           >

@@ -28,10 +28,12 @@ import {
   Button,
   ErrorState,
   FieldPrimitive,
+  ForbiddenState,
   LoadingState,
   PageHeader,
   ResourceTable,
   StatusIndicator,
+  UnavailableState,
 } from "../../shared/ui";
 import { PredictionSpikePanel } from "../integration-spike/PredictionSpikePanel";
 
@@ -43,6 +45,7 @@ export interface PortalCatalogPageProps {
 export function PortalCatalogPage(props: PortalCatalogPageProps) {
   const { runtime, session } = props;
   const principal = session.principal;
+  const capabilities = useCapabilities();
   const navigate = useNavigate();
 
   const [cursorState, setCursorState] = useState<GatewayCursorState>(() =>
@@ -65,6 +68,11 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       })
     : cursorState;
 
+  const isAuthenticated = Boolean(principal && session.status === "authenticated");
+  const predStatus = capabilities.prediction.status;
+  const hasPredictionDiscovery = capabilities.hasCapability("prediction", "prediction-discovery");
+  const endpointsEnabled = isAuthenticated && hasPredictionDiscovery;
+
   const endpointsQuery = useQuery({
     queryKey: principal
       ? buildProtectedQueryKeyFromPrincipal(
@@ -76,7 +84,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
           [effectiveCursor.scope.limit, effectiveCursor.activeCursor ?? "page-1"],
         )
       : ["anonymous", "portal-endpoints"],
-    enabled: Boolean(principal && session.status === "authenticated"),
+    enabled: endpointsEnabled,
     queryFn: async ({ signal }) => {
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
@@ -96,14 +104,14 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
     },
   });
 
-  if (!principal || session.status !== "authenticated") {
+  if (!principal || !isAuthenticated) {
     return null;
   }
 
   const failure = endpointsQuery.isError
     ? normalizeApiFailure(endpointsQuery.error, { service: "prediction", operationKind: "read" })
     : null;
-  const interpreted = endpointsQuery.data?.interpreted ?? null;
+  const interpreted = !endpointsQuery.isError ? (endpointsQuery.data?.interpreted ?? null) : null;
   const page = interpreted?.page ?? null;
 
   const handleDirectLookup = (event: FormEvent) => {
@@ -118,6 +126,183 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
     }
   };
 
+  const renderEndpointsContent = () => {
+    if (predStatus === "idle" || predStatus === "loading") {
+      return <LoadingState message="Checking Prediction Gateway capabilities..." />;
+    }
+    if (predStatus === "unavailable" || predStatus === "unsupported") {
+      return (
+        <UnavailableState
+          title="Prediction Gateway Unavailable"
+          message="Prediction Gateway capability discovery is temporarily unavailable."
+          failure={capabilities.prediction.failure}
+          onRetry={capabilities.refetchAll}
+          testId="portal-endpoints-unavailable"
+        />
+      );
+    }
+    if (predStatus === "invalid") {
+      return (
+        <ErrorState
+          title="Invalid Prediction Gateway Capability Response"
+          message="Prediction Gateway returned an invalid capability discovery response; endpoint catalog is blocked fail-closed."
+          failure={capabilities.prediction.failure}
+          onRetry={capabilities.refetchAll}
+          testId="portal-endpoints-error"
+        />
+      );
+    }
+    if (!hasPredictionDiscovery) {
+      return (
+        <ForbiddenState
+          title="Endpoint Catalog Restricted"
+          message="This account does not advertise the Prediction Gateway prediction-discovery capability."
+          failure={predStatus === "forbidden" ? capabilities.prediction.failure : undefined}
+          testId="portal-endpoints-restricted"
+        />
+      );
+    }
+    if (endpointsQuery.isPending) {
+      return <LoadingState message="Loading assigned prediction endpoints..." />;
+    }
+    if (failure) {
+      if (failure.status === 403) {
+        return (
+          <ForbiddenState
+            title="Endpoint Discovery Restricted"
+            message={failure.message}
+            failure={failure}
+            testId="portal-endpoints-error"
+          />
+        );
+      }
+      if (failure.outcome === "unavailable") {
+        return (
+          <UnavailableState
+            title="Endpoint Discovery Unavailable"
+            message={failure.message}
+            failure={failure}
+            onRetry={() => void endpointsQuery.refetch()}
+            testId="portal-endpoints-error"
+          />
+        );
+      }
+      return (
+        <ErrorState
+          title={
+            isGatewayInvalidCursorFailure(failure)
+              ? "Endpoint Cursor Expired"
+              : "Endpoint Discovery Error"
+          }
+          message={failure.message}
+          failure={failure}
+          onRetry={() => {
+            if (isGatewayInvalidCursorFailure(failure)) {
+              setCursorState(
+                createGatewayCursorState({
+                  sessionEpoch: session.epoch,
+                  tenantId: principal.tenant_id,
+                  actorId: principal.user_id,
+                  limit: 25,
+                }),
+              );
+            } else {
+              void endpointsQuery.refetch();
+            }
+          }}
+          testId="portal-endpoints-error"
+        />
+      );
+    }
+    if (page) {
+      return (
+        <ResourceTable
+          caption="Assigned prediction endpoints"
+          testId="portal-endpoints-table"
+          rows={page.items}
+          getRowKey={(ep) => ep.endpoint_id}
+          emptyTitle="No active prediction endpoints"
+          emptyDescription="No active endpoints are currently assigned to your tenant on Prediction Gateway."
+          columns={[
+            {
+              key: "endpoint_id",
+              header: "Endpoint ID",
+              render: (ep) => (
+                <AppLink
+                  to={`/portal/endpoints/${ep.endpoint_id}`}
+                  data-testid={`portal-open-${ep.endpoint_id}`}
+                >
+                  <code>{ep.endpoint_id}</code>
+                </AppLink>
+              ),
+            },
+            {
+              key: "model",
+              header: "Model Version",
+              render: (ep) => (
+                <code>
+                  {ep.registered_model}@{ep.model_version}
+                </code>
+              ),
+            },
+            {
+              key: "generation",
+              header: "Gen / Route",
+              render: (ep) => (
+                <code>
+                  gen {ep.generation} / rev {ep.route_revision} ({ep.route_state})
+                </code>
+              ),
+            },
+            {
+              key: "contract",
+              header: "Contract",
+              render: (ep) => (
+                <StatusIndicator
+                  label={ep.contract_status}
+                  tone={ep.contract_status === "complete" ? "ok" : "warn"}
+                />
+              ),
+            },
+            {
+              key: "readiness",
+              header: "Readiness",
+              render: (ep) => <StatusIndicator label={ep.readiness} tone="neutral" />,
+            },
+          ]}
+          footer={
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span>{page.items.length} endpoint(s) on this page</span>
+              {effectiveCursor.activeCursor !== null && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    setCursorState(
+                      createGatewayCursorState({
+                        sessionEpoch: session.epoch,
+                        tenantId: principal.tenant_id,
+                        actorId: principal.user_id,
+                        limit: 25,
+                      }),
+                    )
+                  }
+                >
+                  First Page
+                </Button>
+              )}
+              {interpreted && page.continuation.kind === "cursor" && (
+                <Button size="sm" onClick={() => setCursorState(interpreted.nextState)}>
+                  Next Page
+                </Button>
+              )}
+            </div>
+          }
+        />
+      );
+    }
+    return null;
+  };
+
   return (
     <div data-testid="portal-catalog-page">
       <PageHeader
@@ -128,123 +313,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
 
       <section className="ml-card">
         <h2 className="ml-card-title">Assigned Endpoints</h2>
-
-        {endpointsQuery.isPending && <LoadingState message="Loading assigned prediction endpoints..." />}
-
-        {failure && (
-          <ErrorState
-            title={
-              isGatewayInvalidCursorFailure(failure)
-                ? "Endpoint Cursor Expired"
-                : "Endpoint Discovery Error"
-            }
-            message={failure.message}
-            failure={failure}
-            onRetry={() => {
-              if (isGatewayInvalidCursorFailure(failure)) {
-                setCursorState(
-                  createGatewayCursorState({
-                    sessionEpoch: session.epoch,
-                    tenantId: principal.tenant_id,
-                    actorId: principal.user_id,
-                    limit: 25,
-                  }),
-                );
-              } else {
-                void endpointsQuery.refetch();
-              }
-            }}
-            testId="portal-endpoints-error"
-          />
-        )}
-
-        {page && (
-          <ResourceTable
-            caption="Assigned prediction endpoints"
-            testId="portal-endpoints-table"
-            rows={page.items}
-            getRowKey={(ep) => ep.endpoint_id}
-            emptyTitle="No active prediction endpoints"
-            emptyDescription="No active endpoints are currently assigned to your tenant on Prediction Gateway."
-            columns={[
-              {
-                key: "endpoint_id",
-                header: "Endpoint ID",
-                render: (ep) => (
-                  <AppLink
-                    to={`/portal/endpoints/${ep.endpoint_id}`}
-                    data-testid={`portal-open-${ep.endpoint_id}`}
-                  >
-                    <code>{ep.endpoint_id}</code>
-                  </AppLink>
-                ),
-              },
-              {
-                key: "model",
-                header: "Model Version",
-                render: (ep) => (
-                  <code>
-                    {ep.registered_model}@{ep.model_version}
-                  </code>
-                ),
-              },
-              {
-                key: "generation",
-                header: "Gen / Route",
-                render: (ep) => (
-                  <code>
-                    gen {ep.generation} / rev {ep.route_revision} ({ep.route_state})
-                  </code>
-                ),
-              },
-              {
-                key: "contract",
-                header: "Contract",
-                render: (ep) => (
-                  <StatusIndicator
-                    label={ep.contract_status}
-                    tone={ep.contract_status === "complete" ? "ok" : "warn"}
-                  />
-                ),
-              },
-              {
-                key: "readiness",
-                header: "Readiness",
-                render: (ep) => <StatusIndicator label={ep.readiness} tone="neutral" />,
-              },
-            ]}
-            footer={
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <span>{page.items.length} endpoint(s) on this page</span>
-                {effectiveCursor.activeCursor !== null && (
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      setCursorState(
-                        createGatewayCursorState({
-                          sessionEpoch: session.epoch,
-                          tenantId: principal.tenant_id,
-                          actorId: principal.user_id,
-                          limit: 25,
-                        }),
-                      )
-                    }
-                  >
-                    First Page
-                  </Button>
-                )}
-                {interpreted && page.continuation.kind === "cursor" && (
-                  <Button
-                    size="sm"
-                    onClick={() => setCursorState(interpreted.nextState)}
-                  >
-                    Next Page
-                  </Button>
-                )}
-              </div>
-            }
-          />
-        )}
+        {renderEndpointsContent()}
       </section>
 
       <section className="ml-card">

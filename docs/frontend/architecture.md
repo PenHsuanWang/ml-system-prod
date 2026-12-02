@@ -55,7 +55,9 @@ Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesCont
 
 - Management (`GET /mgmt/api/v1/platform/capabilities`) and Prediction Gateway (`GET /gateway/api/v1/platform/capabilities`) are queried independently under the single active session epoch.
 - All 8 capability states (`idle`, `loading`, `available`, `empty`, `forbidden`, `unavailable`, `unsupported`, `invalid`) are preserved without collapsing `unavailable` into `empty` or `forbidden`.
-- Prediction-only users (`ml.predict`) with `management.status === "empty"` remain able to navigate directly to `/portal` and `/portal/endpoints/:endpointId`.
+- Workspace switcher availability honors `evaluateWorkspaceAvailability()`: inaccessible workspaces (`accessible: false`, e.g., Portal for Management-only accounts or an unavailable/forbidden service) render as non-navigable `aria-disabled="true"` status indicators while direct URL navigation remains guarded by `evaluateRouteAccess`.
+- Prediction-only users (`ml.predict`) with `management.status === "empty"` remain able to navigate directly to `/portal` and `/portal/endpoints/:endpointId`; on Management Studio Overview, dataset reads are gated by the `dataset-read` capability while owner-based Training Job reads remain available without requiring `training` submission capability.
+- When authorization is denied (`403`) or a required capability is lost after a prior successful read, Overview and Portal Catalog suppress previously cached protected rows instead of rendering stale data or collapsing `403` into an empty list.
 - Management-only users without `prediction-discovery` are blocked from `/portal` by `ForbiddenState` (`role="alert"`) while keeping their session active.
 - Backend permissions are never inferred from UI role names or by string-transforming Identity `permissions`. Frontend route guards are usability boundaries only; backend authorization remains authoritative.
 
@@ -64,8 +66,8 @@ Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesCont
 Reversible desktop-first, light Morandi-inspired design tokens live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
 
 - **Shell & Navigation:** `AppShell`, `Breadcrumb`, `PageHeader`.
-- **Interactive & Form:** `Button`, `FieldPrimitive`, `ConfirmDialog` (ARIA `role="dialog" aria-modal="true"`, Escape handling, focus restoration).
-- **Data & Detail:** `ResourceTable` (accessible `<caption>` + `scope="col"`, pagination-contract agnostic footer slot), `ResourceDetailLayout`.
+- **Interactive & Form:** `Button`, `FieldPrimitive`, `ConfirmDialog` (ARIA `role="dialog" aria-modal="true"`, Tab/Shift+Tab modal focus containment, Escape handling decoupled from `busy`/callback updates so focus never resets mid-open, focus restoration on close).
+- **Data & Detail:** `ResourceTable` (accessible `<caption>` + `scope="col"`, pagination-contract agnostic footer slot preserved even when a paginated page returns zero rows), `ResourceDetailLayout`.
 - **Status & States:** `StatusIndicator` (symbol + explicit text label; never color alone, never reinterprets backend state semantics), `LoadingState`, `EmptyState`, `ErrorState`, `ForbiddenState`, `UnavailableState`, `NotFoundState`, `PlannedFeatureNotice`, `DiagnosticReference` (sanitized `X-Request-ID` copy without tokens or payloads).
 
 ## 5. Session Integration & Security Guarantees Preserved
@@ -73,7 +75,9 @@ Reversible desktop-first, light Morandi-inspired design tokens live in [tokens.c
 - Single volatile memory-only [SessionManager](../../frontend/src/shared/auth/sessionManager.ts) (`#accessToken`, zero `localStorage`/`sessionStorage`/cookie persistence) wired via [sessionRuntime.ts](../../frontend/src/app/sessionRuntime.ts).
 - Epoch-keyed `<QueryClientProvider key={queryState.epoch}>` tears down all workspace queries and state on logout, 401 invalidation, or account switch.
 - Workspace switching preserves the active session epoch without re-authenticating or leaking cross-tenant data.
-- [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) strictly allowlists implemented routes and non-sensitive query parameters (`section`, `tab`, `endpoint`, `job`, `dataset`, `binding`), rejecting API prefixes, open redirects, planned unimplemented routes, traversal, and fragments.
+- [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) strictly allowlists implemented routes and non-sensitive query parameters (`section`, `tab`, `endpoint`, `job`, `dataset`, `binding`), rejecting API prefixes, open redirects, planned unimplemented routes, traversal, and fragments. Every successful login enforces `resolvePostLoginDestination()` unconditionally, replacing rejected or unsafe active URLs/query strings with `/` while preserving validated deep links; explicit logout strips resource-scoped query parameters and parameterized resource IDs.
+- [router.tsx](../../frontend/src/app/router.tsx) and [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts) validate and canonicalize internal navigation consistently against browser URL normalization, rejecting dot-segment traversal, double separators, encoded path separators, literal `:param` placeholders, and `/mgmt`, `/gateway`, `/api`, or `/assets` prefixes while keeping browser History synchronized with validated router state.
+- Overview URL parameters (`dataset`, `job`, `binding`, `endpoint`) are validated against backend resource identifier contracts, labeled explicitly as unverified navigation intent (never confirmed lineage), and synchronized when selecting or clearing a training job.
 
 ## 6. Agent B Integration Handoff Contract
 

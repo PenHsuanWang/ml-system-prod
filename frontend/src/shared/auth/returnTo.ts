@@ -160,3 +160,77 @@ export function resolveSafeReturnTo(
 ): string {
   return validateReturnTo(candidate, config, origin) ?? DEFAULT_UI_FALLBACK_ROUTE;
 }
+
+/**
+ * Capture a validated non-default returnTo destination for an unauthenticated entry or session
+ * expiry. Returns `null` for the default `/` route or any rejected/unsafe URL.
+ */
+export function capturePendingReturnTo(
+  candidate: unknown,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string | null {
+  const validated = validateReturnTo(candidate, config, origin);
+  return validated && validated !== DEFAULT_UI_FALLBACK_ROUTE ? validated : null;
+}
+
+export interface PostLoginNavigationResolution {
+  readonly target: string;
+  readonly shouldNavigate: boolean;
+  readonly restoredRoute: string | null;
+  readonly replacedUnsafeLocation: boolean;
+}
+
+/**
+ * Enforce post-login destination validation unconditionally on every successful sign-in.
+ *
+ * - Preserves validated implemented deep links (including valid pending returnTo targets).
+ * - Replaces any rejected, unsafe, unsupported, or unallowlisted active URL (including
+ *   invalid query strings) with `DEFAULT_UI_FALLBACK_ROUTE` (`/`).
+ */
+export function resolvePostLoginDestination(
+  pendingReturnTo: string | null,
+  currentFullPath: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): PostLoginNavigationResolution {
+  const validatedPending =
+    pendingReturnTo !== null ? validateReturnTo(pendingReturnTo, config, origin) : null;
+  if (validatedPending !== null) {
+    return {
+      target: validatedPending,
+      shouldNavigate: true,
+      restoredRoute: validatedPending,
+      replacedUnsafeLocation: false,
+    };
+  }
+
+  const validatedCurrent = validateReturnTo(currentFullPath, config, origin);
+  if (validatedCurrent !== null) {
+    return {
+      target: validatedCurrent,
+      shouldNavigate: currentFullPath !== validatedCurrent,
+      restoredRoute: null,
+      replacedUnsafeLocation: false,
+    };
+  }
+
+  return {
+    target: DEFAULT_UI_FALLBACK_ROUTE,
+    shouldNavigate: true,
+    restoredRoute: null,
+    replacedUnsafeLocation: true,
+  };
+}
+
+/**
+ * Sanitize the active browser location after an explicit user logout so resource-scoped
+ * query parameters or parameterized resource IDs from the signed-out account never linger
+ * for a subsequent user while keeping static workspace entry points (e.g. `/spike`) intact.
+ */
+export function resolvePostLogoutDestination(currentPathname: string): string {
+  if ((ALLOWED_UI_ROUTES as readonly string[]).includes(currentPathname)) {
+    return currentPathname;
+  }
+  return DEFAULT_UI_FALLBACK_ROUTE;
+}

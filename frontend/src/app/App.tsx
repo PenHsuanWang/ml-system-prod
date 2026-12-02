@@ -32,9 +32,9 @@ import {
   PortalEndpointDetailPage,
 } from "../features/portal/PortalPages";
 import {
-  DEFAULT_UI_FALLBACK_ROUTE,
-  resolveSafeReturnTo,
-  validateReturnTo,
+  capturePendingReturnTo,
+  resolvePostLoginDestination,
+  resolvePostLogoutDestination,
 } from "../shared/auth/returnTo";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
@@ -205,14 +205,19 @@ function AuthenticatedShellView(props: {
         return <LifecycleOverviewPage runtime={runtime} session={session} />;
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
-      case "portal-endpoint-detail":
+      case "portal-endpoint-detail": {
+        const endpointId = match.params["endpointId"];
+        if (!endpointId) {
+          return <NotFoundState pathname={location.pathname} />;
+        }
         return (
           <PortalEndpointDetailPage
             runtime={runtime}
             session={session}
-            endpointId={match.params["endpointId"]!}
+            endpointId={endpointId}
           />
         );
+      }
       case "operations-status":
       case "diagnostics":
         return (
@@ -324,13 +329,48 @@ function AppContent(props: AppProps) {
   const [pendingReturnTo, setPendingReturnTo] = useState<string | null>(() => {
     const raw = initialPath ?? location.fullPath;
     const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    const validated = validateReturnTo(raw, runtime.config, origin);
-    return validated && validated !== DEFAULT_UI_FALLBACK_ROUTE ? validated : null;
+    return capturePendingReturnTo(raw, runtime.config, origin);
   });
   const [restoredRoute, setRestoredRoute] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const authActionSeqRef = useRef(0);
+  const prevAuthStatusRef = useRef(session.status);
+  const explicitLogoutPathRef = useRef<string | null>(null);
+
+  // Keep return-to capture consistent across anonymous navigation, session expiry, and logout.
+  useEffect(() => {
+    const wasAuthenticated = prevAuthStatusRef.current === "authenticated";
+    prevAuthStatusRef.current = session.status;
+
+    if (session.status === "authenticated") {
+      explicitLogoutPathRef.current = null;
+      return;
+    }
+
+    if (session.status === "authenticating" || session.status === "signing-out") {
+      return;
+    }
+
+    // Explicit logout intentionally lands on a sanitized static path without presenting a
+    // cross-user pending returnTo banner, unless the anonymous user navigates to a new URL.
+    if (explicitLogoutPathRef.current !== null) {
+      if (location.fullPath === explicitLogoutPathRef.current) {
+        return;
+      }
+      explicitLogoutPathRef.current = null;
+    }
+
+    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const captured = capturePendingReturnTo(location.fullPath, runtime.config, origin);
+
+    // On unexpected session expiry/401 invalidation, clear previous restoredRoute banner and
+    // capture the validated current route so the user returns safely after re-signing in.
+    if (wasAuthenticated) {
+      setRestoredRoute(null);
+    }
+    setPendingReturnTo(captured);
+  }, [session.status, location.fullPath, runtime.config]);
 
   const runDiagnostics = useCallback(() => {
     abortRef.current?.abort();
@@ -440,13 +480,18 @@ function AppContent(props: AppProps) {
       if (postLogin.status !== "authenticated") {
         return;
       }
-      if (pendingReturnTo) {
-        const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-        const safeTarget = resolveSafeReturnTo(pendingReturnTo, runtime.config, origin);
-        navigate(safeTarget, { replace: true });
-        setRestoredRoute(safeTarget);
-        setPendingReturnTo(null);
+      const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+      const resolution = resolvePostLoginDestination(
+        pendingReturnTo,
+        location.fullPath,
+        runtime.config,
+        origin,
+      );
+      if (resolution.shouldNavigate) {
+        navigate(resolution.target, { replace: true });
       }
+      setRestoredRoute(resolution.restoredRoute);
+      setPendingReturnTo(null);
     } catch (error) {
       if (authActionSeqRef.current !== actionSeq) {
         return;
@@ -474,8 +519,14 @@ function AppContent(props: AppProps) {
 
   const handleSignOut = async () => {
     const actionSeq = ++authActionSeqRef.current;
+    const postLogoutPath = resolvePostLogoutDestination(location.pathname);
+    explicitLogoutPathRef.current = postLogoutPath;
     setAuthError(null);
     setRestoredRoute(null);
+    setPendingReturnTo(null);
+    if (location.fullPath !== postLogoutPath) {
+      navigate(postLogoutPath, { replace: true });
+    }
     await runtime.sessionManager.logout();
     if (authActionSeqRef.current !== actionSeq) {
       return;
