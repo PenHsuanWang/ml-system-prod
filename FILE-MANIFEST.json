@@ -824,8 +824,8 @@
     },
     {
       "path": "docs/frontend/model-service-portal.md",
-      "bytes": 11229,
-      "sha256": "3b8c1d8ebee902c7ca8f2e7677a8e13fd576b155122fdcc3b8f6604d0ebbea8e"
+      "bytes": 12744,
+      "sha256": "def8301dc4e0052409396bc139d2e7db3d2e1f78db15a125cb845e618a0e3606"
     },
     {
       "path": "docs/glossary.md",
@@ -944,8 +944,8 @@
     },
     {
       "path": "frontend/e2e/model-service-portal.spec.ts",
-      "bytes": 6916,
-      "sha256": "70e161d3cf14df84d86aab0f9e47156e6d651b6c59c4da419fb1c90e4827e008"
+      "bytes": 8102,
+      "sha256": "82ad19471c8da89df0570a48fc38d674ac74b31cb6ed2bd77854ed6690cc9b8e"
     },
     {
       "path": "frontend/index.html",
@@ -1054,8 +1054,8 @@
     },
     {
       "path": "frontend/src/features/integration-spike/PredictionSpikePanel.tsx",
-      "bytes": 32070,
-      "sha256": "c315a3b3c12e4027c3ece00d413301e517af66f8b381abf2f6b6572ff1627834"
+      "bytes": 34022,
+      "sha256": "2eca5fc38d36777a16acb1e115d25ea6322e67d567472ca07d5e1e8b066205d5"
     },
     {
       "path": "frontend/src/features/integration-spike/ResourceDiscoveryPanel.tsx",
@@ -1079,33 +1079,33 @@
     },
     {
       "path": "frontend/src/features/portal/IntegrationGuidePanel.tsx",
-      "bytes": 9908,
-      "sha256": "68f26ffbecf75544877e9413c450433a778ecbb89f782dcbafdd4c0ba29e7f3b"
+      "bytes": 10913,
+      "sha256": "04aa04212d04c6095d1467d72c1fb970111c3eca215dd8f6be79d3bbd8229885"
     },
     {
       "path": "frontend/src/features/portal/PortalPages.tsx",
-      "bytes": 37917,
-      "sha256": "30881efe2e4bc039eb54125669fe9d4306fcd28f305345b430f3a002afdd56a9"
+      "bytes": 42113,
+      "sha256": "029bf6c0f3bffc707755c300df0a06b48c36e2554623dd6583b0cd5eeff5c40f"
     },
     {
       "path": "frontend/src/features/portal/PredictionOutputView.tsx",
-      "bytes": 11372,
-      "sha256": "ad2c4be16c20c8329a989e496517833c946bfecf4567142581cc59c3c23f1fd5"
+      "bytes": 12256,
+      "sha256": "5c1a65340299dd5570dde2b3fa65a6a1e959af73e60a4c64e7076647d1f4e96a"
     },
     {
       "path": "frontend/src/features/portal/PredictionPlaygroundPanel.tsx",
-      "bytes": 27301,
-      "sha256": "10f9af1c4ea78f76bdef98076903ce1241eb7df4d835e1eb4af463cf3243f5b3"
+      "bytes": 28684,
+      "sha256": "97f72a61fb3f92a3ba59e0a3f5a190698f60feea8673d134dd3bf8262cbb9950"
     },
     {
       "path": "frontend/src/features/portal/TechnicalContractInspector.tsx",
-      "bytes": 12225,
-      "sha256": "a2688a37a39ff27fb7fc90c92bc8ee23ecdd1da6aa09ee232595884c308f5160"
+      "bytes": 12610,
+      "sha256": "3c46ee3347e555ffde6cc0a46b55c5cec3368ff69e37605ed9bc4ca81ca564f0"
     },
     {
       "path": "frontend/src/features/portal/contractAnalysis.ts",
-      "bytes": 12178,
-      "sha256": "e675d2639aac64ef358d80a0ae3f4643ac8776deb66fb642e59cfa90f212dafd"
+      "bytes": 17478,
+      "sha256": "0ec3ada6b35a19ee37bbe16db4591708e6861b5e29fde8f6d6a5aa86e65a4a2d"
     },
     {
       "path": "frontend/src/features/portal/portal.css",
@@ -1149,8 +1149,8 @@
     },
     {
       "path": "frontend/src/shared/prediction/predictionController.ts",
-      "bytes": 20597,
-      "sha256": "173b897796c43c2a5b5075d98b1d070d662da1c65a3607014789be4b964274e4"
+      "bytes": 26087,
+      "sha256": "d290602521f9ba738d38a363581d63b462501fec2ee82086733fe7ec21212122"
     },
     {
       "path": "frontend/src/shared/prediction/provenance.ts",
@@ -1259,18 +1259,23 @@
     },
     {
       "path": "frontend/tests/portalBehavior.test.tsx",
-      "bytes": 32593,
-      "sha256": "70b7b278604b5b7a7970958c7191fa29e2a9d23fde63407bfb1deba867f71419"
+      "bytes": 33586,
+      "sha256": "71d02f0538699e5d10f6a5cca973e1ad06d6d8d7183ee125f908bbe19bc790f6"
     },
     {
       "path": "frontend/tests/portalContractAndGuide.test.ts",
-      "bytes": 4341,
-      "sha256": "75e3a5d94824f06dcc43a8dd1b82c7bcc3b215e791748a3336d493e5b5f13de7"
+      "bytes": 11006,
+      "sha256": "3983160a2792ed8e6c203ebf5447fcd7fa75e89ce803c2ac7fa820748f2e8463"
     },
     {
       "path": "frontend/tests/portalFixtures.ts",
       "bytes": 6966,
       "sha256": "48e1f0753ca832f47ae284fb073698bbf7448d0f1abe930f73f958a5ad29b015"
+    },
+    {
+      "path": "frontend/tests/portalStrictModeAndLifecycle.test.tsx",
+      "bytes": 25885,
+      "sha256": "53855e07028440f5757c7db64c53e3feb6d2c798fa45cc53af9a3b9768074f8b"
     },
     {
       "path": "frontend/tests/predictionSchema.test.ts",

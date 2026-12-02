@@ -122,12 +122,65 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
             border: "1px solid #fecaca",
             borderRadius: 4,
             color: "#991b1b",
+            marginBottom: !detail && staleState === "refresh_failed" ? 10 : 0,
           }}
         >
           <strong>
             Endpoint Detail Error (HTTP {detailFailure.status ?? "n/a"}):
           </strong>{" "}
           {detailFailure.message} (Request-ID: <code>{detailFailure.requestId ?? "none"}</code>)
+        </div>
+      )}
+
+      {!detail && staleState === "refresh_failed" && (
+        <div
+          role="alert"
+          data-testid="stale-contract-gate-notice"
+          style={{
+            padding: 10,
+            marginBottom: 10,
+            backgroundColor: "#fef2f2",
+            border: "1px solid #fecaca",
+            borderRadius: 4,
+            color: "#991b1b",
+            fontSize: 13,
+          }}
+        >
+          <strong>Endpoint Detail Refresh Failed:</strong>{" "}
+          {staleRefreshError?.message ?? "Could not reload endpoint contract."} (HTTP{" "}
+          {staleRefreshError?.status ?? "n/a"}, Request-ID:{" "}
+          <code>{staleRefreshError?.requestId ?? "none"}</code>). Submission remains blocked until
+          refresh succeeds.{" "}
+          <button
+            type="button"
+            data-testid="retry-detail-refresh-button"
+            onClick={() => void engine.retryStaleRefresh()}
+            style={{ marginLeft: 8 }}
+          >
+            Retry Detail Refresh
+          </button>
+        </div>
+      )}
+
+      {!detail && execution && execution.endpointId === endpointId && (
+        <div
+          data-testid="prediction-result-panel"
+          style={{
+            marginTop: 10,
+            padding: 12,
+            backgroundColor: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderRadius: 4,
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>
+            Prior Prediction Result (HTTP <code>{execution.httpStatus}</code>)
+          </h3>
+          <p style={{ margin: "0 0 8px 0", fontSize: 12, color: "#475569" }}>
+            Preserved execution provenance from <code>{execution.result.provenance.deployment_id}</code>{" "}
+            (gen <code>{execution.result.provenance.generation}</code>) while endpoint detail refresh
+            is unavailable.
+          </p>
         </div>
       )}
 

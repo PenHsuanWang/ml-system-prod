@@ -44,6 +44,7 @@ import {
 } from "../../shared/ui";
 import { formatByteLimit, formatUtcTimestamp } from "./contractAnalysis";
 import { IntegrationGuidePanel } from "./IntegrationGuidePanel";
+import { PredictionOutputView } from "./PredictionOutputView";
 import { PredictionPlaygroundPanel } from "./PredictionPlaygroundPanel";
 import { TechnicalContractInspector } from "./TechnicalContractInspector";
 import "./portal.css";
@@ -895,6 +896,19 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
   );
 }
 
+function deriveDiscoveryAuthorizedFlag(
+  capabilities: ReturnType<typeof useCapabilities>,
+): boolean | undefined {
+  const status = capabilities.prediction.status;
+  if (status === "idle" || status === "loading" || status === "unavailable" || status === "unsupported") {
+    return undefined;
+  }
+  if (status === "forbidden" || status === "empty" || status === "invalid") {
+    return false;
+  }
+  return capabilities.hasCapability("prediction", "prediction-discovery");
+}
+
 export interface PortalEndpointDetailPageProps {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
@@ -907,12 +921,14 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const activeTab = parseDetailTabFromSearch(location.search);
+  const discoveryAuthorized = deriveDiscoveryAuthorizedFlag(capabilities);
 
   const engine = usePredictionEndpoint({
     runtime,
     session,
     endpointId,
     predictionCapabilityGate: capabilities.predictionCapabilityGate,
+    discoveryAuthorized,
   });
 
   const handleSelectTab = (tab: EndpointDetailTab) => {
@@ -938,7 +954,7 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
             <Button
               size="sm"
               onClick={() => void engine.refetchDetail()}
-              disabled={engine.detailFetching}
+              disabled={discoveryAuthorized === false || engine.detailFetching}
               data-testid="portal-detail-refresh"
             >
               {engine.detailFetching ? "Refreshing..." : "Refresh"}
@@ -956,32 +972,49 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
         onSelectDetailTab={handleSelectTab}
       />
 
-      {engine.detailPending && (
-        <LoadingState
-          message={`Loading endpoint detail for ${endpointId}...`}
-          testId="portal-endpoint-loading"
+      {discoveryAuthorized === false ? (
+        <ForbiddenState
+          title="Endpoint Detail Restricted"
+          message="This account does not hold the Prediction Gateway prediction-discovery capability."
+          failure={
+            capabilities.prediction.status === "forbidden"
+              ? capabilities.prediction.failure
+              : undefined
+          }
+          fallbackTo="/operations"
+          fallbackLabel="Go to Platform Operations"
+          testId="portal-endpoint-forbidden"
         />
-      )}
-
-      {engine.detailFailure && (
-        <EndpointDetailFailureView
-          endpointId={endpointId}
-          failure={engine.detailFailure}
-          onRetry={() => void engine.refetchDetail()}
-        />
-      )}
-
-      {engine.detail && !engine.detailFailure && (
+      ) : (
         <>
-          {activeTab === "overview" && (
-            <EndpointOverviewTab
-              detail={engine.detail}
-              canPredict={capabilities.predictionCapabilityGate === "available"}
-              onOpenContractTab={() => handleSelectTab("contract")}
+          {engine.detailPending && (
+            <LoadingState
+              message={`Loading endpoint detail for ${endpointId}...`}
+              testId="portal-endpoint-loading"
             />
           )}
-          {activeTab === "contract" && <TechnicalContractInspector detail={engine.detail} />}
-          {activeTab === "integration" && <IntegrationGuidePanel detail={engine.detail} />}
+
+          {engine.detailFailure && (
+            <EndpointDetailFailureView
+              endpointId={endpointId}
+              failure={engine.detailFailure}
+              onRetry={() => void engine.refetchDetail()}
+            />
+          )}
+
+          {engine.detail && !engine.detailFailure && (
+            <>
+              {activeTab === "overview" && (
+                <EndpointOverviewTab
+                  detail={engine.detail}
+                  canPredict={capabilities.predictionCapabilityGate === "available"}
+                  onOpenContractTab={() => handleSelectTab("contract")}
+                />
+              )}
+              {activeTab === "contract" && <TechnicalContractInspector detail={engine.detail} />}
+              {activeTab === "integration" && <IntegrationGuidePanel detail={engine.detail} />}
+            </>
+          )}
         </>
       )}
     </div>
@@ -997,15 +1030,21 @@ export interface PortalEndpointPlaygroundPageProps {
 export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPageProps) {
   const { runtime, session, endpointId } = props;
   const capabilities = useCapabilities();
+  const discoveryAuthorized = deriveDiscoveryAuthorizedFlag(capabilities);
 
   const engine = usePredictionEndpoint({
     runtime,
     session,
     endpointId,
     predictionCapabilityGate: capabilities.predictionCapabilityGate,
+    discoveryAuthorized,
   });
 
   const detail = engine.detail;
+  const showStaleRefreshRecovery =
+    discoveryAuthorized !== false &&
+    !detail &&
+    engine.state.staleState === "refresh_failed";
 
   return (
     <div data-testid="portal-endpoint-playground-page">
@@ -1018,7 +1057,7 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
             <Button
               size="sm"
               onClick={() => void engine.refetchDetail()}
-              disabled={engine.detailFetching}
+              disabled={discoveryAuthorized === false || engine.detailFetching}
               data-testid="playground-refresh-contract"
             >
               {engine.detailFetching ? "Refreshing..." : "Refresh Contract"}
@@ -1035,76 +1074,134 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
 
       <EndpointNavigationBar endpointId={endpointId} active="playground" />
 
-      {engine.detailPending && (
-        <LoadingState
-          message={`Loading endpoint contract for ${endpointId}...`}
-          testId="playground-endpoint-loading"
+      {discoveryAuthorized === false ? (
+        <ForbiddenState
+          title="Prediction Playground Restricted"
+          message="This account does not hold the Prediction Gateway prediction-discovery capability."
+          failure={
+            capabilities.prediction.status === "forbidden"
+              ? capabilities.prediction.failure
+              : undefined
+          }
+          fallbackTo="/operations"
+          fallbackLabel="Go to Platform Operations"
+          testId="portal-endpoint-forbidden"
         />
-      )}
-
-      {engine.detailFailure && (
-        <EndpointDetailFailureView
-          endpointId={endpointId}
-          failure={engine.detailFailure}
-          onRetry={() => void engine.refetchDetail()}
-        />
-      )}
-
-      {detail && !engine.detailFailure && (
+      ) : (
         <>
-          <section className="ml-card" data-testid="playground-endpoint-context">
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                flexWrap: "wrap",
-                marginBottom: 8,
-              }}
-            >
-              <strong style={{ fontSize: 14 }}>
-                Endpoint & Contract Context (<code>{detail.endpoint_id}</code>)
-              </strong>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <StatusIndicator label={`route: ${detail.route_state}`} tone="info" />
-                <StatusIndicator
-                  label={`contract: ${detail.contract_status}`}
-                  tone={detail.contract_status === "complete" ? "ok" : "warn"}
-                />
-                <StatusIndicator label={`readiness: ${detail.readiness}`} tone="neutral" />
-              </div>
-            </div>
-            <dl className="ml-dl">
-              <dt>Model / Version</dt>
-              <dd data-testid="detail-model">
-                <code>
-                  {detail.registered_model}@{detail.model_version}
-                </code>
-              </dd>
-              <dt>Deployment / Gen</dt>
-              <dd data-testid="detail-generation">
-                <code>{detail.deployment_id}</code> (gen <code>{detail.generation}</code> / rev{" "}
-                <code>{detail.route_revision}</code>)
-              </dd>
-              <dt>Contract Identity</dt>
-              <dd>
-                <code>{detail.contract?.input_schema_version ?? "incomplete"}</code> · digest{" "}
-                <code>{detail.contract_digest ?? "null"}</code>
-              </dd>
-              <dt>Observed At (UTC)</dt>
-              <dd>
-                <code>{formatUtcTimestamp(detail.observed_at)}</code>
-              </dd>
-            </dl>
-          </section>
+          {engine.detailPending && (
+            <LoadingState
+              message={`Loading endpoint contract for ${endpointId}...`}
+              testId="playground-endpoint-loading"
+            />
+          )}
 
-          <PredictionPlaygroundPanel
-            session={session}
-            detail={detail}
-            predictionCapabilityGate={capabilities.predictionCapabilityGate}
-            engine={engine}
-          />
+          {showStaleRefreshRecovery && (
+            <section
+              role="alert"
+              className="ml-notice ml-notice-danger"
+              data-testid="stale-contract-gate-notice"
+            >
+              <strong>Endpoint Detail Refresh Failed After Provenance Change:</strong>{" "}
+              {engine.state.staleRefreshError?.message ??
+                engine.detailFailure?.message ??
+                "Could not reload updated endpoint contract."}
+              <DiagnosticReference
+                requestId={
+                  engine.state.staleRefreshError?.requestId ?? engine.detailFailure?.requestId
+                }
+                code={engine.state.staleRefreshError?.code ?? engine.detailFailure?.code}
+                status={engine.state.staleRefreshError?.status ?? engine.detailFailure?.status}
+                service="prediction"
+              />
+              <div style={{ marginTop: 8 }}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={engine.detailFetching}
+                  data-testid="retry-detail-refresh-button"
+                  onClick={() => void engine.retryStaleRefresh()}
+                >
+                  {engine.detailFetching ? "Retrying Refresh..." : "Retry Detail Refresh"}
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {engine.detailFailure && !showStaleRefreshRecovery && (
+            <EndpointDetailFailureView
+              endpointId={endpointId}
+              failure={engine.detailFailure}
+              onRetry={() => void engine.refetchDetail()}
+            />
+          )}
+
+          {showStaleRefreshRecovery &&
+            engine.state.execution &&
+            engine.state.execution.endpointId === endpointId && (
+              <PredictionOutputView
+                execution={engine.state.execution}
+                staleState={engine.state.staleState}
+              />
+            )}
+
+          {detail && !engine.detailFailure && (
+            <>
+              <section className="ml-card" data-testid="playground-endpoint-context">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    marginBottom: 8,
+                  }}
+                >
+                  <strong style={{ fontSize: 14 }}>
+                    Endpoint & Contract Context (<code>{detail.endpoint_id}</code>)
+                  </strong>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <StatusIndicator label={`route: ${detail.route_state}`} tone="info" />
+                    <StatusIndicator
+                      label={`contract: ${detail.contract_status}`}
+                      tone={detail.contract_status === "complete" ? "ok" : "warn"}
+                    />
+                    <StatusIndicator label={`readiness: ${detail.readiness}`} tone="neutral" />
+                  </div>
+                </div>
+                <dl className="ml-dl">
+                  <dt>Model / Version</dt>
+                  <dd data-testid="detail-model">
+                    <code>
+                      {detail.registered_model}@{detail.model_version}
+                    </code>
+                  </dd>
+                  <dt>Deployment / Gen</dt>
+                  <dd data-testid="detail-generation">
+                    <code>{detail.deployment_id}</code> (gen <code>{detail.generation}</code> / rev{" "}
+                    <code>{detail.route_revision}</code>)
+                  </dd>
+                  <dt>Contract Identity</dt>
+                  <dd>
+                    <code>{detail.contract?.input_schema_version ?? "incomplete"}</code> · digest{" "}
+                    <code>{detail.contract_digest ?? "null"}</code>
+                  </dd>
+                  <dt>Observed At (UTC)</dt>
+                  <dd>
+                    <code>{formatUtcTimestamp(detail.observed_at)}</code>
+                  </dd>
+                </dl>
+              </section>
+
+              <PredictionPlaygroundPanel
+                session={session}
+                detail={detail}
+                predictionCapabilityGate={capabilities.predictionCapabilityGate}
+                engine={engine}
+              />
+            </>
+          )}
         </>
       )}
     </div>

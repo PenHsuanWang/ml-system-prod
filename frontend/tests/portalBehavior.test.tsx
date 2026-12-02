@@ -712,6 +712,29 @@ describe("B1-V12..V24: Interactive Prediction Execution Engine, EBM/MLP Validati
     expect(controller.getSnapshot().staleState).toBe("fresh");
     expect(controller.evaluateGuard(buildSubmissionCtx(controller, mlpGen2, cache)).allowed).toBe(true);
 
+    // B1-F06: Thrown exception during stale refresh never leaves controller stuck in "refreshing"
+    await controller.triggerStaleDetailRefresh(async () => {
+      throw new Error("Simulated transport rejection");
+    });
+    expect(controller.getSnapshot().staleState).toBe("refresh_failed");
+    expect(controller.getSnapshot().staleRefreshError).not.toBeNull();
+
+    // B1-F02 + B1-F06: Confirmed 403 during stale refresh revokes protected execution immediately
+    await controller.triggerStaleDetailRefresh(async () => ({
+      isError: true,
+      error: new TransportError({
+        kind: "http_error",
+        message: "Permission revoked during refresh",
+        status: 403,
+        requestId: "req-403-stale",
+        contentType: "application/json",
+        errorCode: "FORBIDDEN",
+      }),
+    }));
+    expect(controller.getSnapshot().execution).toBeNull();
+    expect(controller.getSnapshot().draft).toBeNull();
+    expect(controller.getSnapshot().staleState).toBe("fresh");
+
     controller.dispose();
     runtime.dispose();
   });

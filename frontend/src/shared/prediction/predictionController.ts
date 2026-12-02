@@ -7,12 +7,16 @@
  * provenance comparisons, and race-handling logic.
  *
  * Security & correctness invariants:
+ * - React StrictMode safe (`activate()` / `deactivate()` preserves `useSyncExternalStore`
+ *   subscriptions across dev-mode effect replay while still aborting requests on cleanup/unmount).
  * - Zero automatic retries on `POST /api/v1/prediction/predict`.
  * - Synchronous in-flight mutex prevents duplicate concurrent submissions on rapid double-clicks.
  * - Session epoch fencing, AbortController cancellation, endpoint-switch fencing, and
- *   unmount cleanup guarantee late responses never mutate current UI state.
- * - Authoritative detail failure (including 403 after a cached read) hides previously
- *   cached protected endpoint detail immediately.
+ *   confirmed authorization/visibility loss (`403`/`404`/capability denial) immediately abort
+ *   in-flight requests and clear protected draft & execution state.
+ * - Temporary service unavailability (`502`/`503`/`504`/network) hides unavailable detail
+ *   and blocks submission without erasing authorized prior execution provenance or leaving
+ *   stale-contract refresh stuck.
  * - Generation/provenance mismatch preserves the executed result with its actual provenance,
  *   blocks further submission, refreshes authoritative detail, and requires explicit user review.
  */
@@ -78,6 +82,10 @@ export function buildEndpointContractKey(detail: EndpointDetail): string {
   return `${detail.endpoint_id}:${detail.generation}:${detail.contract_digest ?? "none"}`;
 }
 
+export function isAuthorizationOrVisibilityFailure(failure: ApiFailure | null): boolean {
+  return failure !== null && (failure.status === 403 || failure.status === 404);
+}
+
 export interface PredictionSubmissionContext {
   readonly detail: EndpointDetail | null;
   readonly detailRefreshing: boolean;
@@ -87,9 +95,15 @@ export interface PredictionSubmissionContext {
   readonly capabilityGate: PredictionCapabilityGate;
 }
 
+export interface DetailRefetchOutcome {
+  readonly isError: boolean;
+  readonly data?: unknown;
+  readonly error?: unknown;
+}
+
 /**
  * Framework-free reactive controller for prediction draft editing, explicit submission,
- * duplicate-click prevention, session/endpoint fencing, and stale-contract refresh.
+ * duplicate-click prevention, session/endpoint/authorization fencing, and stale-contract refresh.
  */
 export class PredictionExecutionController {
   readonly #runtime: FrontendRuntime;
@@ -98,6 +112,7 @@ export class PredictionExecutionController {
   #submitSeq = 0;
   #inFlight = false;
   #submitAbort: AbortController | null = null;
+  #active = true;
   #disposed = false;
   #sessionEpoch: number;
 
@@ -126,6 +141,10 @@ export class PredictionExecutionController {
 
   getSnapshot = (): PredictionExecutionSnapshot => this.#snapshot;
 
+  #isOperational(): boolean {
+    return !this.#disposed && this.#active;
+  }
+
   #emit(next: PredictionExecutionSnapshot): void {
     this.#snapshot = next;
     for (const listener of this.#listeners) {
@@ -134,12 +153,72 @@ export class PredictionExecutionController {
   }
 
   /**
+   * Re-enable controller operations on React effect mount / StrictMode effect replay.
+   */
+  activate(): void {
+    if (this.#disposed) return;
+    this.#active = true;
+  }
+
+  /**
+   * Cancel in-flight submissions and fence late responses during React effect cleanup
+   * without permanently destroying `useSyncExternalStore` subscriptions (StrictMode safe).
+   */
+  deactivate(): void {
+    this.#active = false;
+    this.#submitSeq += 1;
+    this.#inFlight = false;
+    this.#submitAbort?.abort();
+    this.#submitAbort = null;
+    if (this.#snapshot.submitting) {
+      this.#emit({
+        ...this.#snapshot,
+        submitting: false,
+      });
+    }
+  }
+
+  /**
+   * Immediately fence/abort in-flight work and clear all protected draft, execution,
+   * and stale-contract state when authorization or resource visibility is lost (B1-F02).
+   */
+  revokeProtectedResource(): void {
+    if (this.#disposed) return;
+    this.#submitSeq += 1;
+    this.#inFlight = false;
+    this.#submitAbort?.abort();
+    this.#submitAbort = null;
+    const prev = this.#snapshot;
+    if (
+      prev.draft === null &&
+      prev.draftKey === null &&
+      !prev.submitting &&
+      prev.submitError === null &&
+      prev.execution === null &&
+      prev.staleState === "fresh" &&
+      prev.staleRefreshError === null
+    ) {
+      return;
+    }
+    this.#emit({
+      ...prev,
+      draft: null,
+      draftKey: null,
+      submitting: false,
+      submitError: null,
+      execution: null,
+      staleState: "fresh",
+      staleRefreshError: null,
+    });
+  }
+
+  /**
    * Synchronize endpoint or session epoch changes.
    * Immediately aborts in-flight requests and clears prior endpoint execution results so
    * late responses from a previous endpoint or session can never populate new context.
    */
   syncContext(endpointId: string | null, sessionEpoch: number): void {
-    if (this.#disposed) return;
+    if (!this.#isOperational()) return;
     const endpointChanged = this.#snapshot.endpointId !== endpointId;
     const epochChanged = this.#sessionEpoch !== sessionEpoch;
     if (!endpointChanged && !epochChanged) {
@@ -165,11 +244,11 @@ export class PredictionExecutionController {
 
   /**
    * Initialize or reset the draft when the authoritative EndpointDetail or contract revision
-   * changes. Preserves any prior execution result for the same endpoint so provenance
-   * comparisons remain visible after a generation-change refresh.
+   * changes. Preserves any prior authorized execution result for the same endpoint so
+   * provenance comparisons remain visible across temporary errors or generation-change refreshes.
    */
   syncDetail(detail: EndpointDetail | null, prepared: PreparedPredictionContract | null): void {
-    if (this.#disposed) return;
+    if (!this.#isOperational()) return;
     if (!detail) {
       if (this.#snapshot.draft !== null || this.#snapshot.draftKey !== null) {
         this.#emit({
@@ -209,12 +288,12 @@ export class PredictionExecutionController {
   }
 
   setEditorMode(mode: "form" | "json"): void {
-    if (this.#disposed || this.#snapshot.editorMode === mode) return;
+    if (!this.#isOperational() || this.#snapshot.editorMode === mode) return;
     this.#emit({ ...this.#snapshot, editorMode: mode });
   }
 
   resetDraftToExample(detail: EndpointDetail | null): void {
-    if (this.#disposed || !detail?.request_example) return;
+    if (!this.#isOperational() || !detail?.request_example) return;
     this.#emit({
       ...this.#snapshot,
       draft: createPredictionDraftFromExample(detail.request_example),
@@ -223,7 +302,7 @@ export class PredictionExecutionController {
   }
 
   updateRawText(rawText: string): void {
-    if (this.#disposed) return;
+    if (!this.#isOperational()) return;
     this.#emit({
       ...this.#snapshot,
       draft: updateDraftFromRawText(rawText),
@@ -236,7 +315,7 @@ export class PredictionExecutionController {
     fieldName: string,
     nextValue: string | number | boolean,
   ): void {
-    if (this.#disposed || !this.#snapshot.draft) return;
+    if (!this.#isOperational() || !this.#snapshot.draft) return;
     this.#emit({
       ...this.#snapshot,
       draft: updateDraftInstanceField(
@@ -250,7 +329,7 @@ export class PredictionExecutionController {
   }
 
   appendInstance(templateInstance: unknown): void {
-    if (this.#disposed || !this.#snapshot.draft) return;
+    if (!this.#isOperational() || !this.#snapshot.draft) return;
     this.#emit({
       ...this.#snapshot,
       draft: appendDraftInstance(this.#snapshot.draft, templateInstance),
@@ -258,7 +337,7 @@ export class PredictionExecutionController {
   }
 
   removeInstance(instanceIndex: number): void {
-    if (this.#disposed || !this.#snapshot.draft) return;
+    if (!this.#isOperational() || !this.#snapshot.draft) return;
     this.#emit({
       ...this.#snapshot,
       draft: removeDraftInstance(this.#snapshot.draft, instanceIndex),
@@ -266,7 +345,7 @@ export class PredictionExecutionController {
   }
 
   acknowledgeRefreshedContract(): void {
-    if (this.#disposed || this.#snapshot.staleState !== "awaiting_review") return;
+    if (!this.#isOperational() || this.#snapshot.staleState !== "awaiting_review") return;
     this.#emit({
       ...this.#snapshot,
       staleState: "fresh",
@@ -298,37 +377,52 @@ export class PredictionExecutionController {
   }
 
   async triggerStaleDetailRefresh(
-    refetchDetail: () => Promise<{ readonly isError: boolean; readonly data?: unknown; readonly error?: unknown }>,
+    refetchDetail: () => Promise<DetailRefetchOutcome>,
     initiatingEpoch: number = this.#runtime.sessionManager.getSnapshot().epoch,
     expectedSubmitSeq: number = this.#submitSeq,
     expectedEndpointId: string | null = this.#snapshot.endpointId,
   ): Promise<void> {
-    if (this.#disposed || !expectedEndpointId) return;
+    if (!this.#isOperational() || !expectedEndpointId) return;
     this.#emit({
       ...this.#snapshot,
       staleState: "refreshing",
       staleRefreshError: null,
     });
-    const refreshResult = await refetchDetail();
+
+    let refreshResult: DetailRefetchOutcome;
+    try {
+      refreshResult = await refetchDetail();
+    } catch (error) {
+      refreshResult = { isError: true, error };
+    }
+
     if (
-      this.#disposed ||
+      !this.#isOperational() ||
       this.#submitSeq !== expectedSubmitSeq ||
       this.#snapshot.endpointId !== expectedEndpointId ||
       this.#runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
     ) {
       return;
     }
+
     if (refreshResult.isError || !refreshResult.data) {
+      const normalized = normalizeApiFailure(
+        refreshResult.error ?? new Error("Endpoint detail refresh failed"),
+        { service: "prediction", operationKind: "read" },
+      );
+      // Confirmed authorization denial or endpoint invisibility clears protected state immediately (B1-F02).
+      if (isAuthorizationOrVisibilityFailure(normalized)) {
+        this.revokeProtectedResource();
+        return;
+      }
       this.#emit({
         ...this.#snapshot,
         staleState: "refresh_failed",
-        staleRefreshError: normalizeApiFailure(
-          refreshResult.error ?? new Error("Endpoint detail refresh failed"),
-          { service: "prediction", operationKind: "read" },
-        ),
+        staleRefreshError: normalized,
       });
       return;
     }
+
     this.#emit({
       ...this.#snapshot,
       staleState: "awaiting_review",
@@ -343,9 +437,9 @@ export class PredictionExecutionController {
    */
   async submitPrediction(
     ctx: PredictionSubmissionContext,
-    refetchDetail: () => Promise<{ readonly isError: boolean; readonly data?: unknown; readonly error?: unknown }>,
+    refetchDetail: () => Promise<DetailRefetchOutcome>,
   ): Promise<void> {
-    if (this.#disposed || this.#inFlight) {
+    if (!this.#isOperational() || this.#inFlight) {
       return;
     }
     const guard = this.evaluateGuard(ctx);
@@ -382,7 +476,7 @@ export class PredictionExecutionController {
         signal: controller.signal,
       });
       if (
-        this.#disposed ||
+        !this.#isOperational() ||
         this.#submitSeq !== submitSeq ||
         this.#snapshot.endpointId !== targetEndpointId ||
         this.#runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
@@ -413,24 +507,34 @@ export class PredictionExecutionController {
       }
     } catch (error) {
       if (
-        this.#disposed ||
+        !this.#isOperational() ||
         this.#submitSeq !== submitSeq ||
         this.#snapshot.endpointId !== targetEndpointId ||
         this.#runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
       ) {
         return;
       }
+      const normalized = normalizeApiFailure(error, {
+        service: "prediction",
+        operationKind: "mutation",
+      });
+      // Confirmed authorization denial or invisibility on POST clears any prior execution result (B1-F02).
+      const clearProtected = isAuthorizationOrVisibilityFailure(normalized);
       this.#emit({
         ...this.#snapshot,
-        submitError: normalizeApiFailure(error, {
-          service: "prediction",
-          operationKind: "mutation",
-        }),
+        submitError: normalized,
+        ...(clearProtected
+          ? {
+              execution: null,
+              staleState: "fresh" as const,
+              staleRefreshError: null,
+            }
+          : {}),
       });
     } finally {
       if (this.#submitSeq === submitSeq) {
         this.#inFlight = false;
-        if (!this.#disposed) {
+        if (this.#isOperational()) {
           this.#emit({
             ...this.#snapshot,
             submitting: false,
@@ -441,11 +545,8 @@ export class PredictionExecutionController {
   }
 
   dispose(): void {
+    this.deactivate();
     this.#disposed = true;
-    this.#submitSeq += 1;
-    this.#inFlight = false;
-    this.#submitAbort?.abort();
-    this.#submitAbort = null;
     this.#listeners.clear();
   }
 }
@@ -456,6 +557,12 @@ export interface UsePredictionEndpointOptions {
   readonly endpointId: string | null;
   readonly advertisedDetailUrl?: string | undefined;
   readonly predictionCapabilityGate: PredictionCapabilityGate;
+  /**
+   * Optional explicit discovery authorization signal from CapabilitiesContext.
+   * When `false`, detail reads are disabled and protected execution state is revoked immediately.
+   * Leave `undefined` (or `true`) for discovery-authorized views or while capabilities are loading.
+   */
+  readonly discoveryAuthorized?: boolean | undefined;
 }
 
 export interface UsePredictionEndpointResult {
@@ -493,20 +600,40 @@ export interface UsePredictionEndpointResult {
 export function usePredictionEndpoint(
   options: UsePredictionEndpointOptions,
 ): UsePredictionEndpointResult {
-  const { runtime, session, endpointId, advertisedDetailUrl, predictionCapabilityGate } = options;
+  const {
+    runtime,
+    session,
+    endpointId,
+    advertisedDetailUrl,
+    predictionCapabilityGate,
+    discoveryAuthorized,
+  } = options;
   const principal = session.principal;
 
   const [schemaCache] = useState(() => new PredictionSchemaCache(16));
-  const controllerRef = useRef<PredictionExecutionController | null>(null);
-  if (controllerRef.current === null) {
-    controllerRef.current = new PredictionExecutionController(runtime, endpointId);
+  const controllerEntryRef = useRef<{
+    readonly runtime: FrontendRuntime;
+    readonly controller: PredictionExecutionController;
+  } | null>(null);
+  if (
+    controllerEntryRef.current === null ||
+    controllerEntryRef.current.runtime !== runtime
+  ) {
+    controllerEntryRef.current?.controller.dispose();
+    controllerEntryRef.current = {
+      runtime,
+      controller: new PredictionExecutionController(runtime, endpointId),
+    };
   }
-  const controller = controllerRef.current;
+  const controller = controllerEntryRef.current.controller;
 
+  // StrictMode-safe activation/deactivation: runs BEFORE syncContext/syncDetail effects
+  // so StrictMode cleanup + re-setup reactivates the same controller cleanly (B1-F01).
   useEffect(() => {
+    controller.activate();
     return () => {
       schemaCache.clear();
-      controller.dispose();
+      controller.deactivate();
     };
   }, [schemaCache, controller]);
 
@@ -514,12 +641,13 @@ export function usePredictionEndpoint(
     controller.syncContext(endpointId, session.epoch);
   }, [controller, endpointId, session.epoch]);
 
-  const state = useSyncExternalStore(
+  const rawState = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
 
+  const discoveryAllowed = discoveryAuthorized !== false;
   const detailQuery = useQuery({
     queryKey:
       principal && endpointId
@@ -532,7 +660,9 @@ export function usePredictionEndpoint(
             [endpointId],
           )
         : ["anonymous", "prediction", "endpoint-detail"],
-    enabled: Boolean(principal && session.status === "authenticated" && endpointId),
+    enabled: Boolean(
+      principal && session.status === "authenticated" && endpointId && discoveryAllowed,
+    ),
     queryFn: async ({ signal }) =>
       executeReadWithRetry(
         (_attempt, ctx) =>
@@ -549,11 +679,38 @@ export function usePredictionEndpoint(
     ? normalizeApiFailure(detailQuery.error, { service: "prediction", operationKind: "read" })
     : null;
 
-  // Hide previously cached protected detail whenever authoritative retrieval fails (B1-V25).
-  const detail: EndpointDetail | null = detailQuery.isError
-    ? null
-    : (detailQuery.data?.data ?? null);
-  const detailRequestId = detailQuery.isError ? null : (detailQuery.data?.requestId ?? null);
+  const isAuthorizationOrVisibilityRevoked =
+    !discoveryAllowed ||
+    predictionCapabilityGate === "denied" ||
+    isAuthorizationOrVisibilityFailure(detailFailure);
+
+  useEffect(() => {
+    if (isAuthorizationOrVisibilityRevoked) {
+      controller.revokeProtectedResource();
+    }
+  }, [controller, isAuthorizationOrVisibilityRevoked]);
+
+  // Hide previously cached protected detail whenever authorization is revoked or authoritative retrieval fails.
+  const detail: EndpointDetail | null =
+    isAuthorizationOrVisibilityRevoked || detailQuery.isError
+      ? null
+      : (detailQuery.data?.data ?? null);
+  const detailRequestId =
+    isAuthorizationOrVisibilityRevoked || detailQuery.isError
+      ? null
+      : (detailQuery.data?.requestId ?? null);
+
+  // Synchronously suppress protected draft/execution state on renders where revocation is observed (B1-F02).
+  const state: PredictionExecutionSnapshot = isAuthorizationOrVisibilityRevoked
+    ? {
+        ...rawState,
+        draft: null,
+        draftKey: null,
+        execution: null,
+        staleState: "fresh",
+        staleRefreshError: null,
+      }
+    : rawState;
 
   const prepared = useMemo(() => {
     if (!detail) return null;
@@ -561,8 +718,10 @@ export function usePredictionEndpoint(
   }, [detail, schemaCache]);
 
   useEffect(() => {
-    controller.syncDetail(detail, prepared);
-  }, [controller, detail, prepared]);
+    if (!isAuthorizationOrVisibilityRevoked) {
+      controller.syncDetail(detail, prepared);
+    }
+  }, [controller, detail, prepared, isAuthorizationOrVisibilityRevoked]);
 
   const evaluated = useMemo(() => {
     if (!state.draft || !prepared) return null;
@@ -572,7 +731,7 @@ export function usePredictionEndpoint(
   const submissionContext: PredictionSubmissionContext = {
     detail,
     detailRefreshing: detailQuery.isFetching,
-    detailFailed: detailQuery.isError,
+    detailFailed: detailQuery.isError || isAuthorizationOrVisibilityRevoked,
     prepared,
     evaluated,
     capabilityGate: predictionCapabilityGate,
@@ -580,7 +739,7 @@ export function usePredictionEndpoint(
 
   const submissionGuard = controller.evaluateGuard(submissionContext);
 
-  const refetchWrapper = async () => {
+  const refetchWrapper = async (): Promise<DetailRefetchOutcome> => {
     const res = await detailQuery.refetch();
     return {
       isError: res.isError,
@@ -589,10 +748,21 @@ export function usePredictionEndpoint(
     };
   };
 
+  // Route outer page refresh through stale-contract recovery when recovering from a failed
+  // provenance-mismatch refresh so a single recovery action advances to awaiting_review (B1-F06).
+  const refetchDetail = async (): Promise<void> => {
+    const currentStale = controller.getSnapshot().staleState;
+    if (currentStale === "refresh_failed" || currentStale === "refreshing") {
+      await controller.triggerStaleDetailRefresh(refetchWrapper);
+      return;
+    }
+    await detailQuery.refetch();
+  };
+
   return {
     detail,
     detailRequestId,
-    detailPending: detailQuery.isPending,
+    detailPending: discoveryAllowed && detailQuery.isPending,
     detailFetching: detailQuery.isFetching,
     detailFailure,
     prepared,
@@ -600,9 +770,7 @@ export function usePredictionEndpoint(
     state,
     submissionGuard,
     canSubmit: submissionGuard.allowed,
-    refetchDetail: async () => {
-      await detailQuery.refetch();
-    },
+    refetchDetail,
     setEditorMode: (mode) => controller.setEditorMode(mode),
     resetToExample: () => controller.resetDraftToExample(detail),
     updateRawText: (rawText) => controller.updateRawText(rawText),

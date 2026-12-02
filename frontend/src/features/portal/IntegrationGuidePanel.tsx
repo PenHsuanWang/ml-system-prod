@@ -141,46 +141,63 @@ export function IntegrationGuidePanel(props: IntegrationGuidePanelProps) {
 
       <section className="ml-card">
         <h3 className="ml-card-title">Sanitized HTTP Examples</h3>
-        <div className="ml-notice ml-notice-info" style={{ fontSize: 12 }}>
-          Examples use explicit placeholders (<code>&lt;PLATFORM_ORIGIN&gt;</code>,{" "}
-          <code>&lt;ACCESS_TOKEN&gt;</code>) and the trusted same-origin Gateway path. Active
-          session credentials and internal Serving addresses are never embedded.
-        </div>
-
-        <CopyableCodeBlock
-          title="curl Example"
-          code={snippets.curlExample}
-          copyLabel="Copy curl"
-          testId="integration-curl-example"
-        />
-
-        <CopyableCodeBlock
-          title="Browser / Fetch Example"
-          code={snippets.fetchExample}
-          copyLabel="Copy fetch"
-          testId="integration-fetch-example"
-        />
-
-        {snippets.requestExampleJson ? (
-          <details className="ml-portal-details" data-testid="integration-synthetic-payload">
-            <summary>
-              Synthetic Request JSON Payload{" "}
-              {snippets.usesFilePayloadReference ? "(save as request.json for curl)" : ""}
-            </summary>
-            <div style={{ marginTop: 8 }}>
-              <CopyableCodeBlock
-                title="request.json (Synthetic Example)"
-                code={snippets.requestExampleJson}
-                copyLabel="Copy JSON"
-                testId="integration-json-example"
-              />
+        {snippets.canGenerateRunnableExample && snippets.curlExample && snippets.fetchExample ? (
+          <>
+            <div className="ml-notice ml-notice-info" style={{ fontSize: 12 }}>
+              Examples are generated strictly from the published synthetic{" "}
+              <code>request_example</code> using explicit placeholders (
+              <code>&lt;PLATFORM_ORIGIN&gt;</code>, <code>&lt;ACCESS_TOKEN&gt;</code>) and the
+              trusted same-origin Gateway path. Active session credentials and internal Serving
+              addresses are never embedded.
             </div>
-          </details>
+
+            <CopyableCodeBlock
+              title="curl Example"
+              code={snippets.curlExample}
+              copyLabel="Copy curl"
+              testId="integration-curl-example"
+            />
+
+            <CopyableCodeBlock
+              title="Browser / Fetch Example"
+              code={snippets.fetchExample}
+              copyLabel="Copy fetch"
+              testId="integration-fetch-example"
+            />
+
+            {snippets.requestExampleJson && (
+              <details className="ml-portal-details" data-testid="integration-synthetic-payload">
+                <summary>
+                  Synthetic Request JSON Payload{" "}
+                  {snippets.usesFilePayloadReference ? "(save as request.json for curl)" : ""}
+                </summary>
+                <div style={{ marginTop: 8 }}>
+                  <CopyableCodeBlock
+                    title="request.json (Synthetic Example)"
+                    code={snippets.requestExampleJson}
+                    copyLabel="Copy JSON"
+                    testId="integration-json-example"
+                  />
+                </div>
+              </details>
+            )}
+          </>
         ) : (
-          <div className="ml-notice ml-notice-warn" role="status">
-            No executable request example is available because this endpoint has an incomplete
-            contract (<code>contract_status={detail.contract_status}</code>). Publish a verified
-            contract before integrating callers.
+          <div
+            className="ml-notice ml-notice-warn"
+            role="status"
+            data-testid="integration-incomplete-contract-notice"
+          >
+            <strong>Runnable Examples Disabled — Incomplete Technical Contract:</strong> This
+            endpoint has <code>contract_status={detail.contract_status}</code> without a complete
+            published technical contract and synthetic <code>request_example</code>. The Portal does
+            not fabricate prediction payloads for incomplete contracts.
+            <p style={{ margin: "6px 0 0 0", fontSize: 12 }}>
+              Technical Contract publication is an operator-controlled backend CLI operation (
+              <code>bootstrap/prediction_contract_cli.py</code>). Ask the model owner to publish a
+              verified contract for binding <code>{detail.model_binding_id}</code> before
+              integrating callers.
+            </p>
           </div>
         )}
       </section>

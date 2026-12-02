@@ -15,6 +15,7 @@ import { ResourceDetailLayout, StatusIndicator } from "../../shared/ui";
 import {
   deriveTensorContractSummary,
   formatByteLimit,
+  formatTensorAxisSpecs,
 } from "./contractAnalysis";
 
 export interface TechnicalContractInspectorProps {
@@ -221,14 +222,20 @@ export function TechnicalContractInspector(props: TechnicalContractInspectorProp
             performed by the browser.
           </p>
           <dl className="ml-dl">
-            <dt>Per-Sample Shape</dt>
+            <dt>{tensorSummary.fixedShape ? "Fixed Per-Sample Shape" : "Variable Array Bounds"}</dt>
             <dd data-testid="tensor-expected-shape">
-              <code>[{tensorSummary.expectedDimensions.join(", ")}]</code>
-              {tensorSummary.elementsPerSample !== null && (
+              <code>{formatTensorAxisSpecs(tensorSummary.axisSpecs)}</code>
+              {tensorSummary.fixedShape && tensorSummary.elementsPerSample !== null ? (
                 <span>
                   {" "}
                   (<code>{tensorSummary.elementsPerSample.toLocaleString("en-US")}</code> finite
                   numeric values per sample)
+                </span>
+              ) : (
+                <span style={{ color: "var(--ml-ink-secondary)" }}>
+                  {" "}
+                  (variable dimensions; authoritative validation is enforced by the runtime JSON
+                  Schema validator)
                 </span>
               )}
             </dd>

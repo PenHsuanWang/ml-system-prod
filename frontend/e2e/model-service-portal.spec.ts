@@ -4,6 +4,10 @@
  * Exercises the production Model Service Portal flows against real Management and
  * Prediction Gateway services through the same-origin Web reverse proxy (`PLAYWRIGHT_BASE_URL`).
  * Zero `page.route()` success mocks, zero fabricated responses.
+ *
+ * Keeps MLP regression (`B1-E2E-MLP`) and EBM MVP acceptance (`B1-E2E-EBM`) as distinct
+ * tests so an absent `PORTAL_EBM_ENDPOINT_ID` fixture is never reported as EBM acceptance.
+ * Set `PORTAL_REQUIRE_EBM=1` for formal EBM MVP qualification (fails closed if unset).
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -15,6 +19,7 @@ const PASSWORD = process.env["SPIKE_PASSWORD"] ?? "";
 const COMPLETE_ENDPOINT_ID = process.env["SPIKE_COMPLETE_ENDPOINT_ID"] ?? "synthetic-mlp";
 const INCOMPLETE_ENDPOINT_ID = process.env["SPIKE_INCOMPLETE_ENDPOINT_ID"] ?? "legacy-incomplete";
 const EBM_ENDPOINT_ID = process.env["PORTAL_EBM_ENDPOINT_ID"] ?? "";
+const REQUIRE_EBM = process.env["PORTAL_REQUIRE_EBM"] === "1";
 
 async function signIn(page: Page, tenant: string, username: string, password: string): Promise<void> {
   await expect(page.getByTestId("sign-in-button")).toBeEnabled();
@@ -26,7 +31,7 @@ async function signIn(page: Page, tenant: string, username: string, password: st
 }
 
 test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance", () => {
-  test("B1-E2E: prediction-only login -> Service Catalog -> Endpoint Detail / Contract / Guide -> dedicated Playground -> real prediction & provenance -> incomplete contract -> restricted management-only check", async ({
+  test("B1-E2E-MLP: prediction-only login -> Service Catalog -> Endpoint Detail / Contract / Guide -> dedicated Playground -> real MLP prediction & provenance -> incomplete contract -> restricted management-only check", async ({
     page,
   }) => {
     if (!PASSWORD) {
@@ -85,26 +90,18 @@ test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance", () => {
     await expect(page.getByTestId("provenance-endpoint-id")).toHaveText(COMPLETE_ENDPOINT_ID);
     await expect(page.getByTestId("prediction-request-id")).not.toHaveText("none");
 
-    // 6. Inspect optional real EBM endpoint if provisioned by Agent C
-    if (EBM_ENDPOINT_ID) {
-      await page.goto(`/portal/endpoints/${EBM_ENDPOINT_ID}/playground`);
-      await expect(page.getByTestId("playground-tensor-summary")).toContainText("[7, 4, 9, 31]");
-      await expect(page.getByTestId("raw-json-editor")).toBeVisible();
-      await expect(page.getByTestId("validation-status")).toContainText("valid");
-      await page.getByTestId("submit-prediction-button").click();
-      await expect(page.getByTestId("ebm-output-0")).toBeVisible();
-      await expect(page.getByTestId("provenance-endpoint-id")).toHaveText(EBM_ENDPOINT_ID);
-    }
-
-    // 7. Inspect incomplete legacy contract -> discoverable, Playground submission disabled
+    // 6. Inspect incomplete legacy contract -> discoverable, Playground & runnable guide snippets disabled
     await page.getByTestId("workspace-tab-portal").click();
     await page.getByTestId(`portal-open-${INCOMPLETE_ENDPOINT_ID}`).click();
     await expect(page.getByTestId("incomplete-contract-notice")).toBeVisible();
+    await page.getByTestId("portal-tab-integration").click();
+    await expect(page.getByTestId("integration-incomplete-contract-notice")).toBeVisible();
+    await expect(page.getByTestId("integration-curl-example")).toHaveCount(0);
     await page.getByTestId("portal-tab-playground").click();
     await expect(page.getByTestId("incomplete-contract-notice")).toBeVisible();
     await expect(page.getByTestId("submit-prediction-button")).toHaveCount(0);
 
-    // 8. Sign out & sign in as Management-only trainer -> restricted from Portal Playground
+    // 7. Sign out & sign in as Management-only trainer -> restricted from Portal Playground
     await page.getByTestId("sign-out-button").click();
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
 
@@ -112,5 +109,31 @@ test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance", () => {
     await signIn(page, TENANT_A, TRAINER_USER, PASSWORD);
     await expect(page.getByTestId("forbidden-state")).toBeVisible();
     await expect(page.getByTestId("portal-endpoint-playground-page")).toHaveCount(0);
+  });
+
+  test("B1-E2E-EBM: real deployed EBM endpoint tensor summary, validated Raw JSON submission, EBM neural output, and provenance", async ({
+    page,
+  }) => {
+    if (!PASSWORD) {
+      throw new Error("SPIKE_PASSWORD environment variable must be set");
+    }
+    if (!EBM_ENDPOINT_ID) {
+      if (REQUIRE_EBM) {
+        throw new Error(
+          "PORTAL_EBM_ENDPOINT_ID is required when PORTAL_REQUIRE_EBM=1 for formal EBM MVP acceptance.",
+        );
+      }
+      test.skip(true, "PORTAL_EBM_ENDPOINT_ID is not provisioned; EBM acceptance NOT RUN.");
+    }
+
+    await page.goto(`/portal/endpoints/${EBM_ENDPOINT_ID}/playground`);
+    await signIn(page, TENANT_A, PREDICTOR_USER, PASSWORD);
+    await expect(page.getByTestId("portal-endpoint-playground-page")).toBeVisible();
+    await expect(page.getByTestId("playground-tensor-summary")).toContainText("[7, 4, 9, 31]");
+    await expect(page.getByTestId("raw-json-editor")).toBeVisible();
+    await expect(page.getByTestId("validation-status")).toContainText("valid");
+    await page.getByTestId("submit-prediction-button").click();
+    await expect(page.getByTestId("ebm-output-0")).toBeVisible();
+    await expect(page.getByTestId("provenance-endpoint-id")).toHaveText(EBM_ENDPOINT_ID);
   });
 });

@@ -1,39 +1,58 @@
 /**
  * Pure, workload-independent helpers for the Model Service Portal (FE-PR06):
- * - Dynamic tensor/array shape inspection derived from actual runtime JSON Schemas & payloads
- * - Actual prediction result classification (EBM neural output, MLP classification, generic)
- * - Sanitized, placeholder-only integration examples (never embeds bearer tokens or internal URLs)
+ * - Fixed vs. variable tensor/array schema inspection derived strictly from runtime JSON Schemas (B1-F05)
+ * - Contract-grounded prediction result classification without fabricating missing score_kind (B1-F04)
+ * - Sanitized, shell-safe placeholder-only integration snippets for complete contracts only (B1-F03)
  * - Deterministic formatting helpers for byte limits and UTC observation timestamps
  */
 
 import type { EndpointDetail } from "../../api/prediction/client";
 import { resolveLocalSchemaRef } from "../../shared/schema/predictionSchema";
 
+export type TensorAxisSpec =
+  | { readonly kind: "fixed"; readonly size: number }
+  | { readonly kind: "range"; readonly min: number | null; readonly max: number | null }
+  | { readonly kind: "unknown" };
+
+export interface ObservedSampleShape {
+  /** Lengths along the first-element path of the first sample (`sample[0][0]...`). */
+  readonly firstPathDimensions: readonly number[];
+  /** True only if all visited sibling arrays at each depth have identical length and nesting. */
+  readonly uniform: boolean;
+  /** True if the sample exceeded the bounded inspection node budget before exhausting all siblings. */
+  readonly truncatedCheck: boolean;
+}
+
 export interface TensorContractSummary {
   readonly schemaVersion: string | null;
-  readonly expectedDimensions: readonly number[];
+  readonly axisSpecs: readonly TensorAxisSpec[];
+  /** Non-null ONLY when every schema axis establishes a fixed size (`minItems === maxItems`). */
+  readonly fixedShape: readonly number[] | null;
+  /** Non-null ONLY when `fixedShape` is established across all axes. */
   readonly elementsPerSample: number | null;
   readonly observedInstanceCount: number | null;
-  readonly observedSampleDimensions: readonly number[] | null;
+  readonly observedFirstSample: ObservedSampleShape | null;
   readonly signalOrder: readonly string[] | null;
   readonly padOrder: readonly string[] | null;
   readonly maxBatch: number | null;
 }
+
+const MAX_TENSOR_INSPECT_DEPTH = 8;
+const MAX_TENSOR_INSPECT_NODES = 25_000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Inspect a nested fixed-size array schema (such as EBM's `[7, 4, 9, 31]` spectrogram)
- * strictly from the runtime `input_schema` without hardcoding workload constants.
+ * Inspect nested array schema axes without fabricating fixed dimensions from `maxItems` alone (B1-F05).
  */
-function extractNestedArrayDimensions(
+function extractNestedArrayAxes(
   root: Record<string, unknown>,
   node: Record<string, unknown>,
-  maxDepth = 8,
-): number[] {
-  const dims: number[] = [];
+  maxDepth = MAX_TENSOR_INSPECT_DEPTH,
+): TensorAxisSpec[] {
+  const axes: TensorAxisSpec[] = [];
   let current: Record<string, unknown> = node;
   for (let depth = 0; depth < maxDepth; depth += 1) {
     let resolved: Record<string, unknown>;
@@ -45,37 +64,124 @@ function extractNestedArrayDimensions(
     if (resolved["type"] !== "array") {
       break;
     }
-    const minItems = typeof resolved["minItems"] === "number" ? resolved["minItems"] : null;
-    const maxItems = typeof resolved["maxItems"] === "number" ? resolved["maxItems"] : null;
+    const minItems =
+      typeof resolved["minItems"] === "number" && Number.isInteger(resolved["minItems"])
+        ? resolved["minItems"]
+        : null;
+    const maxItems =
+      typeof resolved["maxItems"] === "number" && Number.isInteger(resolved["maxItems"])
+        ? resolved["maxItems"]
+        : null;
+
     if (minItems !== null && maxItems !== null && minItems === maxItems) {
-      dims.push(minItems);
-    } else if (maxItems !== null) {
-      dims.push(maxItems);
+      axes.push({ kind: "fixed", size: minItems });
+    } else if (minItems !== null || maxItems !== null) {
+      axes.push({ kind: "range", min: minItems, max: maxItems });
     } else {
-      break;
+      axes.push({ kind: "unknown" });
     }
+
     if (!isPlainObject(resolved["items"])) {
       break;
     }
     current = resolved["items"];
   }
-  return dims;
+  return axes;
 }
 
-function inspectArrayDimensions(value: unknown, maxDepth = 8): number[] {
-  const dims: number[] = [];
-  let current: unknown = value;
-  for (let depth = 0; depth < maxDepth; depth += 1) {
-    if (!Array.isArray(current)) {
-      break;
-    }
-    dims.push(current.length);
-    if (current.length === 0) {
-      break;
-    }
-    current = current[0];
+export function formatTensorAxisSpec(axis: TensorAxisSpec): string {
+  if (axis.kind === "fixed") {
+    return String(axis.size);
   }
-  return dims;
+  if (axis.kind === "range") {
+    if (axis.min !== null && axis.max !== null) {
+      return `${axis.min}..${axis.max}`;
+    }
+    if (axis.min !== null) {
+      return `>=${axis.min}`;
+    }
+    if (axis.max !== null) {
+      return `<=${axis.max}`;
+    }
+  }
+  return "unknown";
+}
+
+export function formatTensorAxisSpecs(axes: readonly TensorAxisSpec[]): string {
+  return `[${axes.map(formatTensorAxisSpec).join(", ")}]`;
+}
+
+/**
+ * Inspect the first sample's nested array shape and check sibling uniformity within a
+ * bounded traversal budget so ragged/irregular arrays are never reported as uniform (B1-F05).
+ */
+export function inspectObservedSampleTensor(
+  value: unknown,
+  maxDepth = MAX_TENSOR_INSPECT_DEPTH,
+  maxNodes = MAX_TENSOR_INSPECT_NODES,
+): ObservedSampleShape | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+
+  const firstPathDimensions: number[] = [];
+  let cursor: unknown = value;
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (!Array.isArray(cursor)) {
+      break;
+    }
+    firstPathDimensions.push(cursor.length);
+    if (cursor.length === 0) {
+      break;
+    }
+    cursor = cursor[0];
+  }
+
+  let visitedNodes = 0;
+  let uniform = true;
+  let truncatedCheck = false;
+
+  const checkUniformity = (node: unknown, depth: number): void => {
+    if (!uniform || truncatedCheck || depth >= firstPathDimensions.length) {
+      return;
+    }
+    if (!Array.isArray(node)) {
+      uniform = false;
+      return;
+    }
+    visitedNodes += 1;
+    if (visitedNodes > maxNodes) {
+      truncatedCheck = true;
+      return;
+    }
+    if (node.length !== firstPathDimensions[depth]) {
+      uniform = false;
+      return;
+    }
+    const isLeafArrayDepth = depth === firstPathDimensions.length - 1;
+    for (let i = 0; i < node.length; i += 1) {
+      const child = node[i];
+      if (isLeafArrayDepth) {
+        if (Array.isArray(child)) {
+          uniform = false;
+          return;
+        }
+      } else {
+        checkUniformity(child, depth + 1);
+        if (!uniform || truncatedCheck) {
+          return;
+        }
+      }
+    }
+  };
+
+  checkUniformity(value, 0);
+
+  return {
+    firstPathDimensions,
+    uniform,
+    truncatedCheck,
+  };
 }
 
 function asStringList(value: unknown): readonly string[] | null {
@@ -137,23 +243,22 @@ export function deriveTensorContractSummary(
     return null;
   }
 
-  const expectedDimensions = extractNestedArrayDimensions(inputSchema, featuresSchema);
+  const axisSpecs = extractNestedArrayAxes(inputSchema, featuresSchema);
+  const allFixed = axisSpecs.length > 0 && axisSpecs.every((axis) => axis.kind === "fixed");
+  const fixedShape = allFixed
+    ? axisSpecs.map((axis) => (axis.kind === "fixed" ? axis.size : 0))
+    : null;
   const elementsPerSample =
-    expectedDimensions.length > 0
-      ? expectedDimensions.reduce((acc, dim) => acc * dim, 1)
-      : null;
+    fixedShape !== null ? fixedShape.reduce((acc, dim) => acc * dim, 1) : null;
 
   const payloadObj = isPlainObject(parsedPayload) ? parsedPayload : null;
   const exampleObj = isPlainObject(detail.request_example) ? detail.request_example : null;
 
   const instancesVal = payloadObj?.["instances"];
   const observedInstanceCount = Array.isArray(instancesVal) ? instancesVal.length : null;
-  let observedSampleDimensions: number[] | null = null;
+  let observedFirstSample: ObservedSampleShape | null = null;
   if (Array.isArray(instancesVal) && instancesVal.length > 0 && isPlainObject(instancesVal[0])) {
-    const firstFeatures = instancesVal[0]["features"];
-    if (Array.isArray(firstFeatures)) {
-      observedSampleDimensions = inspectArrayDimensions(firstFeatures);
-    }
+    observedFirstSample = inspectObservedSampleTensor(instancesVal[0]["features"]);
   }
 
   const signalOrder =
@@ -170,14 +275,21 @@ export function deriveTensorContractSummary(
 
   return {
     schemaVersion: detail.contract?.input_schema_version ?? detail.input_schema_version ?? null,
-    expectedDimensions,
+    axisSpecs,
+    fixedShape,
     elementsPerSample,
     observedInstanceCount,
-    observedSampleDimensions,
+    observedFirstSample,
     signalOrder,
     padOrder,
     maxBatch,
   };
+}
+
+export interface OutputClassificationContext {
+  readonly outputSchemaVersion?: string | null | undefined;
+  readonly inputSchemaVersion?: string | null | undefined;
+  readonly outputSemantics?: Readonly<Record<string, unknown>> | null | undefined;
 }
 
 export interface EbmPredictionRow {
@@ -186,7 +298,8 @@ export interface EbmPredictionRow {
   readonly mu: number;
   readonly sigma: number;
   readonly raw_nn_score: number;
-  readonly score_kind: string;
+  /** Exact score_kind returned by Serving, or `null` when not reported (never fabricated). */
+  readonly score_kind: string | null;
   readonly latent: readonly number[];
 }
 
@@ -196,7 +309,8 @@ export interface MlpPredictionRow {
   readonly class_id: number;
   readonly label: string;
   readonly score: number;
-  readonly score_kind: string;
+  /** Exact score_kind returned by Serving, or `null` when not reported (never fabricated). */
+  readonly score_kind: string | null;
 }
 
 export interface GenericPredictionRow {
@@ -210,16 +324,56 @@ export type ClassifiedPredictionRow =
   | MlpPredictionRow
   | GenericPredictionRow;
 
+function resolveContractWorkloadKind(
+  context?: OutputClassificationContext,
+): "ebm" | "mlp" | "unknown" {
+  if (!context) {
+    return "unknown";
+  }
+  const outVer = context.outputSchemaVersion ?? null;
+  const inVer = context.inputSchemaVersion ?? null;
+  const semScoreKind =
+    typeof context.outputSemantics?.["score_kind"] === "string"
+      ? context.outputSemantics["score_kind"]
+      : null;
+
+  if (
+    outVer === "ebm-neural-output-v1" ||
+    inVer === "ebm-spectrogram-input-v1" ||
+    semScoreKind === "uncalibrated_latent_mean_plus_std"
+  ) {
+    return "ebm";
+  }
+  if (
+    outVer === "1" ||
+    inVer === "1" ||
+    semScoreKind === "uncalibrated_softmax"
+  ) {
+    return "mlp";
+  }
+  return "unknown";
+}
+
 /**
- * Inspect actual prediction output items returned by the Gateway without assuming
- * every workload returns the same structure.
+ * Inspect actual prediction output items using authoritative contract identity/semantics.
+ * Never fabricates missing `score_kind` values and falls back to generic key/value rendering
+ * for unrelated workloads even if they share similar field names (B1-F04).
  */
 export function classifyPredictionRows(
   predictions: readonly unknown[],
+  context?: OutputClassificationContext,
 ): readonly ClassifiedPredictionRow[] {
+  const workloadKind = resolveContractWorkloadKind(context);
+
   return predictions.map((item, index): ClassifiedPredictionRow => {
     if (isPlainObject(item)) {
+      const reportedScoreKind =
+        typeof item["score_kind"] === "string" && item["score_kind"].trim().length > 0
+          ? item["score_kind"]
+          : null;
+
       if (
+        workloadKind === "ebm" &&
         typeof item["mu"] === "number" &&
         Number.isFinite(item["mu"]) &&
         typeof item["sigma"] === "number" &&
@@ -235,15 +389,13 @@ export function classifyPredictionRows(
           mu: item["mu"],
           sigma: item["sigma"],
           raw_nn_score: item["raw_nn_score"],
-          score_kind:
-            typeof item["score_kind"] === "string"
-              ? item["score_kind"]
-              : "uncalibrated_latent_mean_plus_std",
+          score_kind: reportedScoreKind,
           latent: item["latent"] as number[],
         };
       }
 
       if (
+        workloadKind === "mlp" &&
         typeof item["class_id"] === "number" &&
         typeof item["label"] === "string" &&
         typeof item["score"] === "number" &&
@@ -255,10 +407,7 @@ export function classifyPredictionRows(
           class_id: item["class_id"],
           label: item["label"],
           score: item["score"],
-          score_kind:
-            typeof item["score_kind"] === "string"
-              ? item["score_kind"]
-              : "uncalibrated_softmax",
+          score_kind: reportedScoreKind,
         };
       }
 
@@ -297,38 +446,61 @@ export function formatByteLimit(bytes: number | null | undefined): string {
   return `${bytes.toLocaleString("en-US")} bytes`;
 }
 
+/**
+ * Safely quote a string as a POSIX shell single-quoted literal.
+ * Escapes embedded single quotes using the canonical `'\''` sequence so apostrophes,
+ * backticks, `$()`, and quotes cannot break shell syntax or execute commands.
+ */
+export function escapePosixSingleQuoted(raw: string): string {
+  return `'${raw.replace(/'/g, "'\\''")}'`;
+}
+
 export interface SanitizedIntegrationSnippets {
   readonly predictPath: string;
-  readonly curlExample: string;
-  readonly fetchExample: string;
+  readonly canGenerateRunnableExample: boolean;
+  readonly curlExample: string | null;
+  readonly fetchExample: string | null;
   readonly requestExampleJson: string | null;
   readonly usesFilePayloadReference: boolean;
 }
 
 const INLINE_SNIPPET_CHAR_LIMIT = 2_000;
+const SHELL_MULTILINE_OR_CONTROL = /[\r\n\u0000-\u001f\u007f]/;
 
 /**
- * Generate sanitized, placeholder-only HTTP integration examples grounded in the
- * authoritative `EndpointDetail`. Never embeds real tokens, corporate hostnames,
- * or internal Serving URLs.
+ * Generate sanitized, shell-safe placeholder-only HTTP integration examples strictly from
+ * actual published `EndpointDetail.request_example`. Never fabricates runnable prediction
+ * payloads for incomplete contracts and never embeds real tokens or internal URLs (B1-F03).
  */
 export function buildSanitizedIntegrationSnippets(
   detail: EndpointDetail,
 ): SanitizedIntegrationSnippets {
   const predictPath = detail.predict_url;
-  const hasExample = detail.contract_status === "complete" && detail.request_example !== null;
-  const requestExampleJson = hasExample
-    ? JSON.stringify(detail.request_example, null, 2)
-    : null;
-  const compactExampleJson = hasExample ? JSON.stringify(detail.request_example) : null;
-  const usesFilePayloadReference =
-    compactExampleJson !== null && compactExampleJson.length > INLINE_SNIPPET_CHAR_LIMIT;
+  const hasCompleteExample =
+    detail.contract_status === "complete" &&
+    detail.contract !== null &&
+    detail.request_example !== null;
 
-  const curlBodyLines = !hasExample
-    ? `  -d '{"endpoint_id":"${detail.endpoint_id}","note":"Publish a complete technical contract first"}'`
-    : usesFilePayloadReference
-      ? `  --data-binary @request.json`
-      : `  -d '${compactExampleJson}'`;
+  if (!hasCompleteExample) {
+    return {
+      predictPath,
+      canGenerateRunnableExample: false,
+      curlExample: null,
+      fetchExample: null,
+      requestExampleJson: null,
+      usesFilePayloadReference: false,
+    };
+  }
+
+  const requestExampleJson = JSON.stringify(detail.request_example, null, 2);
+  const compactExampleJson = JSON.stringify(detail.request_example);
+  const usesFilePayloadReference =
+    compactExampleJson.length > INLINE_SNIPPET_CHAR_LIMIT ||
+    SHELL_MULTILINE_OR_CONTROL.test(compactExampleJson);
+
+  const curlBodyLine = usesFilePayloadReference
+    ? `  --data-binary @request.json`
+    : `  --data-raw ${escapePosixSingleQuoted(compactExampleJson)}`;
 
   const curlExample = [
     `# Obtain <ACCESS_TOKEN> separately via POST <PLATFORM_ORIGIN>/mgmt/api/v1/identity/login`,
@@ -340,14 +512,12 @@ export function buildSanitizedIntegrationSnippets(
     `  -H "Authorization: Bearer <ACCESS_TOKEN>" \\`,
     `  -H "Content-Type: application/json" \\`,
     `  -H "X-Request-ID: <OPTIONAL_CORRELATION_ID>" \\`,
-    curlBodyLines,
+    curlBodyLine,
   ].join("\n");
 
-  const fetchBodyExpr = !hasExample
-    ? `JSON.stringify({ /* Complete published technical contract required */ })`
-    : usesFilePayloadReference
-      ? `JSON.stringify(syntheticRequestPayload)`
-      : `JSON.stringify(${requestExampleJson})`;
+  const fetchBodyExpr = usesFilePayloadReference
+    ? `JSON.stringify(syntheticRequestPayload)`
+    : `JSON.stringify(${requestExampleJson})`;
 
   const fetchExample = [
     `// Use a separately obtained bearer token; never hardcode credentials in client code.`,
@@ -366,6 +536,7 @@ export function buildSanitizedIntegrationSnippets(
 
   return {
     predictPath,
+    canGenerateRunnableExample: true,
     curlExample,
     fetchExample,
     requestExampleJson,

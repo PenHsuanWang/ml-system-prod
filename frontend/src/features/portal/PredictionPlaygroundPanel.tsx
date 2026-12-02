@@ -20,7 +20,11 @@ import {
   type BasicFormScalarField,
 } from "../../shared/schema/predictionSchema";
 import { Button, ErrorState, StatusIndicator } from "../../shared/ui";
-import { deriveTensorContractSummary, formatByteLimit } from "./contractAnalysis";
+import {
+  deriveTensorContractSummary,
+  formatByteLimit,
+  formatTensorAxisSpecs,
+} from "./contractAnalysis";
 import { PredictionOutputView } from "./PredictionOutputView";
 
 export interface PredictionPlaygroundPanelProps {
@@ -249,9 +253,10 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
               style={{ fontSize: 12 }}
               data-testid="playground-tensor-summary"
             >
-              <strong>Tensor Payload Summary (Read-Only):</strong> Expected per-sample shape{" "}
-              <code>[{tensorSummary.expectedDimensions.join(", ")}]</code>
-              {tensorSummary.elementsPerSample !== null && (
+              <strong>Tensor Payload Summary (Read-Only):</strong>{" "}
+              {tensorSummary.fixedShape ? "Fixed schema shape" : "Schema bounds"}{" "}
+              <code>{formatTensorAxisSpecs(tensorSummary.axisSpecs)}</code>
+              {tensorSummary.fixedShape && tensorSummary.elementsPerSample !== null && (
                 <>
                   {" "}
                   (<code>{tensorSummary.elementsPerSample.toLocaleString("en-US")}</code> values)
@@ -260,17 +265,36 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
               {tensorSummary.observedInstanceCount !== null && (
                 <>
                   {" "}
-                  · Current draft: <code>{tensorSummary.observedInstanceCount}</code> instance(s)
-                  {tensorSummary.observedSampleDimensions && (
-                    <>
-                      {" "}
-                      with observed shape{" "}
-                      <code>[{tensorSummary.observedSampleDimensions.join(", ")}]</code>
-                    </>
-                  )}
+                  · Draft: <code>{tensorSummary.observedInstanceCount}</code> instance(s)
+                  {tensorSummary.observedFirstSample &&
+                    (tensorSummary.observedFirstSample.uniform ? (
+                      <>
+                        {" "}
+                        · First-sample observed shape{" "}
+                        <code>
+                          [{tensorSummary.observedFirstSample.firstPathDimensions.join(", ")}]
+                        </code>
+                        {tensorSummary.observedFirstSample.truncatedCheck
+                          ? " (partial check; full validation enforced by schema validator)"
+                          : ""}
+                      </>
+                    ) : (
+                      <>
+                        {" "}
+                        ·{" "}
+                        <strong style={{ color: "var(--ml-status-danger-fg)" }}>
+                          Irregular / non-uniform nested array detected in first sample
+                        </strong>{" "}
+                        (first path{" "}
+                        <code>
+                          [{tensorSummary.observedFirstSample.firstPathDimensions.join(", ")}]
+                        </code>
+                        )
+                      </>
+                    ))}
                 </>
               )}
-              .
+              . Runtime JSON Schema validation remains authoritative for the complete payload.
             </div>
           )}
 
@@ -626,6 +650,11 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
             <PredictionOutputView
               execution={state.execution}
               staleState={state.staleState}
+              contractContext={{
+                outputSchemaVersion: detail.contract?.output_schema_version,
+                inputSchemaVersion: detail.contract?.input_schema_version,
+                outputSemantics: detail.contract?.output_semantics,
+              }}
             />
           ) : (
             <section className="ml-card" data-testid="prediction-response-empty">

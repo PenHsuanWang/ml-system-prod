@@ -12,11 +12,16 @@
 import type { ExecutedPredictionState } from "../../shared/prediction/predictionController";
 import type { StaleContractState } from "../../shared/prediction/provenance";
 import { DiagnosticReference, StatusIndicator } from "../../shared/ui";
-import { classifyPredictionRows, type EbmPredictionRow } from "./contractAnalysis";
+import {
+  classifyPredictionRows,
+  type EbmPredictionRow,
+  type OutputClassificationContext,
+} from "./contractAnalysis";
 
 export interface PredictionOutputViewProps {
   readonly execution: ExecutedPredictionState;
   readonly staleState: StaleContractState;
+  readonly contractContext?: OutputClassificationContext | undefined;
 }
 
 function EbmLatentPreview(props: { readonly row: EbmPredictionRow }) {
@@ -39,10 +44,18 @@ function EbmLatentPreview(props: { readonly row: EbmPredictionRow }) {
 }
 
 export function PredictionOutputView(props: PredictionOutputViewProps) {
-  const { execution, staleState } = props;
+  const { execution, staleState, contractContext } = props;
   const { result, httpStatus, requestId, provenanceComparison, discoveredAtSubmit } = execution;
   const provenance = result.provenance;
-  const classified = classifyPredictionRows(result.predictions as readonly unknown[]);
+  const effectiveContext: OutputClassificationContext = {
+    outputSchemaVersion: contractContext?.outputSchemaVersion ?? null,
+    inputSchemaVersion: contractContext?.inputSchemaVersion ?? provenance.input_schema_version,
+    outputSemantics: contractContext?.outputSemantics ?? null,
+  };
+  const classified = classifyPredictionRows(
+    result.predictions as readonly unknown[],
+    effectiveContext,
+  );
 
   const hasEbm = classified.some((row) => row.kind === "ebm");
   const hasMlp = classified.some((row) => row.kind === "mlp");
@@ -163,7 +176,11 @@ export function PredictionOutputView(props: PredictionOutputViewProps) {
                             </dd>
                             <dt>score_kind</dt>
                             <dd>
-                              <code>{row.score_kind}</code>
+                              {row.score_kind ? (
+                                <code>{row.score_kind}</code>
+                              ) : (
+                                <span style={{ color: "var(--ml-ink-muted)" }}>not reported</span>
+                              )}
                             </dd>
                           </dl>
                           <EbmLatentPreview row={row} />
@@ -184,7 +201,11 @@ export function PredictionOutputView(props: PredictionOutputViewProps) {
                           </dd>
                           <dt>score_kind</dt>
                           <dd>
-                            <code>{row.score_kind}</code>
+                            {row.score_kind ? (
+                              <code>{row.score_kind}</code>
+                            ) : (
+                              <span style={{ color: "var(--ml-ink-muted)" }}>not reported</span>
+                            )}
                           </dd>
                         </dl>
                       ) : (
