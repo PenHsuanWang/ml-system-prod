@@ -12,13 +12,15 @@ import {
 
 export const DEFAULT_UI_FALLBACK_ROUTE = "/";
 
-/** Explicitly allowlisted UI routes for the current FE-PR02 diagnostic foundation. */
-export const ALLOWED_UI_ROUTES = Object.freeze(["/", "/diagnostics"] as const);
+/** Explicitly allowlisted UI routes for the current FE-PR02/FE-PR03 diagnostic & spike surface. */
+export const ALLOWED_UI_ROUTES = Object.freeze(["/", "/diagnostics", "/spike"] as const);
 
 /** Allowlisted non-sensitive query parameters permitted on restored UI routes. */
 const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
-  section: /^(?:overview|session|capabilities)$/,
+  section: /^(?:overview|session|capabilities|resources|prediction|training)$/,
   tab: /^(?:management|prediction)$/,
+  endpoint: /^[a-z][a-z0-9-]{0,63}$/,
+  job: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
 });
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;

@@ -159,6 +159,115 @@ export function resolveTrustedIdentityActionUrl(
   return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
 }
 
+const SAFE_ENDPOINT_ID = /^[a-z][a-z0-9-]{0,63}$/;
+const SAFE_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Validate a Prediction endpoint identifier before interpolating it into any URL path.
+ * Rejects path separators, queries, fragments, traversal, and encoded separators.
+ */
+export function assertValidEndpointId(endpointId: string): string {
+  if (typeof endpointId !== "string" || !SAFE_ENDPOINT_ID.test(endpointId)) {
+    throw new UrlResolutionError("INVALID_ENDPOINT_ID", "Endpoint ID does not match expected format");
+  }
+  return endpointId;
+}
+
+/**
+ * Validate a Management Training Job identifier before interpolating it into any URL path.
+ * Rejects path separators, queries, fragments, traversal, and encoded separators.
+ */
+export function assertValidJobId(jobId: string): string {
+  if (typeof jobId !== "string" || !SAFE_JOB_ID.test(jobId)) {
+    throw new UrlResolutionError("INVALID_JOB_ID", "Training job ID does not match expected format");
+  }
+  return jobId;
+}
+
+/**
+ * Validate an advertised Prediction endpoint detail URL against the exact operation path
+ * and expected endpoint identity, rejecting arbitrary paths, queries, or fragments.
+ */
+export function resolveTrustedEndpointDetailUrl(
+  candidateUrl: string,
+  expectedEndpointId: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  assertValidEndpointId(expectedEndpointId);
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Endpoint detail URL");
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "OPERATION_QUERY_FORBIDDEN",
+      "Endpoint detail URL must not include query parameters",
+    );
+  }
+  const expectedPath = `${validated.prediction.prefix}/api/v1/prediction/endpoints/${expectedEndpointId}`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_ENDPOINT_DETAIL_PATH",
+      `Endpoint detail URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
+/**
+ * Validate an advertised Prediction execution URL against the exact POST predict operation path.
+ */
+export function resolveTrustedPredictUrl(
+  candidateUrl: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Prediction URL");
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "OPERATION_QUERY_FORBIDDEN",
+      "Prediction URL must not include query parameters",
+    );
+  }
+  const expectedPath = `${validated.prediction.prefix}/api/v1/prediction/predict`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_PREDICT_PATH",
+      `Prediction URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
+/**
+ * Validate an advertised Training Job status_url against the exact Management operation path
+ * and expected job identity.
+ */
+export function resolveTrustedTrainingJobStatusUrl(
+  candidateUrl: string,
+  expectedJobId: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  assertValidJobId(expectedJobId);
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Training job status URL");
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "OPERATION_QUERY_FORBIDDEN",
+      "Training job status URL must not include query parameters",
+    );
+  }
+  const expectedPath = `${validated.management.prefix}/api/v1/training/jobs/${expectedJobId}`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_TRAINING_STATUS_PATH",
+      `Training job status URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
 /**
  * Resolve a generated OpenAPI operation path (e.g. "/api/v1/platform/info")
  * against the target service's configured public prefix (e.g. "/mgmt/api/v1/platform/info").
