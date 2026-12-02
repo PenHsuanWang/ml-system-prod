@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from scripts.fixtures import ebm_public_api as c2
 from scripts.fixtures.ebm_public_api import (
     Failure,
     advertised,
@@ -18,6 +19,7 @@ from scripts.fixtures.ebm_public_api import (
 )
 from scripts.run_ebm_public_api_e2e import check_ports, failure, policy_fixture
 from src.domain.datasets.ebm_builder import FDCTraceRecord, WaferTargetRecord
+from src.domain.ml import digest
 
 
 def test_existing_fixture_can_be_reproduced_without_publication(tmp_path):
@@ -148,11 +150,216 @@ def test_readiness_checks_payload_and_waits_for_the_actual_ready_state(monkeypat
     assert next(responses, None) is None
 
 
-def test_report_handles_unexpected_exceptions_without_serializing_secrets():
-    report = {"scenarios": {"S10": {"status": "FAIL"}}}
+@pytest.mark.parametrize(
+    ("scenario_id", "stage", "category"),
+    [
+        ("S10", None, "CONTRACT_PUBLICATION_FAILURE"),
+        ("S07", "training", "TRAINING_FAILURE"),
+        ("S07", "model_binding", "MODEL_BINDING_VERIFICATION_FAILURE"),
+        ("S07", "mlflow_tracking", "MLFLOW_INTEGRATION_FAILURE"),
+        ("S07", "model_bundle", "MODEL_BUNDLE_VERIFICATION_FAILURE"),
+    ],
+)
+def test_report_handles_unexpected_exceptions_without_serializing_secrets(
+    scenario_id, stage, category
+):
+    report = {"scenarios": {scenario_id: {"status": "FAIL", "stage": stage}}}
     failure(report, "TEST_HARNESS_DEFECT", ValueError(Path("/private/synthetic-bearer")))
     assert report["failure"] == {
-        "category": "CONTRACT_PUBLICATION_FAILURE",
-        "scenario": "S10",
+        "category": category,
+        "scenario": scenario_id,
         "code": "ValueError",
     }
+
+
+@pytest.mark.parametrize("tracking_fails", [False, True])
+def test_s07_writes_one_outcome_across_training_and_tracking(tmp_path, monkeypatch, tracking_fails):
+    dataset = {"id": "dataset", "version": "v1", "content_digest": "a" * 64}
+    policy = {"policy_version": "engineering-test-only-v1"}
+    job_path = "/api/v1/training/jobs/job"
+    registry_path = "/api/v1/model_registry/bindings/binding"
+    binding = {
+        "binding_id": "binding",
+        "manifest_digest": "b" * 64,
+        "registered_name": "ebm",
+        "model_version": "1",
+    }
+    origin = {
+        "job_id": "job",
+        "attempt_id": "attempt",
+        "attempt_number": 1,
+        "spec_digest": "c" * 64,
+        "recipe_id": c2.RECIPE["id"],
+        "recipe_version": c2.RECIPE["version"],
+    }
+    responses = {
+        f"/api/v1/training/recipes/{c2.RECIPE['id']}/versions/{c2.RECIPE['version']}": {
+            "recipe": c2.RECIPE,
+            "architecture": "ebm_cnn_v1",
+            "dataset_schema_version": c2.EBM_DATASET_SCHEMA,
+            "resource_profile_id": "cpu-ebm-v1",
+            "evaluation_policy": policy["policy_version"],
+            "feature_shape": list(c2.EBM_FEATURE_SHAPE),
+        },
+        "/api/v1/training/resource-profiles": [
+            {"resource_profile_id": "cpu-ebm-v1", "device": "cpu", "recipes": [c2.RECIPE]}
+        ],
+        job_path: {
+            "job_id": "job",
+            "state": "SUCCEEDED",
+            "attempt_id": "attempt",
+            "model_binding_id": "binding",
+        },
+        job_path + "/attempts": [{"attempt_id": "attempt", "number": 1, "state": "SUCCEEDED"}],
+        job_path + "/spec": {
+            "job_id": "job",
+            "dataset": dataset,
+            "recipe": c2.RECIPE,
+            "resource_profile_id": "cpu-ebm-v1",
+            "evaluation_policy": policy["policy_version"],
+            "feature_schema_version": c2.INPUT_SCHEMA,
+            "output_contract_version": "ebm-neural-output-v1",
+            "spec_digest": origin["spec_digest"],
+            "training": {"epochs": 1, "batch_size": 6, "pair_sample_size": 16},
+            "model": {"config": {"channels": [4, 8]}},
+        },
+        job_path + "/metrics": {
+            "job_id": "job",
+            "attempt_id": "attempt",
+            "status": "recorded",
+            "samples": [{}],
+        },
+        registry_path: binding,
+        registry_path + "/lineage": {
+            **binding,
+            "status": "complete",
+            "dataset": dataset,
+            "training": origin,
+            "run_id": "d" * 32,
+        },
+    }
+    monkeypatch.setattr(c2, "replay", lambda *_: {"job_id": "job", "status_url": job_path})
+    report = {"scenarios": {}}
+
+    def tracking(_origin, _binding, _spec, _metrics, _cache, evidence, observation):
+        assert observation is evidence["scenarios"]["S07"]
+        assert observation["status"] == "RUNNING"
+        assert observation["stage"] == "mlflow_tracking"
+        observation["stage"] = "model_bundle"
+        if tracking_fails:
+            raise RuntimeError("bundle readback interrupted")
+
+    monkeypatch.setattr(c2, "verify_tracking", tracking)
+    with httpx.Client(
+        base_url="http://127.0.0.1:18010",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json=responses[req.url.path])
+        ),
+    ) as client:
+        if tracking_fails:
+            with pytest.raises(RuntimeError, match="bundle readback interrupted"):
+                c2.train(
+                    client,
+                    dataset,
+                    policy,
+                    report,
+                    tracking_origin="loopback",
+                    bundle_cache=tmp_path,
+                )
+        else:
+            c2.train(
+                client, dataset, policy, report, tracking_origin="loopback", bundle_cache=tmp_path
+            )
+    assert report["scenarios"]["S06"]["status"] == "PASS"
+    assert report["scenarios"]["S07"]["status"] == ("FAIL" if tracking_fails else "PASS")
+    assert report["scenarios"]["S07"]["stage"] == "model_bundle"
+    assert report["scenarios"]["S07"]["last_observed_state"] == "SUCCEEDED"
+    assert report["binding"]["binding_id"] == "binding"
+    assert report["training"]["attempt_id"] == "attempt"
+
+
+@pytest.mark.parametrize("bad_readback", [False, True])
+def test_approval_digest_must_match_authoritative_binding(bad_readback):
+    binding = {
+        "binding_id": "binding",
+        "registered_name": "ebm",
+        "model_version": "1",
+        "manifest_digest": "a" * 64,
+    }
+    policy = {"policy_version": "engineering-test-only-v1", "minimum_lots": 2}
+    dataset = {"content_digest": "b" * 64}
+    metrics = {"samples": 4, "lots": 2}
+    evaluation = {
+        "model_binding_id": "binding",
+        "manifest_digest": binding["manifest_digest"],
+        "dataset_digest": dataset["content_digest"],
+        "policy_version": policy["policy_version"],
+        "evaluator_version": "ebm-neural-v1",
+        "decision": "APPROVED_BY_POLICY",
+    }
+    report_digest = digest(
+        {
+            **evaluation,
+            "policy_config_digest": digest(policy),
+            "semantics": "retrospective_replay",
+            "metrics": metrics,
+        }
+    )
+    evaluation.update(evaluation_id="evaluation", report_digest=report_digest)
+    approval = {
+        "approval_id": "approval",
+        "evaluation_id": "evaluation",
+        "model_binding_id": "binding",
+        "report_digest": report_digest,
+        "environment": "dev",
+        "tenant_id": "tenant",
+        "approver_id": "reviewer",
+        "binding_digest": "c" * 64 if bad_readback else "d" * 64,
+    }
+    discovery = "/api/v1/model_registry/bindings"
+    route = discovery + "/binding"
+
+    def respond(request):
+        path = request.url.path
+        if path == route + "/evaluation-results":
+            return httpx.Response(200, json={"items": [evaluation]})
+        if path == route + "/evaluations":
+            return httpx.Response(200, json=[{**evaluation, "metrics_json": json.dumps(metrics)}])
+        if path == "/api/v1/deployments":
+            return httpx.Response(404)
+        if path == discovery:
+            assert dict(request.url.params) == {"registered_name": "ebm", "model_version": "1"}
+            return httpx.Response(200, json={"items": [{**binding, "binding_digest": "c" * 64}]})
+        assert path == route + "/approvals"
+        if request.method == "GET":
+            return httpx.Response(200, json={"items": [{**approval, "binding_digest": "d" * 64}]})
+        if request.headers.get("Authorization") == "Bearer reviewer":
+            return httpx.Response(201, json=approval)
+        return httpx.Response(403)
+
+    report = {"scenarios": {}}
+    transport = httpx.MockTransport(respond)
+    with (
+        httpx.Client(base_url="http://127.0.0.1:18010", transport=transport) as producer,
+        httpx.Client(
+            base_url="http://127.0.0.1:18010",
+            transport=transport,
+            headers={"Authorization": "Bearer reviewer"},
+        ) as reviewer,
+        pytest.raises(Failure, match="APPROVAL_READBACK" if bad_readback else "APPROVAL_AUTHORITY"),
+    ):
+        c2.governance(
+            producer,
+            reviewer,
+            producer,
+            binding,
+            dataset,
+            4,
+            policy,
+            "reviewer",
+            "tenant",
+            "endpoint",
+            report,
+        )
+    assert report["scenarios"]["S09"]["status"] == "FAIL"
+    assert "approval" not in report

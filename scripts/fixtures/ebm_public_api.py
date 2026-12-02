@@ -520,7 +520,10 @@ def train(
     dataset: dict[str, str],
     policy: dict[str, Any],
     report: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    *,
+    tracking_origin: str,
+    bundle_cache: Path,
+) -> dict[str, Any]:
     route = WEB + "/training"
     with scenario(report, "S06") as observed:
         recipe = public(
@@ -567,6 +570,7 @@ def train(
         observed["job_id"] = job
         status = advertised(admitted["status_url"], f"{route}/jobs/{job}")
     with scenario(report, "S07") as observed:
+        observed.update(stage="training", job_id=job)
         final = wait_state(
             producer,
             status,
@@ -600,10 +604,19 @@ def train(
         metrics = public(producer, "GET", status + "/metrics")
         match(metrics, {"job_id": job, "attempt_id": attempt_id, "status": "recorded"}, "METRICS")
         require(len(metrics["samples"]) == spec["training"]["epochs"], "METRICS_EPOCHS")
+        report["training"] = {
+            "job_id": job,
+            "attempt_id": attempt_id,
+            "number": attempt["number"],
+            "spec_digest": spec_digest,
+            "recipe": RECIPE,
+            "resource_profile_id": "cpu-ebm-v1",
+        }
 
+        observed["stage"] = "model_binding"
         binding_id = safe(final["model_binding_id"])
         binding_path = f"{WEB}/model_registry/bindings/{binding_id}"
-        binding = public(producer, "GET", binding_path)
+        binding = object_json(public(producer, "GET", binding_path))
         match(binding, {"binding_id": binding_id}, "MODEL_BINDING_ID")
         safe(binding["manifest_digest"], SHA)
         model_lineage = public(producer, "GET", binding_path + "/lineage")
@@ -637,15 +650,9 @@ def train(
             "model_version": safe(binding["model_version"]),
             "run_id": binding["run_id"],
         }
-        report["training"] = {
-            "job_id": job,
-            "attempt_id": attempt_id,
-            "number": attempt["number"],
-            "spec_digest": spec_digest,
-            "recipe": RECIPE,
-            "resource_profile_id": "cpu-ebm-v1",
-        }
-    return binding, spec, metrics
+        observed["stage"] = "mlflow_tracking"
+        verify_tracking(tracking_origin, binding, spec, metrics, bundle_cache, report, observed)
+    return binding
 
 
 def verify_tracking(
@@ -655,95 +662,89 @@ def verify_tracking(
     metrics: dict[str, Any],
     cache: Path,
     report: dict[str, Any],
+    observed: dict[str, Any],
 ) -> None:
     from mlflow import MlflowClient
 
-    with scenario(report, "S07") as observed:
-        observed["last_observed_state"] = "SUCCEEDED"
-        run_id = binding["run_id"]
-        remote = MlflowClient(tracking_uri=origin, registry_uri=origin)
-        run = asyncio.run(wait_run_finished(remote, run_id))
-        require(
-            run.info.status == "FINISHED" and run.info.run_id == run_id, "MLFLOW_RUN_NOT_FINISHED"
-        )
-        match(
-            run.data.tags,
-            {
-                "training_job_id": spec["job_id"],
-                "attempt_id": metrics["attempt_id"],
-                "spec_digest": spec["spec_digest"],
-                "dataset_digest": spec["dataset"]["content_digest"],
-                "dataset_version": spec["dataset"]["version"],
-                "experiment_history_contract": "v1",
-            },
-            "MLFLOW_TAG_LINEAGE",
-        )
-        match(
-            run.data.params,
-            {
-                "recipe.id": RECIPE["id"],
-                "model.architecture": "ebm_cnn_v1",
-                "training.resource_profile": spec["resource_profile_id"],
-                "training.epochs": str(spec["training"]["epochs"]),
-            },
-            "MLFLOW_RESOLVED_PARAMS",
-        )
-        expected: dict[str, list[tuple[int, float]]] = {}
-        for sample in metrics["samples"]:
-            for key, value in sample["values"].items():
-                require(math.isfinite(value), "NONFINITE_TRAINING_METRIC")
-                expected.setdefault(key, []).append((sample["step"], value))
-        require(expected and set(run.data.metrics) == set(expected), "MLFLOW_METRIC_KEYS")
-        for key, samples in expected.items():
-            points = remote.get_metric_history(run_id, key)
-            require(
-                sorted((point.step, point.value) for point in points) == samples, "MLFLOW_METRICS"
-            )
-        version = remote.get_model_version(binding["registered_name"], binding["model_version"])
-        artifact = f"runs:/{run_id}/bundle"
-        require(
-            version.run_id == run_id
-            and str(version.version) == binding["model_version"]
-            and version.source in (artifact, run.info.artifact_uri.rstrip("/") + "/bundle"),
-            "MLFLOW_REGISTERED_ARTIFACT",
-        )
-        match(
-            version.tags,
-            {
-                "attempt_id": metrics["attempt_id"],
-                "manifest_digest": binding["manifest_digest"],
-            },
-            "MLFLOW_MODEL_VERSION_TAGS",
-        )
-        cache.mkdir()
-        directory = BundleMaterializer(cache, origin).materialize(
-            artifact, binding["manifest_digest"]
-        )
-        manifest = verify_bundle(directory, binding["manifest_digest"])
-        match(
-            manifest["producer"],
-            {
-                "job_id": spec["job_id"],
-                "attempt_id": metrics["attempt_id"],
-            },
-            "MODEL_ARTIFACT_PRODUCER",
-        )
-        match(
-            manifest["lineage"],
-            {
-                "training_spec_digest": spec["spec_digest"],
-                "dataset_digest": spec["dataset"]["content_digest"],
-            },
-            "MODEL_ARTIFACT_LINEAGE",
-        )
-        report["tracking"] = {
-            "run_id": run_id,
-            "status": "FINISHED",
-            "parameter_count": len(run.data.params),
-            "metric_keys": len(expected),
-            "metric_points": sum(map(len, expected.values())),
-            "verified_bundle_digest": binding["manifest_digest"],
-        }
+    run_id = binding["run_id"]
+    remote = MlflowClient(tracking_uri=origin, registry_uri=origin)
+    run = asyncio.run(wait_run_finished(remote, run_id))
+    require(run.info.status == "FINISHED" and run.info.run_id == run_id, "MLFLOW_RUN_NOT_FINISHED")
+    match(
+        run.data.tags,
+        {
+            "training_job_id": spec["job_id"],
+            "attempt_id": metrics["attempt_id"],
+            "spec_digest": spec["spec_digest"],
+            "dataset_digest": spec["dataset"]["content_digest"],
+            "dataset_version": spec["dataset"]["version"],
+            "experiment_history_contract": "v1",
+        },
+        "MLFLOW_TAG_LINEAGE",
+    )
+    match(
+        run.data.params,
+        {
+            "recipe.id": RECIPE["id"],
+            "model.architecture": "ebm_cnn_v1",
+            "training.resource_profile": spec["resource_profile_id"],
+            "training.epochs": str(spec["training"]["epochs"]),
+        },
+        "MLFLOW_RESOLVED_PARAMS",
+    )
+    expected: dict[str, list[tuple[int, float]]] = {}
+    for sample in metrics["samples"]:
+        for key, value in sample["values"].items():
+            require(math.isfinite(value), "NONFINITE_TRAINING_METRIC")
+            expected.setdefault(key, []).append((sample["step"], value))
+    require(expected and set(run.data.metrics) == set(expected), "MLFLOW_METRIC_KEYS")
+    for key, samples in expected.items():
+        points = remote.get_metric_history(run_id, key)
+        require(sorted((point.step, point.value) for point in points) == samples, "MLFLOW_METRICS")
+    version = remote.get_model_version(binding["registered_name"], binding["model_version"])
+    artifact = f"runs:/{run_id}/bundle"
+    require(
+        version.run_id == run_id
+        and str(version.version) == binding["model_version"]
+        and version.source in (artifact, run.info.artifact_uri.rstrip("/") + "/bundle"),
+        "MLFLOW_REGISTERED_ARTIFACT",
+    )
+    match(
+        version.tags,
+        {
+            "attempt_id": metrics["attempt_id"],
+            "manifest_digest": binding["manifest_digest"],
+        },
+        "MLFLOW_MODEL_VERSION_TAGS",
+    )
+    report["tracking"] = {
+        "run_id": run_id,
+        "status": "FINISHED",
+        "parameter_count": len(run.data.params),
+        "metric_keys": len(expected),
+        "metric_points": sum(map(len, expected.values())),
+    }
+    observed["stage"] = "model_bundle"
+    cache.mkdir()
+    directory = BundleMaterializer(cache, origin).materialize(artifact, binding["manifest_digest"])
+    manifest = verify_bundle(directory, binding["manifest_digest"])
+    match(
+        manifest["producer"],
+        {
+            "job_id": spec["job_id"],
+            "attempt_id": metrics["attempt_id"],
+        },
+        "MODEL_ARTIFACT_PRODUCER",
+    )
+    match(
+        manifest["lineage"],
+        {
+            "training_spec_digest": spec["spec_digest"],
+            "dataset_digest": spec["dataset"]["content_digest"],
+        },
+        "MODEL_ARTIFACT_LINEAGE",
+    )
+    report["tracking"]["verified_bundle_digest"] = binding["manifest_digest"]
 
 
 def governance(
@@ -814,6 +815,17 @@ def governance(
             },
         )
     with scenario(report, "S09"):
+        identity = fields(binding, ("registered_name", "model_version"))
+        discovered = one(
+            public(reviewer, "GET", WEB + "/model_registry/bindings", params=identity),
+            binding_id=binding["binding_id"],
+        )
+        match(
+            discovered,
+            {**identity, "manifest_digest": binding["manifest_digest"]},
+            "APPROVAL_BINDING_DISCOVERY",
+        )
+        binding_digest = safe(discovered["binding_digest"], SHA)
         saved = single_mutation(
             reviewer,
             route + "/approvals",
@@ -828,7 +840,7 @@ def governance(
             **approval,
             "model_binding_id": binding["binding_id"],
             "report_digest": receipt,
-            "binding_digest": safe(saved["binding_digest"], SHA),
+            "binding_digest": binding_digest,
         }
         match(
             saved,

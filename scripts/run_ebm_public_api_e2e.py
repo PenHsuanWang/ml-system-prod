@@ -39,7 +39,6 @@ from scripts.fixtures.ebm_public_api import (
     scenario,
     train,
     url_request,
-    verify_tracking,
     wait_ready,
 )
 from scripts.prepare_backend_acceptance import SERVICES, ready, service_states
@@ -539,8 +538,14 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
         dataset, held_out = build_dataset(
             producer, snapshots, stack.runtime, tenant, dataset_id, report
         )
-        binding, spec, metrics = train(producer, dataset, policy, report)
-        verify_tracking(tracking, binding, spec, metrics, stack.work / "bundle-readback", report)
+        binding = train(
+            producer,
+            dataset,
+            policy,
+            report,
+            tracking_origin=tracking,
+            bundle_cache=stack.work / "bundle-readback",
+        )
         reviewer = roles["reviewer"]
         deployer = roles["deployer"]
         approval = governance(
@@ -599,7 +604,7 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
         report["scenarios"]["S15"] = {
             "status": "PASS",
             "verified": "admission_replay_and_conflicts",
-            "regression": "nonidempotent transport-loss readback; no retry",
+            "referenced_regression": "nonidempotent transport-loss readback; no retry",
         }
 
 
@@ -613,6 +618,12 @@ def failure(report: dict[str, Any], stage: str, error: BaseException) -> None:
         None,
     )
     category = FAILURE_CATEGORIES.get(failed, stage) if failed else stage
+    if failed == "S07":
+        category = {
+            "training": "TRAINING_FAILURE",
+            "model_binding": "MODEL_BINDING_VERIFICATION_FAILURE",
+            "model_bundle": "MODEL_BUNDLE_VERIFICATION_FAILURE",
+        }.get(report["scenarios"][failed].get("stage"), category)
     code = str(error) if isinstance(error, Failure) else type(error).__name__
     if code.endswith("_STORAGE_EXHAUSTED"):
         category = "RESOURCE_LIMITATION"

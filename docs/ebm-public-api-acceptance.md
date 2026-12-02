@@ -43,6 +43,8 @@ The suite complements the existing source-disable and unauthorized/unpublished s
 
 Read the report's scenario IDs, status, last state, image IDs, operation exits, and resource/digest chain. All 20 must pass for C2. Exit 0 from rendering only proves Compose configuration. A full failed check exits 1, a missing prerequisite exits 2. Actual runtime OpenAPI digests describe the HTTP documents observed here. Formal release provenance continues to use the WP-0 OpenAPI exporter. MLflow tracking is inspected read-only. No published artifacts are modified.
 
+S07 passes after training, binding discovery, MLflow verification and bundle verification all finish. On failure its `stage` identifies the interrupted check, and the report retains earlier observations. S09 obtains the authoritative binding digest from Management's filtered governance discovery and checks it against both approval responses. The S15–S19 references identify complementary regression coverage. Record any independent pytest execution separately from the runtime scenario results.
+
 Default cleanup removes only the randomized project and its own private work directory. Build images and cache follow the disposable daemon's normal lifecycle. If cleanup fails, the private work directory adjacent to the report is retained. After confirming the exact recorded project and the single matching `.ml-c2-…` directory, run this recovery command from the **same checkout**, supplying the corresponding original ports. Preserve private permission on the env file. The placeholder lookup URI is for config interpolation during teardown only.
 
 ```bash
