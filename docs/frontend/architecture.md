@@ -2,7 +2,7 @@
 
 This document defines the implemented **FE-PR04 Application Shell** architecture, workspace and route inventory, capability-aware navigation, shared presentation components, session integration, Agent B feature integration handoff, and current limitations. For reusable workflow hooks, domain job observation, protected cache invalidation, configuration schemas, resource pickers, and mutation safety (FE-PR05), see [resource-workflow-foundation.md](resource-workflow-foundation.md). For low-level HTTP transport, proxy routing, OpenAPI generation, and session security contracts, see [integration-contract.md](integration-contract.md). For M1 real-HTTP spike evidence, see [browser-integration-spike.md](browser-integration-spike.md).
 
-> **Qualification Status Note:** FE-PR04 is implemented on an isolated feature branch (`feature/frontend-application-shell`) as an **`UNQUALIFIED`** pre-gate foundation while formal M1 Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain pending. All visual tokens and routing choices are intentionally reversible and add zero new npm dependencies.
+> **Qualification Status Note:** FE-PR04 has been merged into `master` via PR #46 (`652327b74339b840d0466e6cf3c108f174800e24`) under owner authorization, but remains **`UNQUALIFIED`** until formal M1/M2 real Compose Nginx browser acceptance (Agent C) and human IA/wireframe sign-off are supported by actual runtime evidence. All visual tokens and routing choices are intentionally reversible and add zero new npm dependencies.
 
 ## 1. High-level Architecture & Workspace Boundaries
 

@@ -38,11 +38,12 @@ Implemented in [jobObservation.ts](../../frontend/src/shared/observation/jobObse
 
 ### Key Guarantees & Authorization-Loss Fix
 
-- Non-overlapping TanStack Query polling using `executeReadWithRetry` as the single retry owner.
+- Non-overlapping TanStack `QueryObserver` polling (`BoundedJobObservationController` + `useBoundedJobObservation`) using `executeReadWithRetry` as the single retry owner.
+- Synchronous context isolation: switching `resourceId` or `session.epoch` immediately cancels prior queries and clears previous timelines, `statusUrl`, `lastObservedIso`, `stopReason`, and latched auth failures before paint (zero stale-render frame).
 - Hard observation budget timer aborts in-flight status reads locally without ever calling backend `/cancel` or marking timeout as backend job failure.
 - `Retry-After` is never shortened and never scheduled at or beyond the remaining observation budget.
 - Unknown states stop fail-closed (`stopReason: "unknown_state"`).
-- **Authorization-loss defect fixed:** When a subsequent status poll returns `401`, `403`, or `404` (tenant/owner visibility loss), `useBoundedJobObservation` immediately suppresses `detail`, `summary`, `lastObservedIso`, and `timeline`, latches the sanitized error banner, and purges the cached query entry via `queryClient.removeQueries({ queryKey, exact: true })`.
+- **Authorization-loss defect & resume recovery:** When a status poll returns `401`, `403`, or `404` (tenant/owner visibility loss), `BoundedJobObservationController` immediately suppresses `detail`, `summary`, `lastObservedIso`, and `timeline`, latches the sanitized error banner, and evicts the cached entry via `queryClient.removeQueries({ queryKey, exact: true })`. Calling `resume()` validates an active session and non-null `resourceId` first and keeps protected data suppressed until a fresh, authorized, identity-matching response succeeds.
 
 ## 3. Protected Query & Invalidation Conventions (FE05-T02)
 
@@ -68,23 +69,28 @@ Implemented in [configurationSchema.ts](../../frontend/src/shared/schema/configu
 
 All existing security limits remain enforced fail-closed (`MAX_SCHEMA_BYTES = 262,144`, `MAX_SCHEMA_NODES = 2,000`, `MAX_SCHEMA_DEPTH = 24`, `MAX_REF_DEPTH = 16`, `MAX_REF_EXPANSIONS = 2,000`, local `#/$defs/...` refs only, cycle detection, unsupported keywords such as `format`/`oneOf`/`anyOf`/`uniqueItems` rejected, finite numbers enforced, UTF-8 byte limit enforced before Ajv).
 
+`ConfigSchemaEditor` preserves exact raw user input without silent coercion (empty numeric inputs are never converted to `0`, empty comma-separated array entries are rejected rather than dropped, and invalid boolean tokens are rejected rather than coerced to `false`); incomplete or invalid structured inputs are recorded in `ConfigurationDraft.incompleteFields`, blocking `evaluateConfigDraft().canSubmit` until repaired.
+
+> **Verification Evidence Note:** Builder (`1.0.0`, `2.0.0`) and Training Recipe (`mlp_v1`, `ebm_poc_replay_v1`) schemas are verified in unit tests against both source-derived fixtures and live Python DTO schema generation (`BuildRequest.model_json_schema()`, `TrainingIntent.model_json_schema()`, `EBMTrainingIntent.model_json_schema()`). Those checks verify DTO contract alignment locally and do **not** replace live runtime HTTP schema observation through Compose Nginx (owned by Agent C).
+
 ## 5. Resource Picker & Context Handoff (FE05-T04)
 
 Implemented in [contextHandoff.ts](../../frontend/src/shared/workflow/contextHandoff.ts) and [ResourcePicker.tsx](../../frontend/src/shared/ui/ResourcePicker.tsx), with [LifecycleOverviewPage.tsx](../../frontend/src/features/overview/LifecycleOverviewPage.tsx) refactored to consume the shared URL context parser.
 
-- **Domain-preserving immutable references (`ResourceRef`):** Explicit discriminated union (`SourceVersionRef`, `RawSnapshotRef`, `DatasetVersionRef`, `BuilderVersionRef`, `RecipeVersionRef`, `ModelBindingRef`, `EvaluationResultRef`, `ApprovalRecordRef`, `PredictionEndpointRef`) retaining exact backend identity/digest fields and rejecting mutable `"latest"` dataset versions.
+- **Domain-preserving immutable references (`ResourceRef`):** Explicit discriminated union (`SourceVersionRef`, `RawSnapshotRef`, `DatasetVersionRef`, `BuilderVersionRef`, `RecipeVersionRef`, `ModelBindingRef`, `EvaluationResultRef`, `ApprovalRecordRef`, `PredictionEndpointRef`) retaining exact backend identity/digest fields and rejecting mutable `"latest"` dataset versions. Compact display summaries (`formatResourceRefSummary`) are strictly separated from validated, untruncated copyable references (`formatCopyableResourceRef` / `buildCopyableRoleHandoffText`).
 - **Controlled `ResourcePicker`:** Reuses `ResourceTable` (preserving pagination footers on zero-row pages), supports single or multi-select, displays domain-supplied `ResourceEligibility` without inferring eligibility from labels, and never auto-selects `"latest"`.
-- **Safe handoff URLs & readback:** `buildValidatedHandoffUrl()` enforces `parseInternalLocation()` + `validateReturnTo()`; `parseUnverifiedContextParams()` always sets `requiresReadbackVerification: true`; `evaluateHandoffReadback()` detects missing/stale (`404`/`403`) or incompatible resources fail-closed.
+- **Safe handoff URLs & mandatory identity readback:** `buildValidatedHandoffUrl()` enforces `parseInternalLocation()` + `validateReturnTo()`; `parseUnverifiedContextParams()` always sets `requiresReadbackVerification: true`; `evaluateHandoffReadback()` checks readback errors (`401` -> `unauthorized`, `403` -> `forbidden`, `404` -> `not_found`, `503`/`429` -> `unavailable`, other -> `error`) **before** inspecting cached detail and requires a consumer-supplied `verifyIdentity(detail)` check (with ready-to-use domain verifiers such as `verifyRawSnapshotIdentity`, `verifyDatasetVersionIdentity`, `verifyModelBindingIdentity`, `verifyPredictionEndpointIdentity`).
 
 ## 6. Mutation Safety & Idempotency (FE05-T05)
 
-Implemented in [mutationSafety.ts](../../frontend/src/shared/mutation/mutationSafety.ts) and [useSafeMutation.ts](../../frontend/src/shared/mutation/useSafeMutation.ts) directly over [retryPolicy.ts](../../frontend/src/shared/retry/retryPolicy.ts):
+Implemented in [mutationSafety.ts](../../frontend/src/shared/mutation/mutationSafety.ts) and [useSafeMutation.ts](../../frontend/src/shared/mutation/useSafeMutation.ts) (`SafeMutationController` + `useSafeMutation`) directly over [retryPolicy.ts](../../frontend/src/shared/retry/retryPolicy.ts):
 
-- **Synchronous double-submit mutex (`InFlightMutationGuard`):** Blocks duplicate rapid clicks before React state commits and prevents stale execution tokens from unlocking a newer execution.
-- **Session-bound `IdempotentIntentTracker`:** Applies `Idempotency-Key` strictly to `ingestion.submit`, `dataset_build.submit`, and `training.submit` (`OPERATION_RETRY_POLICIES[op].usesIdempotencyKey === true`). Preserves the exact original key and canonical payload for permitted replay, issues a fresh key whenever the payload changes, enforces Training's 86,400s default retention without assuming universal TTLs or infinite retention, and clears protected payloads on session/tenant/actor change.
+- **Synchronous double-submit mutex (`InFlightMutationGuard`):** Blocks duplicate rapid clicks before React state commits, wraps serialization/cloning/intent-preparation inside `try/finally` so errors can never permanently lock the mutex, and prevents stale execution tokens from unlocking newer executions.
+- **Immutable submission snapshots (`captureImmutableSubmissionSnapshot`):** Deep-clones and serializes payloads before sending so post-submit draft mutations cannot corrupt the transmitted or replayed request.
+- **Unresolved ambiguous-outcome recovery guard:** After an ambiguous failure (`timeout`, `network`, `aborted`, `502`/`503`/`504`), ordinary `submit()` and generic `reset()` are blocked (`RECOVERY_REQUIRED` for non-idempotent ops; `AMBIGUOUS_INTENT_UNRESOLVED` for modified idempotent drafts) until the consumer explicitly reconciles via `resolveAmbiguousOutcome(resolution)` (`confirmed_applied`, `confirmed_not_applied`, or `abandoned_after_review` with non-empty note) or executes a permitted exact `replayLastIntent()`.
+- **Session-bound `IdempotentIntentTracker`:** Applies `Idempotency-Key` strictly to `ingestion.submit`, `dataset_build.submit`, and `training.submit` (`OPERATION_RETRY_POLICIES[op].usesIdempotencyKey === true`), enforces Training's 86,400s default retention, and clears protected payloads on session/tenant/actor change.
 - **Non-idempotent operations:** `source.register`, `source.register_version`, `training.cancel`, `ingestion.cancel`, `model.approve`, `deployment.create`, `deployment.rollback`, and `prediction.predict` never receive `Idempotency-Key` and forbid blind replay after ambiguous timeouts.
-- **HTTP 202 vs. completion:** `classifyMutationSuccess()` separates `accepted_async` (`202` with `jobId`/`statusUrl`) from synchronous `completed` (`200`/`201`/`204`).
-- **Ambiguous outcome recovery:** Timeouts, network errors, aborts, and `502`/`503`/`504` classify as `"ambiguous"` with operation-specific `recoveryGuidance` rather than falsely claiming failure or success.
+- **HTTP 202 vs. completion & separated post-processing errors:** `classifyMutationSuccess()` separates `accepted_async` (`202` with `jobId`/`statusUrl`) from synchronous `completed` (`200`/`201`/`204`). Cache invalidation errors run in an isolated `try/catch` and report `postProcessingError` without negating confirmed backend success.
 
 ## 7. Sanitized Diagnostics & Role Handoff (FE05-T06)
 
@@ -97,23 +103,23 @@ Implemented in [mutationSafety.ts](../../frontend/src/shared/mutation/mutationSa
 
 | # | Capability | Source Path | Public Exports | Consumers | Key Notes / Limitations |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Bounded job observation | `frontend/src/shared/observation/useBoundedJobObservation.ts` | `useBoundedJobObservation`, `UseBoundedJobObservationOptions`, `BoundedJobObservationState` | B2, B3, B4, B6 | Built on TanStack Query + `executeReadWithRetry`; purges cache and timeline on 401/403/404 |
+| 1 | Bounded job observation | `frontend/src/shared/observation/useBoundedJobObservation.ts` | `BoundedJobObservationController`, `useBoundedJobObservation`, `UseBoundedJobObservationOptions`, `BoundedJobObservationState` | B2, B3, B4, B6 | Built on TanStack `QueryObserver` + `executeReadWithRetry`; synchronous context reset, purges cache on 401/403/404, latches denial across `resume()` until fresh read succeeds |
 | 2 | Domain observation policies | `frontend/src/shared/observation/jobObservation.ts` | `TRAINING_JOB_OBSERVATION_POLICY`, `INGESTION_JOB_OBSERVATION_POLICY`, `DATASET_BUILD_OBSERVATION_POLICY`, `DEPLOYMENT_OBSERVATION_POLICY`, `evaluateBoundedObservationDecision`, `resolveObservationVisibility` | B2, B3, B4, B6 | Verified against backend models; unknown states stop fail-closed |
 | 3 | Protected query keys & states | `frontend/src/shared/query/queryConventions.ts` | `PROTECTED_RESOURCE_SCOPES`, `buildScopedProtectedQueryKey`, `buildProtectedResourcePrefix`, `resolveProtectedQueryViewState` | B1–B6 | Scoped by profile, epoch, tenant, actor, service, resource; never turns 403/404 into empty |
-| 4 | Targeted invalidation | `frontend/src/shared/query/queryConventions.ts` | `invalidateProtectedScopes`, `purgeProtectedQueryOnAuthLoss` | B2–B6 | Epoch-fenced via `runIfEpochCurrent`; never runs global invalidation |
-| 5 | Schema prep & config validation | `frontend/src/shared/schema/configurationSchema.ts` | `prepareConfigurationSchema`, `createConfigDraftFromExample`, `updateConfigDraftField`, `updateConfigDraftRawText`, `evaluateConfigDraft` | B3, B4 | Supports `"direct"` (Builder) & `"wrapped_spec"` (Recipe); cross-field Pydantic validators remain backend-enforced |
-| 6 | Structured form editor | `frontend/src/shared/ui/ConfigSchemaEditor.tsx` | `ConfigSchemaEditor` (also via `shared/ui`) | B3, B4 | Fixed `const` fields are read-only; never auto-submits |
+| 4 | Targeted invalidation | `frontend/src/shared/query/queryConventions.ts` | `invalidateProtectedScopes`, `purgeProtectedQueryOnAuthLoss` | B2–B6 | Epoch-fenced via `runIfEpochCurrent`; uses `removeQueries` for v5 cache eviction |
+| 5 | Schema prep & config validation | `frontend/src/shared/schema/configurationSchema.ts` | `prepareConfigurationSchema`, `createConfigDraftFromExample`, `updateConfigDraftField`, `updateConfigDraftRawText`, `setConfigDraftFieldError`, `evaluateConfigDraft` | B3, B4 | Supports `"direct"` (Builder) & `"wrapped_spec"` (Recipe); tracks `incompleteFields` to block submit on empty/invalid inputs |
+| 6 | Structured form editor | `frontend/src/shared/ui/ConfigSchemaEditor.tsx` | `ConfigSchemaEditor`, `parseStrictNumericInput`, `parseStrictBooleanToken`, `parseStrictScalarArrayInput`, `applyStructuredInputChange` | B3, B4 | Fixed `const` fields read-only; zero silent numeric/array/boolean coercion; never auto-submits |
 | 7 | Validated JSON fallback | `frontend/src/shared/ui/ConfigSchemaEditor.tsx` | `ConfigSchemaEditor` (`Validated Raw JSON` mode) | B3, B4 | Automatic fallback for EBM 2D arrays (`kernel_sizes`, `strides`); strict Ajv validation remains active |
 | 8 | Resource selection | `frontend/src/shared/ui/ResourcePicker.tsx` | `ResourcePicker`, `ResourceEligibility` (also via `shared/ui`) | B2–B6 | Preserves empty-page pagination footer; requires domain-supplied eligibility |
-| 9 | Immutable resource refs | `frontend/src/shared/workflow/contextHandoff.ts` | `ResourceRef` union, `isValidImmutableResourceRef`, `formatResourceRefSummary` | B2–B6 | Preserves domain-specific digests/versions; rejects `"latest"` dataset versions |
-| 10 | Context handoff | `frontend/src/shared/workflow/contextHandoff.ts` | `buildValidatedHandoffUrl`, `parseUnverifiedContextParams`, `buildUpdatedJobSelectionUrl`, `evaluateHandoffReadback` | B2–B6 | Always requires readback verification; never auto-executes next stage |
-| 11 | Mutation execution hook | `frontend/src/shared/mutation/useSafeMutation.ts` | `useSafeMutation`, `UseSafeMutationOptions`, `SafeMutationHandle` | B2–B6 | Epoch-fenced, aborts on unmount/session change, supports explicit `invalidationTargets` |
-| 12 | Idempotency intent | `frontend/src/shared/mutation/mutationSafety.ts` | `IdempotentIntentTracker`, `generateIdempotencyKey`, `isIdempotentSubmissionOperation` | B2, B3, B4 | Strictly limited to `ingestion.submit`, `dataset_build.submit`, `training.submit` |
-| 13 | Duplicate-submit mutex | `frontend/src/shared/mutation/mutationSafety.ts` | `InFlightMutationGuard` | B2–B6 | Synchronous lock independent of React state batching |
-| 14 | Outcome classification | `frontend/src/shared/mutation/mutationSafety.ts` | `classifyMutationSuccess`, `classifyMutationFailure`, `getMutationPolicy` | B2–B6 | Separates `202` (`accepted_async`) from `completed` and `ambiguous` |
-| 15 | Sanitized diagnostics & role handoff | `frontend/src/shared/diagnostics/diagnostics.ts`, `frontend/src/shared/ui/RoleHandoffCard.tsx` | `buildSanitizedDiagnosticSummary`, `buildDiagnosticFromApiFailure`, `RoleHandoffCard`, `DiagnosticReference` | B1–B6 | Strict field allowlist + secret/host redaction; explicit Operator CLI boundary |
+| 9 | Immutable resource refs | `frontend/src/shared/workflow/contextHandoff.ts` | `ResourceRef` union, `isValidImmutableResourceRef`, `formatResourceRefSummary`, `formatCopyableResourceRef`, `buildCopyableRoleHandoffText` | B2–B6 | Compact display summary separated from full untruncated copyable ref (complete 64-char digests); rejects `"latest"` |
+| 10 | Context handoff & readback | `frontend/src/shared/workflow/contextHandoff.ts` | `buildValidatedHandoffUrl`, `parseUnverifiedContextParams`, `buildUpdatedJobSelectionUrl`, `evaluateHandoffReadback`, `verifyRawSnapshotIdentity`, `verifyDatasetVersionIdentity`, `verifyModelBindingIdentity`, `verifyPredictionEndpointIdentity`, `verifySourceVersionIdentity`, `verifyEvaluationIdentity`, `verifyApprovalIdentity` | B2–B6 | Checks readback errors before `detail`; requires explicit `verifyIdentity(detail)`; never auto-executes |
+| 11 | Mutation execution hook | `frontend/src/shared/mutation/useSafeMutation.ts` | `SafeMutationController`, `useSafeMutation`, `UseSafeMutationOptions`, `SafeMutationHandle`, `SafeMutationSnapshot` | B2–B6 | Blocks ordinary `submit()` & `reset()` while ambiguous recovery is unresolved; exposes `resolveAmbiguousOutcome()`; separates `postProcessingError` |
+| 12 | Idempotency intent | `frontend/src/shared/mutation/mutationSafety.ts` | `IdempotentIntentTracker`, `captureImmutableSubmissionSnapshot`, `generateIdempotencyKey`, `isIdempotentSubmissionOperation` | B2, B3, B4 | Strictly limited to `ingestion.submit`, `dataset_build.submit`, `training.submit`; blocks silent discard of unresolved ambiguous intents |
+| 13 | Duplicate-submit mutex | `frontend/src/shared/mutation/mutationSafety.ts` | `InFlightMutationGuard` | B2–B6 | Synchronous lock guaranteed to release in `finally` across serialization/intent/request failures |
+| 14 | Outcome classification | `frontend/src/shared/mutation/mutationSafety.ts` | `classifyMutationSuccess`, `classifyMutationFailure`, `getMutationPolicy`, `AmbiguousRecoveryResolution` | B2–B6 | Separates `202` (`accepted_async`) from `completed` and `ambiguous` (`requiresRecovery: true`) |
+| 15 | Sanitized diagnostics & role handoff | `frontend/src/shared/diagnostics/diagnostics.ts`, `frontend/src/shared/ui/RoleHandoffCard.tsx` | `buildSanitizedDiagnosticSummary`, `buildDiagnosticFromApiFailure`, `RoleHandoffCard`, `DiagnosticReference` | B1–B6 | Strict field allowlist + secret/host redaction; untruncated copyable refs; explicit Operator CLI boundary |
 
-### 8.2 Minimal Usage Pattern (e.g., B3 Dataset Build / B4 Training Submission)
+### 8.2 Minimal Usage Pattern (e.g., B4 Training Submission & B5 Governance Recovery)
 
 ```ts
 // 1. Prepare runtime schema & lossless draft
@@ -126,16 +132,22 @@ const [draft, setDraft] = useState(() =>
   createConfigDraftFromExample(recipeDetail.submit_example, prepared.schemaIdentity),
 );
 
-// 2. Wire safe mutation with synchronous double-submit protection & targeted invalidation
+// 2. Wire safe mutation with synchronous double-submit protection, immutable snapshot & recovery guard
 const mutation = useSafeMutation({
   session,
   queryCache: runtime.queryCache,
   service: "management",
   operation: "training.submit",
-  executeRequest: (body, ctx) => submitTrainingJob(body, ctx.idempotencyKey!, ctx.signal),
+  executeRequest: (body, ctx) =>
+    submitTrainingJob(body, ctx.idempotencyKey!, ctx.signal, ctx.serializedPayload),
   extractAsyncHandle: (res) => ({ jobId: res.job_id, statusUrl: res.status_url }),
   invalidationTargets: [PROTECTED_RESOURCE_SCOPES.trainingJobs],
 });
+// If mutation.requiresRecovery is true after an ambiguous outcome:
+// - Idempotent op: call mutation.replayLastIntent() OR reconcile via mutation.resolveAmbiguousOutcome(...)
+// - Non-idempotent op (e.g. model.approve): read authoritative backend state, then call
+//   mutation.resolveAmbiguousOutcome({ kind: "confirmed_applied", data }) or
+//   mutation.resolveAmbiguousOutcome({ kind: "confirmed_not_applied" }).
 
 // 3. After HTTP 202 accepted_async, observe with domain policy
 const obs = useBoundedJobObservation({
@@ -145,7 +157,11 @@ const obs = useBoundedJobObservation({
   resourceId: mutation.outcome.kind === "accepted_async" ? mutation.outcome.jobId : null,
   policy: TRAINING_JOB_OBSERVATION_POLICY,
   readStatus: ({ resourceId, advertisedStatusUrl, signal, timeoutMs }) =>
-    runtime.managementClient.getTrainingJob(resourceId, { signal, timeoutMs, advertisedUrl: advertisedStatusUrl }),
+    runtime.managementClient.getTrainingJob(resourceId, {
+      signal,
+      timeoutMs,
+      ...(advertisedStatusUrl ? { advertisedUrl: advertisedStatusUrl } : {}),
+    }),
 });
 ```
 

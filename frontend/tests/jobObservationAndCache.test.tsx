@@ -16,7 +16,12 @@ import {
   INGESTION_JOB_OBSERVATION_POLICY,
   resolveObservationVisibility,
   TRAINING_JOB_OBSERVATION_POLICY,
+  type TrainingJobObservable,
 } from "../src/shared/observation/jobObservation";
+import {
+  BoundedJobObservationController,
+  type BoundedStatusReadResult,
+} from "../src/shared/observation/useBoundedJobObservation";
 import {
   buildProtectedResourcePrefix,
   buildScopedProtectedQueryKey,
@@ -518,6 +523,207 @@ describe("FE05-T01 / T02: Generic bounded job observation, domain policies, auth
       isEmpty: (d) => d.items.length === 0,
     });
     expect(emptyView.kind).toBe("empty");
+
+    runtime.dispose();
+  });
+
+  it("Finding 04: synchronously isolates observation state across Resource A->B->C, session switches, auth-loss resume recovery, and unmount fencing", async () => {
+    const runtime = await createAuthedRuntime("alpha_trainer", "tenant-alpha");
+    const session1 = runtime.sessionManager.getSnapshot();
+    const client1 = runtime.queryCache.getSnapshot().client;
+
+    const makeDetail = (
+      jobId: string,
+      state: string,
+      revision: number,
+      attemptId = "att-1",
+    ): BoundedStatusReadResult<TrainingJobObservable> => ({
+      requestId: `req-${jobId}-r${revision}`,
+      data: {
+        job_id: jobId,
+        state,
+        phase: state.toLowerCase(),
+        revision,
+        attempt_id: attemptId,
+        status_url: `/mgmt/api/v1/training/jobs/${jobId}`,
+      },
+    });
+
+    const flushMicrotasks = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    };
+
+    // 1. Resource A observes RUNNING, then switches to Resource B -> synchronous wipe before B resolves
+    let resolveB!: (res: BoundedStatusReadResult<TrainingJobObservable>) => void;
+    const readStatus = vi.fn<
+      (params: {
+        readonly resourceId: string;
+        readonly advertisedStatusUrl?: string | undefined;
+        readonly signal: AbortSignal;
+        readonly timeoutMs: number;
+      }) => Promise<BoundedStatusReadResult<TrainingJobObservable>>
+    >();
+
+    readStatus.mockResolvedValueOnce(makeDetail("job-A", "RUNNING", 1));
+
+    const controller = new BoundedJobObservationController<TrainingJobObservable>(client1, {
+      session: session1,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: "job-A",
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 60_000,
+    });
+    controller.mount();
+    await flushMicrotasks();
+
+    expect(controller.getSnapshot().detail?.job_id).toBe("job-A");
+    expect(controller.getSnapshot().timeline).toHaveLength(1);
+    expect(controller.getSnapshot().lastObservedIso).not.toBeNull();
+
+    // Switch A -> B: synchronously clears A's timeline, lastObservedIso, and detail BEFORE B resolves!
+    readStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveB = resolve;
+        }),
+    );
+    controller.syncOptions(client1, {
+      session: session1,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: "job-B",
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 60_000,
+    });
+    expect(controller.getSnapshot().detail).toBeNull();
+    expect(controller.getSnapshot().timeline).toEqual([]);
+    expect(controller.getSnapshot().lastObservedIso).toBeNull();
+
+    // Rapid switch B -> C BEFORE B resolves: late B response MUST NOT appear under C!
+    readStatus.mockResolvedValueOnce(makeDetail("job-C", "QUEUED", 1));
+    controller.syncOptions(client1, {
+      session: session1,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: "job-C",
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 60_000,
+    });
+    resolveB(makeDetail("job-B", "RUNNING", 2));
+    await flushMicrotasks();
+
+    expect(controller.getSnapshot().detail?.job_id).toBe("job-C");
+    expect(controller.getSnapshot().timeline.every((e) => e.resourceId === "job-C")).toBe(true);
+    // Advertised status URL from job-A was NOT leaked to job-B or job-C!
+    expect(readStatus.mock.calls[1]![0].advertisedStatusUrl).toBeUndefined();
+    expect(readStatus.mock.calls[2]![0].advertisedStatusUrl).toBeUndefined();
+
+    // 2. Authorization loss (403) after successful read on job-C -> purges cache & suppresses detail/timeline
+    const err403 = new TransportError({
+      kind: "http_error",
+      status: 403,
+      errorCode: "FORBIDDEN",
+      message: "Revoked",
+      requestId: "req-403-c",
+      contentType: "application/json",
+    });
+    readStatus.mockRejectedValueOnce(err403);
+    controller.resume();
+    await flushMicrotasks();
+
+    expect(controller.getSnapshot().suppressProtectedState).toBe(true);
+    expect(controller.getSnapshot().detail).toBeNull();
+    expect(controller.getSnapshot().timeline).toEqual([]);
+    expect(controller.getSnapshot().failure?.status).toBe(403);
+    expect(controller.getSnapshot().stopReason).toBe("auth_or_access_denied");
+
+    // 3. Resume after auth loss: stays suppressed WHILE refetch is in flight, and stays suppressed on failed resume
+    let rejectResume1!: (err: unknown) => void;
+    readStatus.mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectResume1 = rej;
+        }),
+    );
+    controller.resume();
+    expect(controller.getSnapshot().suppressProtectedState).toBe(true);
+    expect(controller.getSnapshot().detail).toBeNull();
+    expect(controller.getSnapshot().failure?.status).toBe(403);
+
+    rejectResume1(err403);
+    await flushMicrotasks();
+    expect(controller.getSnapshot().suppressProtectedState).toBe(true);
+    expect(controller.getSnapshot().detail).toBeNull();
+
+    // 4. Successful authorized resume: clears auth failure and displays fresh detail!
+    readStatus.mockResolvedValueOnce(makeDetail("job-C", "SUCCEEDED", 5));
+    controller.resume();
+    await flushMicrotasks();
+    expect(controller.getSnapshot().suppressProtectedState).toBe(false);
+    expect(controller.getSnapshot().failure).toBeNull();
+    expect(controller.getSnapshot().detail?.state).toBe("SUCCEEDED");
+    expect(controller.getSnapshot().stopReason).toBe("terminal_state");
+
+    // 5. Same resourceId under a DIFFERENT session epoch resets timeline & isolates cache
+    await runtime.sessionManager.logout();
+    await runtime.sessionManager.login(
+      { tenant_id: "tenant-alpha", username: "alpha_trainer", password: "synthetic-password-123" },
+      { requireDiscoveredIdentity: true },
+    );
+    const session2 = runtime.sessionManager.getSnapshot();
+    const client2 = runtime.queryCache.getSnapshot().client;
+    readStatus.mockResolvedValueOnce(makeDetail("job-C", "SUCCEEDED", 5));
+    controller.syncOptions(client2, {
+      session: session2,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: "job-C",
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 60_000,
+    });
+    expect(controller.getSnapshot().timeline).toEqual([]);
+    await flushMicrotasks();
+    expect(controller.getSnapshot().detail?.job_id).toBe("job-C");
+
+    // 6. Missing resourceId or invalid session: resume() issues ZERO reads
+    const callsBeforeInvalidResume = readStatus.mock.calls.length;
+    controller.syncOptions(client2, {
+      session: session2,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: null,
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+    });
+    controller.resume();
+    await flushMicrotasks();
+    expect(readStatus.mock.calls.length).toBe(callsBeforeInvalidResume);
+
+    // 7. Unmount fences late response
+    let resolveLate!: (res: BoundedStatusReadResult<TrainingJobObservable>) => void;
+    readStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    controller.syncOptions(client2, {
+      session: session2,
+      service: "management",
+      resourceKey: "training-job-detail",
+      resourceId: "job-D",
+      policy: TRAINING_JOB_OBSERVATION_POLICY,
+      readStatus,
+    });
+    controller.unmount();
+    resolveLate(makeDetail("job-D", "RUNNING", 1));
+    await flushMicrotasks();
+    expect(controller.getSnapshot().detail).toBeNull();
 
     runtime.dispose();
   });

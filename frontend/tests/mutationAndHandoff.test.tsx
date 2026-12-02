@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { TransportError } from "../src/api/transport/httpClient";
 import { RouterProvider } from "../src/app/router";
+import { createFrontendRuntime } from "../src/app/sessionRuntime";
 import {
   buildDiagnosticFromApiFailure,
   buildSanitizedDiagnosticSummary,
@@ -14,21 +16,79 @@ import {
   IdempotentIntentTracker,
   InFlightMutationGuard,
   isIdempotentSubmissionOperation,
+  type MutationExecutionContext,
 } from "../src/shared/mutation/mutationSafety";
+import { SafeMutationController } from "../src/shared/mutation/useSafeMutation";
+import { PROTECTED_RESOURCE_SCOPES } from "../src/shared/query/queryConventions";
 import { TRAINING_IDEMPOTENCY_RETENTION_MS } from "../src/shared/retry/retryPolicy";
 import { ResourcePicker } from "../src/shared/ui/ResourcePicker";
 import { RoleHandoffCard } from "../src/shared/ui/RoleHandoffCard";
 import {
+  buildCopyableRoleHandoffText,
   buildValidatedHandoffUrl,
   evaluateHandoffReadback,
+  formatCopyableResourceRef,
   formatResourceRefSummary,
   isValidImmutableResourceRef,
   parseUnverifiedContextParams,
+  verifyDatasetVersionIdentity,
+  verifyModelBindingIdentity,
+  verifyRawSnapshotIdentity,
   type DatasetVersionRef,
+  type ModelBindingRef,
   type RawSnapshotRef,
 } from "../src/shared/workflow/contextHandoff";
 
 const ORIGIN = "http://127.0.0.1:8080";
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "X-Request-ID": "req-mut-test" },
+  });
+}
+
+async function createAuthedRuntime() {
+  const runtime = createFrontendRuntime({
+    origin: ORIGIN,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.endsWith("/identity/login")) {
+        return jsonRes({ access_token: "tok-mut-test", token_type: "bearer", expires_in: 900 });
+      }
+      if (url.endsWith("/identity/me")) {
+        return jsonRes({
+          user_id: "u-mut-1",
+          tenant_id: "tenant-alpha",
+          username: "alpha_operator",
+          permissions: ["ml.train", "ml.deploy", "ml.model.approve"],
+        });
+      }
+      return jsonRes({});
+    },
+  });
+  runtime.sessionManager.applyIdentityDiscovery(
+    {
+      service: "management",
+      swagger_url: "/mgmt/docs",
+      redoc_url: "/mgmt/redoc",
+      openapi_url: "/mgmt/openapi.json",
+      capabilities_url: "/mgmt/api/v1/platform/capabilities",
+      identity: {
+        login_url: "/mgmt/api/v1/identity/login",
+        me_url: "/mgmt/api/v1/identity/me",
+        logout_url: "/mgmt/api/v1/identity/logout",
+      },
+      sign_in: "POST /mgmt/api/v1/identity/login",
+    },
+    null,
+  );
+  await runtime.sessionManager.login(
+    { tenant_id: "tenant-alpha", username: "alpha_operator", password: "synthetic-password-123" },
+    { requireDiscoveredIdentity: true },
+  );
+  return runtime;
+}
 
 describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safety, diagnostics, and role handoff", () => {
   it("A2-V18 / A2-V19 / A2-V20 / A2-V30: enforces pinned immutable refs, empty paginated picker continuation, stale handoff readback, and explicit non-auto-executing handoffs", () => {
@@ -84,28 +144,117 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
     expect(emptyPickerHtml).toContain("First Page");
     expect(emptyPickerHtml).toContain("Next Page");
 
-    // A2-V20: URL context is always unverified; stale/missing or incompatible readback fails closed
+    // A2-V20 / Finding 03: Authoritative readback MUST verify identity and evaluate errors BEFORE detail
     const parsedCtx = parseUnverifiedContextParams("?dataset=latest&job=job-123");
     expect(parsedCtx.requiresReadbackVerification).toBe(true);
     expect(parsedCtx.dataset).toBeNull();
     expect(parsedCtx.rejectedKeys).toEqual(["dataset"]);
     expect(parsedCtx.job).toBe("job-123");
 
+    const expectedDataset: DatasetVersionRef = {
+      kind: "dataset_version",
+      dataset_id: "ebm-replay",
+      version: "v1",
+      content_digest: "c".repeat(64),
+    };
+    const matchingDatasetDetail = {
+      dataset_id: "ebm-replay",
+      version: "v1",
+      content_digest: "c".repeat(64),
+      schema_version: "ebm-v1",
+    };
+
+    // 1. Requested resource A with returned resource B -> identity_mismatch
     expect(
       evaluateHandoffReadback({
-        requestedId: "ds-deleted",
+        requestedId: "ebm-replay",
         isPending: false,
-        detail: null,
-        failureStatus: 404,
+        detail: { ...matchingDatasetDetail, dataset_id: "other-dataset" },
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
       }),
-    ).toMatchObject({ status: "stale_or_missing" });
+    ).toMatchObject({ status: "identity_mismatch" });
+
+    // 2. Correct dataset ID with wrong version -> identity_mismatch
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: { ...matchingDatasetDetail, version: "v2" },
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "identity_mismatch" });
+
+    // 3. Content digest mismatch & RawSnapshot manifest_digest mismatch -> identity_mismatch
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: { ...matchingDatasetDetail, content_digest: "d".repeat(64) },
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "identity_mismatch" });
 
     expect(
       evaluateHandoffReadback({
-        requestedId: "ds-wrong-schema",
+        requestedId: validSnap.snapshot_id,
         isPending: false,
-        detail: { schema_version: "mlp-v1" },
-        failureStatus: null,
+        detail: { snapshot_id: validSnap.snapshot_id, manifest_digest: "f".repeat(64) },
+        verifyIdentity: (d) => verifyRawSnapshotIdentity(validSnap, d),
+      }),
+    ).toMatchObject({ status: "identity_mismatch" });
+
+    // 4. 401, 403, 404, and 503 with stale cached detail MUST NEVER return verified
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: matchingDatasetDetail,
+        isError: true,
+        failureStatus: 401,
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "unauthorized" });
+
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: matchingDatasetDetail,
+        isError: true,
+        failureStatus: 403,
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "forbidden" });
+
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: matchingDatasetDetail,
+        isError: true,
+        failureStatus: 404,
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "not_found" });
+
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: matchingDatasetDetail,
+        isError: true,
+        failureStatus: 503,
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      }),
+    ).toMatchObject({ status: "unavailable" });
+
+    // 5. Correct authoritative identity with incompatible configuration -> incompatible
+    expect(
+      evaluateHandoffReadback({
+        requestedId: "ebm-replay",
+        isPending: false,
+        detail: { ...matchingDatasetDetail, schema_version: "mlp-v1" },
+        verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
         checkCompatible: (d) => ({
           compatible: d.schema_version === "ebm-v1",
           reason: "Dataset schema does not match EBM recipe requirement.",
@@ -115,6 +264,35 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
       status: "incompatible",
       reason: "Dataset schema does not match EBM recipe requirement.",
     });
+
+    // 6. Successful authoritative identity + compatibility verification -> verified
+    const verified = evaluateHandoffReadback({
+      requestedId: "ebm-replay",
+      isPending: false,
+      detail: matchingDatasetDetail,
+      verifyIdentity: (d) => verifyDatasetVersionIdentity(expectedDataset, d),
+      checkCompatible: (d) => ({ compatible: d.schema_version === "ebm-v1" }),
+    });
+    expect(verified).toEqual({ status: "verified", detail: matchingDatasetDetail });
+
+    // Model binding digest verification
+    const expectedBinding: ModelBindingRef = {
+      kind: "model_binding",
+      binding_id: "bind-ebm-1",
+      manifest_digest: "e".repeat(64),
+    };
+    expect(
+      verifyModelBindingIdentity(expectedBinding, {
+        binding_id: "bind-ebm-1",
+        manifest_digest: "e".repeat(64),
+      }),
+    ).toEqual({ matched: true });
+    expect(
+      verifyModelBindingIdentity(expectedBinding, {
+        binding_id: "bind-ebm-1",
+        manifest_digest: "0".repeat(64),
+      }).matched,
+    ).toBe(false);
 
     // A2-V30: Handoff URL builder validates against returnTo allowlist and never auto-executes
     expect(
@@ -202,17 +380,40 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
     });
     expect(expired.kind).toBe("blocked");
 
-    // A2-V23: Changed payload NEVER reuses the old Idempotency-Key
-    const changed = tracker.prepare({
+    // A2-V23 / Finding 02: Changed payload while ambiguous is BLOCKED (not silently discarded!)
+    const blockedChangedWhileAmbiguous = tracker.prepare({
       operation: "training.submit",
       authority: authEpoch1,
       canonicalPayload: payloadB,
       nowMs: 6_000,
     });
+    expect(blockedChangedWhileAmbiguous).toMatchObject({
+      kind: "blocked",
+      code: "AMBIGUOUS_INTENT_UNRESOLVED",
+    });
+
+    // After non-ambiguous confirmation, changed payload rotates to a fresh key (never reuses old key)
+    tracker.markConfirmed();
+    const firstNonAmbiguous = tracker.prepare({
+      operation: "training.submit",
+      authority: authEpoch1,
+      canonicalPayload: payloadA,
+      nowMs: 6_100,
+    });
+    expect(firstNonAmbiguous.kind).toBe("fresh");
+    if (firstNonAmbiguous.kind !== "fresh") return;
+    const keyBeforeChange = firstNonAmbiguous.intent.idempotencyKey;
+
+    const changed = tracker.prepare({
+      operation: "training.submit",
+      authority: authEpoch1,
+      canonicalPayload: payloadB,
+      nowMs: 6_200,
+    });
     expect(changed.kind).toBe("fresh");
     if (changed.kind === "fresh") {
       expect(changed.replacedChangedIntent).toBe(true);
-      expect(changed.intent.idempotencyKey).not.toBe(originalKey);
+      expect(changed.intent.idempotencyKey).not.toBe(keyBeforeChange);
     }
 
     // A2-V26: Different session epoch / account clears previous intent and blocks replay
@@ -338,5 +539,303 @@ describe("FE05-T04 / T05 / T06: Resource picker, context handoff, mutation safet
     expect(handoffHtml).toContain("No browser API available for this step.");
     expect(handoffHtml).toContain("No notification has been sent and no credentials are transferred.");
     expect(handoffHtml).not.toContain('data-testid="role-handoff-card-link"');
+
+    // Finding 06: Compact display summary truncates digest, whereas copyable reference preserves COMPLETE 64-char digest
+    const fullManifestDigest = "abcdef0123456789".repeat(4);
+    const fullContentDigest = "9876543210fedcba".repeat(4);
+    const snapshotRef: RawSnapshotRef = {
+      kind: "raw_snapshot",
+      snapshot_id: "snap-fdc-ebm-01",
+      manifest_digest: fullManifestDigest,
+      content_digest: fullContentDigest,
+    };
+    const compact = formatResourceRefSummary(snapshotRef);
+    expect(compact).toContain("…");
+    expect(compact).not.toContain(fullManifestDigest);
+
+    const copyableRef = formatCopyableResourceRef(snapshotRef);
+    expect(copyableRef).toContain(`snapshot_id=snap-fdc-ebm-01`);
+    expect(copyableRef).toContain(`manifest_digest=${fullManifestDigest}`);
+    expect(copyableRef).toContain(`content_digest=${fullContentDigest}`);
+
+    const copyableHandoff = buildCopyableRoleHandoffText({
+      targetRoleLabel: "Dataset Engineer",
+      resources: [snapshotRef],
+      destinationUrl: "/studio?dataset=ebm-replay",
+      requestId: "req-snap-1",
+    });
+    expect(copyableHandoff.valid).toBe(true);
+    expect(copyableHandoff.text).toContain(`manifest_digest=${fullManifestDigest}`);
+    expect(copyableHandoff.text).toContain(`content_digest=${fullContentDigest}`);
+    expect(copyableHandoff.text).toContain("route=/studio?dataset=ebm-replay");
+
+    // Invalid ref disables copyable handoff cleanly
+    const invalidHandoff = buildCopyableRoleHandoffText({
+      targetRoleLabel: "Reviewer",
+      resources: [{ kind: "raw_snapshot", snapshot_id: "snap-bad", manifest_digest: "too-short" }],
+    });
+    expect(invalidHandoff).toEqual({ valid: false, text: null, invalidResourceCount: 1 });
+
+    const invalidCardHtml = renderToStaticMarkup(
+      <RouterProvider initialPath="/studio">
+        <RoleHandoffCard
+          title="Invalid Ref"
+          targetRoleLabel="Reviewer"
+          nextStepDescription="Should block copy."
+          resources={[{ kind: "raw_snapshot", snapshot_id: "snap-bad", manifest_digest: "too-short" }]}
+        />
+      </RouterProvider>,
+    );
+    expect(invalidCardHtml).toContain('data-testid="role-handoff-card-invalid-ref-notice"');
+    expect(invalidCardHtml).toMatch(/<button[^>]*disabled=""[^>]*data-testid="role-handoff-card-copy"/);
+  });
+
+  it("Finding 01: blocks repeated ordinary submit() and generic reset() after an unresolved non-idempotent ambiguous outcome until explicit recovery", async () => {
+    const runtime = await createAuthedRuntime();
+    const session = runtime.sessionManager.getSnapshot();
+    const executeSpy = vi.fn<
+      (payload: { binding_id: string }, ctx: MutationExecutionContext) => Promise<{
+        status: number;
+        data: { approval_id: string };
+        requestId: string | null;
+      }>
+    >();
+
+    // First attempt times out -> ambiguous outcome
+    executeSpy.mockRejectedValueOnce(
+      new TransportError({
+        kind: "timeout",
+        status: null,
+        errorCode: "REQUEST_TIMEOUT",
+        message: "Gateway timed out",
+        requestId: null,
+        contentType: null,
+      }),
+    );
+
+    const controller = new SafeMutationController<{ binding_id: string }, { approval_id: string }>({
+      session,
+      queryCache: runtime.queryCache,
+      service: "management",
+      operation: "model.approve",
+      executeRequest: executeSpy,
+    });
+
+    const first = await controller.submit({ binding_id: "bind-1" });
+    expect(first?.kind).toBe("ambiguous");
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+
+    // Repeated ordinary submit() MUST be blocked without issuing a duplicate backend call
+    const second = await controller.submit({ binding_id: "bind-1" });
+    expect(second).toMatchObject({
+      kind: "rejected",
+      failure: { code: "RECOVERY_REQUIRED" },
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    // Unresolved ambiguous state MUST remain preserved in snapshot
+    expect(controller.getSnapshot().outcome.kind).toBe("ambiguous");
+
+    // Generic reset() MUST NOT bypass recovery guard
+    controller.reset();
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+    expect(controller.getSnapshot().outcome.kind).toBe("ambiguous");
+
+    // Empty abandoned_after_review note is rejected
+    expect(controller.resolveAmbiguousOutcome({ kind: "abandoned_after_review", note: "   " })).toBe(
+      false,
+    );
+
+    // Consumer supplies authoritative readback confirming approval WAS NOT applied -> unlocks!
+    expect(controller.resolveAmbiguousOutcome({ kind: "confirmed_not_applied" })).toBe(true);
+    expect(controller.getSnapshot().requiresRecovery).toBe(false);
+    expect(controller.getSnapshot().outcome.kind).toBe("idle");
+
+    // Now a fresh explicit submission is permitted
+    executeSpy.mockResolvedValueOnce({
+      status: 201,
+      data: { approval_id: "appr-confirmed-1" },
+      requestId: "req-appr-2",
+    });
+    const third = await controller.submit({ binding_id: "bind-1" });
+    expect(third).toMatchObject({ kind: "completed", data: { approval_id: "appr-confirmed-1" } });
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+
+    // Consumer reconciliation path when readback confirms mutation WAS applied
+    executeSpy.mockRejectedValueOnce(
+      new TransportError({
+        kind: "network",
+        status: null,
+        errorCode: "NETWORK_ERROR",
+        message: "Dropped",
+        requestId: null,
+        contentType: null,
+      }),
+    );
+    await controller.submit({ binding_id: "bind-2" });
+    expect(controller.getSnapshot().requiresRecovery).toBe(true);
+    expect(
+      controller.resolveAmbiguousOutcome({
+        kind: "confirmed_applied",
+        data: { approval_id: "appr-from-readback" },
+        requestId: "req-readback-1",
+      }),
+    ).toBe(true);
+    expect(controller.getSnapshot().outcome).toMatchObject({
+      kind: "completed",
+      data: { approval_id: "appr-from-readback" },
+      reconciledFromReadback: true,
+    });
+
+    controller.dispose();
+    runtime.dispose();
+  });
+
+  it("Finding 02: guarantees mutex release on serialization/circular errors, snapshots immutable payloads for replay, separates cache-invalidation errors from 202 success, and fences stale sessions/executions", async () => {
+    const runtime = await createAuthedRuntime();
+    const session = runtime.sessionManager.getSnapshot();
+
+    // 1. Throwing serializer releases mutex so next call works
+    let shouldThrowSerialize = true;
+    const executeSpy = vi.fn<
+      (payload: Record<string, unknown>, ctx: MutationExecutionContext) => Promise<{
+        status: number;
+        data: { job_id: string; status_url: string };
+        requestId: string | null;
+      }>
+    >();
+
+    const controller = new SafeMutationController<
+      Record<string, unknown>,
+      { job_id: string; status_url: string }
+    >({
+      session,
+      queryCache: runtime.queryCache,
+      service: "management",
+      operation: "training.submit",
+      serializePayload: (p) => {
+        if (shouldThrowSerialize) {
+          throw new Error("Serializer exploded");
+        }
+        return JSON.stringify(p);
+      },
+      executeRequest: executeSpy,
+      extractAsyncHandle: (d) => ({ jobId: d.job_id, statusUrl: d.status_url }),
+      invalidationTargets: [PROTECTED_RESOURCE_SCOPES.trainingJobs],
+    });
+
+    const serFail = await controller.submit({ epochs: 10 });
+    expect(serFail).toMatchObject({
+      kind: "rejected",
+      failure: { code: "PAYLOAD_SERIALIZATION_FAILED" },
+    });
+    expect(controller.getSnapshot().busy).toBe(false);
+
+    // 2. Circular payload releases mutex cleanly
+    shouldThrowSerialize = false;
+    const circular: Record<string, unknown> = { epochs: 10 };
+    circular["self"] = circular;
+    const circFail = await controller.submit(circular);
+    expect(circFail).toMatchObject({
+      kind: "rejected",
+      failure: { code: "PAYLOAD_SERIALIZATION_FAILED" },
+    });
+    expect(controller.getSnapshot().busy).toBe(false);
+
+    // 3. Caller mutates payload object after submit -> immutable snapshot preserves original payload & key on replay!
+    const mutableDraft: Record<string, unknown> = { dataset: "ebm-v1", epochs: 5 };
+    const seenContexts: MutationExecutionContext[] = [];
+    const seenPayloads: Record<string, unknown>[] = [];
+    executeSpy.mockImplementationOnce(async (payload, ctx) => {
+      seenPayloads.push(structuredClone(payload));
+      seenContexts.push(ctx);
+      throw new TransportError({
+        kind: "timeout",
+        status: null,
+        errorCode: "REQUEST_TIMEOUT",
+        message: "Timeout",
+        requestId: null,
+        contentType: null,
+      });
+    });
+
+    const submitPromise = controller.submit(mutableDraft);
+    // Mutate caller's object synchronously right after calling submit()!
+    mutableDraft["epochs"] = 9999;
+    const ambig = await submitPromise;
+    expect(ambig?.kind).toBe("ambiguous");
+    expect(seenPayloads[0]).toEqual({ dataset: "ebm-v1", epochs: 5 });
+    const firstKey = seenContexts[0]!.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    // Changing payload while ambiguous is blocked instead of silently discarding unresolved intent
+    const changedAttempt = await controller.submit({ dataset: "ebm-v1", epochs: 9999 });
+    expect(changedAttempt).toMatchObject({
+      kind: "rejected",
+      failure: { code: "AMBIGUOUS_INTENT_UNRESOLVED" },
+    });
+    expect(controller.getSnapshot().outcome.kind).toBe("ambiguous");
+
+    // 4. Replay sends exact original snapshot & Idempotency-Key; HTTP 202 succeeds even if cache invalidation throws!
+    const client = runtime.queryCache.getSnapshot().client;
+    const invalidateSpy = vi
+      .spyOn(client, "invalidateQueries")
+      .mockRejectedValueOnce(new Error("Cache storage error"));
+
+    executeSpy.mockImplementationOnce(async (payload, ctx) => {
+      seenPayloads.push(structuredClone(payload));
+      seenContexts.push(ctx);
+      return {
+        status: 202,
+        data: { job_id: "job-202-ok", status_url: "/mgmt/api/v1/training/jobs/job-202-ok" },
+        requestId: "req-202-ok",
+      };
+    });
+
+    const replayRes = await controller.replayLastIntent();
+    expect(seenContexts[1]!.idempotencyKey).toBe(firstKey);
+    expect(seenPayloads[1]).toEqual({ dataset: "ebm-v1", epochs: 5 });
+    expect(replayRes).toMatchObject({
+      kind: "accepted_async",
+      jobId: "job-202-ok",
+      postProcessingError: "Cache invalidation warning: Cache storage error",
+    });
+    expect(controller.getSnapshot().requiresRecovery).toBe(false);
+    invalidateSpy.mockRestore();
+
+    // 5. Session invalidation mid-flight fences late response (returns null & does not pollute new session)
+    let resolveInFlight!: (res: {
+      status: number;
+      data: { job_id: string; status_url: string };
+      requestId: string | null;
+    }) => void;
+    executeSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInFlight = resolve;
+        }),
+    );
+
+    const latePromise = controller.submit({ dataset: "ebm-v1", epochs: 3 });
+    expect(controller.getSnapshot().busy).toBe(true);
+    await runtime.sessionManager.logout();
+    controller.updateOptions({
+      session: runtime.sessionManager.getSnapshot(),
+      queryCache: runtime.queryCache,
+      service: "management",
+      operation: "training.submit",
+      executeRequest: executeSpy,
+    });
+    resolveInFlight({
+      status: 202,
+      data: { job_id: "job-stale-epoch", status_url: "/mgmt/api/v1/training/jobs/job-stale-epoch" },
+      requestId: "req-stale",
+    });
+    const lateResult = await latePromise;
+    expect(lateResult).toBeNull();
+    expect(controller.getSnapshot().outcome.kind).toBe("idle");
+
+    controller.dispose();
+    runtime.dispose();
   });
 });

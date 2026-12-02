@@ -1,16 +1,19 @@
 /**
  * Minimal reusable schema-driven configuration editor with structured form rendering and
- * validated Raw JSON fallback (FE05-T03).
+ * validated Raw JSON fallback (FE05-T03 / A2-FIX Finding 05).
  *
- * Designed for Dataset Builder (`request_schema`) and Training Recipe (`spec_schema`)
- * consumers. Never invents defaults, never allows editing fixed constants, never bypasses
- * schema validation in Raw JSON mode, and never auto-submits.
+ * - Preserves incomplete or invalid raw input text without silently coercing empty numeric
+ *   inputs to `0`, discarding empty comma-separated array items, or turning invalid text into `false`.
+ * - Records structured field errors on `ConfigurationDraft.incompleteFields` so submission
+ *   remains blocked until all fields are valid.
+ * - Preserves fixed constants, Ajv schema validation, and lossless Validated Raw JSON fallback.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   evaluateConfigDraft,
+  setConfigDraftFieldError,
   updateConfigDraftField,
   updateConfigDraftRawText,
   type CompiledConfigurationSchema,
@@ -19,7 +22,7 @@ import {
   type EvaluatedConfigurationDraft,
   type PreparedConfigurationSchema,
 } from "../schema/configurationSchema";
-import { selectEnumOptionByIndex } from "../schema/predictionSchema";
+import { selectEnumOptionByIndex, type ScalarFieldType } from "../schema/predictionSchema";
 import { Button } from "./Button";
 import { FieldPrimitive } from "./FieldPrimitive";
 import { ErrorState } from "./StateViews";
@@ -34,11 +37,171 @@ export interface ConfigSchemaEditorProps {
   readonly testId?: string | undefined;
 }
 
+const STRICT_INTEGER_RE = /^[+-]?\d+$/;
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+export type StrictParseResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Strictly parse a numeric structured-form input.
+ * Rejects empty strings (NEVER coerces `""` to `0`), partial signs/decimals, non-integers
+ * when `integerOnly` is true, and non-finite values.
+ */
+export function parseStrictNumericInput(
+  raw: string,
+  integerOnly: boolean,
+): StrictParseResult<number> {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      error: integerOnly
+        ? "Integer value is required (input is empty)."
+        : "Numeric value is required (input is empty).",
+    };
+  }
+  const pattern = integerOnly ? STRICT_INTEGER_RE : STRICT_NUMBER_RE;
+  if (!pattern.test(trimmed)) {
+    return {
+      ok: false,
+      error: integerOnly
+        ? `Invalid integer '${trimmed}'.`
+        : `Invalid finite number '${trimmed}'.`,
+    };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || (integerOnly && !Number.isInteger(parsed))) {
+    return {
+      ok: false,
+      error: integerOnly
+        ? `Integer value '${trimmed}' is out of finite integer range.`
+        : `Numeric value '${trimmed}' is not finite.`,
+    };
+  }
+  return { ok: true, value: parsed };
+}
+
+/**
+ * Strictly parse a boolean token (`"true"` or `"false"` only).
+ * Rejects empty or arbitrary text (NEVER silently coerces invalid text to `false`).
+ */
+export function parseStrictBooleanToken(raw: string): StrictParseResult<boolean> {
+  const trimmed = raw.trim();
+  if (trimmed === "true") {
+    return { ok: true, value: true };
+  }
+  if (trimmed === "false") {
+    return { ok: true, value: false };
+  }
+  return {
+    ok: false,
+    error: `Invalid boolean token '${trimmed}'; expected exact 'true' or 'false'.`,
+  };
+}
+
+/**
+ * Strictly parse a comma-separated 1D scalar array input without silently dropping empty
+ * entries or coercing invalid tokens.
+ */
+export function parseStrictScalarArrayInput(
+  raw: string,
+  itemType: ScalarFieldType,
+): StrictParseResult<readonly (string | number | boolean)[]> {
+  if (raw.trim().length === 0) {
+    return { ok: true, value: [] };
+  }
+  const segments = raw.split(",");
+  const parsedValues: (string | number | boolean)[] = [];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const token = segments[i]!.trim();
+    if (token.length === 0) {
+      return {
+        ok: false,
+        error: `Array entry #${i + 1} is empty; remove trailing/extra commas or enter a valid ${itemType}.`,
+      };
+    }
+    if (itemType === "integer" || itemType === "number") {
+      const num = parseStrictNumericInput(token, itemType === "integer");
+      if (!num.ok) {
+        return { ok: false, error: `Array entry #${i + 1}: ${num.error}` };
+      }
+      parsedValues.push(num.value);
+    } else if (itemType === "boolean") {
+      const bool = parseStrictBooleanToken(token);
+      if (!bool.ok) {
+        return { ok: false, error: `Array entry #${i + 1}: ${bool.error}` };
+      }
+      parsedValues.push(bool.value);
+    } else {
+      parsedValues.push(token);
+    }
+  }
+
+  return { ok: true, value: parsedValues };
+}
+
+/**
+ * Pure structured-editor change handler used by `ConfigSchemaEditor` and unit tests.
+ * Updates the draft when input parses strictly, or marks the draft field incomplete/invalid
+ * without coercing or corrupting the JSON payload.
+ */
+export function applyStructuredInputChange(params: {
+  readonly draft: ConfigurationDraft;
+  readonly prepared: CompiledConfigurationSchema;
+  readonly node: Extract<ConfigFieldNode, { readonly kind: "scalar" | "scalar_array" }>;
+  readonly rawValue: string;
+}): {
+  readonly nextDraft: ConfigurationDraft;
+  readonly preservedRawText: string | null;
+} {
+  const { draft, prepared, node, rawValue } = params;
+
+  if (node.kind === "scalar_array") {
+    const parsed = parseStrictScalarArrayInput(rawValue, node.itemType);
+    if (!parsed.ok) {
+      return {
+        nextDraft: setConfigDraftFieldError(draft, node.path, parsed.error),
+        preservedRawText: rawValue,
+      };
+    }
+    return {
+      nextDraft: updateConfigDraftField(draft, prepared, node.path, parsed.value),
+      preservedRawText: rawValue,
+    };
+  }
+
+  if (node.type === "integer" || node.type === "number") {
+    const parsed = parseStrictNumericInput(rawValue, node.type === "integer");
+    if (!parsed.ok) {
+      return {
+        nextDraft: setConfigDraftFieldError(draft, node.path, parsed.error),
+        preservedRawText: rawValue,
+      };
+    }
+    return {
+      nextDraft: updateConfigDraftField(draft, prepared, node.path, parsed.value),
+      preservedRawText: rawValue,
+    };
+  }
+
+  return {
+    nextDraft: updateConfigDraftField(draft, prepared, node.path, rawValue),
+    preservedRawText: null,
+  };
+}
+
 function readDraftTarget(
   draft: ConfigurationDraft,
   prepared: CompiledConfigurationSchema,
 ): Record<string, unknown> | null {
-  if (draft.parseError !== null || typeof draft.parsedValue !== "object" || draft.parsedValue === null) {
+  if (
+    draft.parseError !== null ||
+    typeof draft.parsedValue !== "object" ||
+    draft.parsedValue === null
+  ) {
     return null;
   }
   const obj = draft.parsedValue as Record<string, unknown>;
@@ -91,6 +254,12 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
   const [requestedMode, setRequestedMode] = useState<"structured" | "json">(
     structuredAvailable ? "structured" : "json",
   );
+  const [rawFieldInputs, setRawFieldInputs] = useState<Readonly<Record<string, string>>>({});
+
+  // Reset local raw text overrides when schema identity changes.
+  useEffect(() => {
+    setRawFieldInputs({});
+  }, [prepared.schemaIdentity]);
 
   const effectiveMode: "structured" | "json" =
     structuredAvailable && draft.parseError === null ? requestedMode : "json";
@@ -113,7 +282,9 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
   const rootTarget = readDraftTarget(draft, prepared);
 
   const renderFieldNode = (node: ConfigFieldNode) => {
+    const fieldKey = node.path.join(".");
     const fieldId = `cfg-${node.path.join("-")}`;
+    const fieldError = draft.incompleteFields?.[fieldKey];
 
     if (node.kind === "fixed_object") {
       return (
@@ -124,7 +295,7 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
               {node.description}
             </p>
           )}
-          <code data-testid={`fixed-${node.path.join(".")}`}>{JSON.stringify(node.constObject)}</code>
+          <code data-testid={`fixed-${fieldKey}`}>{JSON.stringify(node.constObject)}</code>
         </div>
       );
     }
@@ -153,7 +324,9 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
 
     if (node.kind === "scalar_array") {
       const currentVal = readValueAtPath(rootTarget, node.path);
-      const displayText = Array.isArray(currentVal) ? currentVal.join(", ") : "";
+      const formattedVal = Array.isArray(currentVal) ? currentVal.join(", ") : "";
+      const displayText =
+        fieldKey in rawFieldInputs ? rawFieldInputs[fieldKey]! : formattedVal;
       const boundsText = [
         node.description,
         node.minItems !== null || node.maxItems !== null
@@ -173,28 +346,26 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
           label={`${node.label} (comma-separated ${node.itemType}[])`}
           required={node.required}
           {...(boundsText ? { hint: boundsText } : {})}
+          {...(fieldError ? { error: fieldError } : {})}
         >
           <input
             id={fieldId}
             className="ml-input"
             type="text"
-            data-testid={`field-${node.path.join(".")}`}
+            data-testid={`field-${fieldKey}`}
             value={displayText}
             onChange={(e) => {
-              const parts = e.target.value
-                .split(",")
-                .map((s) => s.trim())
-                .filter((s) => s.length > 0);
-              const parsedItems = parts.map((raw) => {
-                if (node.itemType === "integer" || node.itemType === "number") {
-                  return Number(raw);
-                }
-                if (node.itemType === "boolean") {
-                  return raw === "true";
-                }
-                return raw;
+              const res = applyStructuredInputChange({
+                draft,
+                prepared,
+                node,
+                rawValue: e.target.value,
               });
-              onDraftChange(updateConfigDraftField(draft, prepared, node.path, parsedItems));
+              setRawFieldInputs((prev) => ({
+                ...prev,
+                [fieldKey]: res.preservedRawText ?? e.target.value,
+              }));
+              onDraftChange(res.nextDraft);
             }}
           />
         </FieldPrimitive>
@@ -236,7 +407,7 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
             type="text"
             readOnly
             disabled
-            data-testid={`field-${node.path.join(".")}`}
+            data-testid={`field-${fieldKey}`}
             value={String(node.constValue ?? currentVal ?? "")}
           />
         </FieldPrimitive>
@@ -256,7 +427,7 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
           <select
             id={fieldId}
             className="ml-input"
-            data-testid={`field-${node.path.join(".")}`}
+            data-testid={`field-${fieldKey}`}
             value={selectedIdx >= 0 ? String(selectedIdx) : ""}
             onChange={(e) => {
               const resolved = selectEnumOptionByIndex(node.enumValues!, e.target.value);
@@ -282,7 +453,7 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
             <input
               id={fieldId}
               type="checkbox"
-              data-testid={`field-${node.path.join(".")}`}
+              data-testid={`field-${fieldKey}`}
               checked={Boolean(currentVal)}
               onChange={(e) =>
                 onDraftChange(updateConfigDraftField(draft, prepared, node.path, e.target.checked))
@@ -298,6 +469,11 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
     }
 
     const isNumeric = node.type === "integer" || node.type === "number";
+    const formattedScalar =
+      currentVal === undefined || currentVal === null ? "" : String(currentVal);
+    const displayScalar =
+      isNumeric && fieldKey in rawFieldInputs ? rawFieldInputs[fieldKey]! : formattedScalar;
+
     return (
       <FieldPrimitive
         key={fieldId}
@@ -305,17 +481,29 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
         label={node.label}
         required={node.required}
         {...(hint ? { hint } : {})}
+        {...(fieldError ? { error: fieldError } : {})}
       >
         <input
           id={fieldId}
           className="ml-input"
-          type={isNumeric ? "number" : "text"}
-          step={node.type === "integer" ? 1 : "any"}
-          data-testid={`field-${node.path.join(".")}`}
-          value={currentVal === undefined || currentVal === null ? "" : String(currentVal)}
+          type={isNumeric ? "text" : "text"}
+          inputMode={node.type === "integer" ? "numeric" : isNumeric ? "decimal" : undefined}
+          data-testid={`field-${fieldKey}`}
+          value={displayScalar}
           onChange={(e) => {
-            const nextVal = isNumeric ? Number(e.target.value) : e.target.value;
-            onDraftChange(updateConfigDraftField(draft, prepared, node.path, nextVal));
+            const res = applyStructuredInputChange({
+              draft,
+              prepared,
+              node,
+              rawValue: e.target.value,
+            });
+            if (isNumeric) {
+              setRawFieldInputs((prev) => ({
+                ...prev,
+                [fieldKey]: res.preservedRawText ?? e.target.value,
+              }));
+            }
+            onDraftChange(res.nextDraft);
           }}
         />
       </FieldPrimitive>
@@ -368,7 +556,14 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
             Validated Raw JSON
           </Button>
           {onResetExample && (
-            <Button size="sm" variant="ghost" onClick={onResetExample}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setRawFieldInputs({});
+                onResetExample();
+              }}
+            >
               Reset Example
             </Button>
           )}
@@ -404,7 +599,10 @@ export function ConfigSchemaEditor(props: ConfigSchemaEditorProps) {
               style={{ fontFamily: "monospace", width: "100%" }}
               data-testid={`${testId}-raw-json-input`}
               value={draft.rawText}
-              onChange={(e) => onDraftChange(updateConfigDraftRawText(draft, e.target.value))}
+              onChange={(e) => {
+                setRawFieldInputs({});
+                onDraftChange(updateConfigDraftRawText(draft, e.target.value));
+              }}
             />
           </FieldPrimitive>
         </div>

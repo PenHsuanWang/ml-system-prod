@@ -1,11 +1,13 @@
 /**
  * Operation-aware mutation safety, synchronous double-submit protection, session-scoped
  * idempotency intent lifecycle, HTTP 202 admission classification, and ambiguous outcome
- * recovery helpers (FE05-T05).
+ * recovery helpers (FE05-T05 / A2-FIX Findings 01 & 02).
  *
  * Strictly reuses `OPERATION_RETRY_POLICIES`, `createIdempotentSubmissionIntent`, and
  * `evaluateIdempotentReplay` from `retryPolicy.ts`. Never attaches `Idempotency-Key` to
- * operations that do not support it and never auto-replays non-idempotent mutations.
+ * operations that do not support it, never auto-replays non-idempotent mutations, and
+ * enforces explicit recovery before permitting another submission after an unresolved
+ * ambiguous outcome.
  */
 
 import type { ServiceKey } from "../../api/config";
@@ -44,6 +46,25 @@ export function generateIdempotencyKey(operation: IdempotentSubmissionOperation)
   }
   const randomPart = Math.random().toString(36).slice(2, 12);
   return `${prefix}-${Date.now().toString(36)}-${randomPart}`;
+}
+
+/**
+ * Create an isolated deep copy and exact serialized string for a mutation payload before
+ * transmitting so caller-side mutations after `submit()` cannot alter the transmitted or
+ * replayed payload. Does NOT invent a backend canonicalization algorithm.
+ */
+export function captureImmutableSubmissionSnapshot<TPayload>(
+  payload: TPayload,
+  serializePayload?: ((payload: TPayload) => string) | undefined,
+): { readonly snapshot: TPayload; readonly serializedPayload: string } {
+  const snapshot = structuredClone(payload);
+  const serializedPayload = serializePayload
+    ? serializePayload(snapshot)
+    : JSON.stringify(snapshot);
+  if (typeof serializedPayload !== "string") {
+    throw new Error("Mutation payload could not be serialized to a string.");
+  }
+  return { snapshot, serializedPayload };
 }
 
 /**
@@ -102,6 +123,9 @@ export type PreparedIntentResolution =
     }
   | {
       readonly kind: "blocked";
+      readonly code:
+        | "IDEMPOTENCY_REPLAY_BLOCKED"
+        | "AMBIGUOUS_INTENT_UNRESOLVED";
       readonly reason: string;
       readonly recoveryGuidance: string;
     };
@@ -112,7 +136,8 @@ export type PreparedIntentResolution =
  *
  * - Preserves exact original `Idempotency-Key` and serialized payload for permitted replay.
  * - Never reuses a key when the serialized payload changed.
- * - Never auto-replaces a key after an ambiguous outcome (requires explicit user decision).
+ * - Never silently discards an unresolved ambiguous intent merely because the draft changed;
+ *   requires either exact replay of the original intent or explicit recovery acknowledgement.
  * - Clears protected intent payloads immediately on session/tenant/actor change.
  */
 export class IdempotentIntentTracker {
@@ -148,8 +173,13 @@ export class IdempotentIntentTracker {
    *
    * - If `explicitReplayOnly` is true, permits ONLY exact replay of the existing intent under
    *   the same session/tenant/actor/payload and within known retention.
-   * - If an ambiguous intent exists and the payload matches, replays the exact original key.
-   * - If the payload changed, clears the old key and issues a brand-new key (never reuses old key!).
+   * - If an ambiguous intent exists and the payload matches within retention, replays the exact
+   *   original key.
+   * - If an ambiguous intent exists and the payload changed (or retention elapsed), BLOCKS
+   *   instead of silently discarding the unresolved intent; caller must explicitly reconcile
+   *   via `resolveAmbiguousOutcome(...)` first.
+   * - If no ambiguous outcome is pending and the payload changed, rotates to a fresh key
+   *   (never reusing the old key).
    */
   prepare(params: {
     readonly operation: IdempotentSubmissionOperation;
@@ -194,25 +224,27 @@ export class IdempotentIntentTracker {
       if (explicitReplayOnly) {
         return {
           kind: "blocked",
+          code: "IDEMPOTENCY_REPLAY_BLOCKED",
           reason: replayDecision.reason,
           recoveryGuidance: policy.recoveryGuidance,
         };
       }
 
-      // If previous outcome was ambiguous and retention expired, block automatic new key creation
-      // so the user inspects durable server jobs before creating a potentially duplicate job.
-      if (
-        this.#lastOutcomeAmbiguous &&
-        canonicalPayload === this.#intent.canonicalPayload
-      ) {
+      // Never silently discard an unresolved ambiguous intent because of draft edits or
+      // retention expiry: require explicit replay of original payload or authoritative recovery.
+      if (this.#lastOutcomeAmbiguous) {
         return {
           kind: "blocked",
-          reason: replayDecision.reason,
+          code: "AMBIGUOUS_INTENT_UNRESOLVED",
+          reason:
+            canonicalPayload !== this.#intent.canonicalPayload
+              ? "Previous submission outcome is still ambiguous; replay the exact original intent or reconcile authoritative backend state before submitting a modified payload."
+              : replayDecision.reason,
           recoveryGuidance: policy.recoveryGuidance,
         };
       }
 
-      // Payload changed: NEVER reuse the old key. Issue a fresh intent with a new key.
+      // Non-ambiguous changed payload: NEVER reuse the old key. Issue a fresh intent with a new key.
       const freshKey = explicitKey ?? generateIdempotencyKey(operation);
       const fresh = createIdempotentSubmissionIntent(
         operation,
@@ -229,6 +261,7 @@ export class IdempotentIntentTracker {
     if (explicitReplayOnly) {
       return {
         kind: "blocked",
+        code: "IDEMPOTENCY_REPLAY_BLOCKED",
         reason: "No active idempotent submission intent is available to replay.",
         recoveryGuidance: policy.recoveryGuidance,
       };
@@ -254,16 +287,44 @@ export interface MutationSuccessResponse<TData> {
   readonly requestId: string | null;
 }
 
+/**
+ * Explicit consumer-supplied reconciliation after an ambiguous mutation outcome.
+ * Keeps operation-specific readback logic in feature consumers while preventing blind replay
+ * or generic `reset()` bypasses.
+ */
+export type AmbiguousRecoveryResolution<TData> =
+  | {
+      /** Consumer confirmed via authoritative backend readback that the mutation succeeded. */
+      readonly kind: "confirmed_applied";
+      readonly data: TData;
+      readonly requestId?: string | null | undefined;
+      readonly note?: string | undefined;
+    }
+  | {
+      /** Consumer confirmed via authoritative backend readback that the mutation was NOT applied. */
+      readonly kind: "confirmed_not_applied";
+      readonly note?: string | undefined;
+    }
+  | {
+      /** User/operator explicitly abandoned the unresolved intent after manual review. */
+      readonly kind: "abandoned_after_review";
+      readonly note: string;
+    };
+
 export type SafeMutationOutcome<TData> =
   | { readonly kind: "idle" }
   | { readonly kind: "submitting" }
   | {
-      /** Synchronous completion (HTTP 200/201/204). */
+      /** Synchronous completion (HTTP 200/201/204) or authoritative readback reconciliation. */
       readonly kind: "completed";
       readonly status: number;
       readonly data: TData;
       readonly requestId: string | null;
       readonly observedAtIso: string;
+      /** Set when backend mutation succeeded but local post-processing (e.g. cache invalidation) failed. */
+      readonly postProcessingError?: string | null | undefined;
+      /** True when confirmed via explicit feature readback after an ambiguous response. */
+      readonly reconciledFromReadback?: boolean | undefined;
     }
   | {
       /**
@@ -277,9 +338,11 @@ export type SafeMutationOutcome<TData> =
       readonly jobId: string | null;
       readonly statusUrl: string | null;
       readonly observedAtIso: string;
+      /** Set when backend admission succeeded (202) but local post-processing (e.g. cache invalidation) failed. */
+      readonly postProcessingError?: string | null | undefined;
     }
   | {
-      /** Definitive server rejection (e.g. 400/401/403/404/409/413/422). */
+      /** Definitive server rejection or local policy/serialization guard failure. */
       readonly kind: "rejected";
       readonly failure: ApiFailure;
       readonly isIdempotencyConflict: boolean;
@@ -294,6 +357,7 @@ export type SafeMutationOutcome<TData> =
       readonly kind: "ambiguous";
       readonly failure: ApiFailure;
       readonly canExplicitReplay: boolean;
+      readonly requiresRecovery: boolean;
       readonly recoveryGuidance: string;
       readonly observedAtIso: string;
     };
@@ -304,7 +368,9 @@ export function classifyMutationSuccess<TData>(
   observedAtIso: string = new Date().toISOString(),
 ): Extract<SafeMutationOutcome<TData>, { readonly kind: "completed" | "accepted_async" }> {
   if (response.status === 202) {
-    const handle = extractAsyncHandle ? extractAsyncHandle(response.data) : { jobId: null, statusUrl: null };
+    const handle = extractAsyncHandle
+      ? extractAsyncHandle(response.data)
+      : { jobId: null, statusUrl: null };
     return {
       kind: "accepted_async",
       status: 202,
@@ -313,6 +379,7 @@ export function classifyMutationSuccess<TData>(
       jobId: handle.jobId,
       statusUrl: handle.statusUrl,
       observedAtIso,
+      postProcessingError: null,
     };
   }
   return {
@@ -321,6 +388,7 @@ export function classifyMutationSuccess<TData>(
     data: response.data,
     requestId: response.requestId,
     observedAtIso,
+    postProcessingError: null,
   };
 }
 
@@ -345,6 +413,7 @@ export function classifyMutationFailure(
       kind: "ambiguous",
       failure,
       canExplicitReplay: policy.usesIdempotencyKey && hasReplayableIntent,
+      requiresRecovery: true,
       recoveryGuidance: policy.recoveryGuidance,
       observedAtIso,
     };
@@ -366,4 +435,6 @@ export interface MutationExecutionContext {
   readonly signal: AbortSignal;
   /** Defined ONLY for operations where `OPERATION_RETRY_POLICIES[op].usesIdempotencyKey === true`. */
   readonly idempotencyKey?: string | undefined;
+  /** Exact serialized payload string captured from the immutable submission snapshot. */
+  readonly serializedPayload?: string | undefined;
 }

@@ -1,18 +1,20 @@
 /**
- * Minimal cross-role and operator-boundary handoff presentation card (FE05-T06).
+ * Minimal cross-role and operator-boundary handoff presentation card (FE05-T06 / A2-FIX Finding 06).
  *
- * Presents explicit next-step references across independent authorized roles (e.g.
- * Data Scientist -> Reviewer -> Deployment Operator -> Prediction Consumer) or operator-only
- * CLI actions (e.g. Technical Contract publication). Never transfers tokens, never infers
- * authorization from role labels, and never implies a notification was sent.
+ * Presents compact display summaries on screen while copying validated, complete, untruncated
+ * immutable resource references (`buildCopyableRoleHandoffText`) to the clipboard. Never transfers
+ * tokens, never infers authorization from role labels, and never implies a notification was sent.
  */
 
 import { useState } from "react";
 
 import { AppLink } from "../../app/router";
 import { validateReturnTo } from "../auth/returnTo";
-import { buildSanitizedDiagnosticSummary } from "../diagnostics/diagnostics";
-import { formatResourceRefSummary, type ResourceRef } from "../workflow/contextHandoff";
+import {
+  buildCopyableRoleHandoffText,
+  formatResourceRefSummary,
+  type ResourceRef,
+} from "../workflow/contextHandoff";
 import { Button } from "./Button";
 import { StatusIndicator } from "./StatusIndicator";
 
@@ -53,19 +55,20 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
       : null;
 
   const resourceSummaries = resources.map((ref) => formatResourceRefSummary(ref));
-  const copySummary = [
-    `handoff_role="${targetRoleLabel}"`,
-    ...resourceSummaries,
-    safeDestination ? `route=${safeDestination}` : null,
-    operatorCliOnly ? "channel=operator_cli" : null,
-    requestId ? buildSanitizedDiagnosticSummary({ requestId }).text : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const copyable = buildCopyableRoleHandoffText({
+    targetRoleLabel,
+    resources,
+    destinationUrl: safeDestination,
+    operatorCliOnly,
+    requestId,
+  });
 
   const handleCopy = () => {
+    if (!copyable.valid || !copyable.text) {
+      return;
+    }
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(copySummary).then(() => {
+      void navigator.clipboard.writeText(copyable.text).then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1_500);
       });
@@ -108,6 +111,18 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
         </ul>
       )}
 
+      {!copyable.valid && (
+        <div
+          role="alert"
+          className="ml-notice ml-notice-warn"
+          style={{ fontSize: 12 }}
+          data-testid={`${testId}-invalid-ref-notice`}
+        >
+          One or more resource references failed immutable identity validation; copyable handoff
+          export is disabled.
+        </div>
+      )}
+
       {operatorCliOnly && (
         <div
           className="ml-notice ml-notice-warn"
@@ -134,6 +149,7 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
           size="sm"
           variant="ghost"
           onClick={handleCopy}
+          disabled={!copyable.valid}
           data-testid={`${testId}-copy`}
         >
           {copied ? "Copied Handoff Reference" : "Copy Sanitized Reference"}

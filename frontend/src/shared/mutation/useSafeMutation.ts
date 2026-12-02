@@ -1,9 +1,10 @@
 /**
- * Reusable React hook for operation-aware, session-fenced, double-submit-protected
- * mutations with explicit idempotent replay and targeted cache invalidation (FE05-T05).
+ * Reusable controller and React hook for operation-aware, session-fenced,
+ * double-submit-protected mutations with immutable submission snapshots, unresolved
+ * ambiguous-outcome recovery enforcement, and targeted cache invalidation (FE05-T05 / A2-FIX).
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ServiceKey } from "../../api/config";
 import type { SessionSnapshot } from "../auth/sessionManager";
@@ -15,12 +16,14 @@ import {
 import type { SessionQueryCacheManager } from "../query/sessionQueryCache";
 import type { IdempotentSubmissionIntent } from "../retry/retryPolicy";
 import {
+  captureImmutableSubmissionSnapshot,
   classifyMutationFailure,
   classifyMutationSuccess,
   getMutationPolicy,
   IdempotentIntentTracker,
   InFlightMutationGuard,
   isIdempotentSubmissionOperation,
+  type AmbiguousRecoveryResolution,
   type MutationExecutionContext,
   type MutationOperation,
   type MutationSuccessResponse,
@@ -48,158 +51,385 @@ export interface UseSafeMutationOptions<TPayload, TData> {
     | undefined;
 }
 
-export interface SafeMutationHandle<TPayload, TData> {
+export interface SafeMutationSnapshot<TData> {
   readonly busy: boolean;
   readonly outcome: SafeMutationOutcome<TData>;
   readonly currentIntent: IdempotentSubmissionIntent | null;
+  readonly requiresRecovery: boolean;
   readonly canReplayLastIntent: boolean;
   readonly recoveryGuidance: string;
+}
+
+export interface SafeMutationHandle<TPayload, TData> extends SafeMutationSnapshot<TData> {
   readonly submit: (payload: TPayload) => Promise<SafeMutationOutcome<TData> | null>;
   readonly replayLastIntent: () => Promise<SafeMutationOutcome<TData> | null>;
+  readonly resolveAmbiguousOutcome: (resolution: AmbiguousRecoveryResolution<TData>) => boolean;
   readonly reset: () => void;
 }
 
-export function useSafeMutation<TPayload, TData>(
-  options: UseSafeMutationOptions<TPayload, TData>,
-): SafeMutationHandle<TPayload, TData> {
-  const {
-    session,
-    queryCache,
-    service,
-    operation,
-    serializePayload,
-    executeRequest,
-    extractAsyncHandle,
-    invalidationTargets,
-  } = options;
+/**
+ * Framework-free controller executing all mutation safety invariants consumed by `useSafeMutation`:
+ * - Synchronous double-submit mutex guaranteed to release in `finally` across all paths.
+ * - Immutable payload snapshot cloning & exact serialized payload tracking.
+ * - Mandatory recovery enforcement after unresolved ambiguous non-idempotent outcomes
+ *   (neither ordinary `submit()` nor generic `reset()` can bypass recovery).
+ * - Separation of authoritative backend success from local post-processing / cache invalidation errors.
+ * - Strict execution-token, session-epoch, and lifecycle fencing of state updates and return values.
+ */
+export class SafeMutationController<TPayload, TData> {
+  #options: UseSafeMutationOptions<TPayload, TData>;
+  readonly #guard = new InFlightMutationGuard();
+  readonly #intentTracker = new IdempotentIntentTracker();
+  readonly #listeners = new Set<() => void>();
 
-  const policy = getMutationPolicy(operation);
-  const guardRef = useRef(new InFlightMutationGuard());
-  const intentTrackerRef = useRef(new IdempotentIntentTracker());
-  const lastPayloadRef = useRef<TPayload | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
+  #lastPayloadSnapshot: TPayload | null = null;
+  #abortController: AbortController | null = null;
+  #activeSessionEpoch: number;
+  #activeSessionStatus: SessionSnapshot["status"];
+  #activeOperation: MutationOperation;
+  #executionSeq = 0;
+  #disposed = false;
 
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<SafeMutationOutcome<TData>>({ kind: "idle" });
-  const [currentIntent, setCurrentIntent] = useState<IdempotentSubmissionIntent | null>(null);
+  #busy = false;
+  #outcome: SafeMutationOutcome<TData> = { kind: "idle" };
+  #unresolvedAmbiguous = false;
+  #snapshot: SafeMutationSnapshot<TData>;
 
-  // Fence and clear all protected mutation state immediately on session epoch change or unmount.
-  useEffect(() => {
-    mountedRef.current = true;
+  constructor(options: UseSafeMutationOptions<TPayload, TData>) {
+    this.#options = options;
+    this.#activeSessionEpoch = options.session.epoch;
+    this.#activeSessionStatus = options.session.status;
+    this.#activeOperation = options.operation;
+    this.#snapshot = this.#buildSnapshot();
+  }
+
+  #buildSnapshot(): SafeMutationSnapshot<TData> {
+    const policy = getMutationPolicy(this.#options.operation);
+    const currentIntent = this.#intentTracker.currentIntent;
+    const requiresRecovery = this.#unresolvedAmbiguous || this.#intentTracker.hasAmbiguousIntent;
+    return Object.freeze({
+      busy: this.#busy,
+      outcome: this.#outcome,
+      currentIntent,
+      requiresRecovery,
+      canReplayLastIntent:
+        policy.usesIdempotencyKey &&
+        currentIntent !== null &&
+        this.#lastPayloadSnapshot !== null &&
+        this.#outcome.kind === "ambiguous" &&
+        this.#outcome.canExplicitReplay,
+      recoveryGuidance: policy.recoveryGuidance,
+    });
+  }
+
+  #emit(): void {
+    this.#snapshot = this.#buildSnapshot();
+    for (const listener of this.#listeners) {
+      listener();
+    }
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
     return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort("COMPONENT_UNMOUNTED");
-      abortRef.current = null;
+      this.#listeners.delete(listener);
     };
-  }, []);
+  };
 
-  useEffect(() => {
-    abortRef.current?.abort("SESSION_EPOCH_CHANGED");
-    abortRef.current = null;
-    guardRef.current.resetOnSessionEnd();
-    intentTrackerRef.current.clear();
-    lastPayloadRef.current = null;
-    setBusy(false);
-    setOutcome({ kind: "idle" });
-    setCurrentIntent(null);
-  }, [session.epoch, session.status]);
+  getSnapshot = (): SafeMutationSnapshot<TData> => {
+    return this.#snapshot;
+  };
 
-  const runExecution = useCallback(
-    async (
-      payload: TPayload,
-      explicitReplayOnly: boolean,
-    ): Promise<SafeMutationOutcome<TData> | null> => {
-      if (session.status !== "authenticated" || !session.principal) {
-        return null;
-      }
+  #isExecutionCurrent(initiatingEpoch: number, execSeq: number): boolean {
+    return (
+      !this.#disposed &&
+      this.#executionSeq === execSeq &&
+      !this.#options.queryCache.isEpochFenced(initiatingEpoch)
+    );
+  }
 
-      // Synchronous mutex prevents duplicate execution before React state updates commit.
-      const token = guardRef.current.tryAcquire();
-      if (token === null) {
-        return null;
-      }
+  #clearContextState(abortReason: string, shouldEmit: boolean): void {
+    this.#executionSeq += 1;
+    this.#abortController?.abort(abortReason);
+    this.#abortController = null;
+    this.#guard.resetOnSessionEnd();
+    this.#intentTracker.clear();
+    this.#lastPayloadSnapshot = null;
+    this.#busy = false;
+    this.#outcome = { kind: "idle" };
+    this.#unresolvedAmbiguous = false;
+    if (shouldEmit) {
+      this.#emit();
+    } else {
+      this.#snapshot = this.#buildSnapshot();
+    }
+  }
 
-      const initiatingEpoch = session.epoch;
-      const principal = session.principal;
-      let idempotencyKey: string | undefined;
+  /**
+   * Synchronize latest React options. Immediately fences and clears protected state when
+   * session epoch, authentication status, or operation kind changes.
+   */
+  updateOptions(
+    nextOptions: UseSafeMutationOptions<TPayload, TData>,
+    notifyListeners = true,
+  ): void {
+    const contextChanged =
+      nextOptions.session.epoch !== this.#activeSessionEpoch ||
+      nextOptions.session.status !== this.#activeSessionStatus ||
+      nextOptions.operation !== this.#activeOperation;
 
-      if (isIdempotentSubmissionOperation(operation)) {
-        const canonicalPayload = serializePayload
-          ? serializePayload(payload)
-          : JSON.stringify(payload);
-        const prepared = intentTrackerRef.current.prepare({
-          operation,
-          authority: {
-            sessionEpoch: initiatingEpoch,
-            tenantId: principal.tenant_id,
-            actorId: principal.user_id,
-          },
-          canonicalPayload,
-          explicitReplayOnly,
-        });
-        if (prepared.kind === "blocked") {
-          guardRef.current.release(token);
-          const blockedOutcome: SafeMutationOutcome<TData> = {
-            kind: "rejected",
-            failure: {
-              service,
-              status: null,
-              code: "IDEMPOTENCY_REPLAY_BLOCKED",
-              message: prepared.reason,
-              requestId: null,
-              retryable: false,
-              retryAfterSeconds: null,
-              outcome: "rejected",
-              isCursorError: false,
-              causeKind: "policy_guard",
-            },
-            isIdempotencyConflict: false,
-            recoveryGuidance: prepared.recoveryGuidance,
-            observedAtIso: new Date().toISOString(),
-          };
-          if (mountedRef.current && !queryCache.isEpochFenced(initiatingEpoch)) {
-            setOutcome(blockedOutcome);
-          }
-          return blockedOutcome;
-        }
-        idempotencyKey = prepared.intent.idempotencyKey;
-        lastPayloadRef.current = payload;
-        if (mountedRef.current) {
-          setCurrentIntent(prepared.intent);
-        }
-      } else if (explicitReplayOnly) {
-        // Non-idempotent mutations strictly forbid blind replay.
-        guardRef.current.release(token);
-        return null;
-      }
+    this.#options = nextOptions;
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-      if (mountedRef.current) {
-        setBusy(true);
-        setOutcome({ kind: "submitting" });
-      }
+    if (contextChanged) {
+      this.#activeSessionEpoch = nextOptions.session.epoch;
+      this.#activeSessionStatus = nextOptions.session.status;
+      this.#activeOperation = nextOptions.operation;
+      this.#clearContextState("MUTATION_CONTEXT_CHANGED", notifyListeners);
+    }
+  }
 
+  /** Abort in-flight work and fence all future completions on unmount/disposal. */
+  dispose(): void {
+    if (this.#disposed) {
+      return;
+    }
+    this.#disposed = true;
+    this.#clearContextState("COMPONENT_UNMOUNTED", false);
+    this.#listeners.clear();
+  }
+
+  #makePolicyGuardRejection(
+    code: string,
+    message: string,
+    recoveryGuidance: string,
+  ): Extract<SafeMutationOutcome<TData>, { readonly kind: "rejected" }> {
+    return {
+      kind: "rejected",
+      failure: {
+        service: this.#options.service,
+        status: null,
+        code,
+        message,
+        requestId: null,
+        retryable: false,
+        retryAfterSeconds: null,
+        outcome: "rejected",
+        isCursorError: false,
+        causeKind: "policy_guard",
+      },
+      isIdempotencyConflict: false,
+      recoveryGuidance,
+      observedAtIso: new Date().toISOString(),
+    };
+  }
+
+  async #runExecution(
+    payload: TPayload,
+    explicitReplayOnly: boolean,
+  ): Promise<SafeMutationOutcome<TData> | null> {
+    if (this.#disposed) {
+      return null;
+    }
+    const {
+      session,
+      queryCache,
+      service,
+      operation,
+      serializePayload,
+      executeRequest,
+      extractAsyncHandle,
+      invalidationTargets,
+    } = this.#options;
+    const policy = getMutationPolicy(operation);
+
+    if (session.status !== "authenticated" || !session.principal) {
+      return null;
+    }
+
+    // Finding 01: Block ordinary submit() when a non-idempotent ambiguous outcome is unresolved.
+    // Preserves the unresolved `ambiguous` outcome state until explicit recovery occurs.
+    if (!policy.usesIdempotencyKey && this.#unresolvedAmbiguous) {
+      return this.#makePolicyGuardRejection(
+        "RECOVERY_REQUIRED",
+        `Previous '${operation}' outcome is unresolved; reconcile authoritative backend state via resolveAmbiguousOutcome() before submitting again.`,
+        policy.recoveryGuidance,
+      );
+    }
+
+    // Non-idempotent mutations strictly forbid explicit blind replay.
+    if (!policy.usesIdempotencyKey && explicitReplayOnly) {
+      return this.#makePolicyGuardRejection(
+        "BLIND_REPLAY_FORBIDDEN",
+        `Operation '${operation}' does not support idempotent replay.`,
+        policy.recoveryGuidance,
+      );
+    }
+
+    // Synchronous mutex prevents duplicate execution before React state updates commit.
+    const token = this.#guard.tryAcquire();
+    if (token === null) {
+      return null;
+    }
+
+    const initiatingEpoch = session.epoch;
+    const principal = session.principal;
+    const execSeq = ++this.#executionSeq;
+    let controller: AbortController | null = null;
+
+    // Finding 02: Every operation after mutex acquisition runs inside try/finally so
+    // serialization, cloning, or intent-preparation errors ALWAYS release the mutex.
+    try {
+      let submissionSnapshot: TPayload;
+      let serializedPayload: string;
       try {
-        const response = await executeRequest(payload, {
+        const captured = captureImmutableSubmissionSnapshot(payload, serializePayload);
+        submissionSnapshot = captured.snapshot;
+        serializedPayload = captured.serializedPayload;
+      } catch (serializationError) {
+        const reason =
+          serializationError instanceof Error
+            ? serializationError.message
+            : "Failed to serialize or snapshot mutation payload.";
+        const rejected = this.#makePolicyGuardRejection(
+          "PAYLOAD_SERIALIZATION_FAILED",
+          `Mutation payload could not be safely prepared: ${reason}`,
+          policy.recoveryGuidance,
+        );
+        // Preserve any pre-existing unresolved ambiguous outcome rather than overwriting it.
+        if (
+          this.#isExecutionCurrent(initiatingEpoch, execSeq) &&
+          !this.#unresolvedAmbiguous &&
+          !this.#intentTracker.hasAmbiguousIntent
+        ) {
+          this.#outcome = rejected;
+          this.#emit();
+        }
+        return this.#isExecutionCurrent(initiatingEpoch, execSeq) ? rejected : null;
+      }
+
+      let idempotencyKey: string | undefined;
+      if (isIdempotentSubmissionOperation(operation)) {
+        let prepared;
+        try {
+          prepared = this.#intentTracker.prepare({
+            operation,
+            authority: {
+              sessionEpoch: initiatingEpoch,
+              tenantId: principal.tenant_id,
+              actorId: principal.user_id,
+            },
+            canonicalPayload: serializedPayload,
+            explicitReplayOnly,
+          });
+        } catch (intentError) {
+          const reason =
+            intentError instanceof Error
+              ? intentError.message
+              : "Failed to prepare idempotent submission intent.";
+          const rejected = this.#makePolicyGuardRejection(
+            "INTENT_PREPARATION_FAILED",
+            reason,
+            policy.recoveryGuidance,
+          );
+          if (
+            this.#isExecutionCurrent(initiatingEpoch, execSeq) &&
+            !this.#intentTracker.hasAmbiguousIntent
+          ) {
+            this.#outcome = rejected;
+            this.#emit();
+          }
+          return this.#isExecutionCurrent(initiatingEpoch, execSeq) ? rejected : null;
+        }
+
+        if (prepared.kind === "blocked") {
+          const blockedOutcome = this.#makePolicyGuardRejection(
+            prepared.code,
+            prepared.reason,
+            prepared.recoveryGuidance,
+          );
+          // Do not overwrite an unresolved ambiguous outcome with a local policy guard error.
+          if (
+            this.#isExecutionCurrent(initiatingEpoch, execSeq) &&
+            !this.#intentTracker.hasAmbiguousIntent
+          ) {
+            this.#outcome = blockedOutcome;
+            this.#emit();
+          }
+          return this.#isExecutionCurrent(initiatingEpoch, execSeq) ? blockedOutcome : null;
+        }
+
+        idempotencyKey = prepared.intent.idempotencyKey;
+        if (prepared.kind === "fresh") {
+          this.#lastPayloadSnapshot = submissionSnapshot;
+        }
+      }
+
+      controller = new AbortController();
+      this.#abortController = controller;
+      this.#busy = true;
+      this.#outcome = { kind: "submitting" };
+      this.#emit();
+
+      // Pass an isolated clone to the request adapter so adapter-side mutation cannot corrupt
+      // the retained snapshot used for replay.
+      const requestPayload =
+        isIdempotentSubmissionOperation(operation) && this.#lastPayloadSnapshot !== null
+          ? structuredClone(this.#lastPayloadSnapshot)
+          : structuredClone(submissionSnapshot);
+
+      let response: MutationSuccessResponse<TData>;
+      try {
+        response = await executeRequest(requestPayload, {
           service,
           operation,
           signal: controller.signal,
+          serializedPayload,
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         });
-
-        // Session fencing: discard late response if session ended or switched mid-flight.
-        if (queryCache.isEpochFenced(initiatingEpoch)) {
+      } catch (requestError) {
+        if (!this.#isExecutionCurrent(initiatingEpoch, execSeq)) {
           return null;
         }
+        const failure = normalizeApiFailure(requestError, { service, operationKind: "mutation" });
+        const hasReplayableIntent =
+          isIdempotentSubmissionOperation(operation) &&
+          this.#intentTracker.currentIntent !== null &&
+          this.#lastPayloadSnapshot !== null;
+        const classified = classifyMutationFailure(operation, failure, hasReplayableIntent);
 
-        const classified = classifyMutationSuccess(response, extractAsyncHandle);
-        if (isIdempotentSubmissionOperation(operation)) {
-          intentTrackerRef.current.markConfirmed();
-          lastPayloadRef.current = null;
+        if (classified.kind === "ambiguous") {
+          this.#unresolvedAmbiguous = true;
+          if (isIdempotentSubmissionOperation(operation)) {
+            this.#intentTracker.markAmbiguous();
+          }
+        } else if (isIdempotentSubmissionOperation(operation)) {
+          if (classified.isIdempotencyConflict) {
+            this.#intentTracker.clear();
+            this.#lastPayloadSnapshot = null;
+          }
         }
 
+        this.#outcome = classified;
+        this.#emit();
+        return classified;
+      }
+
+      // Fence late responses after session change, unmount, or newer execution start.
+      if (!this.#isExecutionCurrent(initiatingEpoch, execSeq)) {
+        return null;
+      }
+
+      // Authoritative backend mutation succeeded: clear ambiguous/idempotent state immediately
+      // BEFORE post-processing so a cache invalidation failure cannot negate backend success.
+      const baseSuccess = classifyMutationSuccess(response, extractAsyncHandle);
+      this.#unresolvedAmbiguous = false;
+      if (isIdempotentSubmissionOperation(operation)) {
+        this.#intentTracker.markConfirmed();
+        this.#lastPayloadSnapshot = null;
+      }
+
+      let postProcessingError: string | null = null;
+      try {
         const targets =
           typeof invalidationTargets === "function"
             ? invalidationTargets(response.data)
@@ -212,94 +442,150 @@ export function useSafeMutation<TPayload, TData>(
             targets,
           });
         }
-
-        if (mountedRef.current && !queryCache.isEpochFenced(initiatingEpoch)) {
-          setCurrentIntent(intentTrackerRef.current.currentIntent);
-          setOutcome(classified);
-        }
-        return classified;
-      } catch (error) {
-        if (queryCache.isEpochFenced(initiatingEpoch)) {
-          return null;
-        }
-        const failure = normalizeApiFailure(error, { service, operationKind: "mutation" });
-        const hasReplayableIntent =
-          isIdempotentSubmissionOperation(operation) &&
-          intentTrackerRef.current.currentIntent !== null;
-        const classified = classifyMutationFailure(operation, failure, hasReplayableIntent);
-
-        if (isIdempotentSubmissionOperation(operation)) {
-          if (classified.kind === "ambiguous") {
-            intentTrackerRef.current.markAmbiguous();
-          } else if (classified.isIdempotencyConflict) {
-            intentTrackerRef.current.clear();
-            lastPayloadRef.current = null;
-          }
-        }
-
-        if (mountedRef.current && !queryCache.isEpochFenced(initiatingEpoch)) {
-          setCurrentIntent(intentTrackerRef.current.currentIntent);
-          setOutcome(classified);
-        }
-        return classified;
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
-        guardRef.current.release(token);
-        if (mountedRef.current && !queryCache.isEpochFenced(initiatingEpoch)) {
-          setBusy(false);
-        }
+      } catch (invalidationError) {
+        postProcessingError =
+          invalidationError instanceof Error
+            ? `Cache invalidation warning: ${invalidationError.message}`
+            : "Cache invalidation failed after backend mutation succeeded.";
       }
-    },
-    [
-      session.status,
-      session.epoch,
-      session.principal,
-      operation,
-      serializePayload,
-      service,
-      queryCache,
-      executeRequest,
-      extractAsyncHandle,
-      invalidationTargets,
-    ],
-  );
 
-  const submit = useCallback(
-    (payload: TPayload) => runExecution(payload, false),
-    [runExecution],
-  );
+      if (!this.#isExecutionCurrent(initiatingEpoch, execSeq)) {
+        return null;
+      }
 
-  const replayLastIntent = useCallback(async (): Promise<SafeMutationOutcome<TData> | null> => {
-    if (!policy.usesIdempotencyKey || lastPayloadRef.current === null) {
+      const finalOutcome: SafeMutationOutcome<TData> =
+        postProcessingError !== null
+          ? { ...baseSuccess, postProcessingError }
+          : baseSuccess;
+      this.#outcome = finalOutcome;
+      this.#emit();
+      return finalOutcome;
+    } finally {
+      if (controller !== null && this.#abortController === controller) {
+        this.#abortController = null;
+      }
+      this.#guard.release(token);
+      if (this.#isExecutionCurrent(initiatingEpoch, execSeq) && this.#busy) {
+        this.#busy = false;
+        this.#emit();
+      }
+    }
+  }
+
+  submit = (payload: TPayload): Promise<SafeMutationOutcome<TData> | null> => {
+    return this.#runExecution(payload, false);
+  };
+
+  replayLastIntent = async (): Promise<SafeMutationOutcome<TData> | null> => {
+    const policy = getMutationPolicy(this.#options.operation);
+    if (!policy.usesIdempotencyKey || this.#lastPayloadSnapshot === null) {
       return null;
     }
-    return runExecution(lastPayloadRef.current, true);
-  }, [policy.usesIdempotencyKey, runExecution]);
+    return this.#runExecution(this.#lastPayloadSnapshot, true);
+  };
 
-  const reset = useCallback(() => {
-    if (guardRef.current.isLocked) {
+  /**
+   * Explicitly resolve an unresolved ambiguous mutation outcome using consumer-supplied
+   * authoritative readback or explicit operator review.
+   */
+  resolveAmbiguousOutcome = (resolution: AmbiguousRecoveryResolution<TData>): boolean => {
+    if (this.#disposed || this.#guard.isLocked) {
+      return false;
+    }
+    if (!this.#unresolvedAmbiguous && !this.#intentTracker.hasAmbiguousIntent) {
+      return false;
+    }
+    if (resolution.kind === "abandoned_after_review" && resolution.note.trim().length === 0) {
+      return false;
+    }
+
+    this.#unresolvedAmbiguous = false;
+    this.#intentTracker.clear();
+    this.#lastPayloadSnapshot = null;
+
+    if (resolution.kind === "confirmed_applied") {
+      this.#outcome = {
+        kind: "completed",
+        status: 200,
+        data: resolution.data,
+        requestId: resolution.requestId ?? null,
+        observedAtIso: new Date().toISOString(),
+        postProcessingError: null,
+        reconciledFromReadback: true,
+      };
+    } else {
+      this.#outcome = { kind: "idle" };
+    }
+    this.#emit();
+    return true;
+  };
+
+  /**
+   * Reset idle/completed/rejected mutation state.
+   * Finding 01: Strictly refuses to clear an unresolved ambiguous outcome (must use
+   * `resolveAmbiguousOutcome(...)` or explicit permitted replay instead).
+   */
+  reset = (): void => {
+    if (
+      this.#disposed ||
+      this.#guard.isLocked ||
+      this.#unresolvedAmbiguous ||
+      this.#intentTracker.hasAmbiguousIntent
+    ) {
       return;
     }
-    intentTrackerRef.current.clear();
-    lastPayloadRef.current = null;
-    setCurrentIntent(null);
-    setOutcome({ kind: "idle" });
-  }, []);
+    this.#intentTracker.clear();
+    this.#lastPayloadSnapshot = null;
+    this.#outcome = { kind: "idle" };
+    this.#emit();
+  };
+}
+
+export function useSafeMutation<TPayload, TData>(
+  options: UseSafeMutationOptions<TPayload, TData>,
+): SafeMutationHandle<TPayload, TData> {
+  const controllerRef = useRef<SafeMutationController<TPayload, TData> | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = new SafeMutationController(options);
+  }
+  const controller = controllerRef.current;
+
+  // Synchronously reconcile session/operation changes before returning snapshot so stale
+  // state from a prior session or operation is never rendered for even one frame.
+  controller.updateOptions(options, false);
+
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
+
+  useEffect(() => {
+    return () => {
+      controller.dispose();
+    };
+  }, [controller]);
+
+  const submit = useCallback(
+    (payload: TPayload) => controller.submit(payload),
+    [controller],
+  );
+  const replayLastIntent = useCallback(
+    () => controller.replayLastIntent(),
+    [controller],
+  );
+  const resolveAmbiguousOutcome = useCallback(
+    (resolution: AmbiguousRecoveryResolution<TData>) =>
+      controller.resolveAmbiguousOutcome(resolution),
+    [controller],
+  );
+  const reset = useCallback(() => controller.reset(), [controller]);
 
   return {
-    busy,
-    outcome,
-    currentIntent,
-    canReplayLastIntent:
-      policy.usesIdempotencyKey &&
-      currentIntent !== null &&
-      outcome.kind === "ambiguous" &&
-      outcome.canExplicitReplay,
-    recoveryGuidance: policy.recoveryGuidance,
+    ...snapshot,
     submit,
     replayLastIntent,
+    resolveAmbiguousOutcome,
     reset,
   };
 }

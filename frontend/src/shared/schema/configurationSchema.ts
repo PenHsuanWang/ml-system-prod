@@ -577,6 +577,8 @@ export interface ConfigurationDraft {
   readonly rawText: string;
   readonly parsedValue: unknown;
   readonly parseError: string | null;
+  /** Structured editor field paths currently holding incomplete or invalid raw input. */
+  readonly incompleteFields?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface EvaluatedConfigurationDraft {
@@ -634,6 +636,43 @@ export function updateConfigDraftRawText(
       parseError: error instanceof Error ? error.message : "Invalid JSON syntax",
     };
   }
+}
+
+/**
+ * Record an incomplete or invalid structured-editor field error on the draft without
+ * silently coercing or corrupting the underlying JSON payload. Blocks submission until
+ * the field is repaired or replaced via Raw JSON.
+ */
+export function setConfigDraftFieldError(
+  draft: ConfigurationDraft,
+  path: readonly string[],
+  errorMessage: string,
+): ConfigurationDraft {
+  const key = path.join(".");
+  const nextErrors: Record<string, string> = {
+    ...(draft.incompleteFields ?? {}),
+    [key]: errorMessage,
+  };
+  return {
+    ...draft,
+    incompleteFields: Object.freeze(nextErrors),
+  };
+}
+
+function clearIncompleteFieldKey(
+  incompleteFields: Readonly<Record<string, string>> | undefined,
+  key: string,
+): Readonly<Record<string, string>> | undefined {
+  if (!incompleteFields || !(key in incompleteFields)) {
+    return incompleteFields;
+  }
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(incompleteFields)) {
+    if (k !== key) {
+      next[k] = v;
+    }
+  }
+  return Object.keys(next).length > 0 ? Object.freeze(next) : undefined;
 }
 
 function getValueAtPath(root: unknown, path: readonly string[]): unknown {
@@ -697,11 +736,13 @@ export function updateConfigDraftField(
   }
   cursor[leaf] = structuredClone(nextValue);
 
+  const nextIncomplete = clearIncompleteFieldKey(draft.incompleteFields, targetPathStr);
   return {
     schemaIdentity: draft.schemaIdentity,
     rawText: JSON.stringify(clone, null, 2),
     parsedValue: clone,
     parseError: null,
+    ...(nextIncomplete ? { incompleteFields: nextIncomplete } : {}),
   };
 }
 
@@ -864,6 +905,13 @@ export function evaluateConfigDraft(
       validationErrors.push(
         `/${constraint.path.join("/")}: must remain fixed at ${constraint.expectedJson}.`,
       );
+    }
+  }
+
+  // Block submission whenever any structured editor input is currently empty/incomplete or invalid.
+  if (draft.incompleteFields) {
+    for (const [fieldPath, errorReason] of Object.entries(draft.incompleteFields)) {
+      validationErrors.push(`/${fieldPath.replaceAll(".", "/")}: ${errorReason}`);
     }
   }
 

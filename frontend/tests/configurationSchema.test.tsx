@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
@@ -7,9 +9,16 @@ import {
   prepareConfigurationSchema,
   updateConfigDraftField,
   updateConfigDraftRawText,
+  type ConfigFieldNode,
 } from "../src/shared/schema/configurationSchema";
 import { assertSafeRuntimeSchema, preparePredictionContract } from "../src/shared/schema/predictionSchema";
-import { ConfigSchemaEditor } from "../src/shared/ui/ConfigSchemaEditor";
+import {
+  applyStructuredInputChange,
+  ConfigSchemaEditor,
+  parseStrictBooleanToken,
+  parseStrictNumericInput,
+  parseStrictScalarArrayInput,
+} from "../src/shared/ui/ConfigSchemaEditor";
 
 /**
  * Exact emitted Dataset Builder 2.0.0 `request_schema` derived directly from
@@ -556,5 +565,183 @@ describe("FE05-T03: Configuration schema foundation (Builder, MLP & EBM Recipes,
     const evalRes = evaluateConfigDraft(brokenJson, validPrepared);
     expect(evalRes.validJson).toBe(false);
     expect(evalRes.canSubmit).toBe(false);
+  });
+
+  it("Finding 05: eliminates silent structured input coercion (empty numeric != 0, empty array items & bad booleans rejected, clearing/re-entering updates submission gate)", () => {
+    // Direct strict parser invariants
+    expect(parseStrictNumericInput("", true).ok).toBe(false);
+    expect(parseStrictNumericInput("   ", false).ok).toBe(false);
+    expect(parseStrictNumericInput("3.5", true).ok).toBe(false);
+    expect(parseStrictNumericInput("42", true)).toEqual({ ok: true, value: 42 });
+    expect(parseStrictNumericInput("0.01", false)).toEqual({ ok: true, value: 0.01 });
+
+    expect(parseStrictBooleanToken("true")).toEqual({ ok: true, value: true });
+    expect(parseStrictBooleanToken("false")).toEqual({ ok: true, value: false });
+    expect(parseStrictBooleanToken("maybe").ok).toBe(false);
+    expect(parseStrictBooleanToken("").ok).toBe(false);
+
+    // Comma-separated arrays NEVER silently drop empty entries or coerce invalid booleans to false
+    expect(parseStrictScalarArrayInput("16, , 32", "integer").ok).toBe(false);
+    expect(parseStrictScalarArrayInput("16,", "integer").ok).toBe(false);
+    expect(parseStrictScalarArrayInput("16, abc", "integer").ok).toBe(false);
+    expect(parseStrictScalarArrayInput("16, 32", "integer")).toEqual({ ok: true, value: [16, 32] });
+    expect(parseStrictScalarArrayInput("true, nope", "boolean").ok).toBe(false);
+    expect(parseStrictScalarArrayInput("true, false", "boolean")).toEqual({
+      ok: true,
+      value: [true, false],
+    });
+
+    // End-to-end structured editor interaction: clearing numeric field blocks submit without writing 0,
+    // and re-entering a valid value restores submission cleanly.
+    const builderPrepared = prepareConfigurationSchema({
+      schema: REAL_BUILDER_2_0_0_SCHEMA,
+      schemaIdentity: "builder:ebm-dataset-builder@2.0.0",
+      envelopeMode: "direct",
+    });
+    expect(builderPrepared.supported).toBe(true);
+    if (!builderPrepared.supported || !builderPrepared.structuredForm.supported) return;
+
+    const configObj = builderPrepared.structuredForm.fields.find(
+      (f): f is Extract<ConfigFieldNode, { readonly kind: "object" }> =>
+        f.kind === "object" && f.name === "configuration",
+    )!;
+    const segmentField = configObj.fields.find(
+      (f): f is Extract<ConfigFieldNode, { readonly kind: "scalar" }> =>
+        f.kind === "scalar" && f.name === "segment_id",
+    )!;
+
+    const initialDraft = createConfigDraftFromExample(
+      REAL_BUILDER_EXAMPLE,
+      "builder:ebm-dataset-builder@2.0.0",
+    );
+    expect(evaluateConfigDraft(initialDraft, builderPrepared).canSubmit).toBe(true);
+
+    // Clear numeric input to "" -> MUST NOT turn segment_id into 0, MUST disable submit!
+    const cleared = applyStructuredInputChange({
+      draft: initialDraft,
+      prepared: builderPrepared,
+      node: segmentField,
+      rawValue: "",
+    });
+    expect(cleared.preservedRawText).toBe("");
+    const parsedAfterClear = cleared.nextDraft.parsedValue as { configuration: { segment_id: number } };
+    expect(parsedAfterClear.configuration.segment_id).toBe(1); // NOT coerced to 0!
+    const evalCleared = evaluateConfigDraft(cleared.nextDraft, builderPrepared);
+    expect(evalCleared.canSubmit).toBe(false);
+    expect(evalCleared.validationErrors.some((e) => e.includes("segment_id"))).toBe(true);
+
+    // SSR rendering shows inline field error and invalid status while incomplete
+    const incompleteHtml = renderToStaticMarkup(
+      <ConfigSchemaEditor
+        prepared={builderPrepared}
+        draft={cleared.nextDraft}
+        onDraftChange={() => undefined}
+      />,
+    );
+    expect(incompleteHtml).toContain("Integer value is required");
+    expect(incompleteHtml).toContain("invalid");
+
+    // Re-enter valid integer "12" -> clears error and re-enables submission!
+    const reentered = applyStructuredInputChange({
+      draft: cleared.nextDraft,
+      prepared: builderPrepared,
+      node: segmentField,
+      rawValue: "12",
+    });
+    const parsedAfterReenter = reentered.nextDraft.parsedValue as {
+      configuration: { segment_id: number };
+    };
+    expect(parsedAfterReenter.configuration.segment_id).toBe(12);
+    expect(evaluateConfigDraft(reentered.nextDraft, builderPrepared).canSubmit).toBe(true);
+  });
+
+  it("Finding 07: verifies live Python backend-generated Builder (1.0.0 & 2.0.0) and Training Recipe (MLP & EBM) schemas against prepareConfigurationSchema", () => {
+    const pythonBin = process.env["ML_PYTHON_BIN"];
+    if (!pythonBin) {
+      // Only run live Python DTO contract extraction when ML_PYTHON_BIN is configured.
+      return;
+    }
+
+    const repoRoot = path.resolve(import.meta.dirname, "../..");
+    const script = `
+import json
+from src.api.datasets.build_jobs import BuildRequest, BuilderConfiguration, SnapshotInput
+from src.api.ml_schemas import TrainingIntent, EBMTrainingIntent, SubmitRequest
+
+def make_builder(version, native):
+    schema = BuildRequest.model_json_schema()
+    schema["properties"]["builder_version"] = {"type": "string", "const": version}
+    if native:
+        schema["required"].append("builder_version")
+    else:
+        schema["properties"]["builder_version"]["default"] = "1.0.0"
+    example = BuildRequest(
+        builder_version=version,
+        dataset_id="example-ebm",
+        version="v1",
+        inputs=[
+            SnapshotInput(role="fdc", snapshot_id="example-fdc", manifest_digest="a" * 64),
+            SnapshotInput(role="wafer", snapshot_id="example-wafer", manifest_digest="b" * 64),
+        ],
+        configuration=BuilderConfiguration(recipe_id="recipe-a", segment_id=1),
+    ).model_dump()
+    return {"schema": schema, "example": example}
+
+mlp_schema = TrainingIntent.model_json_schema()
+mlp_schema["properties"]["recipe"]["const"] = {"id": "mlp_v1", "version": "1.0.0"}
+mlp_example = SubmitRequest.model_validate({
+    "spec": {
+        "recipe": {"id": "mlp_v1", "version": "1.0.0"},
+        "dataset": {"id": "dataset-demo", "version": "2026-10-28-v1"},
+    }
+}).model_dump()
+
+ebm_schema = EBMTrainingIntent.model_json_schema()
+ebm_schema["properties"]["recipe"]["const"] = {"id": "ebm_poc_replay_v1", "version": "1.0.0"}
+ebm_example = SubmitRequest.model_validate({
+    "spec": {
+        "recipe": {"id": "ebm_poc_replay_v1", "version": "1.0.0"},
+        "dataset": {"id": "fdc", "version": "v1"},
+    }
+}).model_dump()
+
+print(json.dumps({
+    "builder_1_0_0": make_builder("1.0.0", False),
+    "builder_2_0_0": make_builder("2.0.0", True),
+    "mlp": {"schema": mlp_schema, "example": mlp_example},
+    "ebm": {"schema": ebm_schema, "example": ebm_example},
+}))
+`;
+
+    const raw = execFileSync(pythonBin, ["-c", script], {
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: repoRoot },
+      encoding: "utf-8",
+    });
+    const generated = JSON.parse(raw) as Record<
+      "builder_1_0_0" | "builder_2_0_0" | "mlp" | "ebm",
+      { schema: Record<string, unknown>; example: Record<string, unknown> }
+    >;
+
+    for (const [key, envelopeMode, expectStructured] of [
+      ["builder_1_0_0", "direct", true],
+      ["builder_2_0_0", "direct", true],
+      ["mlp", "wrapped_spec", true],
+      ["ebm", "wrapped_spec", false],
+    ] as const) {
+      const entry = generated[key];
+      const prepared = prepareConfigurationSchema({
+        schema: entry.schema,
+        schemaIdentity: `live-dto:${key}`,
+        envelopeMode,
+      });
+      expect(prepared.supported).toBe(true);
+      if (!prepared.supported) continue;
+      expect(prepared.structuredForm.supported).toBe(expectStructured);
+
+      const draft = createConfigDraftFromExample(entry.example, `live-dto:${key}`);
+      const evaluation = evaluateConfigDraft(draft, prepared);
+      expect(evaluation.canSubmit).toBe(true);
+    }
   });
 });
