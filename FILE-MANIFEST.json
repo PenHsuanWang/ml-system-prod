@@ -559,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3644,
-      "sha256": "c378ba546acf6bd6cbef2666608a995cd36e722ad278a12f2e5527a844f6ebc7"
+      "bytes": 3704,
+      "sha256": "7555d96901d2afe9ca1677a3a3bbd09db95db3c8a948b72e040b1a3c4a68a85a"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -801,6 +801,11 @@
       "path": "docs/docker-validation.md",
       "bytes": 8799,
       "sha256": "65e03251685a265c661151fa1c05d41e411a7ae3b787c94ae7f2735862dc357b"
+    },
+    {
+      "path": "docs/ebm-public-api-acceptance.md",
+      "bytes": 8795,
+      "sha256": "6bad8d086a28ff7849108a82aa3dd35aadf22d83c39254c548c15c5f1133361f"
     },
     {
       "path": "docs/frontend-integration.md",
@@ -1528,6 +1533,16 @@
       "sha256": "06cc99c8bc3a5a724338703a19bf6c1c74c7d57311de0fcb5ba94aa2d0e46161"
     },
     {
+      "path": "scripts/fixtures/ebm-public-api.compose.yaml",
+      "bytes": 787,
+      "sha256": "104e6c19471121a39e152e551efd38dce0493fcb4880fe3448be294ff27277b6"
+    },
+    {
+      "path": "scripts/fixtures/ebm_public_api.py",
+      "bytes": 38534,
+      "sha256": "8c4571cfe8080012e669c7c07237507d0b3c5ea6dec9b5d8044e72a8ed358296"
+    },
+    {
       "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
       "bytes": 532,
       "sha256": "604931f7a74758ee5565c696f415c5cecbe7d6fa4fcc8e150bba8841f657694b"
@@ -1596,6 +1611,11 @@
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 15445,
       "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
+    },
+    {
+      "path": "scripts/run_ebm_public_api_e2e.py",
+      "bytes": 27044,
+      "sha256": "ff71bdc508e3e7cd74c5c2e4c2c52f591c51005bf238e396e4ca5b6dfd0b88ff"
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
@@ -3251,6 +3271,11 @@
       "path": "tests/ml/ebm/test_prediction_boundary.py",
       "bytes": 4377,
       "sha256": "84d517ae9d4fbb98f51a0e7f45f7cd8705a5900089c81b10bec7ae8fe6c115c5"
+    },
+    {
+      "path": "tests/ml/ebm/test_public_api_runner.py",
+      "bytes": 14055,
+      "sha256": "100025363a10e621677f5b3456c4119cb14571b8b2362c6f9912e6ba9c2d034a"
     },
     {
       "path": "tests/ml/ebm/test_realdata_e2e.py",
