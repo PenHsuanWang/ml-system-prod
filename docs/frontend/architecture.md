@@ -1,0 +1,105 @@
+# Frontend Application Shell & Workspace Architecture (FE-PR04)
+
+This document defines the implemented **FE-PR04 Application Shell** architecture, workspace and route inventory, capability-aware navigation, shared presentation components, session integration, Agent B feature integration handoff, and current limitations/deferred FE-PR05 scope. For low-level HTTP transport, proxy routing, OpenAPI generation, and session security contracts, see [integration-contract.md](integration-contract.md). For M1 real-HTTP spike evidence, see [browser-integration-spike.md](browser-integration-spike.md).
+
+> **Qualification Status Note:** FE-PR04 is implemented on an isolated feature branch (`feature/frontend-application-shell`) as an **`UNQUALIFIED`** pre-gate foundation while formal M1 Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain pending. All visual tokens and routing choices are intentionally reversible and add zero new npm dependencies.
+
+## 1. High-level Architecture & Workspace Boundaries
+
+The frontend is a single workload-independent SPA with three logical workspaces operating under one shared volatile memory-only `SessionManager`, one epoch-isolated TanStack `QueryClient`, and independent Management (`/mgmt`) and Prediction Gateway (`/gateway`) capability discovery:
+
+```mermaid
+flowchart TB
+  Browser["Browser (Single SPA)"] --> Router["History Router (router.tsx)"]
+  Router --> AuthGate{"Authenticated Session?"}
+  AuthGate -- "No" --> LoginShell["Unauthenticated Sign-In Shell + Service Discovery"]
+  AuthGate -- "Yes (Epoch-keyed QueryClientProvider)" --> Caps["CapabilitiesProvider (Management + Gateway independent)"]
+  Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
+  Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
+  Guard -- "Allow: Management Studio" --> Studio["LifecycleOverviewPage (/ , /studio)"]
+  Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal) & PortalEndpointDetailPage (/portal/endpoints/:endpointId)"]
+  Guard -- "Allow: Platform Operations" --> Ops["PlatformOperationsPage (/operations, /diagnostics) & Spike Harness (/spike)"]
+  Guard -- "Planned M3 Route" --> Planned["PlannedFeatureNotice (Never Fake UI)"]
+  Guard -- "Forbidden / Unavailable / Invalid / 404" --> States["ForbiddenState / UnavailableState / ErrorState / NotFoundState"]
+```
+
+- **Workload independence:** EBM is the first real workload consumer, never the architectural foundation. Shared shell, routing, capability guards, and presentation primitives contain zero EBM- or MLP-specific assumptions.
+- **Same-origin proxy boundary preserved:** All browser requests remain same-origin under `/mgmt` (`management`) and `/gateway` (`prediction-gateway`). Unknown `/mgmt/*`, `/gateway/*`, `/api/*`, and missing `/assets/*` paths continue to return `404` at the reverse proxy and never fall back to SPA HTML.
+
+## 2. Implemented vs. Planned Route Inventory
+
+The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
+
+### 2.1 Implemented Routes (FE-PR04)
+
+| Route Pattern | Workspace | Route ID | Required Capabilities | Implementation |
+| --- | --- | --- | --- | --- |
+| `/`, `/studio` | Management Studio | `root`, `studio-overview` | Authenticated session (per-card authorized reads) | [LifecycleOverviewPage.tsx](../../frontend/src/features/overview/LifecycleOverviewPage.tsx) |
+| `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
+| `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
+| `/operations`, `/diagnostics` | Platform Operations | `operations-status`, `diagnostics` | Authenticated session | [PlatformOperationsPage.tsx](../../frontend/src/features/operations/PlatformOperationsPage.tsx) |
+| `/spike` | Platform Operations | `spike` | Authenticated session | Preserved FE-PR03 [IntegrationSpikeWorkspace.tsx](../../frontend/src/features/integration-spike/IntegrationSpikeWorkspace.tsx) |
+
+### 2.2 Reserved Planned Feature Routes (Agent B — Not Mounted as Functional Pages)
+
+Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
+
+- **Management Studio (FE-PR07–FE-PR11):** `/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`, `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
+- **Model Service Portal (FE-PR06):** `/portal/endpoints/:endpointId/playground`.
+- **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
+- **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
+
+## 3. Capability-Aware Navigation & Route Guards
+
+Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesContext.tsx) and [routeGuard.ts](../../frontend/src/app/routeGuard.ts):
+
+- Management (`GET /mgmt/api/v1/platform/capabilities`) and Prediction Gateway (`GET /gateway/api/v1/platform/capabilities`) are queried independently under the single active session epoch.
+- All 8 capability states (`idle`, `loading`, `available`, `empty`, `forbidden`, `unavailable`, `unsupported`, `invalid`) are preserved without collapsing `unavailable` into `empty` or `forbidden`.
+- Prediction-only users (`ml.predict`) with `management.status === "empty"` remain able to navigate directly to `/portal` and `/portal/endpoints/:endpointId`.
+- Management-only users without `prediction-discovery` are blocked from `/portal` by `ForbiddenState` (`role="alert"`) while keeping their session active.
+- Backend permissions are never inferred from UI role names or by string-transforming Identity `permissions`. Frontend route guards are usability boundaries only; backend authorization remains authoritative.
+
+## 4. Shared Presentation Components & Design Tokens
+
+Reversible desktop-first, light Morandi-inspired design tokens live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
+
+- **Shell & Navigation:** `AppShell`, `Breadcrumb`, `PageHeader`.
+- **Interactive & Form:** `Button`, `FieldPrimitive`, `ConfirmDialog` (ARIA `role="dialog" aria-modal="true"`, Escape handling, focus restoration).
+- **Data & Detail:** `ResourceTable` (accessible `<caption>` + `scope="col"`, pagination-contract agnostic footer slot), `ResourceDetailLayout`.
+- **Status & States:** `StatusIndicator` (symbol + explicit text label; never color alone, never reinterprets backend state semantics), `LoadingState`, `EmptyState`, `ErrorState`, `ForbiddenState`, `UnavailableState`, `NotFoundState`, `PlannedFeatureNotice`, `DiagnosticReference` (sanitized `X-Request-ID` copy without tokens or payloads).
+
+## 5. Session Integration & Security Guarantees Preserved
+
+- Single volatile memory-only [SessionManager](../../frontend/src/shared/auth/sessionManager.ts) (`#accessToken`, zero `localStorage`/`sessionStorage`/cookie persistence) wired via [sessionRuntime.ts](../../frontend/src/app/sessionRuntime.ts).
+- Epoch-keyed `<QueryClientProvider key={queryState.epoch}>` tears down all workspace queries and state on logout, 401 invalidation, or account switch.
+- Workspace switching preserves the active session epoch without re-authenticating or leaking cross-tenant data.
+- [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) strictly allowlists implemented routes and non-sensitive query parameters (`section`, `tab`, `endpoint`, `job`, `dataset`, `binding`), rejecting API prefixes, open redirects, planned unimplemented routes, traversal, and fragments.
+
+## 6. Agent B Integration Handoff Contract
+
+Agent B integrates Release 1 business features (`FE-PR06`–`FE-PR13`) against the actual implemented FE-PR04 interfaces below (without rewriting `AppShell`, `SessionManager`, or `router.tsx`):
+
+| Integration Area | Implemented FE-PR04 Interface | Agent B Procedure |
+| --- | --- | --- |
+| Route registration | `IMPLEMENTED_ROUTES` & `PLANNED_FEATURE_ROUTES` in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts) | Move target route entry from `PLANNED_FEATURE_ROUTES` to `IMPLEMENTED_ROUTES`, add ID validator in `matchPathPattern` if parameterized, extend `returnTo.ts` allowlist, and add case in `App.tsx` route switch. |
+| Navigation & guards | `evaluateRouteAccess` & `canNavigateSidebarRoute` in [routeGuard.ts](../../frontend/src/app/routeGuard.ts) | Declare `requiredCapabilities` using actual backend capability IDs (e.g. `dataset-read`, `training`, `model-registry`, `deployment-read`, `prediction-discovery`). Set `optionalProfile: true` for optional backend modules (`catalog`, `dataset-build`, `source-management`, `ingestion-submit`). |
+| Capabilities access | `useCapabilities()` in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesContext.tsx) | Read `management`, `prediction`, `hasCapability(service, id)`, and `predictionCapabilityGate`. |
+| Routing & links | `AppLink`, `useLocation`, `useNavigate` in [router.tsx](../../frontend/src/app/router.tsx) | Use `<AppLink to="...">` for SPA transitions; never construct `/mgmt` or `/gateway` navigation links via router. |
+| Page & detail layout | `PageHeader`, `ResourceTable`, `ResourceDetailLayout`, `StatusIndicator` in [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts) | Compose feature pages inside `AppShell` without duplicating layout CSS; pass existing `pagination.ts` adapters into `ResourceTable` footer. |
+| Error & state presentation | `LoadingState`, `EmptyState`, `ErrorState`, `ForbiddenState`, `UnavailableState`, `DiagnosticReference` | Pass normalized `ApiFailure` from [apiFailure.ts](../../frontend/src/shared/errors/apiFailure.ts). |
+| API clients & retry | `ManagementApiClient`, `PredictionApiClient`, `executeReadWithRetry` | Add feature-local typed client methods in feature adapters or coordinate additions to shared clients; never auto-retry non-idempotent mutations or `predict`. |
+| Feature ownership | `frontend/src/features/<domain>/` | Keep domain forms, domain widgets, and feature tests isolated inside `features/<domain>/`; coordinate edits to `App.tsx`, `routeRegistry.ts`, `package*.json`, and `FILE-MANIFEST.json`. |
+| Regression coverage | `frontend/tests/` & `frontend/e2e/` | Preserve all M1 spike (`integration-spike.spec.ts`) and FE-PR04 shell (`application-shell.spec.ts`, `routeRegistryAndGuard.test.ts`, `shellAndComponents.test.tsx`) tests. |
+
+### Minimal Real Consumer Example (`PortalCatalogPage`)
+
+See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a live consumer pattern:
+1. Registered in `IMPLEMENTED_ROUTES` with `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`.
+2. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
+3. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
+
+## 7. Known Limitations & Deferred FE-PR05 Scope
+
+- **Unqualified pre-gate status:** Formal M1 real Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain required before merging FE-PR04 or declaring M2 accepted.
+- **Deferred to FE-PR05 (Agent A next package):** Generalized domain-parameterized polling hook, shared query-invalidation conventions, generalized schema-driven config form wrapper (for Dataset Builders & Training Recipes), URL context handoff parser, and React mutation-safety/double-submit hooks.
+- **Deferred to M3 (Agent B):** Complete Model Service Portal (FE-PR06), Data Discovery & Ingestion (FE-PR07), Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).

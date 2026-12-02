@@ -1,0 +1,472 @@
+/**
+ * Single authoritative application route inventory and workspace registry (FE04-T01).
+ *
+ * Clearly separates:
+ * - Implemented FE-PR04 routes (mounted and navigable)
+ * - Planned M3 Agent B routes (inventory metadata only; never rendered as fake working pages)
+ * - Workspace boundaries (Management Studio, Model Service Portal, Platform Operations)
+ *
+ * Agent B integrates new feature pages by moving an entry from PLANNED_FEATURE_ROUTES
+ * into IMPLEMENTED_ROUTES with its required backend capability contract and page module.
+ */
+
+import type { ServiceKey } from "../api/config";
+import { assertValidEndpointId } from "../api/transport/urlResolver";
+
+export type WorkspaceId = "studio" | "portal" | "operations";
+
+export interface WorkspaceDefinition {
+  readonly id: WorkspaceId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly defaultPath: string;
+  readonly description: string;
+  readonly primaryService: ServiceKey;
+}
+
+export const WORKSPACES: readonly WorkspaceDefinition[] = Object.freeze([
+  {
+    id: "studio",
+    label: "Management Studio",
+    shortLabel: "Studio",
+    defaultPath: "/studio",
+    description: "Resource-oriented ML lifecycle discovery, datasets, training, models, and deployments.",
+    primaryService: "management",
+  },
+  {
+    id: "portal",
+    label: "Model Service Portal",
+    shortLabel: "Portal",
+    defaultPath: "/portal",
+    description: "Authorized Prediction Gateway endpoint catalog, technical contracts, and inference.",
+    primaryService: "prediction",
+  },
+  {
+    id: "operations",
+    label: "Platform Operations",
+    shortLabel: "Operations",
+    defaultPath: "/operations",
+    description: "Dual-service platform discovery, health observations, capability status, and diagnostics.",
+    primaryService: "management",
+  },
+]);
+
+export function getWorkspaceById(id: WorkspaceId): WorkspaceDefinition {
+  return WORKSPACES.find((w) => w.id === id) ?? WORKSPACES[0]!;
+}
+
+export interface CapabilityRequirement {
+  readonly service: ServiceKey;
+  /** Account must hold at least one listed capability ID from the target service. */
+  readonly anyOf: readonly string[];
+  /** True when the backend capability belongs to an optional mounted profile (e.g. catalog, dataset-build). */
+  readonly optionalProfile?: boolean;
+}
+
+export type ImplementedRouteId =
+  | "root"
+  | "studio-overview"
+  | "portal-catalog"
+  | "portal-endpoint-detail"
+  | "operations-status"
+  | "diagnostics"
+  | "spike";
+
+export interface ImplementedRouteDef {
+  readonly id: ImplementedRouteId;
+  readonly pathPattern: string;
+  readonly workspace: WorkspaceId;
+  readonly label: string;
+  readonly navGroup: string;
+  readonly showInSidebar: boolean;
+  readonly summary: string;
+  readonly requiredCapabilities?: readonly CapabilityRequirement[];
+}
+
+export interface PlannedFeatureRouteDef {
+  readonly id: string;
+  readonly pathPattern: string;
+  readonly workspace: WorkspaceId;
+  readonly label: string;
+  readonly navGroup: string;
+  readonly targetWorkPackage: string;
+  readonly owner: "Agent B";
+  readonly requiredCapabilities: readonly CapabilityRequirement[];
+  readonly summary: string;
+}
+
+/**
+ * Implemented FE-PR04 application routes (plus preserved FE-PR03 spike routes).
+ * Only routes listed here are mounted as interactive views.
+ */
+export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze([
+  {
+    id: "root",
+    pathPattern: "/",
+    workspace: "studio",
+    label: "Overview",
+    navGroup: "Lifecycle",
+    showInSidebar: false,
+    summary: "Generic lifecycle overview and authorized resource entry points.",
+  },
+  {
+    id: "studio-overview",
+    pathPattern: "/studio",
+    workspace: "studio",
+    label: "Overview",
+    navGroup: "Lifecycle",
+    showInSidebar: true,
+    summary: "Guided resource overview using bounded authorized backend queries.",
+  },
+  {
+    id: "portal-catalog",
+    pathPattern: "/portal",
+    workspace: "portal",
+    label: "Service Catalog",
+    navGroup: "Prediction Services",
+    showInSidebar: true,
+    summary: "Discover assigned Prediction Gateway endpoints and contract readiness.",
+    requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }],
+  },
+  {
+    id: "portal-endpoint-detail",
+    pathPattern: "/portal/endpoints/:endpointId",
+    workspace: "portal",
+    label: "Endpoint Detail",
+    navGroup: "Prediction Services",
+    showInSidebar: false,
+    summary: "Inspect endpoint technical contract, schema-validated draft, and inference provenance.",
+    requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }],
+  },
+  {
+    id: "operations-status",
+    pathPattern: "/operations",
+    workspace: "operations",
+    label: "Platform Status",
+    navGroup: "Status & Diagnostics",
+    showInSidebar: true,
+    summary: "Dual-service discovery, health probes, independent capabilities, and contract provenance.",
+  },
+  {
+    id: "diagnostics",
+    pathPattern: "/diagnostics",
+    workspace: "operations",
+    label: "Diagnostics",
+    navGroup: "Status & Diagnostics",
+    showInSidebar: true,
+    summary: "Session diagnostics, discovery links, and build-input contract metadata.",
+  },
+  {
+    id: "spike",
+    pathPattern: "/spike",
+    workspace: "operations",
+    label: "Integration Spike (M1)",
+    navGroup: "Verification Harness",
+    showInSidebar: true,
+    summary: "Preserved FE-PR03 real-HTTP diagnostic harness for M1 regression coverage.",
+  },
+]);
+
+/**
+ * Planned M3 business feature routes owned by Agent B.
+ * Kept strictly separate from IMPLEMENTED_ROUTES so unimplemented features are never
+ * presented as working pages during FE-PR04.
+ */
+export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
+  {
+    id: "studio-catalog",
+    pathPattern: "/studio/catalog",
+    workspace: "studio",
+    label: "Data Catalog",
+    navGroup: "Data Engineering",
+    targetWorkPackage: "FE-PR07",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["catalog"], optionalProfile: true }],
+    summary: "Governed catalog metadata discovery.",
+  },
+  {
+    id: "studio-sources",
+    pathPattern: "/studio/sources",
+    workspace: "studio",
+    label: "Data Sources",
+    navGroup: "Data Engineering",
+    targetWorkPackage: "FE-PR07",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["source-management"], optionalProfile: true },
+    ],
+    summary: "Approved source definitions and immutable source versions.",
+  },
+  {
+    id: "studio-ingestion-jobs",
+    pathPattern: "/studio/ingestion/jobs",
+    workspace: "studio",
+    label: "Ingestion Jobs",
+    navGroup: "Data Engineering",
+    targetWorkPackage: "FE-PR07",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["ingestion-submit", "snapshot-read"], optionalProfile: true },
+    ],
+    summary: "Durable ingestion job submissions and status observation.",
+  },
+  {
+    id: "studio-snapshots",
+    pathPattern: "/studio/snapshots",
+    workspace: "studio",
+    label: "Raw Snapshots",
+    navGroup: "Data Engineering",
+    targetWorkPackage: "FE-PR07",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["snapshot-read"], optionalProfile: true },
+    ],
+    summary: "Immutable published raw data snapshots.",
+  },
+  {
+    id: "studio-datasets",
+    pathPattern: "/studio/datasets",
+    workspace: "studio",
+    label: "Datasets",
+    navGroup: "Dataset Engineering",
+    targetWorkPackage: "FE-PR08",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-read"] }],
+    summary: "Immutable dataset versions and verified lineage receipts.",
+  },
+  {
+    id: "studio-builders",
+    pathPattern: "/studio/builders",
+    workspace: "studio",
+    label: "Dataset Builders",
+    navGroup: "Dataset Engineering",
+    targetWorkPackage: "FE-PR08",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["dataset-build"], optionalProfile: true },
+    ],
+    summary: "Approved dataset builders and parameter contracts.",
+  },
+  {
+    id: "studio-dataset-builds",
+    pathPattern: "/studio/dataset-builds",
+    workspace: "studio",
+    label: "Dataset Build Jobs",
+    navGroup: "Dataset Engineering",
+    targetWorkPackage: "FE-PR08",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["dataset-build"], optionalProfile: true },
+    ],
+    summary: "Explicit durable dataset build job execution and results.",
+  },
+  {
+    id: "studio-training-recipes",
+    pathPattern: "/studio/training/recipes",
+    workspace: "studio",
+    label: "Training Recipes",
+    navGroup: "Model Development",
+    targetWorkPackage: "FE-PR09",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
+    summary: "Approved training recipes and CPU resource profiles.",
+  },
+  {
+    id: "studio-training-jobs",
+    pathPattern: "/studio/training/jobs",
+    workspace: "studio",
+    label: "Training Jobs",
+    navGroup: "Model Development",
+    targetWorkPackage: "FE-PR09",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
+    summary: "Training job submissions, attempts, metrics, and cancellation.",
+  },
+  {
+    id: "studio-models",
+    pathPattern: "/studio/models",
+    workspace: "studio",
+    label: "Model Registry",
+    navGroup: "Model Governance",
+    targetWorkPackage: "FE-PR10",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["model-registry"] }],
+    summary: "Immutable model bindings, evaluations, contracts, and approvals.",
+  },
+  {
+    id: "studio-deployments",
+    pathPattern: "/studio/deployments",
+    workspace: "studio",
+    label: "Deployments",
+    navGroup: "Model Delivery",
+    targetWorkPackage: "FE-PR11",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["deployment-read", "deployment-submit"] },
+    ],
+    summary: "Fixed-generation model deployments, routes, and rollbacks.",
+  },
+  {
+    id: "portal-endpoint-playground",
+    pathPattern: "/portal/endpoints/:endpointId/playground",
+    workspace: "portal",
+    label: "Prediction Playground",
+    navGroup: "Prediction Services",
+    targetWorkPackage: "FE-PR06",
+    owner: "Agent B",
+    requiredCapabilities: [
+      { service: "prediction", anyOf: ["prediction-discovery"] },
+      { service: "prediction", anyOf: ["prediction"] },
+    ],
+    summary: "Dedicated Prediction Playground and integration guide.",
+  },
+  {
+    id: "operations-audit",
+    pathPattern: "/operations/audit",
+    workspace: "operations",
+    label: "Audit Events",
+    navGroup: "Governance & Admin",
+    targetWorkPackage: "FE-PR12",
+    owner: "Agent B",
+    requiredCapabilities: [{ service: "management", anyOf: ["audit"] }],
+    summary: "Subject-scoped persisted audit event query.",
+  },
+  {
+    id: "operations-identity",
+    pathPattern: "/operations/identity",
+    workspace: "operations",
+    label: "Identity Administration",
+    navGroup: "Governance & Admin",
+    targetWorkPackage: "FE-PR13",
+    owner: "Agent B",
+    requiredCapabilities: [],
+    summary: "Tenant user administration (requires identity.users.* and WP D closure).",
+  },
+]);
+
+export type RouteMatchResult =
+  | {
+      readonly kind: "implemented";
+      readonly route: ImplementedRouteDef;
+      readonly params: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly kind: "planned";
+      readonly route: PlannedFeatureRouteDef;
+      readonly params: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly kind: "not_found";
+      readonly pathname: string;
+    };
+
+function matchPathPattern(
+  pattern: string,
+  pathname: string,
+): Readonly<Record<string, string>> | null {
+  if (pattern === pathname) {
+    return Object.freeze({});
+  }
+  const patternParts = pattern.split("/").filter(Boolean);
+  const pathParts = pathname.split("/").filter(Boolean);
+  if (patternParts.length !== pathParts.length) {
+    return null;
+  }
+  const params: Record<string, string> = {};
+  for (let i = 0; i < patternParts.length; i += 1) {
+    const pSeg = patternParts[i]!;
+    const actualSeg = pathParts[i]!;
+    if (pSeg.startsWith(":")) {
+      const paramName = pSeg.slice(1);
+      if (paramName === "endpointId") {
+        try {
+          assertValidEndpointId(actualSeg);
+        } catch {
+          return null;
+        }
+      }
+      params[paramName] = actualSeg;
+    } else if (pSeg !== actualSeg) {
+      return null;
+    }
+  }
+  return Object.freeze(params);
+}
+
+/** Normalize a browser pathname by collapsing trailing slashes (except root '/'). */
+export function normalizeRoutePath(rawPathname: string): string {
+  if (!rawPathname || rawPathname === "/") {
+    return "/";
+  }
+  return rawPathname.length > 1 && rawPathname.endsWith("/")
+    ? rawPathname.slice(0, -1)
+    : rawPathname;
+}
+
+/** Match a pathname strictly against implemented routes first, then planned M3 routes, else not_found. */
+export function matchApplicationRoute(rawPathname: string): RouteMatchResult {
+  const pathname = normalizeRoutePath(rawPathname);
+  for (const route of IMPLEMENTED_ROUTES) {
+    const params = matchPathPattern(route.pathPattern, pathname);
+    if (params !== null) {
+      return { kind: "implemented", route, params };
+    }
+  }
+  for (const planned of PLANNED_FEATURE_ROUTES) {
+    const params = matchPathPattern(planned.pathPattern, pathname);
+    if (params !== null) {
+      return { kind: "planned", route: planned, params };
+    }
+  }
+  return { kind: "not_found", pathname };
+}
+
+export interface BreadcrumbItem {
+  readonly label: string;
+  readonly to: string | null;
+}
+
+export function buildBreadcrumbs(match: RouteMatchResult): readonly BreadcrumbItem[] {
+  if (match.kind === "not_found") {
+    return Object.freeze([
+      { label: "Platform", to: "/studio" },
+      { label: "Page Not Found", to: null },
+    ]);
+  }
+
+  const workspace = getWorkspaceById(match.route.workspace);
+  if (match.kind === "planned") {
+    return Object.freeze([
+      { label: workspace.label, to: workspace.defaultPath },
+      { label: match.route.label, to: null },
+    ]);
+  }
+
+  if (match.route.id === "root" || match.route.id === "studio-overview") {
+    return Object.freeze([
+      { label: workspace.label, to: null },
+      { label: "Overview", to: null },
+    ]);
+  }
+
+  if (match.route.id === "portal-catalog") {
+    return Object.freeze([
+      { label: workspace.label, to: null },
+      { label: "Service Catalog", to: null },
+    ]);
+  }
+
+  if (match.route.id === "portal-endpoint-detail") {
+    const endpointId = match.params["endpointId"] ?? "unknown";
+    return Object.freeze([
+      { label: workspace.label, to: "/portal" },
+      { label: "Service Catalog", to: "/portal" },
+      { label: endpointId, to: null },
+    ]);
+  }
+
+  return Object.freeze([
+    { label: workspace.label, to: workspace.defaultPath },
+    { label: match.route.label, to: null },
+  ]);
+}

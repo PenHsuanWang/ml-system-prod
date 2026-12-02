@@ -12,8 +12,27 @@ import {
 
 export const DEFAULT_UI_FALLBACK_ROUTE = "/";
 
-/** Explicitly allowlisted UI routes for the current FE-PR02/FE-PR03 diagnostic & spike surface. */
-export const ALLOWED_UI_ROUTES = Object.freeze(["/", "/diagnostics", "/spike"] as const);
+/** Explicitly allowlisted static UI routes for FE-PR02–FE-PR04 (implemented routes only). */
+export const ALLOWED_UI_ROUTES = Object.freeze([
+  "/",
+  "/studio",
+  "/portal",
+  "/operations",
+  "/diagnostics",
+  "/spike",
+] as const);
+
+/** Allowlisted parameterized UI routes with strict resource-ID segment validation. */
+const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
+  /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
+]);
+
+function isAllowedUiPathname(pathname: string): boolean {
+  if ((ALLOWED_UI_ROUTES as readonly string[]).includes(pathname)) {
+    return true;
+  }
+  return ALLOWED_PARAM_UI_ROUTES.some((pattern) => pattern.test(pathname));
+}
 
 /** Allowlisted non-sensitive query parameters permitted on restored UI routes. */
 const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
@@ -21,6 +40,8 @@ const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
   tab: /^(?:management|prediction)$/,
   endpoint: /^[a-z][a-z0-9-]{0,63}$/,
   job: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  dataset: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  binding: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
 });
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -110,7 +131,7 @@ export function validateReturnTo(
     return null;
   }
 
-  if (!(ALLOWED_UI_ROUTES as readonly string[]).includes(parsed.pathname)) {
+  if (!isAllowedUiPathname(parsed.pathname)) {
     return null;
   }
 
