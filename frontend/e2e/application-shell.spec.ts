@@ -60,6 +60,7 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
 
     await page.getByTestId("workspace-tab-studio").click();
     await expect(page.getByTestId("lifecycle-overview-page")).toBeVisible();
+    await expect(page.getByTestId("datasets-restricted")).toBeVisible();
     await expect(page.getByTestId("session-status")).toHaveText(sessionBeforeSwitch!);
 
     // 4. Browser Back / Forward navigation works predictably
@@ -81,16 +82,49 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     });
     await expect(page.getByTestId("not-found-state")).toBeVisible();
 
-    // 6. Sign out and sign in as Management-only trainer -> direct /portal access is blocked by route guard
+    // 6. Finding 02: literal parameter placeholder fails closed as not_found (never undefined endpointId)
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/portal/endpoints/:endpointId");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByTestId("not-found-state")).toBeVisible();
+    await expect(page.getByTestId("portal-endpoint-detail-page")).toHaveCount(0);
+
+    // 7. Finding 04: Overview URL context is labeled unverified & clearing job syncs URL
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/studio?dataset=dataset-demo&job=job-unverified-1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.getByTestId("unverified-context-badge")).toContainText(
+      "Unverified URL Reference",
+    );
+    await page.getByTestId("clear-selected-job-button").click();
+    await expect(page.getByTestId("clear-selected-job-button")).toHaveCount(0);
+    expect(new URL(page.url()).searchParams.has("job")).toBe(false);
+
+    // 8. Sign out and verify Finding 01: unsafe URL (?token=secret) is replaced with '/' after login
     await page.getByTestId("sign-out-button").click();
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
 
-    await page.goto("/portal");
+    await page.goto("/portal?token=secret");
+    await expect(page.getByTestId("pending-return-to")).toHaveCount(0);
     await signIn(page, TENANT_A, TRAINER_USER, PASSWORD);
+    await expect(page.getByTestId("lifecycle-overview-page")).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(new URL(page.url()).search).toBe("");
+
+    // Finding 06: Management-only trainer sees Portal workspace tab disabled in switcher
+    await expect(page.getByTestId("workspace-tab-portal")).toHaveAttribute("aria-disabled", "true");
+
+    // Direct /portal navigation is still blocked by route guard
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/portal");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
     await expect(page.getByTestId("forbidden-state")).toBeVisible();
     await expect(page.getByTestId("portal-catalog-page")).toHaveCount(0);
 
-    // 7. Full browser reload drops volatile memory-only session cleanly
+    // 9. Full browser reload drops volatile memory-only session cleanly
     await page.reload();
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
   });

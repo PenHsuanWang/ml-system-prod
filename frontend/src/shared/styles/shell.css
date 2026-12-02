@@ -83,6 +83,19 @@
   font-weight: 600;
 }
 
+.ml-workspace-tab-disabled {
+  opacity: 0.68;
+  cursor: not-allowed;
+  color: var(--ml-ink-muted);
+  border-color: var(--ml-border-subtle);
+  background: var(--ml-bg-subtle);
+}
+
+.ml-workspace-tab-disabled:hover {
+  background: var(--ml-bg-subtle);
+  color: var(--ml-ink-muted);
+}
+
 .ml-header-right {
   display: flex;
   align-items: center;

@@ -322,7 +322,8 @@ describe("B1-V01..V12 & V25..V27: Portal Catalog, Endpoint Detail, Technical Con
     const deniedAfterCacheHtml = renderToStaticMarkup(
       <App runtime={runtime} initialPath="/portal" capabilitiesOverride={makePredictionOnlyCaps()} />,
     );
-    expect(deniedAfterCacheHtml).toContain('data-testid="portal-endpoints-forbidden"');
+    expect(deniedAfterCacheHtml).toContain('data-testid="portal-endpoints-error"');
+    expect(deniedAfterCacheHtml).toContain("Endpoint Discovery Restricted");
     expect(deniedAfterCacheHtml).not.toContain("Synthetic MLP Classifier");
     expect(deniedAfterCacheHtml).not.toContain('data-testid="portal-endpoints-table"');
 

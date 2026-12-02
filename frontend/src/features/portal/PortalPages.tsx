@@ -416,8 +416,8 @@ export interface PortalCatalogPageProps {
 export function PortalCatalogPage(props: PortalCatalogPageProps) {
   const { runtime, session } = props;
   const principal = session.principal;
-  const navigate = useNavigate();
   const capabilities = useCapabilities();
+  const navigate = useNavigate();
   const canPredict = capabilities.hasCapability("prediction", "prediction");
 
   const [pageSize, setPageSize] = useState<PortalPageSize>(25);
@@ -442,6 +442,11 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       })
     : cursorState;
 
+  const isAuthenticated = Boolean(principal && session.status === "authenticated");
+  const predStatus = capabilities.prediction.status;
+  const hasPredictionDiscovery = capabilities.hasCapability("prediction", "prediction-discovery");
+  const endpointsEnabled = isAuthenticated && hasPredictionDiscovery;
+
   const endpointsQuery = useQuery({
     queryKey: principal
       ? buildProtectedQueryKeyFromPrincipal(
@@ -453,7 +458,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
           [effectiveCursor.scope.limit, effectiveCursor.activeCursor ?? "page-1"],
         )
       : ["anonymous", "portal-endpoints"],
-    enabled: Boolean(principal && session.status === "authenticated"),
+    enabled: endpointsEnabled,
     queryFn: async ({ signal }) => {
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
@@ -477,8 +482,9 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
     ? normalizeApiFailure(endpointsQuery.error, { service: "prediction", operationKind: "read" })
     : null;
 
-  // Never continue displaying cached protected endpoints after an authorization denial or error (B1-V25).
-  const interpreted = endpointsQuery.isError ? null : (endpointsQuery.data?.interpreted ?? null);
+  // Never continue displaying cached protected endpoints after capability loss, authorization denial, or error.
+  const interpreted =
+    endpointsEnabled && !endpointsQuery.isError ? (endpointsQuery.data?.interpreted ?? null) : null;
   const page = interpreted?.page ?? null;
 
   const normalizedFilter = loadedSearch.trim().toLowerCase();
@@ -488,7 +494,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
     return page.items.filter((ep) => matchesLoadedEndpointFilter(ep, normalizedFilter));
   }, [page, normalizedFilter]);
 
-  if (!principal || session.status !== "authenticated") {
+  if (!principal || !isAuthenticated) {
     return null;
   }
 
@@ -517,6 +523,283 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
     }
   };
 
+  const renderEndpointsContent = () => {
+    if (predStatus === "idle" || predStatus === "loading") {
+      return (
+        <LoadingState
+          message="Checking Prediction Gateway capabilities..."
+          testId="portal-endpoints-loading"
+        />
+      );
+    }
+    if (predStatus === "unavailable" || predStatus === "unsupported") {
+      return (
+        <UnavailableState
+          title="Prediction Gateway Unavailable"
+          message="Prediction Gateway capability discovery is temporarily unavailable."
+          failure={capabilities.prediction.failure}
+          onRetry={capabilities.refetchAll}
+          testId="portal-endpoints-unavailable"
+        />
+      );
+    }
+    if (predStatus === "invalid") {
+      return (
+        <ErrorState
+          title="Invalid Prediction Gateway Capability Response"
+          message="Prediction Gateway returned an invalid capability discovery response; endpoint catalog is blocked fail-closed."
+          failure={capabilities.prediction.failure}
+          onRetry={capabilities.refetchAll}
+          testId="portal-endpoints-error"
+        />
+      );
+    }
+    if (!hasPredictionDiscovery) {
+      return (
+        <ForbiddenState
+          title="Endpoint Catalog Restricted"
+          message="This account does not advertise the Prediction Gateway prediction-discovery capability."
+          failure={predStatus === "forbidden" ? capabilities.prediction.failure : undefined}
+          fallbackTo="/operations"
+          fallbackLabel="Go to Platform Operations"
+          testId="portal-endpoints-restricted"
+        />
+      );
+    }
+    if (endpointsQuery.isPending) {
+      return (
+        <LoadingState
+          message="Loading authorized prediction endpoints..."
+          testId="portal-endpoints-loading"
+        />
+      );
+    }
+    if (failure) {
+      if (failure.status === 403) {
+        return (
+          <ForbiddenState
+            title="Endpoint Discovery Restricted"
+            message={failure.message}
+            failure={failure}
+            fallbackTo="/operations"
+            fallbackLabel="Go to Platform Operations"
+            testId="portal-endpoints-error"
+          />
+        );
+      }
+      if (failure.outcome === "unavailable") {
+        return (
+          <UnavailableState
+            title="Prediction Gateway Unavailable"
+            message={failure.message}
+            failure={failure}
+            onRetry={() => void endpointsQuery.refetch()}
+            testId="portal-endpoints-unavailable"
+          />
+        );
+      }
+      if (isGatewayInvalidCursorFailure(failure)) {
+        return (
+          <div
+            role="alert"
+            className="ml-notice ml-notice-warn"
+            data-testid="portal-endpoints-cursor-error"
+          >
+            <strong>Endpoint Cursor Expired or Invalid (HTTP 422):</strong> {failure.message}
+            <DiagnosticReference
+              requestId={failure.requestId}
+              code={failure.code}
+              status={failure.status}
+              service={failure.service}
+            />
+            <div style={{ marginTop: 8 }}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={resetToFirstPage}
+                data-testid="portal-cursor-reset-button"
+              >
+                Restart from First Page
+              </Button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <ErrorState
+          title="Endpoint Discovery Error"
+          message={failure.message}
+          failure={failure}
+          onRetry={() => void endpointsQuery.refetch()}
+          testId="portal-endpoints-error"
+        />
+      );
+    }
+    if (!page) {
+      return null;
+    }
+
+    const paginationControls = (
+      <div
+        className="ml-portal-pagination"
+        data-testid="portal-catalog-pagination"
+        style={{ width: "100%", borderTop: "none", marginTop: 0, paddingTop: 0 }}
+      >
+        <div>
+          <span>
+            {normalizedFilter
+              ? `Showing ${filteredItems.length} of ${page.items.length} loaded endpoint(s) on this page`
+              : `${page.items.length} endpoint(s) loaded on this page (limit ${page.boundedLimit})`}
+          </span>
+          {page.observedAt !== null && (
+            <span style={{ marginLeft: 10 }}>
+              Observed: <code>{formatUtcTimestamp(page.observedAt)}</code>
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {effectiveCursor.activeCursor !== null && (
+            <Button size="sm" onClick={resetToFirstPage} data-testid="portal-pagination-first">
+              First Page
+            </Button>
+          )}
+          {interpreted && page.continuation.kind === "cursor" && (
+            <Button
+              size="sm"
+              onClick={() => setCursorState(interpreted.nextState)}
+              data-testid="portal-pagination-next"
+            >
+              Next Page
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+
+    if (page.items.length > 0 && filteredItems.length === 0) {
+      return (
+        <>
+          <EmptyState
+            title="No loaded endpoints match your filter"
+            description={`Filtered 0 of ${page.items.length} endpoint(s) loaded on this page.`}
+            testId="portal-filter-empty"
+            action={
+              <Button size="sm" onClick={() => setLoadedSearch("")}>
+                Clear Filter
+              </Button>
+            }
+          />
+          <div className="ml-portal-pagination">{paginationControls}</div>
+        </>
+      );
+    }
+
+    return (
+      <ResourceTable
+        caption="Authorized prediction endpoints"
+        testId="portal-endpoints-table"
+        rows={filteredItems}
+        getRowKey={(ep) => ep.endpoint_id}
+        emptyTitle="No active prediction endpoints on this page"
+        emptyDescription={
+          effectiveCursor.activeCursor !== null
+            ? "This cursor page returned zero endpoint records. Use pagination controls below to continue or return to the first page."
+            : "No active endpoints are currently assigned to your tenant on Prediction Gateway."
+        }
+        columns={[
+          {
+            key: "endpoint",
+            header: "Endpoint",
+            render: (ep) => (
+              <div>
+                <AppLink
+                  to={`/portal/endpoints/${ep.endpoint_id}`}
+                  data-testid={`portal-open-${ep.endpoint_id}`}
+                  style={{ fontWeight: 600 }}
+                >
+                  {ep.display_name || ep.endpoint_id}
+                </AppLink>
+                <div style={{ fontSize: 12, color: "var(--ml-ink-secondary)" }}>
+                  <code>{ep.endpoint_id}</code>
+                </div>
+                {ep.purpose && (
+                  <div style={{ fontSize: 12, color: "var(--ml-ink-muted)", marginTop: 2 }}>
+                    {ep.purpose}
+                  </div>
+                )}
+              </div>
+            ),
+          },
+          {
+            key: "model",
+            header: "Model / Version",
+            render: (ep) => (
+              <div>
+                <code>
+                  {ep.registered_model}@{ep.model_version}
+                </code>
+                <div style={{ fontSize: 12, color: "var(--ml-ink-muted)" }}>
+                  schema: <code>{ep.input_schema_version ?? "unspecified"}</code>
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: "generation",
+            header: "Generation / Route",
+            render: (ep) => (
+              <div>
+                <code>
+                  gen {ep.generation} / rev {ep.route_revision}
+                </code>
+                <div style={{ marginTop: 3 }}>
+                  <StatusIndicator label={ep.route_state} tone="info" />
+                </div>
+              </div>
+            ),
+          },
+          {
+            key: "contract",
+            header: "Contract",
+            render: (ep) => (
+              <StatusIndicator
+                label={ep.contract_status}
+                tone={ep.contract_status === "complete" ? "ok" : "warn"}
+              />
+            ),
+          },
+          {
+            key: "readiness",
+            header: "Readiness",
+            render: (ep) => <StatusIndicator label={ep.readiness} tone="neutral" />,
+          },
+          {
+            key: "actions",
+            header: "Actions",
+            render: (ep) => (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <AppLink to={`/portal/endpoints/${ep.endpoint_id}`} className="ml-btn ml-btn-sm">
+                  Detail
+                </AppLink>
+                {ep.contract_status === "complete" && canPredict && (
+                  <AppLink
+                    to={`/portal/endpoints/${ep.endpoint_id}/playground`}
+                    className="ml-btn ml-btn-sm"
+                    data-testid={`portal-playground-${ep.endpoint_id}`}
+                  >
+                    Playground
+                  </AppLink>
+                )}
+              </div>
+            ),
+          },
+        ]}
+        footer={paginationControls}
+      />
+    );
+  };
+
   return (
     <div data-testid="portal-catalog-page">
       <PageHeader
@@ -527,7 +810,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
           <Button
             size="sm"
             onClick={() => void endpointsQuery.refetch()}
-            disabled={endpointsQuery.isFetching}
+            disabled={!endpointsEnabled || endpointsQuery.isFetching}
             data-testid="portal-catalog-refresh"
           >
             {endpointsQuery.isFetching ? "Refreshing..." : "Refresh"}
@@ -536,261 +819,52 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       />
 
       <section className="ml-card">
-        <div className="ml-portal-toolbar">
-          <div style={{ flex: "1 1 260px", maxWidth: 420 }}>
-            <FieldPrimitive
-              id="portal-catalog-search-input"
-              label="Filter Loaded Endpoints (Current Page Only)"
-              hint="Client-side filter over loaded rows on this page; does not search across other pages."
-            >
-              <input
+        <h2 className="ml-card-title">Assigned Endpoints</h2>
+        {hasPredictionDiscovery && (
+          <div className="ml-portal-toolbar">
+            <div style={{ flex: "1 1 260px", maxWidth: 420 }}>
+              <FieldPrimitive
                 id="portal-catalog-search-input"
-                className="ml-input"
-                type="search"
-                value={loadedSearch}
-                onChange={(e) => setLoadedSearch(e.target.value)}
-                placeholder="Filter by endpoint ID, name, model, or contract..."
-                data-testid="portal-catalog-search"
-              />
-            </FieldPrimitive>
-          </div>
-
-          <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
-            <FieldPrimitive id="portal-page-size" label="Page Size">
-              <select
-                id="portal-page-size"
-                className="ml-input"
-                value={String(pageSize)}
-                data-testid="portal-page-size-select"
-                onChange={(e) => {
-                  const next = Number(e.target.value) as PortalPageSize;
-                  if (ALLOWED_PAGE_SIZES.includes(next)) {
-                    setPageSize(next);
-                  }
-                }}
+                label="Filter Loaded Endpoints (Current Page Only)"
+                hint="Client-side filter over loaded rows on this page; does not search across other pages."
               >
-                {ALLOWED_PAGE_SIZES.map((sz) => (
-                  <option key={sz} value={String(sz)}>
-                    {sz} per page
-                  </option>
-                ))}
-              </select>
-            </FieldPrimitive>
-          </div>
-        </div>
+                <input
+                  id="portal-catalog-search-input"
+                  className="ml-input"
+                  type="search"
+                  value={loadedSearch}
+                  onChange={(e) => setLoadedSearch(e.target.value)}
+                  placeholder="Filter by endpoint ID, name, model, or contract..."
+                  data-testid="portal-catalog-search"
+                />
+              </FieldPrimitive>
+            </div>
 
-        {endpointsQuery.isPending && (
-          <LoadingState
-            message="Loading authorized prediction endpoints..."
-            testId="portal-endpoints-loading"
-          />
-        )}
-
-        {failure &&
-          (failure.status === 403 ? (
-            <ForbiddenState
-              title="Endpoint Discovery Restricted"
-              message={failure.message}
-              failure={failure}
-              fallbackTo="/operations"
-              fallbackLabel="Go to Platform Operations"
-              testId="portal-endpoints-forbidden"
-            />
-          ) : failure.outcome === "unavailable" ? (
-            <UnavailableState
-              title="Prediction Gateway Unavailable"
-              message={failure.message}
-              failure={failure}
-              onRetry={() => void endpointsQuery.refetch()}
-              testId="portal-endpoints-unavailable"
-            />
-          ) : isGatewayInvalidCursorFailure(failure) ? (
-            <div role="alert" className="ml-notice ml-notice-warn" data-testid="portal-endpoints-cursor-error">
-              <strong>Endpoint Cursor Expired or Invalid (HTTP 422):</strong> {failure.message}
-              <DiagnosticReference
-                requestId={failure.requestId}
-                code={failure.code}
-                status={failure.status}
-                service={failure.service}
-              />
-              <div style={{ marginTop: 8 }}>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={resetToFirstPage}
-                  data-testid="portal-cursor-reset-button"
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+              <FieldPrimitive id="portal-page-size" label="Page Size">
+                <select
+                  id="portal-page-size"
+                  className="ml-input"
+                  value={String(pageSize)}
+                  data-testid="portal-page-size-select"
+                  onChange={(e) => {
+                    const next = Number(e.target.value) as PortalPageSize;
+                    if (ALLOWED_PAGE_SIZES.includes(next)) {
+                      setPageSize(next);
+                    }
+                  }}
                 >
-                  Restart from First Page
-                </Button>
-              </div>
+                  {ALLOWED_PAGE_SIZES.map((sz) => (
+                    <option key={sz} value={String(sz)}>
+                      {sz} per page
+                    </option>
+                  ))}
+                </select>
+              </FieldPrimitive>
             </div>
-          ) : (
-            <ErrorState
-              title="Endpoint Discovery Error"
-              message={failure.message}
-              failure={failure}
-              onRetry={() => void endpointsQuery.refetch()}
-              testId="portal-endpoints-error"
-            />
-          ))}
-
-        {page && !failure && (
-          <>
-            {page.items.length > 0 && filteredItems.length === 0 ? (
-              <EmptyState
-                title="No loaded endpoints match your filter"
-                description={`Filtered 0 of ${page.items.length} endpoint(s) loaded on this page.`}
-                testId="portal-filter-empty"
-                action={
-                  <Button size="sm" onClick={() => setLoadedSearch("")}>
-                    Clear Filter
-                  </Button>
-                }
-              />
-            ) : (
-              <ResourceTable
-                caption="Authorized prediction endpoints"
-                testId="portal-endpoints-table"
-                rows={filteredItems}
-                getRowKey={(ep) => ep.endpoint_id}
-                emptyTitle="No active prediction endpoints on this page"
-                emptyDescription={
-                  effectiveCursor.activeCursor !== null
-                    ? "This cursor page returned zero endpoint records. Use pagination controls below to continue or return to the first page."
-                    : "No active endpoints are currently assigned to your tenant on Prediction Gateway."
-                }
-                columns={[
-                  {
-                    key: "endpoint",
-                    header: "Endpoint",
-                    render: (ep) => (
-                      <div>
-                        <AppLink
-                          to={`/portal/endpoints/${ep.endpoint_id}`}
-                          data-testid={`portal-open-${ep.endpoint_id}`}
-                          style={{ fontWeight: 600 }}
-                        >
-                          {ep.display_name || ep.endpoint_id}
-                        </AppLink>
-                        <div style={{ fontSize: 12, color: "var(--ml-ink-secondary)" }}>
-                          <code>{ep.endpoint_id}</code>
-                        </div>
-                        {ep.purpose && (
-                          <div style={{ fontSize: 12, color: "var(--ml-ink-muted)", marginTop: 2 }}>
-                            {ep.purpose}
-                          </div>
-                        )}
-                      </div>
-                    ),
-                  },
-                  {
-                    key: "model",
-                    header: "Model / Version",
-                    render: (ep) => (
-                      <div>
-                        <code>
-                          {ep.registered_model}@{ep.model_version}
-                        </code>
-                        <div style={{ fontSize: 12, color: "var(--ml-ink-muted)" }}>
-                          schema: <code>{ep.input_schema_version ?? "unspecified"}</code>
-                        </div>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: "generation",
-                    header: "Generation / Route",
-                    render: (ep) => (
-                      <div>
-                        <code>
-                          gen {ep.generation} / rev {ep.route_revision}
-                        </code>
-                        <div style={{ marginTop: 3 }}>
-                          <StatusIndicator label={ep.route_state} tone="info" />
-                        </div>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: "contract",
-                    header: "Contract",
-                    render: (ep) => (
-                      <StatusIndicator
-                        label={ep.contract_status}
-                        tone={ep.contract_status === "complete" ? "ok" : "warn"}
-                      />
-                    ),
-                  },
-                  {
-                    key: "readiness",
-                    header: "Readiness",
-                    render: (ep) => <StatusIndicator label={ep.readiness} tone="neutral" />,
-                  },
-                  {
-                    key: "actions",
-                    header: "Actions",
-                    render: (ep) => (
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        <AppLink
-                          to={`/portal/endpoints/${ep.endpoint_id}`}
-                          className="ml-btn ml-btn-sm"
-                        >
-                          Detail
-                        </AppLink>
-                        {ep.contract_status === "complete" && canPredict && (
-                          <AppLink
-                            to={`/portal/endpoints/${ep.endpoint_id}/playground`}
-                            className="ml-btn ml-btn-sm"
-                            data-testid={`portal-playground-${ep.endpoint_id}`}
-                          >
-                            Playground
-                          </AppLink>
-                        )}
-                      </div>
-                    ),
-                  },
-                ]}
-              />
-            )}
-
-            {/* Rendered outside ResourceTable so empty pages never suppress cursor continuation or recovery (B1-V08). */}
-            <div className="ml-portal-pagination" data-testid="portal-catalog-pagination">
-              <div>
-                <span>
-                  {normalizedFilter
-                    ? `Showing ${filteredItems.length} of ${page.items.length} loaded endpoint(s) on this page`
-                    : `${page.items.length} endpoint(s) loaded on this page (limit ${page.boundedLimit})`}
-                </span>
-                {page.observedAt !== null && (
-                  <span style={{ marginLeft: 10 }}>
-                    Observed: <code>{formatUtcTimestamp(page.observedAt)}</code>
-                  </span>
-                )}
-              </div>
-
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                {effectiveCursor.activeCursor !== null && (
-                  <Button
-                    size="sm"
-                    onClick={resetToFirstPage}
-                    data-testid="portal-pagination-first"
-                  >
-                    First Page
-                  </Button>
-                )}
-                {interpreted && page.continuation.kind === "cursor" && (
-                  <Button
-                    size="sm"
-                    onClick={() => setCursorState(interpreted.nextState)}
-                    data-testid="portal-pagination-next"
-                  >
-                    Next Page
-                  </Button>
-                )}
-              </div>
-            </div>
-          </>
+          </div>
         )}
+        {renderEndpointsContent()}
       </section>
 
       <section className="ml-card">

@@ -94,20 +94,40 @@ export function AppShell(props: AppShellProps) {
             {WORKSPACES.map((ws) => {
               const avail = workspaceAvailabilities.find((a) => a.id === ws.id);
               const isCurrent = ws.id === activeWorkspace;
+              const isAccessible = avail ? avail.accessible : true;
+              const status = avail?.status ?? "authorized";
+              const reason = avail?.reason;
+
+              if (!isAccessible) {
+                return (
+                  <span
+                    key={ws.id}
+                    className="ml-workspace-tab ml-workspace-tab-disabled"
+                    aria-disabled="true"
+                    aria-current={isCurrent ? "true" : undefined}
+                    title={reason}
+                    data-testid={`workspace-tab-${ws.id}`}
+                    data-workspace-status={status}
+                  >
+                    <span>{ws.label}</span>
+                    <StatusIndicator label={status} tone={workspaceStatusTone(status)} />
+                  </span>
+                );
+              }
+
               return (
                 <AppLink
                   key={ws.id}
                   to={ws.defaultPath}
                   className="ml-workspace-tab"
                   aria-current={isCurrent ? "true" : undefined}
+                  title={reason}
                   data-testid={`workspace-tab-${ws.id}`}
+                  data-workspace-status={status}
                 >
                   <span>{ws.label}</span>
-                  {avail && avail.status !== "authorized" && (
-                    <StatusIndicator
-                      label={avail.status}
-                      tone={workspaceStatusTone(avail.status)}
-                    />
+                  {status !== "authorized" && (
+                    <StatusIndicator label={status} tone={workspaceStatusTone(status)} />
                   )}
                 </AppLink>
               );

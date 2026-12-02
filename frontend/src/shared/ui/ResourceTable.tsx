@@ -46,10 +46,27 @@ export function ResourceTable<T>(props: ResourceTableProps<T>) {
 
   if (rows.length === 0) {
     return (
-      <EmptyState
-        title={emptyTitle}
-        {...(emptyDescription ? { description: emptyDescription } : {})}
-      />
+      <div className="ml-table-wrap" data-testid={testId}>
+        <EmptyState
+          title={emptyTitle}
+          {...(emptyDescription ? { description: emptyDescription } : {})}
+        />
+        {footer && (
+          <div
+            data-testid={testId ? `${testId}-footer` : "resource-table-footer"}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingTop: 10,
+              fontSize: 12,
+              color: "var(--ml-ink-secondary)",
+            }}
+          >
+            {footer}
+          </div>
+        )}
+      </div>
     );
   }
 

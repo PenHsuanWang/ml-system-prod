@@ -12,7 +12,14 @@ import {
   matchApplicationRoute,
   PLANNED_FEATURE_ROUTES,
 } from "../src/app/routeRegistry";
-import { validateReturnTo } from "../src/shared/auth/returnTo";
+import { parseInternalLocation } from "../src/app/router";
+import {
+  capturePendingReturnTo,
+  DEFAULT_UI_FALLBACK_ROUTE,
+  resolvePostLoginDestination,
+  resolvePostLogoutDestination,
+  validateReturnTo,
+} from "../src/shared/auth/returnTo";
 import type { CapabilityLoadState } from "../src/shared/capabilities/capabilities";
 import type { ApiFailure } from "../src/shared/errors/apiFailure";
 
@@ -213,6 +220,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     for (const rejected of [
       "/studio/datasets", // planned, not yet implemented
       "/portal/endpoints/INVALID_ID",
+      "/portal/endpoints/:endpointId",
       "/portal/endpoints/synthetic-mlp/extra",
       "/mgmt/api/v1/datasets",
       "/gateway/api/v1/prediction/endpoints",
@@ -224,5 +232,163 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     ]) {
       expect(validateReturnTo(rejected, undefined, ORIGIN)).toBeNull();
     }
+  });
+
+  it("Finding 01: enforces post-login destination validation and replaces unsafe/unsupported active URLs", () => {
+    // Unsafe query string on active URL -> pendingReturnTo is null, login MUST replace with '/'
+    expect(capturePendingReturnTo("/portal?token=secret", undefined, ORIGIN)).toBeNull();
+    expect(resolvePostLoginDestination(null, "/portal?token=secret", undefined, ORIGIN)).toEqual({
+      target: DEFAULT_UI_FALLBACK_ROUTE,
+      shouldNavigate: true,
+      restoredRoute: null,
+      replacedUnsafeLocation: true,
+    });
+
+    // Unimplemented/planned route on active URL -> login replaces with '/'
+    expect(resolvePostLoginDestination(null, "/studio/datasets", undefined, ORIGIN)).toEqual({
+      target: DEFAULT_UI_FALLBACK_ROUTE,
+      shouldNavigate: true,
+      restoredRoute: null,
+      replacedUnsafeLocation: true,
+    });
+
+    // Unknown route or invalid endpoint ID on active URL -> login replaces with '/'
+    expect(
+      resolvePostLoginDestination(null, "/portal/endpoints/BAD_ID", undefined, ORIGIN),
+    ).toEqual({
+      target: DEFAULT_UI_FALLBACK_ROUTE,
+      shouldNavigate: true,
+      restoredRoute: null,
+      replacedUnsafeLocation: true,
+    });
+
+    // Valid implemented deep link -> restored cleanly
+    const captured = capturePendingReturnTo(
+      "/portal/endpoints/synthetic-mlp",
+      undefined,
+      ORIGIN,
+    );
+    expect(captured).toBe("/portal/endpoints/synthetic-mlp");
+    expect(
+      resolvePostLoginDestination(captured, "/portal/endpoints/synthetic-mlp", undefined, ORIGIN),
+    ).toEqual({
+      target: "/portal/endpoints/synthetic-mlp",
+      shouldNavigate: true,
+      restoredRoute: "/portal/endpoints/synthetic-mlp",
+      replacedUnsafeLocation: false,
+    });
+
+    // Explicit logout keeps static workspace entry points (stripping resource queries) and resets resource/unknown paths
+    expect(resolvePostLogoutDestination("/spike")).toBe("/spike");
+    expect(resolvePostLogoutDestination("/portal/endpoints/synthetic-mlp")).toBe("/");
+    expect(resolvePostLogoutDestination("/unknown-shell-route")).toBe("/");
+  });
+
+  it("Finding 02: rejects literal parameter placeholders, traversal, double separators, encoded traversal, and API-prefix internal navigation", () => {
+    // Literal parameter placeholders must NEVER match parameterized routes
+    expect(matchApplicationRoute("/portal/endpoints/:endpointId").kind).toBe("not_found");
+    expect(matchApplicationRoute("/portal/endpoints/:endpointId/playground").kind).toBe(
+      "not_found",
+    );
+
+    // Invalid endpoint IDs and duplicate slashes fail closed in route matching
+    for (const invalidMatch of [
+      "/portal/endpoints/UPPER_INVALID",
+      "/portal/endpoints/-leading-hyphen",
+      "/portal//endpoints/synthetic-mlp",
+      "/studio//",
+      "/portal/endpoints/..",
+      "/portal/endpoints/.",
+    ]) {
+      expect(matchApplicationRoute(invalidMatch).kind).toBe("not_found");
+    }
+
+    // Internal router canonicalizer rejects malformed, traversal, encoded, and API/asset targets
+    for (const rejectedTarget of [
+      "",
+      "portal",
+      "https://evil.example/portal",
+      "//evil.example/portal",
+      "/portal//endpoints/synthetic-mlp",
+      "/studio/../portal",
+      "/studio/./overview",
+      "/studio/../mgmt/api/v1/datasets",
+      "/portal/%2e%2e/mgmt/api/v1/datasets",
+      "/portal/endpoints/a%2fb",
+      "/portal/%5cfoo",
+      "/portal/%252e%252e",
+      "/portal#fragment",
+      "/portal\u0000",
+      "/mgmt",
+      "/mgmt/api/v1/datasets",
+      "/MGMT/api/v1/datasets",
+      "/gateway/api/v1/prediction/endpoints",
+      "/api/v1/platform/info",
+      "/assets/app.js",
+    ]) {
+      const parsed = parseInternalLocation(rejectedTarget, ORIGIN);
+      expect(parsed.rejected).toBe(true);
+      expect(parsed.location.fullPath).toBe("/");
+    }
+
+    // Valid implemented routes canonicalize cleanly without rejection
+    for (const [input, expected] of [
+      ["/", "/"],
+      ["/studio", "/studio"],
+      ["/studio/", "/studio"],
+      ["/portal", "/portal"],
+      ["/portal/endpoints/synthetic-mlp", "/portal/endpoints/synthetic-mlp"],
+      ["/operations", "/operations"],
+      ["/diagnostics", "/diagnostics"],
+      ["/spike?endpoint=synthetic-mlp", "/spike?endpoint=synthetic-mlp"],
+    ] as const) {
+      const parsed = parseInternalLocation(input, ORIGIN);
+      expect(parsed.rejected).toBe(false);
+      expect(parsed.location.fullPath).toBe(expected);
+    }
+  });
+
+  it("Finding 06: workspace availability accessible flags and reasons stay consistent with route guards and service independence", () => {
+    const availableMgmt: CapabilityLoadState = {
+      status: "available",
+      items: [makeCap("dataset-read", "management")],
+      requestId: "r-m",
+    };
+    const availableGw: CapabilityLoadState = {
+      status: "available",
+      items: [makeCap("prediction-discovery", "prediction")],
+      requestId: "r-g",
+    };
+
+    // Management-only user: Portal is NOT accessible, Studio and Operations remain accessible
+    const mgmtOnlyWs = evaluateWorkspaceAvailability({
+      management: availableMgmt,
+      prediction: { status: "empty", items: [], requestId: "r-e" },
+    });
+    expect(mgmtOnlyWs.find((w) => w.id === "studio")?.accessible).toBe(true);
+    expect(mgmtOnlyWs.find((w) => w.id === "operations")?.accessible).toBe(true);
+    expect(mgmtOnlyWs.find((w) => w.id === "portal")).toMatchObject({
+      status: "empty",
+      accessible: false,
+    });
+    expect(mgmtOnlyWs.find((w) => w.id === "portal")?.reason.length).toBeGreaterThan(0);
+
+    // Management unavailable (503) does not disable Prediction Portal or Operations
+    const mgmtDownWs = evaluateWorkspaceAvailability({
+      management: { status: "unavailable", failure: makeFailure("management", 503, "unavailable") },
+      prediction: availableGw,
+    });
+    expect(mgmtDownWs.find((w) => w.id === "studio")).toMatchObject({
+      status: "unavailable",
+      accessible: false,
+    });
+    expect(mgmtDownWs.find((w) => w.id === "portal")).toMatchObject({
+      status: "authorized",
+      accessible: true,
+    });
+    expect(mgmtDownWs.find((w) => w.id === "operations")).toMatchObject({
+      status: "authorized",
+      accessible: true,
+    });
   });
 });
