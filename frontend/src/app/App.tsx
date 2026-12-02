@@ -25,9 +25,11 @@ import {
   type ValidatedCapability,
 } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
+import type { PredictionCapabilityGate } from "../shared/prediction/provenance";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { buildProtectedQueryKeyFromPrincipal } from "../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../shared/retry/retryPolicy";
+import { IntegrationSpikeWorkspace } from "../features/integration-spike/IntegrationSpikeWorkspace";
 import { createFrontendRuntime, type FrontendRuntime } from "./sessionRuntime";
 
 type PlatformInfo = ManagementPlatformInfo | PredictionPlatformInfo;
@@ -253,13 +255,30 @@ function CapabilityCard(props: {
   );
 }
 
+function derivePredictionCapabilityGate(state: CapabilityLoadState): PredictionCapabilityGate {
+  if (state.status === "idle" || state.status === "loading") {
+    return "loading";
+  }
+  if (state.status === "forbidden") {
+    return "denied";
+  }
+  if (state.status === "unavailable" || state.status === "unsupported" || state.status === "invalid") {
+    return "unavailable";
+  }
+  if (state.status === "empty") {
+    return "missing";
+  }
+  return state.items.some((item) => item.id === "prediction") ? "available" : "missing";
+}
+
 function AuthenticatedCapabilitiesSection(props: {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly mgmtCapabilitiesUrl: string | undefined;
   readonly gwCapabilitiesUrl: string | undefined;
+  readonly restoredRoute: string | null;
 }) {
-  const { runtime, session, mgmtCapabilitiesUrl, gwCapabilitiesUrl } = props;
+  const { runtime, session, mgmtCapabilitiesUrl, gwCapabilitiesUrl, restoredRoute } = props;
 
   const isAuthenticated = session.status === "authenticated" && session.principal !== null;
   const principal = session.principal;
@@ -337,25 +356,37 @@ function AuthenticatedCapabilitiesSection(props: {
     return null;
   }
 
+  const mgmtState = toState("management", mgmtQuery);
+  const gwState = toState("prediction", gwQuery);
+  const predictionCapabilityGate = derivePredictionCapabilityGate(gwState);
+
   return (
-    <section data-testid="capabilities-panel" style={{ marginBottom: 16 }}>
-      <h2>Authenticated Capability Discovery</h2>
-      <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
-        Capabilities are queried independently per service under session epoch{" "}
-        <code>{session.epoch}</code>. Presence of an entry point does not attest to worker, model,
-        or resource-level eligibility.
-      </p>
-      <CapabilityCard
-        title="Management Capabilities"
-        testId="capabilities-management"
-        state={toState("management", mgmtQuery)}
+    <>
+      <section data-testid="capabilities-panel" style={{ marginBottom: 16 }}>
+        <h2>Authenticated Capability Discovery</h2>
+        <p style={{ marginTop: 0, fontSize: 13, color: "#475569" }}>
+          Capabilities are queried independently per service under session epoch{" "}
+          <code>{session.epoch}</code>. Presence of an entry point does not attest to worker, model,
+          or resource-level eligibility.
+        </p>
+        <CapabilityCard
+          title="Management Capabilities"
+          testId="capabilities-management"
+          state={mgmtState}
+        />
+        <CapabilityCard
+          title="Prediction Gateway Capabilities"
+          testId="capabilities-prediction"
+          state={gwState}
+        />
+      </section>
+      <IntegrationSpikeWorkspace
+        runtime={runtime}
+        session={session}
+        restoredRoute={restoredRoute}
+        predictionCapabilityGate={predictionCapabilityGate}
       />
-      <CapabilityCard
-        title="Prediction Gateway Capabilities"
-        testId="capabilities-prediction"
-        state={toState("prediction", gwQuery)}
-      />
-    </section>
+    </>
   );
 }
 
@@ -582,8 +613,9 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
             Enterprise ML Platform — Frontend Integration Diagnostics
           </h1>
           <p style={{ marginTop: 0, color: "#475569" }}>
-            FE-PR02 diagnostic integration surface (shared memory-only session, dual-service
-            transport, capability discovery, and session-scoped query cache). Not a production UI.
+            FE-PR03 diagnostic integration spike (shared memory-only session, dual-service
+            transport, capability & resource discovery, runtime prediction contract validation,
+            real inference provenance, and async Training Job polling). Not a production UI.
           </p>
           <button
             type="button"
@@ -804,6 +836,7 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
                 session={session}
                 mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
                 gwCapabilitiesUrl={gwCapabilitiesUrl}
+                restoredRoute={restoredRoute}
               />
             )}
         </QueryClientProvider>

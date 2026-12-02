@@ -4,14 +4,23 @@ import {
   DEFAULT_PUBLIC_SERVICES_CONFIG,
   type PublicServicesConfig,
 } from "../config";
-import type { paths as PredictionPaths } from "../generated/prediction";
+import type {
+  components as PredictionComponents,
+  paths as PredictionPaths,
+} from "../generated/prediction";
 import {
   fetchJson,
   TransportError,
   type AuthHeaderProvider,
   type JsonResponse,
 } from "../transport/httpClient";
-import { resolveAdvertisedUrl, resolveOperationUrl } from "../transport/urlResolver";
+import {
+  assertValidEndpointId,
+  resolveAdvertisedUrl,
+  resolveOperationUrl,
+  resolveTrustedEndpointDetailUrl,
+  resolveTrustedPredictUrl,
+} from "../transport/urlResolver";
 import { combineAbortSignals } from "../../shared/auth/cancellation";
 import type { SessionManager } from "../../shared/auth/sessionManager";
 import {
@@ -30,6 +39,14 @@ export type PredictionCapabilitiesResponse =
 
 export type PredictionEndpointPageResponse =
   PredictionPaths["/api/v1/prediction/endpoints"]["get"]["responses"][200]["content"]["application/json"];
+
+export type EndpointSummary = PredictionComponents["schemas"]["EndpointSummary"];
+export type EndpointDetail =
+  PredictionPaths["/api/v1/prediction/endpoints/{endpoint_id}"]["get"]["responses"][200]["content"]["application/json"];
+export type PublicTechnicalContract = PredictionComponents["schemas"]["PublicTechnicalContract"];
+export type GatewayPredictionResult =
+  PredictionPaths["/api/v1/prediction/predict"]["post"]["responses"][200]["content"]["application/json"];
+export type PredictionProvenance = PredictionComponents["schemas"]["PredictionProvenance"];
 
 export interface PredictionClientOptions {
   readonly config?: PublicServicesConfig;
@@ -197,8 +214,101 @@ export class PredictionApiClient {
     return this.authorizedGet<PredictionEndpointPageResponse>(url, options);
   }
 
+  /**
+   * Fetch authenticated endpoint detail and technical contract (FE03-T04).
+   * Validates advertised detail_url, returned endpoint_id, and advertised predict_url.
+   */
+  async getEndpointDetail(
+    endpointId: string,
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<EndpointDetail>> {
+    const safeEndpointId = assertValidEndpointId(endpointId);
+    const url = options.advertisedUrl
+      ? resolveTrustedEndpointDetailUrl(
+          options.advertisedUrl,
+          safeEndpointId,
+          this.config,
+          this.origin,
+        )
+      : resolveOperationUrl(
+          "prediction",
+          `/api/v1/prediction/endpoints/${safeEndpointId}`,
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<EndpointDetail>(url, options);
+    if (response.data.endpoint_id !== endpointId) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Endpoint detail response identity did not match requested endpoint",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "ENDPOINT_IDENTITY_MISMATCH",
+      });
+    }
+    const validatedDetailUrl = resolveTrustedEndpointDetailUrl(
+      response.data.detail_url,
+      endpointId,
+      this.config,
+      this.origin,
+    );
+    const validatedPredictUrl = resolveTrustedPredictUrl(
+      response.data.predict_url,
+      this.config,
+      this.origin,
+    );
+    return {
+      ...response,
+      data: {
+        ...response.data,
+        detail_url: validatedDetailUrl,
+        predict_url: validatedPredictUrl,
+      },
+    };
+  }
+
+  /**
+   * Execute a real prediction POST using the exact pre-validated, size-measured serialized JSON
+   * string (FE03-T07). Never automatically retried.
+   */
+  async predict(
+    serializedBody: string,
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<GatewayPredictionResult>> {
+    const url = options.advertisedUrl
+      ? resolveTrustedPredictUrl(options.advertisedUrl, this.config, this.origin)
+      : resolveOperationUrl(
+          "prediction",
+          "/api/v1/prediction/predict",
+          this.config,
+          this.origin,
+        );
+    return this.authorizedPost<GatewayPredictionResult>(url, serializedBody, options);
+  }
+
   private async authorizedGet<T>(
     resolvedUrl: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<T>> {
+    return this.authorizedRequest<T>("GET", resolvedUrl, undefined, options);
+  }
+
+  private async authorizedPost<T>(
+    resolvedUrl: string,
+    serializedBody: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<T>> {
+    return this.authorizedRequest<T>("POST", resolvedUrl, serializedBody, {
+      ...options,
+      timeoutMs: options.timeoutMs ?? this.timeoutMs ?? 60_000,
+    });
+  }
+
+  private async authorizedRequest<T>(
+    method: "GET" | "POST",
+    resolvedUrl: string,
+    body: string | undefined,
     options: RequestOptions = {},
   ): Promise<JsonResponse<T>> {
     if (!this.sessionManager) {
@@ -215,7 +325,8 @@ export class PredictionApiClient {
     const combined = combineAbortSignals([ctx.signal, options.signal]);
     try {
       const response = await fetchJson<T>(resolvedUrl, {
-        method: "GET",
+        method,
+        ...(body !== undefined ? { body } : {}),
         headers: ctx.headers,
         signal: combined.signal,
         timeoutMs: options.timeoutMs ?? this.timeoutMs ?? 10_000,
