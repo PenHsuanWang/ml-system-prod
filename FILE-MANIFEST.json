@@ -49,8 +49,8 @@
     },
     {
       "path": ".gitignore",
-      "bytes": 1064,
-      "sha256": "2e9ca2c76dacb644f45088a9ae2d266ef1fa90e324d1a42160ce628df3d2cfda"
+      "bytes": 1115,
+      "sha256": "444d2300c619e760fb7ce5514c4a8d058cf795a7799014b10590f63e5b2dfade"
     },
     {
       "path": ".gitleaks.toml",
@@ -808,9 +808,14 @@
       "sha256": "7723d16fb88c54a5d9549cd5bb74ae2a4677020147b212e13eed34e24ea8a941"
     },
     {
+      "path": "docs/frontend/browser-integration-spike.md",
+      "bytes": 10745,
+      "sha256": "bf73eb7c7bbd6daed1729bfbbf9f55e12a6a54a55dcd88e76cfa985f086252fb"
+    },
+    {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 35355,
-      "sha256": "b9d661c98ff994107fa6cda1fb7ccd3f253ec31364d45d72b3719d982af8c0f2"
+      "bytes": 36592,
+      "sha256": "3a0b7d35b46cecb99106f90c4ec970a456992c1b2b6ff51ce1c04d8bd74835ec"
     },
     {
       "path": "docs/glossary.md",
@@ -918,6 +923,11 @@
       "sha256": "d2b351e68dc7436b5638f6d425880df4336edd6ff2d96c6cbe685643657c4027"
     },
     {
+      "path": "frontend/e2e/integration-spike.spec.ts",
+      "bytes": 14725,
+      "sha256": "de6142a85b972de548ba2e8ddbbdb096255ae773eac7104c4a72e4bad3496694"
+    },
+    {
       "path": "frontend/index.html",
       "bytes": 346,
       "sha256": "c842e00dd3ba81c1ce2ad0ddfa780c4f1fbad2d2784afc82cc54e78bbacecbe5"
@@ -939,13 +949,18 @@
     },
     {
       "path": "frontend/package-lock.json",
-      "bytes": 55396,
-      "sha256": "adefef20c2b0ee48e1d7dcc01556f083b3d2599ce9e1e85042a45302bc49e4d9"
+      "bytes": 57927,
+      "sha256": "072e00b508ef835ecad541a43be8e6f2b3a4af7f6c51531ce5cc697a47d08cec"
     },
     {
       "path": "frontend/package.json",
-      "bytes": 819,
-      "sha256": "93be8c79ea998daf7e7ff98f45ca2fbdd08745c403dafb818ccd3015972f7a18"
+      "bytes": 915,
+      "sha256": "35e3f1b548d7d9a918eb263d44f5d3d47040a22176f0d453b020e32f64bac606"
+    },
+    {
+      "path": "frontend/playwright.config.ts",
+      "bytes": 1177,
+      "sha256": "c077c8e1f101a35c8a651c43706bf560372846020652c696204fe8e1a514f69a"
     },
     {
       "path": "frontend/scripts/generate-api.mjs",
@@ -964,13 +979,13 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 8686,
-      "sha256": "68f96d425c14da1b1d1f6e46af75d471a77af97c08cced26b11682740cefc079"
+      "bytes": 10486,
+      "sha256": "6bcfff5f3d9c088eed561b219e96a0085516e1737841eba7679dc125a6f2621b"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
-      "bytes": 8643,
-      "sha256": "c462c89cb5b302bdfeed1cdef59f3713676d28765896fa74677302451116174d"
+      "bytes": 12284,
+      "sha256": "4ab7eadce6d10e68520fc291771741bf2e9df2da3b1915aa4c77d99d492cdb23"
     },
     {
       "path": "frontend/src/api/transport/httpClient.ts",
@@ -979,18 +994,38 @@
     },
     {
       "path": "frontend/src/api/transport/urlResolver.ts",
-      "bytes": 9002,
-      "sha256": "9b64c23efda3d9c57125f927ee03d79f76f597ec56f2cacceb65117bccc50a7a"
+      "bytes": 12498,
+      "sha256": "b8194834672f2054b4e85e645bb9e1fcaf688284ef1fcc1c67df472a3eed9dac"
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 30024,
-      "sha256": "e44fec4f6a1db891e2c5336e0868194fbfd7a5f4f2b6538006c0444c103a1f5d"
+      "bytes": 30442,
+      "sha256": "dcdbfffd7b9e14849c9361ddaddcff5abfca98134dffc07dd57176beba29f5a4"
     },
     {
       "path": "frontend/src/app/sessionRuntime.ts",
       "bytes": 1982,
       "sha256": "bd835dd1e74ec922e6fb15a078d3fab0dd7966f3574483c1232ec75cfd89b7b3"
+    },
+    {
+      "path": "frontend/src/features/integration-spike/IntegrationSpikeWorkspace.tsx",
+      "bytes": 3571,
+      "sha256": "31d7d4db7f28f4d60ba52ac0c9502090e9c27d3180769d783d495cec388a5f91"
+    },
+    {
+      "path": "frontend/src/features/integration-spike/PredictionSpikePanel.tsx",
+      "bytes": 33689,
+      "sha256": "5aaa97f109b5a1603de59de005b9c85fb77a5b92fd464f702c92e689bebd6d5c"
+    },
+    {
+      "path": "frontend/src/features/integration-spike/ResourceDiscoveryPanel.tsx",
+      "bytes": 18387,
+      "sha256": "1685f97801780522cb67529554ee169b86f59d7e76692824ec08ee7f9a91963e"
+    },
+    {
+      "path": "frontend/src/features/integration-spike/TrainingJobPollingPanel.tsx",
+      "bytes": 10853,
+      "sha256": "2a33dae9b328cfd6db20c79b34a504756e50308bb84c5ee2a913ba10862c413c"
     },
     {
       "path": "frontend/src/main.tsx",
@@ -1004,8 +1039,8 @@
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
-      "bytes": 4346,
-      "sha256": "f182eabf4e81120f84b441f45f346ad92b9b28c44c018e3a8fb8be0b36a6bafb"
+      "bytes": 4481,
+      "sha256": "97e0018b75552d564c1d5c52ca130697ea615c09f0a52d5db46ee82808ca87a1"
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
@@ -1028,6 +1063,11 @@
       "sha256": "02c47bab41b04e5d60a8fbd8e26571f15caa7a08abe7888669ce47691294ab20"
     },
     {
+      "path": "frontend/src/shared/prediction/provenance.ts",
+      "bytes": 2522,
+      "sha256": "9883462333e3329f0bfef3f84170addd395ee6ca5b866de4ad9761bc3a0b7c8e"
+    },
+    {
       "path": "frontend/src/shared/query/sessionQueryCache.ts",
       "bytes": 5647,
       "sha256": "18caaae7b531d56a7688e3cc1c037ab3f6acf177f8736d861f65c684b361c567"
@@ -1036,6 +1076,16 @@
       "path": "frontend/src/shared/retry/retryPolicy.ts",
       "bytes": 16157,
       "sha256": "9f6f9589647ecd27ffbb3b92f26d9f049812175bbdb7fb7d1e7cbb7b49c7f91d"
+    },
+    {
+      "path": "frontend/src/shared/schema/predictionSchema.ts",
+      "bytes": 23956,
+      "sha256": "09b682c0d8a6da3a1f408a3cd6a2be67abd7c842d513646abc2ba463bf103cfe"
+    },
+    {
+      "path": "frontend/src/shared/training/jobPolling.ts",
+      "bytes": 3971,
+      "sha256": "129f2d6a81aaa8d49f646482a32bcd95d437a63c0ef3d90a8a4685be6d102ba0"
     },
     {
       "path": "frontend/tests/capabilitiesAndErrors.test.ts",
@@ -1053,6 +1103,11 @@
       "sha256": "e8e35eabb0f096419e5df32e12f2c5df324ec88a85ed0a8e39cf98d20cc2dec0"
     },
     {
+      "path": "frontend/tests/predictionSchema.test.ts",
+      "bytes": 13869,
+      "sha256": "c46b07f6d96cfdce7d0bb8cc1dd6cbef76aaee8f482ec8c19529aa7b55eaa201"
+    },
+    {
       "path": "frontend/tests/returnTo.test.ts",
       "bytes": 2409,
       "sha256": "25c7e59f26f99a2d2c3b6f8c5daf7571d73c25abcfde78a2dac990616cd57968"
@@ -1061,6 +1116,11 @@
       "path": "frontend/tests/session.test.ts",
       "bytes": 56011,
       "sha256": "fd64aee8294f6b7b9f758e1ff9d7cb36bafb82878a12b82b219f3294cc18ab4c"
+    },
+    {
+      "path": "frontend/tests/trainingPollingAndClients.test.ts",
+      "bytes": 10930,
+      "sha256": "463eedd29030dbe8e80a34d98b6e4d560d183c7f3eac6507cb28526fe1b6b116"
     },
     {
       "path": "frontend/tests/transport.test.ts",
@@ -1074,8 +1134,8 @@
     },
     {
       "path": "frontend/tsconfig.json",
-      "bytes": 626,
-      "sha256": "135abdf7c8d8c6b4a4e6019247b327db53598cb80391cfd4520c8f597ae84bd3"
+      "bytes": 657,
+      "sha256": "b9754a18a0662938c4841d4d159f026fb00189ba56c5be8dee5e76f6361c666e"
     },
     {
       "path": "frontend/vite.config.ts",
@@ -1336,6 +1396,11 @@
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 15445,
       "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
+    },
+    {
+      "path": "scripts/run_frontend_compose_e2e.py",
+      "bytes": 7496,
+      "sha256": "a7ba918a59d9338b4c90366b06e685ec85aa52fa982d7621185a78881edb29d8"
     },
     {
       "path": "scripts/storage_contracts.py",

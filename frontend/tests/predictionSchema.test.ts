@@ -1,0 +1,380 @@
+import { describe, expect, it } from "vitest";
+
+import type { EndpointDetail, PredictionProvenance } from "../src/api/prediction/client";
+import {
+  captureEndpointIdentity,
+  compareProvenanceWithDiscovery,
+} from "../src/shared/prediction/provenance";
+import {
+  analyzeBasicFormSchema,
+  appendDraftInstance,
+  assertSafeRuntimeSchema,
+  createPredictionDraftFromExample,
+  evaluatePredictionDraft,
+  measureUtf8Bytes,
+  PredictionSchemaCache,
+  preparePredictionContract,
+  removeDraftInstance,
+  SchemaSecurityError,
+  updateDraftFromRawText,
+  updateDraftInstanceField,
+} from "../src/shared/schema/predictionSchema";
+
+// Actual emitted Pydantic v2 JSON Schema from `PredictionRequest.model_json_schema()`.
+const ACTUAL_MLP_SCHEMA: Record<string, unknown> = {
+  $defs: {
+    Features: {
+      additionalProperties: false,
+      properties: {
+        sensor_a: {
+          description: "First finite sensor value, in [-100, 100].",
+          maximum: 100,
+          minimum: -100,
+          title: "Sensor A",
+          type: "number",
+        },
+        sensor_b: {
+          description: "Second finite sensor value, in [-100, 100].",
+          maximum: 100,
+          minimum: -100,
+          title: "Sensor B",
+          type: "number",
+        },
+      },
+      required: ["sensor_a", "sensor_b"],
+      title: "Features",
+      type: "object",
+    },
+    Instance: {
+      additionalProperties: false,
+      properties: {
+        features: {
+          $ref: "#/$defs/Features",
+          description: "Named sensor values for one MLP sample.",
+        },
+      },
+      required: ["features"],
+      title: "Instance",
+      type: "object",
+    },
+  },
+  additionalProperties: false,
+  properties: {
+    schema_version: {
+      const: "1",
+      default: "1",
+      description: "MLP input contract version.",
+      title: "Schema Version",
+      type: "string",
+    },
+    endpoint_id: {
+      description: "Deployed logical endpoint assigned to your tenant.",
+      pattern: "^[a-z][a-z0-9-]{0,63}$",
+      title: "Endpoint Id",
+      type: "string",
+    },
+    instances: {
+      description: "Batch of 1–128 instances in response order.",
+      items: { $ref: "#/$defs/Instance" },
+      maxItems: 128,
+      minItems: 1,
+      title: "Instances",
+      type: "array",
+    },
+  },
+  required: ["endpoint_id", "instances"],
+  title: "PredictionRequest",
+  type: "object",
+};
+
+// Actual emitted Pydantic v2 JSON Schema from `EBMPredictionRequest.model_json_schema()`.
+const ACTUAL_EBM_SCHEMA: Record<string, unknown> = {
+  $defs: {
+    EBMInstance: {
+      additionalProperties: false,
+      properties: {
+        features: {
+          items: {
+            items: {
+              items: {
+                items: { type: "number" },
+                maxItems: 31,
+                minItems: 31,
+                type: "array",
+              },
+              maxItems: 9,
+              minItems: 9,
+              type: "array",
+            },
+            maxItems: 4,
+            minItems: 4,
+            type: "array",
+          },
+          maxItems: 7,
+          minItems: 7,
+          title: "Features",
+          type: "array",
+        },
+      },
+      required: ["features"],
+      title: "EBMInstance",
+      type: "object",
+    },
+  },
+  additionalProperties: false,
+  properties: {
+    schema_version: { const: "ebm-spectrogram-input-v1", type: "string" },
+    endpoint_id: { pattern: "^[a-z][a-z0-9-]{0,63}$", type: "string" },
+    signal_order: { items: { type: "string" }, maxItems: 7, minItems: 7, type: "array" },
+    pad_order: { items: { type: "string" }, maxItems: 4, minItems: 4, type: "array" },
+    instances: {
+      items: { $ref: "#/$defs/EBMInstance" },
+      maxItems: 16,
+      minItems: 1,
+      type: "array",
+    },
+  },
+  required: ["endpoint_id", "instances", "pad_order", "schema_version", "signal_order"],
+  title: "EBMPredictionRequest",
+  type: "object",
+};
+
+describe("FE03-V19 to V24: Runtime JSON Schema validator, basic form, shared draft, and UTF-8 limits", () => {
+  it("compiles actual MLP schema, enables basic structured form, validates constraints, and blocks silent coercion (FE03-V19 / V20 / V23)", () => {
+    const prepared = preparePredictionContract(ACTUAL_MLP_SCHEMA, "synthetic-mlp", "1");
+    expect(prepared.supported).toBe(true);
+    if (!prepared.supported) return;
+
+    expect(prepared.form.supported).toBe(true);
+    if (!prepared.form.supported) return;
+    expect(prepared.form.instanceWrapperKey).toBe("features");
+    expect(prepared.form.itemFields.map((f) => f.name)).toEqual(["sensor_a", "sensor_b"]);
+    expect(prepared.form.itemFields[0]?.minimum).toBe(-100);
+    expect(prepared.form.itemFields[0]?.maximum).toBe(100);
+
+    // Valid example passes
+    const draft = createPredictionDraftFromExample({
+      endpoint_id: "synthetic-mlp",
+      schema_version: "1",
+      instances: [{ features: { sensor_a: 0.2, sensor_b: -0.1 } }],
+    });
+    const ok = evaluatePredictionDraft(draft, prepared);
+    expect(ok.canSubmit).toBe(true);
+    expect(ok.schemaValid).toBe(true);
+    expect(ok.validationErrors).toEqual([]);
+
+    // Structured edit updates shared draft without losing data
+    const edited = updateDraftInstanceField(draft, 0, "features", "sensor_a", 42.5);
+    expect(JSON.parse(edited.rawText).instances[0].features.sensor_a).toBe(42.5);
+    expect(evaluatePredictionDraft(edited, prepared).canSubmit).toBe(true);
+
+    // Out-of-range value rejected
+    const outOfRange = updateDraftInstanceField(draft, 0, "features", "sensor_a", 150);
+    const badRange = evaluatePredictionDraft(outOfRange, prepared);
+    expect(badRange.canSubmit).toBe(false);
+    expect(badRange.schemaValid).toBe(false);
+
+    // Numeric string is NOT silently coerced into a number
+    const stringNumber = updateDraftInstanceField(draft, 0, "features", "sensor_a", "0.5");
+    expect(evaluatePredictionDraft(stringNumber, prepared).canSubmit).toBe(false);
+
+    // Wrong endpoint_id rejected even when schema pattern matches
+    const wrongEndpoint = updateDraftFromRawText(
+      JSON.stringify({
+        endpoint_id: "other-endpoint",
+        schema_version: "1",
+        instances: [{ features: { sensor_a: 0.2, sensor_b: -0.1 } }],
+      }),
+    );
+    const mismatch = evaluatePredictionDraft(wrongEndpoint, prepared);
+    expect(mismatch.endpointIdentityMismatch).toBe(true);
+    expect(mismatch.canSubmit).toBe(false);
+
+    // Add & remove instance helpers
+    const two = appendDraftInstance(draft, { features: { sensor_a: 1, sensor_b: 2 } });
+    expect((two.parsedValue as { instances: unknown[] }).instances).toHaveLength(2);
+    const backToOne = removeDraftInstance(two, 1);
+    expect((backToOne.parsedValue as { instances: unknown[] }).instances).toHaveLength(1);
+  });
+
+  it("compiles actual EBM [7,4,9,31] schema, falls back safely to raw JSON editor, and preserves nested array round-trip (FE03-V21 / V22)", () => {
+    const prepared = preparePredictionContract(
+      ACTUAL_EBM_SCHEMA,
+      "synthetic-ebm",
+      "ebm-spectrogram-input-v1",
+    );
+    expect(prepared.supported).toBe(true);
+    if (!prepared.supported) return;
+
+    // EBM 4D tensor is NOT supported by the basic structured form -> explicit raw JSON fallback
+    expect(prepared.form.supported).toBe(false);
+
+    const makeSpectrogram = (tLen: number) =>
+      Array.from({ length: 7 }, (_, s) =>
+        Array.from({ length: 4 }, (_, p) =>
+          Array.from({ length: 9 }, (_, f) =>
+            Array.from({ length: tLen }, (_, t) => s + p * 0.1 + f * 0.01 + t * 0.001),
+          ),
+        ),
+      );
+
+    const validEbm = createPredictionDraftFromExample({
+      endpoint_id: "synthetic-ebm",
+      schema_version: "ebm-spectrogram-input-v1",
+      signal_order: ["S1", "S2", "S3", "S4", "S5", "S6", "S7"],
+      pad_order: ["P1", "P2", "P3", "P4"],
+      instances: [{ features: makeSpectrogram(31) }],
+    });
+    const evalOk = evaluatePredictionDraft(validEbm, prepared);
+    expect(evalOk.canSubmit).toBe(true);
+    expect(evalOk.schemaValid).toBe(true);
+
+    // Round-trip preserves nested array values & ordering exactly
+    const reparsed = JSON.parse(evalOk.serializedBody!);
+    expect(reparsed.instances[0].features[6][3][8][30]).toBeCloseTo(6 + 0.3 + 0.08 + 0.03, 6);
+
+    // Wrong inner dimension (30 instead of 31) rejected
+    const badEbm = createPredictionDraftFromExample({
+      endpoint_id: "synthetic-ebm",
+      schema_version: "ebm-spectrogram-input-v1",
+      signal_order: ["S1", "S2", "S3", "S4", "S5", "S6", "S7"],
+      pad_order: ["P1", "P2", "P3", "P4"],
+      instances: [{ features: makeSpectrogram(30) }],
+    });
+    expect(evaluatePredictionDraft(badEbm, prepared).canSubmit).toBe(false);
+  });
+
+  it("enforces schema security rules (external $ref, $dynamicRef, remote $id, unsupported dialect, cycles, depth) (FE03-V22)", () => {
+    expect(() =>
+      assertSafeRuntimeSchema({ type: "object", properties: { a: { $ref: "https://evil.example/a.json" } } }),
+    ).toThrow(SchemaSecurityError);
+
+    expect(() =>
+      assertSafeRuntimeSchema({ type: "object", $dynamicRef: "#meta" }),
+    ).toThrow(SchemaSecurityError);
+
+    expect(() =>
+      assertSafeRuntimeSchema({ $id: "https://evil.example/root", type: "object" }),
+    ).toThrow(SchemaSecurityError);
+
+    expect(() =>
+      assertSafeRuntimeSchema({ $schema: "https://unknown.example/custom-dialect", type: "object" }),
+    ).toThrow(SchemaSecurityError);
+
+    // Circular local $ref fails closed
+    const circular: Record<string, unknown> = {
+      $defs: { Node: { $ref: "#/$defs/Node" } },
+      $ref: "#/$defs/Node",
+    };
+    expect(() => analyzeBasicFormSchema(circular)).toThrow(SchemaSecurityError);
+
+    // Oversized schema rejected
+    const huge = { type: "object", description: "a".repeat(300_000) };
+    expect(preparePredictionContract(huge, "ep-1", "1").supported).toBe(false);
+  });
+
+  it("enforces exact UTF-8 byte limits (ASCII vs multibyte Unicode) and blocks invalid JSON without stale state (FE03-V20 / V24)", () => {
+    const emoji = "🧪";
+    expect(emoji.length).toBe(2); // UTF-16 code units
+    expect(measureUtf8Bytes(emoji)).toBe(4); // UTF-8 bytes
+
+    const simpleSchema = {
+      type: "object",
+      properties: {
+        endpoint_id: { type: "string" },
+        instances: {
+          type: "array",
+          minItems: 1,
+          items: { type: "object", properties: { note: { type: "string" } }, required: ["note"] },
+        },
+      },
+      required: ["endpoint_id", "instances"],
+    };
+
+    const payloadObj = { endpoint_id: "ep-1", instances: [{ note: "🧪🧪🧪🧪🧪" }] };
+    const exactBytes = measureUtf8Bytes(JSON.stringify(payloadObj));
+
+    // At exact boundary -> allowed
+    const atLimit = preparePredictionContract(simpleSchema, "ep-1", null, exactBytes);
+    const draft = createPredictionDraftFromExample(payloadObj);
+    const okEval = evaluatePredictionDraft(draft, atLimit);
+    expect(okEval.byteLength).toBe(exactBytes);
+    expect(okEval.exceedsByteLimit).toBe(false);
+    expect(okEval.canSubmit).toBe(true);
+
+    // 1 byte over limit -> rejected (never truncated!)
+    const underLimit = preparePredictionContract(simpleSchema, "ep-1", null, exactBytes - 1);
+    const overEval = evaluatePredictionDraft(draft, underLimit);
+    expect(overEval.exceedsByteLimit).toBe(true);
+    expect(overEval.canSubmit).toBe(false);
+    expect(overEval.serializedBody).toBe(JSON.stringify(payloadObj));
+
+    // Invalid raw JSON clears parsedValue so form never shows stale values
+    const invalidDraft = updateDraftFromRawText("{ invalid json");
+    expect(invalidDraft.parsedValue).toBeNull();
+    expect(invalidDraft.parseError).not.toBeNull();
+    const invalidEval = evaluatePredictionDraft(invalidDraft, atLimit);
+    expect(invalidEval.validJson).toBe(false);
+    expect(invalidEval.canSubmit).toBe(false);
+  });
+
+  it("disables automatic editing on incomplete contracts and detects provenance mismatches without fabricating spec_digest (FE03-V17 / V28)", () => {
+    const cache = new PredictionSchemaCache(4);
+    const incompleteDetail: EndpointDetail = {
+      endpoint_id: "legacy-ep",
+      display_name: "Legacy",
+      purpose: null,
+      registered_model: "legacy-model",
+      model_version: "1",
+      generation: 1,
+      route_revision: 1,
+      route_state: "active",
+      readiness: "unknown",
+      contract_status: "incomplete",
+      input_schema_version: null,
+      detail_url: "/gateway/api/v1/prediction/endpoints/legacy-ep",
+      observed_at: 1700000000,
+      deployment_id: "dep-1",
+      model_binding_id: "bind-1",
+      request_example: null,
+      manifest_digest: "a".repeat(64),
+      contract_digest: null,
+      usage_revision: null,
+      usage: null,
+      contract: null,
+      predict_url: "/gateway/api/v1/prediction/predict",
+    };
+
+    const prep = cache.getOrPrepare(incompleteDetail);
+    expect(prep.supported).toBe(false);
+    if (!prep.supported) {
+      expect(prep.code).toBe("INCOMPLETE_CONTRACT");
+    }
+
+    const captured = captureEndpointIdentity(incompleteDetail);
+    expect("spec_digest" in captured).toBe(false);
+
+    const matchingProv: PredictionProvenance = {
+      endpoint_id: "legacy-ep",
+      deployment_id: "dep-1",
+      generation: 1,
+      registered_model: "legacy-model",
+      model_version: "1",
+      input_schema_version: "1",
+      spec_digest: "b".repeat(64),
+      manifest_digest: "a".repeat(64),
+      pod_uid: "",
+    };
+    expect(compareProvenanceWithDiscovery(captured, matchingProv).matched).toBe(true);
+
+    const changedProv: PredictionProvenance = {
+      ...matchingProv,
+      generation: 2,
+      model_version: "2",
+    };
+    const cmp = compareProvenanceWithDiscovery(captured, changedProv);
+    expect(cmp.matched).toBe(false);
+    expect(cmp.diffs.map((d) => d.field)).toEqual(["generation", "model_version"]);
+    cache.clear();
+  });
+});

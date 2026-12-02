@@ -60,6 +60,8 @@ wheelhouse/
 node_modules/
 frontend/dist/
 frontend/src/api/generated/
+frontend/test-results/
+frontend/playwright-report/
 
 # Local agent and cloud configuration
 /.agents/

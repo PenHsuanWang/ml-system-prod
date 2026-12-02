@@ -28,6 +28,7 @@ import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailur
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { buildProtectedQueryKeyFromPrincipal } from "../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../shared/retry/retryPolicy";
+import { IntegrationSpikeWorkspace } from "../features/integration-spike/IntegrationSpikeWorkspace";
 import { createFrontendRuntime, type FrontendRuntime } from "./sessionRuntime";
 
 type PlatformInfo = ManagementPlatformInfo | PredictionPlatformInfo;
@@ -582,8 +583,9 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
             Enterprise ML Platform — Frontend Integration Diagnostics
           </h1>
           <p style={{ marginTop: 0, color: "#475569" }}>
-            FE-PR02 diagnostic integration surface (shared memory-only session, dual-service
-            transport, capability discovery, and session-scoped query cache). Not a production UI.
+            FE-PR03 diagnostic integration spike (shared memory-only session, dual-service
+            transport, capability & resource discovery, runtime prediction contract validation,
+            real inference provenance, and async Training Job polling). Not a production UI.
           </p>
           <button
             type="button"
@@ -799,12 +801,19 @@ export function App(props: { readonly runtime?: FrontendRuntime } = {}) {
           {session.status === "authenticated" &&
             session.principal !== null &&
             queryState.epoch === session.epoch && (
-              <AuthenticatedCapabilitiesSection
-                runtime={runtime}
-                session={session}
-                mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
-                gwCapabilitiesUrl={gwCapabilitiesUrl}
-              />
+              <>
+                <AuthenticatedCapabilitiesSection
+                  runtime={runtime}
+                  session={session}
+                  mgmtCapabilitiesUrl={mgmtCapabilitiesUrl}
+                  gwCapabilitiesUrl={gwCapabilitiesUrl}
+                />
+                <IntegrationSpikeWorkspace
+                  runtime={runtime}
+                  session={session}
+                  restoredRoute={restoredRoute}
+                />
+              </>
             )}
         </QueryClientProvider>
 

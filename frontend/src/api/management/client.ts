@@ -4,14 +4,21 @@ import {
   DEFAULT_PUBLIC_SERVICES_CONFIG,
   type PublicServicesConfig,
 } from "../config";
-import type { paths as ManagementPaths } from "../generated/management";
+import type {
+  components as ManagementComponents,
+  paths as ManagementPaths,
+} from "../generated/management";
 import {
   fetchJson,
   TransportError,
   type AuthHeaderProvider,
   type JsonResponse,
 } from "../transport/httpClient";
-import { resolveAdvertisedUrl, resolveOperationUrl } from "../transport/urlResolver";
+import {
+  resolveAdvertisedUrl,
+  resolveOperationUrl,
+  resolveTrustedTrainingJobStatusUrl,
+} from "../transport/urlResolver";
 import { combineAbortSignals } from "../../shared/auth/cancellation";
 import type { SessionManager } from "../../shared/auth/sessionManager";
 import {
@@ -28,8 +35,15 @@ export type ManagementCapabilitiesResponse =
 export type DatasetFamilyPageResponse =
   ManagementPaths["/api/v1/datasets"]["get"]["responses"][200]["content"]["application/json"];
 
+export type DatasetFamilySummary = DatasetFamilyPageResponse["items"][number];
+
 export type TrainingJobPageResponse =
   ManagementPaths["/api/v1/training/jobs"]["get"]["responses"][200]["content"]["application/json"];
+
+export type TrainingJobSummary = ManagementComponents["schemas"]["JobSummary"];
+
+export type TrainingJobDetailResponse =
+  ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
 
 export interface ManagementClientOptions {
   readonly config?: PublicServicesConfig;
@@ -195,6 +209,53 @@ export class ManagementApiClient {
       this.origin,
     );
     return this.authorizedGet<TrainingJobPageResponse>(url, options);
+  }
+
+  /**
+   * Read authoritative status for a single Training Job (FE03-T09).
+   * Validates advertised status_url and confirms matching job_id.
+   */
+  async getTrainingJob(
+    jobId: string,
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<TrainingJobDetailResponse>> {
+    const url = options.advertisedUrl
+      ? resolveTrustedTrainingJobStatusUrl(
+          options.advertisedUrl,
+          jobId,
+          this.config,
+          this.origin,
+        )
+      : resolveOperationUrl(
+          "management",
+          `/api/v1/training/jobs/${jobId}`,
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<TrainingJobDetailResponse>(url, options);
+    if (response.data.job_id !== jobId) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Training job response identity did not match requested job ID",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "JOB_IDENTITY_MISMATCH",
+      });
+    }
+    const validatedStatusUrl = resolveTrustedTrainingJobStatusUrl(
+      response.data.status_url,
+      jobId,
+      this.config,
+      this.origin,
+    );
+    return {
+      ...response,
+      data: {
+        ...response.data,
+        status_url: validatedStatusUrl,
+      },
+    };
   }
 
   private async authorizedGet<T>(
