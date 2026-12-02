@@ -1135,7 +1135,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     );
   });
 
-  it("B2-F01: fences stale submission lock on source transition (Submit A -> switch to B -> Submit B -> A settles late) and preserves same-key recovery for A", async () => {
+  it("B2-F01 & R01-A: enforces single-outstanding-intent (blocks Source B while Source A is unresolved), permits B only after explicit abandonment, and fences late A completion", async () => {
     activeDom = installMiniDom();
     const submitted: Array<{ key: string; body: { source_id: string; source_version: string; max_records?: number } }> = [];
     const resolvers: Array<(res: Response) => void> = [];
@@ -1193,13 +1193,27 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(submitted.length).toBe(1);
     expect(submitted[0]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 250 } });
 
-    // 2. Switch to source B (c2-wafer@v1) while A is in flight -> A preserved in volatile recovery banner!
+    // 2. Switch to source B (c2-wafer@v1) while A is in flight -> A preserved AND B is BLOCKED (R01-A)!
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
     expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
     expect(findByTestId(activeDom!.container, "inspect-source-id")!.textContent).toBe("c2-wafer");
+    expect(findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved")).not.toBeNull();
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
 
-    // 3. Submit B (held in flight), then resolve A late -> A MUST NOT unlock B or mutate B's state!
+    // Attempting to submit B while A is unresolved MUST NOT dispatch or overwrite A
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(1);
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+
+    // 3. Explicitly abandon A via ConfirmDialog (acknowledging a backend job may exist) -> unlocks B!
+    await clickNode(findByTestId(activeDom!.container, "unresolved-banner-abandon")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") === null);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(false);
+
+    // 4. Submit B (held in flight), then resolve stale A late -> A MUST NOT unlock B or mutate B's state!
     const keyB = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     expect(keyB).not.toBe(keyA);
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
@@ -1216,26 +1230,150 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(2);
 
-    // 4. Resolve B cleanly -> B admits
+    // 5. Resolve B cleanly -> B admits
     await act(async () => {
       resolvers[1]!(jsonRes(makeJob({ job_id: "job-b-ok", source_id: "c2-wafer" }), 202, "r-b-ok"));
     });
     await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
     expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-b-ok");
+  });
 
-    // 5. Resume recovery for A via banner -> restores exact original keyA and payload (max_records=250)
+  it("R01-B: preserves unresolved admission across Clear Selection, pagination, and full page navigation away/return, blocks distinct submit, recovers on original key, and clears on logout", async () => {
+    activeDom = installMiniDom();
+    const submitted: Array<{ key: string; body: { source_id: string; source_version: string; max_records?: number } }> = [];
+    const resolvers: Array<(res: Response) => void> = [];
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.includes("/api/v1/ingestion/available-sources")) {
+        if (url.includes("offset=50")) {
+          // Page 2 has only c2-wafer@v1 (c2-fdc@v1 is off-page)
+          return jsonRes({
+            items: [SYNTHETIC_SOURCES[1]],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+          });
+        }
+        // Page 1 has c2-fdc@v1 with has_more=true
+        return jsonRes({
+          items: [SYNTHETIC_SOURCES[0]],
+          limit: 50,
+          next_offset: 50,
+          has_more: true,
+        });
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs") && init?.method === "POST") {
+        const headers = new Headers(init.headers);
+        const key = headers.get("Idempotency-Key") ?? "";
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          source_id: string;
+          source_version: string;
+          max_records?: number;
+        };
+        submitted.push({ key, body });
+        return await new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return jsonRes({});
+    });
+
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+
+    const renderPage = async (mounted: boolean) => {
+      const currentSession = activeRuntime!.sessionManager.getSnapshot();
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <RouterProvider initialPath={mounted ? "/studio/sources" : "/studio/ingestion/jobs"}>
+              <QueryClientProvider client={queryClient}>
+                <CapabilitiesProvider
+                  runtime={activeRuntime!}
+                  session={currentSession}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCapabilities(["ingestion-submit", "snapshot-read"])}
+                >
+                  {mounted ? (
+                    <ApprovedSourcesPage runtime={activeRuntime!} session={currentSession} />
+                  ) : (
+                    <div data-testid="navigated-away-page">Navigated away</div>
+                  )}
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+    };
+
+    // 1. In-flight submission followed by Clear Selection preserves unresolved admission (R01-B #1)
+    await renderPage(true);
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "333");
+    const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(1);
+
+    await clickNode(findByTestId(activeDom!.container, "source-clear-selection")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+
+    // 2. Resume A, start recovery (held in flight), then paginate to Page 2 (R01-B #2)
+    await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null);
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(2);
+    expect(submitted[1]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 333 } });
+
+    // Paginate to Page 2 -> unmounts form for c2-fdc@v1, preserves keyA, and blocks c2-wafer@v1!
+    await clickNode(findByTestId(activeDom!.container, "sources-next-page")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-wafer-v1") !== null);
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved") !== null);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+
+    // 3. Same-session navigation away (full ApprovedSourcesPage unmount) and return (R01-B #3 & #4)
+    await renderPage(false);
+    expect(findByTestId(activeDom!.container, "navigated-away-page")).not.toBeNull();
+
+    // Resolve earlier aborted requests late while navigated away -> must NOT corrupt state
+    await act(async () => {
+      resolvers[0]!(jsonRes(makeJob({ job_id: "job-stale-0" }), 202, "r-stale-0"));
+      resolvers[1]!(jsonRes(makeJob({ job_id: "job-stale-1" }), 202, "r-stale-1"));
+    });
+
+    await renderPage(true);
+    await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+
+    // Click Resume & recover with exact original keyA and payload (max_records=333)
     await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null);
     expect(findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent).toBe(keyA);
-
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(3);
-    expect(submitted[2]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 250 } });
+    expect(submitted[2]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 333 } });
     await act(async () => {
-      resolvers[2]!(jsonRes(makeJob({ job_id: "job-a-recovered", source_id: "c2-fdc" }), 202, "r-a-rec"));
+      resolvers[2]!(jsonRes(makeJob({ job_id: "job-recovered-final", source_id: "c2-fdc" }), 202, "r-rec-final"));
     });
     await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
-    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-a-recovered");
+    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-recovered-final");
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+
+    // 4. Start another submission (held in flight), navigate away, then logout -> clears recovery state (R01-B #7)
+    await clickNode(findByTestId(activeDom!.container, "ingestion-start-another-button")!);
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(4);
+    await renderPage(false);
+    await act(async () => {
+      await activeRuntime!.sessionManager.logout();
+    });
+    await renderPage(true);
     expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
   });
 

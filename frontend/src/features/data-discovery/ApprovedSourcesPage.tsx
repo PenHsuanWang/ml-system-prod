@@ -47,10 +47,8 @@ import {
   extractApprovedSourceLimits,
   formatByteCount,
 } from "../ingestion/ingestionDomain";
-import {
-  IngestionSubmitForm,
-  type UnresolvedIngestionSubmission,
-} from "../ingestion/IngestionSubmitForm";
+import { useIngestionRecoveryRecord } from "../ingestion/ingestionRecoveryStore";
+import { IngestionSubmitForm } from "../ingestion/IngestionSubmitForm";
 
 export interface ApprovedSourcesPageProps {
   readonly runtime: FrontendRuntime;
@@ -78,9 +76,13 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   // failures with explicit "unverified" labeling; cleared immediately on 403 or session change.
   const [lastAuthorizedSelection, setLastAuthorizedSelection] =
     useState<AvailableSourceItem | null>(null);
-  // Volatile session-scoped unresolved admission recovery record (B2-F01).
-  const [unresolvedSubmission, setUnresolvedSubmission] =
-    useState<UnresolvedIngestionSubmission | null>(null);
+  // Volatile session-scoped unresolved admission recovery record (R01-A & R01-B):
+  // survives Clear Selection, pagination, and full page navigation within the same session;
+  // automatically cleared on logout, epoch rotation, or principal/tenant change.
+  const { store: recoveryStore, record: unresolvedSubmission } = useIngestionRecoveryRecord(
+    runtime.sessionManager,
+    session,
+  );
   const [abandonBannerDialogOpen, setAbandonBannerDialogOpen] = useState<boolean>(false);
 
   const scopePrefix = useMemo(
@@ -109,13 +111,12 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     }
   }, [queryClient, scopePrefix]);
 
-  // Strict session/tenant/principal isolation: clear all volatile selections and recovery records.
+  // Strict session/tenant/principal isolation: clear local UI selections.
   useEffect(() => {
     setOffset(0);
     setPageFilter("");
     setSelectedSourceKey(null);
     setLastAuthorizedSelection(null);
-    setUnresolvedSubmission(null);
     setAbandonBannerDialogOpen(false);
   }, [session.epoch, principal?.tenant_id, principal?.user_id]);
 
@@ -211,15 +212,31 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
 
   // Authoritative selected source:
   // - Synchronously `null` on confirmed 403 / capability loss (never renders stale source/form).
-  // - On healthy read, strictly matched against the current authoritative page.
+  // - On healthy read, matched against the current authoritative page, OR against the authorized
+  //   same-session unresolved recovery source when resuming recovery across pagination (R01-B).
   // - On temporary failure (503/504/network), retains last authorized observation ONLY with
   //   explicit "unverified" labeling and new submissions disabled.
   const selectedSourceFromPage = useMemo(() => {
     if (isAuthorizationDenied || isTemporaryFailure || !selectedSourceKey) {
       return null;
     }
-    return loadedItems.find((item) => sourceRowKey(item) === selectedSourceKey) ?? null;
-  }, [isAuthorizationDenied, isTemporaryFailure, loadedItems, selectedSourceKey]);
+    const onPage = loadedItems.find((item) => sourceRowKey(item) === selectedSourceKey) ?? null;
+    if (onPage) return onPage;
+    if (
+      unresolvedSubmission !== null &&
+      unresolvedSubmission.status === "ambiguous" &&
+      sourceRowKey(unresolvedSubmission.source) === selectedSourceKey
+    ) {
+      return unresolvedSubmission.source;
+    }
+    return null;
+  }, [
+    isAuthorizationDenied,
+    isTemporaryFailure,
+    loadedItems,
+    selectedSourceKey,
+    unresolvedSubmission,
+  ]);
 
   useEffect(() => {
     if (selectedSourceFromPage) {
@@ -262,6 +279,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   const crossSourceUnresolved =
     !isAuthorizationDenied &&
     unresolvedSubmission !== null &&
+    unresolvedSubmission.status === "ambiguous" &&
     (selectedSource === null ||
       `${selectedSource.source_id}@${selectedSource.version}` !== unresolvedSubmission.sourceKey)
       ? unresolvedSubmission
@@ -498,6 +516,8 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                     onChange={(e) => {
                       setLimit(Number(e.target.value));
                       setOffset(0);
+                      setSelectedSourceKey(null);
+                      setLastAuthorizedSelection(null);
                     }}
                     data-testid="sources-limit-select"
                   >
@@ -513,7 +533,11 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                 <Button
                   size="sm"
                   disabled={offset === 0}
-                  onClick={() => setOffset(0)}
+                  onClick={() => {
+                    setOffset(0);
+                    setSelectedSourceKey(null);
+                    setLastAuthorizedSelection(null);
+                  }}
                   data-testid="sources-first-page"
                 >
                   First Page
@@ -522,7 +546,11 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                   size="sm"
                   disabled={nextOffset === null}
                   onClick={() => {
-                    if (nextOffset !== null) setOffset(nextOffset);
+                    if (nextOffset !== null) {
+                      setOffset(nextOffset);
+                      setSelectedSourceKey(null);
+                      setLastAuthorizedSelection(null);
+                    }
                   }}
                   data-testid="sources-next-page"
                 >
@@ -652,8 +680,6 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
               session={session}
               source={selectedSource}
               allowNewSubmission={!isTemporaryFailure && !isAuthorizationDenied}
-              unresolvedSubmission={unresolvedSubmission}
-              onUnresolvedSubmissionChange={setUnresolvedSubmission}
             />
           </ResourceDetailLayout>
         </div>
@@ -683,7 +709,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
         cancelLabel="Keep Preserved Key"
         destructive
         onConfirm={() => {
-          setUnresolvedSubmission(null);
+          recoveryStore.abandonExplicitly();
           setAbandonBannerDialogOpen(false);
         }}
         onCancel={() => setAbandonBannerDialogOpen(false)}

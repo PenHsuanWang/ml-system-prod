@@ -824,8 +824,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 14921,
-      "sha256": "8f1e078e28fb51ba925a1116dcfed6b5591cf64133c832f0f812bf86553e7058"
+      "bytes": 15547,
+      "sha256": "c379fe35ffbf17fb8aa4111987cef78908e06fdf5b0bc679159cb5fd26ed5072"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -1069,8 +1069,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/ApprovedSourcesPage.tsx",
-      "bytes": 26479,
-      "sha256": "ecafc158c8e8737a525ca2d4ebcb81050f181ab6798b21f980569e2988d4369a"
+      "bytes": 27440,
+      "sha256": "b64aceb552d56749d4ae0f8b3429b94b86cd8098e12fd94e97e47dc7bf625f07"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
@@ -1089,13 +1089,18 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionSubmitForm.tsx",
-      "bytes": 30726,
-      "sha256": "2261e28e6875c72c016cb5fcfca5542e04981745a6789db3befb9dbbf497f075"
+      "bytes": 31029,
+      "sha256": "f8c4898d56e232b44b88326404ae6cb07a2ab4c48c30f21a9d4d13a6ad214e28"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionDomain.ts",
       "bytes": 16614,
       "sha256": "52140d4583e2ce010c8d50f6f825c16c721dd1cd59fd4b569c92d81f98d1b7ab"
+    },
+    {
+      "path": "frontend/src/features/ingestion/ingestionRecoveryStore.ts",
+      "bytes": 8034,
+      "sha256": "22fb49705e2b7ede334517e7db98d06d2ed6535332ae5cd6770a8b921e932fc5"
     },
     {
       "path": "frontend/src/features/integration-spike/IntegrationSpikeWorkspace.tsx",
@@ -1314,13 +1319,13 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 28913,
-      "sha256": "0ce9cec070b133a419d6dbccd09a8f93c5df6b357009760aced592e7203e27db"
+      "bytes": 31718,
+      "sha256": "08262d35056273f89e2bc500ca481be35a1163f8dde85dc890e8b33f4ecb2e20"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 64181,
-      "sha256": "6eda7b442f387cca63461111b15ae5b0dbb5c6d28b8893c044801ac142d8fd8b"
+      "bytes": 71713,
+      "sha256": "1c53b64d0cd8e9fcea989e1b7f5e8180bfdb5e5e043b24e69a5f6e0da2d163df"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",

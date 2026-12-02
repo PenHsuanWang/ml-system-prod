@@ -36,6 +36,8 @@ import {
   parseUtcTimeWindow,
   validateIngestionSubmitDraft,
 } from "../src/features/ingestion/ingestionDomain";
+import { getIngestionRecoveryStore } from "../src/features/ingestion/ingestionRecoveryStore";
+import { createIdempotentSubmissionIntent } from "../src/shared/retry/retryPolicy";
 import {
   buildPublishedSnapshotHandoff,
   serializeSnapshotReferenceJson,
@@ -765,6 +767,77 @@ describe("B2-V09..V10, V12..V14, V21..V22, V26, V30: Pagination, limits, polling
           manifest_digest: "deadbeef",
         }),
       ).toThrow(/SHA-256/i);
+    } finally {
+      sessionManager.dispose();
+    }
+  });
+
+  it("R01-A & R01-B: IngestionRecoveryStore enforces single-outstanding-intent, allows exact same-key recovery, and clears synchronously on logout", async () => {
+    const { sessionManager } = await createAuthedClient(() => jsonRes({}));
+    try {
+      const store = getIngestionRecoveryStore(sessionManager);
+      const snap = sessionManager.getSnapshot();
+      const authority = {
+        sessionEpoch: snap.epoch,
+        tenantId: snap.principal!.tenant_id,
+        actorId: snap.principal!.user_id,
+      };
+      const sourceA = {
+        source_id: "c2-fdc",
+        version: "v1",
+        adapter_type: "file",
+        data_format: "jsonl",
+        schema_version: "raw-json-object-v1",
+        limits: { max_bytes: 1024, max_records: 100, max_line_bytes: 512, timeout_seconds: 30 },
+      };
+      const sourceB = { ...sourceA, source_id: "c2-wafer" };
+      const intentA = createIdempotentSubmissionIntent(
+        "ingestion.submit",
+        authority,
+        "ingest-r01-a",
+        JSON.stringify({ source_id: "c2-fdc", source_version: "v1" }),
+      );
+      const intentB = createIdempotentSubmissionIntent(
+        "ingestion.submit",
+        authority,
+        "ingest-r01-b",
+        JSON.stringify({ source_id: "c2-wafer", source_version: "v1" }),
+      );
+
+      // Begin A and mark ambiguous
+      const recA = store.beginSubmission({
+        source: sourceA,
+        sourceKey: "c2-fdc@v1",
+        draft: { maxBytes: "", maxRecords: "", timeoutSeconds: "" },
+        intent: intentA,
+      });
+      expect(recA).not.toBeNull();
+      store.markAmbiguous(recA!, "Timeout", null);
+      expect(store.getSnapshot()?.status).toBe("ambiguous");
+
+      // R01-A: Distinct source B CANNOT overwrite unresolved A
+      const blockedB = store.beginSubmission({
+        source: sourceB,
+        sourceKey: "c2-wafer@v1",
+        draft: { maxBytes: "", maxRecords: "", timeoutSeconds: "" },
+        intent: intentB,
+      });
+      expect(blockedB).toBeNull();
+      expect(store.getSnapshot()?.intent.idempotencyKey).toBe("ingest-r01-a");
+
+      // Exact same-key recovery for A IS allowed
+      const retryA = store.beginSubmission({
+        source: sourceA,
+        sourceKey: "c2-fdc@v1",
+        draft: { maxBytes: "", maxRecords: "", timeoutSeconds: "" },
+        intent: intentA,
+      });
+      expect(retryA).not.toBeNull();
+      store.markAmbiguous(retryA!, "Still ambiguous", null);
+
+      // R01-B: Logout synchronously clears volatile recovery state
+      await sessionManager.logout();
+      expect(store.getSnapshot()).toBeNull();
     } finally {
       sessionManager.dispose();
     }
