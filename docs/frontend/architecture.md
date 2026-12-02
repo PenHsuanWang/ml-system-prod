@@ -30,11 +30,17 @@ flowchart TB
 
 The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
 
-### 2.1 Implemented Routes (FE-PR04)
+### 2.1 Implemented Routes (FE-PR04, FE-PR06, FE-PR07)
 
 | Route Pattern | Workspace | Route ID | Required Capabilities | Implementation |
 | --- | --- | --- | --- | --- |
 | `/`, `/studio` | Management Studio | `root`, `studio-overview` | Authenticated session (per-card authorized reads) | [LifecycleOverviewPage.tsx](../../frontend/src/features/overview/LifecycleOverviewPage.tsx) |
+| `/studio/catalog` | Management Studio | `studio-catalog` | `management`: `catalog` (`optionalProfile: true`) | [CatalogExplorerPage.tsx](../../frontend/src/features/data-discovery/CatalogExplorerPage.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/sources` | Management Studio | `studio-sources` | `management`: `ingestion-submit` (`optionalProfile: true`) | [ApprovedSourcesPage.tsx](../../frontend/src/features/data-discovery/ApprovedSourcesPage.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/ingestion/jobs` | Management Studio | `studio-ingestion-jobs` | `management`: `snapshot-read` or `ingestion-submit` (`optionalProfile: true`) | [IngestionJobsPage.tsx](../../frontend/src/features/ingestion/IngestionJobsPage.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/ingestion/jobs/:jobId` | Management Studio | `studio-ingestion-job-detail` | `management`: `snapshot-read` or `ingestion-submit` (`:jobId` validated) | [IngestionJobDetail.tsx](../../frontend/src/features/ingestion/IngestionJobDetail.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/snapshots` | Management Studio | `studio-snapshots` | `management`: `snapshot-read` (`optionalProfile: true`) | [RawSnapshotsPage.tsx](../../frontend/src/features/snapshots/RawSnapshotsPage.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/snapshots/:snapshotId` | Management Studio | `studio-snapshot-detail` | `management`: `snapshot-read` (`:snapshotId` validated) | [RawSnapshotDetail.tsx](../../frontend/src/features/snapshots/RawSnapshotDetail.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
 | `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
@@ -45,7 +51,7 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
-- **Management Studio (FE-PR07–FE-PR11):** `/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`, `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
+- **Management Studio (FE-PR08–FE-PR11):** `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
@@ -106,4 +112,4 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 
 - **Unqualified pre-gate status:** Formal M1 real Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain required before merging FE-PR04 or declaring M2 accepted.
 - **Deferred to FE-PR05 (Agent A next package):** Generalized domain-parameterized polling hook, shared query-invalidation conventions, generalized schema-driven config form wrapper (for Dataset Builders & Training Recipes), URL context handoff parser, and React mutation-safety/double-submit hooks.
-- **Deferred to M3 (Agent B):** Complete Model Service Portal (FE-PR06), Data Discovery & Ingestion (FE-PR07), Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+- **Deferred to M3 (Agent B):** Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).

@@ -11,7 +11,10 @@
  */
 
 import type { ServiceKey } from "../api/config";
-import { assertValidEndpointId } from "../api/transport/urlResolver";
+import {
+  assertValidEndpointId,
+  assertValidResourceIdentifier,
+} from "../api/transport/urlResolver";
 
 export type WorkspaceId = "studio" | "portal" | "operations";
 
@@ -66,6 +69,12 @@ export interface CapabilityRequirement {
 export type ImplementedRouteId =
   | "root"
   | "studio-overview"
+  | "studio-catalog"
+  | "studio-sources"
+  | "studio-ingestion-jobs"
+  | "studio-ingestion-job-detail"
+  | "studio-snapshots"
+  | "studio-snapshot-detail"
   | "portal-catalog"
   | "portal-endpoint-detail"
   | "portal-endpoint-playground"
@@ -118,6 +127,76 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     navGroup: "Lifecycle",
     showInSidebar: true,
     summary: "Guided resource overview using bounded authorized backend queries.",
+  },
+  {
+    id: "studio-catalog",
+    pathPattern: "/studio/catalog",
+    workspace: "studio",
+    label: "Data Catalog",
+    navGroup: "Data Engineering",
+    showInSidebar: true,
+    summary: "Governed catalog metadata discovery.",
+    requiredCapabilities: [{ service: "management", anyOf: ["catalog"], optionalProfile: true }],
+  },
+  {
+    id: "studio-sources",
+    pathPattern: "/studio/sources",
+    workspace: "studio",
+    label: "Data Sources",
+    navGroup: "Data Engineering",
+    showInSidebar: true,
+    summary: "Approved ingestion source versions and explicit ingestion submission.",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["ingestion-submit"], optionalProfile: true },
+    ],
+  },
+  {
+    id: "studio-ingestion-jobs",
+    pathPattern: "/studio/ingestion/jobs",
+    workspace: "studio",
+    label: "Ingestion Jobs",
+    navGroup: "Data Engineering",
+    showInSidebar: true,
+    summary: "Durable ingestion job submissions, bounded observation, and cancellation.",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["snapshot-read", "ingestion-submit"], optionalProfile: true },
+    ],
+  },
+  {
+    id: "studio-ingestion-job-detail",
+    pathPattern: "/studio/ingestion/jobs/:jobId",
+    workspace: "studio",
+    label: "Ingestion Job Detail",
+    navGroup: "Data Engineering",
+    showInSidebar: false,
+    summary: "Authoritative ingestion job status, bounded observation, cancellation, and result gate.",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["snapshot-read", "ingestion-submit"], optionalProfile: true },
+    ],
+  },
+  {
+    id: "studio-snapshots",
+    pathPattern: "/studio/snapshots",
+    workspace: "studio",
+    label: "Raw Snapshots",
+    navGroup: "Data Engineering",
+    showInSidebar: true,
+    summary: "Immutable published raw data snapshots.",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["snapshot-read"], optionalProfile: true },
+    ],
+  },
+  {
+    id: "studio-snapshot-detail",
+    pathPattern: "/studio/snapshots/:snapshotId",
+    workspace: "studio",
+    label: "Raw Snapshot Detail",
+    navGroup: "Data Engineering",
+    showInSidebar: false,
+    summary: "Published raw snapshot integrity metadata and Dataset Workspace handoff reference.",
+    requiredCapabilities: [
+      { service: "management", anyOf: ["snapshot-read"], optionalProfile: true },
+    ],
   },
   {
     id: "portal-catalog",
@@ -187,56 +266,6 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
  * presented as working pages during FE-PR04.
  */
 export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
-  {
-    id: "studio-catalog",
-    pathPattern: "/studio/catalog",
-    workspace: "studio",
-    label: "Data Catalog",
-    navGroup: "Data Engineering",
-    targetWorkPackage: "FE-PR07",
-    owner: "Agent B",
-    requiredCapabilities: [{ service: "management", anyOf: ["catalog"], optionalProfile: true }],
-    summary: "Governed catalog metadata discovery.",
-  },
-  {
-    id: "studio-sources",
-    pathPattern: "/studio/sources",
-    workspace: "studio",
-    label: "Data Sources",
-    navGroup: "Data Engineering",
-    targetWorkPackage: "FE-PR07",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["source-management"], optionalProfile: true },
-    ],
-    summary: "Approved source definitions and immutable source versions.",
-  },
-  {
-    id: "studio-ingestion-jobs",
-    pathPattern: "/studio/ingestion/jobs",
-    workspace: "studio",
-    label: "Ingestion Jobs",
-    navGroup: "Data Engineering",
-    targetWorkPackage: "FE-PR07",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["ingestion-submit", "snapshot-read"], optionalProfile: true },
-    ],
-    summary: "Durable ingestion job submissions and status observation.",
-  },
-  {
-    id: "studio-snapshots",
-    pathPattern: "/studio/snapshots",
-    workspace: "studio",
-    label: "Raw Snapshots",
-    navGroup: "Data Engineering",
-    targetWorkPackage: "FE-PR07",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["snapshot-read"], optionalProfile: true },
-    ],
-    summary: "Immutable published raw data snapshots.",
-  },
   {
     id: "studio-datasets",
     pathPattern: "/studio/datasets",
@@ -404,6 +433,12 @@ function matchPathPattern(
         } catch {
           return null;
         }
+      } else if (paramName === "jobId" || paramName === "snapshotId") {
+        try {
+          assertValidResourceIdentifier(actualSeg, paramName);
+        } catch {
+          return null;
+        }
       }
       params[paramName] = actualSeg;
     } else if (pSeg !== actualSeg) {
@@ -469,6 +504,24 @@ export function buildBreadcrumbs(match: RouteMatchResult): readonly BreadcrumbIt
     return Object.freeze([
       { label: workspace.label, to: null },
       { label: "Overview", to: null },
+    ]);
+  }
+
+  if (match.route.id === "studio-ingestion-job-detail") {
+    const jobId = match.params["jobId"] ?? "unknown";
+    return Object.freeze([
+      { label: workspace.label, to: "/studio" },
+      { label: "Ingestion Jobs", to: "/studio/ingestion/jobs" },
+      { label: jobId, to: null },
+    ]);
+  }
+
+  if (match.route.id === "studio-snapshot-detail") {
+    const snapshotId = match.params["snapshotId"] ?? "unknown";
+    return Object.freeze([
+      { label: workspace.label, to: "/studio" },
+      { label: "Raw Snapshots", to: "/studio/snapshots" },
+      { label: snapshotId, to: null },
     ]);
   }
 

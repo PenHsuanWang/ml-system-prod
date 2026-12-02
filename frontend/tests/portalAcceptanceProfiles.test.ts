@@ -52,26 +52,37 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     // Shell + MLP Portal regressions
     expect(output).toContain("FE04-SHELL:");
     expect(output).toContain("B1-E2E-MLP:");
-    // Unprovisioned EBM qualification MUST NOT be selected under default M1 profile
+    // Unprovisioned release qualifications MUST NOT be selected under default M1 profile
     expect(output).not.toContain("B1-E2E-EBM:");
     expect(output).not.toContain("ebm-portal-qualification.spec.ts");
+    expect(output).not.toContain("B2-E2E-INGESTION:");
+    expect(output).not.toContain("data-ingestion-qualification.spec.ts");
   }, 15_000);
 
-  it("selects ONLY B1-E2E-EBM under explicit ebm-mvp profile, and selects all suites under all profile", () => {
+  it("selects ONLY B1-E2E-EBM under ebm-mvp, ONLY B2-E2E-INGESTION under ingestion-mvp, and preserves all profile", () => {
     const ebmOnly = listPlaywrightTests("ebm-mvp");
     expect(ebmOnly).toContain("B1-E2E-EBM:");
     expect(ebmOnly).toContain("ebm-portal-qualification.spec.ts");
     expect(ebmOnly).not.toContain("B1-E2E-MLP:");
+    expect(ebmOnly).not.toContain("B2-E2E-INGESTION:");
     expect(ebmOnly).not.toContain("S02:");
+
+    const ingestionOnly = listPlaywrightTests("ingestion-mvp");
+    expect(ingestionOnly).toContain("B2-E2E-INGESTION:");
+    expect(ingestionOnly).toContain("data-ingestion-qualification.spec.ts");
+    expect(ingestionOnly).not.toContain("B1-E2E-MLP:");
+    expect(ingestionOnly).not.toContain("B1-E2E-EBM:");
+    expect(ingestionOnly).not.toContain("S02:");
 
     const combined = listPlaywrightTests("all");
     expect(combined).toContain("S02:");
     expect(combined).toContain("FE04-SHELL:");
     expect(combined).toContain("B1-E2E-MLP:");
     expect(combined).toContain("B1-E2E-EBM:");
-  }, 15_000);
+    expect(combined).not.toContain("B2-E2E-INGESTION:");
+  }, 20_000);
 
-  it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal E2E specs", () => {
+  it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {
     expect(() => listPlaywrightTests("unsupported-profile")).toThrow();
 
     const mlpSpec = readFileSync(
@@ -82,9 +93,16 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
       resolve(FRONTEND_DIR, "e2e/ebm-portal-qualification.spec.ts"),
       "utf-8",
     );
+    const ingestionSpec = readFileSync(
+      resolve(FRONTEND_DIR, "e2e/data-ingestion-qualification.spec.ts"),
+      "utf-8",
+    );
     expect(mlpSpec).not.toMatch(/\btest\.skip\s*\(/);
     expect(ebmSpec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(ingestionSpec).not.toMatch(/\btest\.skip\s*\(/);
     expect(ebmSpec).toContain("PORTAL_EBM_ENDPOINT_ID");
     expect(ebmSpec).toContain("throw new Error");
+    expect(ingestionSpec).toContain("INGESTION_SOURCES");
+    expect(ingestionSpec).toContain("throw new Error");
   }, 15_000);
 });

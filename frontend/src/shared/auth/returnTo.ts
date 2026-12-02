@@ -12,10 +12,14 @@ import {
 
 export const DEFAULT_UI_FALLBACK_ROUTE = "/";
 
-/** Explicitly allowlisted static UI routes for FE-PR02–FE-PR04 (implemented routes only). */
+/** Explicitly allowlisted static UI routes for implemented features only. */
 export const ALLOWED_UI_ROUTES = Object.freeze([
   "/",
   "/studio",
+  "/studio/catalog",
+  "/studio/sources",
+  "/studio/ingestion/jobs",
+  "/studio/snapshots",
   "/portal",
   "/operations",
   "/diagnostics",
@@ -26,6 +30,8 @@ export const ALLOWED_UI_ROUTES = Object.freeze([
 const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
   /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
   /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}\/playground$/,
+  /^\/studio\/ingestion\/jobs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
+  /^\/studio\/snapshots\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
 ]);
 
 function isAllowedUiPathname(pathname: string): boolean {
@@ -40,9 +46,13 @@ const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
   section: /^(?:overview|session|capabilities|resources|prediction|training)$/,
   tab: /^(?:management|prediction|overview|contract|integration)$/,
   endpoint: /^[a-z][a-z0-9-]{0,63}$/,
-  job: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  job: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
   dataset: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
   binding: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  source: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
+  version: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
+  snapshot: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
+  connection: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
 });
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;

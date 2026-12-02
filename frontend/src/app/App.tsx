@@ -19,6 +19,10 @@ import type { ManagementPlatformInfo } from "../api/management/client";
 import type { PredictionPlatformInfo } from "../api/prediction/client";
 import { TransportError } from "../api/transport/httpClient";
 import { UrlResolutionError } from "../api/transport/urlResolver";
+import { ApprovedSourcesPage } from "../features/data-discovery/ApprovedSourcesPage";
+import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerPage";
+import { IngestionJobDetail } from "../features/ingestion/IngestionJobDetail";
+import { IngestionJobsPage } from "../features/ingestion/IngestionJobsPage";
 import { IntegrationSpikeWorkspace } from "../features/integration-spike/IntegrationSpikeWorkspace";
 import {
   CapabilityStatusCard,
@@ -32,6 +36,8 @@ import {
   PortalEndpointDetailPage,
   PortalEndpointPlaygroundPage,
 } from "../features/portal/PortalPages";
+import { RawSnapshotDetail } from "../features/snapshots/RawSnapshotDetail";
+import { RawSnapshotsPage } from "../features/snapshots/RawSnapshotsPage";
 import {
   capturePendingReturnTo,
   resolvePostLoginDestination,
@@ -159,6 +165,21 @@ function AuthenticatedShellView(props: {
       );
     }
     if (access.decision === "forbidden") {
+      // Optional Catalog profile distinction (B2-V04): when Management capabilities succeeded
+      // without advertising `catalog`, defer to CatalogExplorerPage for one authoritative
+      // backend check so unmounted optional profile (404/503) stays distinct from 403.
+      if (
+        match.route.id === "studio-catalog" &&
+        capabilities.management.status === "available"
+      ) {
+        return (
+          <CatalogExplorerPage
+            runtime={runtime}
+            session={session}
+            capabilityAdvertised={false}
+          />
+        );
+      }
       const fallbackTo = capabilities.hasCapability("prediction", "prediction-discovery")
         ? "/portal"
         : "/operations";
@@ -204,6 +225,28 @@ function AuthenticatedShellView(props: {
       case "root":
       case "studio-overview":
         return <LifecycleOverviewPage runtime={runtime} session={session} />;
+      case "studio-catalog":
+        return <CatalogExplorerPage runtime={runtime} session={session} />;
+      case "studio-sources":
+        return <ApprovedSourcesPage runtime={runtime} session={session} />;
+      case "studio-ingestion-jobs":
+        return <IngestionJobsPage runtime={runtime} session={session} />;
+      case "studio-ingestion-job-detail": {
+        const jobId = match.params["jobId"];
+        if (!jobId) {
+          return <NotFoundState pathname={location.pathname} />;
+        }
+        return <IngestionJobDetail runtime={runtime} session={session} jobId={jobId} />;
+      }
+      case "studio-snapshots":
+        return <RawSnapshotsPage runtime={runtime} session={session} />;
+      case "studio-snapshot-detail": {
+        const snapshotId = match.params["snapshotId"];
+        if (!snapshotId) {
+          return <NotFoundState pathname={location.pathname} />;
+        }
+        return <RawSnapshotDetail runtime={runtime} session={session} snapshotId={snapshotId} />;
+      }
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
       case "portal-endpoint-detail": {
