@@ -11,7 +11,6 @@ import { useEffect, useState } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type { TrainingJobSummary } from "../../api/management/client";
-import { assertValidEndpointId, assertValidJobId } from "../../api/transport/urlResolver";
 import { useCapabilities } from "../../app/CapabilitiesContext";
 import { AppLink, useLocation, useNavigate } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
@@ -31,6 +30,11 @@ import {
   UnavailableState,
   type StatusTone,
 } from "../../shared/ui";
+import {
+  buildUpdatedJobSelectionUrl,
+  parseUnverifiedContextParams,
+  type UnverifiedContextParams,
+} from "../../shared/workflow/contextHandoff";
 import { TrainingJobPollingPanel } from "../integration-spike/TrainingJobPollingPanel";
 
 export interface LifecycleOverviewPageProps {
@@ -38,89 +42,21 @@ export interface LifecycleOverviewPageProps {
   readonly session: SessionSnapshot;
 }
 
-const SAFE_RESOURCE_KEY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-
-export interface UnverifiedOverviewContext {
-  readonly dataset: string | null;
-  readonly job: string | null;
-  readonly binding: string | null;
-  readonly endpoint: string | null;
-  readonly rejectedKeys: readonly string[];
-}
-
-function validateOptionalContextParam(
-  raw: string | null,
-  validator: (value: string) => boolean,
-): { readonly value: string | null; readonly rejected: boolean } {
-  if (raw === null || raw === "") {
-    return { value: null, rejected: false };
-  }
-  return validator(raw) ? { value: raw, rejected: false } : { value: null, rejected: true };
-}
+export type UnverifiedOverviewContext = Omit<
+  UnverifiedContextParams,
+  "requiresReadbackVerification"
+>;
 
 /**
- * Parse and validate URL query parameters on the Overview route according to existing backend
- * resource identifier contracts. Returned values represent unverified navigation intent only.
+ * Parse and validate URL query parameters on the Overview route via the shared
+ * `contextHandoff` parser. Preserved export for FE-PR04 consumers and tests.
  */
 export function parseUnverifiedOverviewContext(search: string): UnverifiedOverviewContext {
-  const params = new URLSearchParams(search);
-  const rejectedKeys: string[] = [];
-
-  const dataset = validateOptionalContextParam(params.get("dataset"), (v) =>
-    SAFE_RESOURCE_KEY.test(v),
-  );
-  if (dataset.rejected) rejectedKeys.push("dataset");
-
-  const job = validateOptionalContextParam(params.get("job"), (v) => {
-    try {
-      assertValidJobId(v);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (job.rejected) rejectedKeys.push("job");
-
-  const binding = validateOptionalContextParam(params.get("binding"), (v) =>
-    SAFE_RESOURCE_KEY.test(v),
-  );
-  if (binding.rejected) rejectedKeys.push("binding");
-
-  const endpoint = validateOptionalContextParam(params.get("endpoint"), (v) => {
-    try {
-      assertValidEndpointId(v);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (endpoint.rejected) rejectedKeys.push("endpoint");
-
-  return {
-    dataset: dataset.value,
-    job: job.value,
-    binding: binding.value,
-    endpoint: endpoint.value,
-    rejectedKeys: Object.freeze(rejectedKeys),
-  };
+  const { dataset, job, binding, endpoint, rejectedKeys } = parseUnverifiedContextParams(search);
+  return { dataset, job, binding, endpoint, rejectedKeys };
 }
 
-/** Build an updated Overview URL with the `job` query parameter synchronized or cleared. */
-export function buildUpdatedJobSelectionUrl(
-  pathname: string,
-  search: string,
-  jobId: string | null,
-): string {
-  const params = new URLSearchParams(search);
-  if (jobId === null) {
-    params.delete("job");
-  } else {
-    assertValidJobId(jobId);
-    params.set("job", jobId);
-  }
-  const serialized = params.toString();
-  return serialized ? `${pathname}?${serialized}` : pathname;
-}
+export { buildUpdatedJobSelectionUrl };
 
 function renderQueryFailure(
   failure: ApiFailure,

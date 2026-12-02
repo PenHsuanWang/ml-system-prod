@@ -33,10 +33,9 @@ import {
   PortalEndpointPlaygroundPage,
 } from "../features/portal/PortalPages";
 import {
-  capturePendingReturnTo,
-  resolvePostLoginDestination,
-  resolvePostLogoutDestination,
-} from "../shared/auth/returnTo";
+  AuthNavigationController,
+  type AuthNavigationSnapshot,
+} from "../shared/auth/authNavigation";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
 import {
@@ -340,51 +339,39 @@ function AppContent(props: AppProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<ApiFailure | null>(null);
-  const [pendingReturnTo, setPendingReturnTo] = useState<string | null>(() => {
-    const raw = initialPath ?? location.fullPath;
+  const authNavRef = useRef<AuthNavigationController | null>(null);
+  if (authNavRef.current === null) {
     const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    return capturePendingReturnTo(raw, runtime.config, origin);
-  });
-  const [restoredRoute, setRestoredRoute] = useState<string | null>(null);
+    authNavRef.current = new AuthNavigationController({
+      initialFullPath: initialPath ?? location.fullPath,
+      initialAuthStatus: session.status,
+      config: runtime.config,
+      origin,
+    });
+  }
+  const authNav = authNavRef.current;
+
+  const [authNavState, setAuthNavState] = useState<AuthNavigationSnapshot>(() =>
+    authNav.getSnapshot(),
+  );
+  const pendingReturnTo = authNavState.pendingReturnTo;
+  const restoredRoute = authNavState.restoredRoute;
+
+  const syncAuthNavSnapshot = useCallback((next: AuthNavigationSnapshot) => {
+    setAuthNavState((prev) =>
+      prev.pendingReturnTo === next.pendingReturnTo && prev.restoredRoute === next.restoredRoute
+        ? prev
+        : next,
+    );
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
-  const authActionSeqRef = useRef(0);
-  const prevAuthStatusRef = useRef(session.status);
-  const explicitLogoutPathRef = useRef<string | null>(null);
 
-  // Keep return-to capture consistent across anonymous navigation, session expiry, and logout.
+  // Keep return-to capture consistent across anonymous navigation, in-flight auth Back/Forward,
+  // session expiry, and explicit logout.
   useEffect(() => {
-    const wasAuthenticated = prevAuthStatusRef.current === "authenticated";
-    prevAuthStatusRef.current = session.status;
-
-    if (session.status === "authenticated") {
-      explicitLogoutPathRef.current = null;
-      return;
-    }
-
-    if (session.status === "authenticating" || session.status === "signing-out") {
-      return;
-    }
-
-    // Explicit logout intentionally lands on a sanitized static path without presenting a
-    // cross-user pending returnTo banner, unless the anonymous user navigates to a new URL.
-    if (explicitLogoutPathRef.current !== null) {
-      if (location.fullPath === explicitLogoutPathRef.current) {
-        return;
-      }
-      explicitLogoutPathRef.current = null;
-    }
-
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    const captured = capturePendingReturnTo(location.fullPath, runtime.config, origin);
-
-    // On unexpected session expiry/401 invalidation, clear previous restoredRoute banner and
-    // capture the validated current route so the user returns safely after re-signing in.
-    if (wasAuthenticated) {
-      setRestoredRoute(null);
-    }
-    setPendingReturnTo(captured);
-  }, [session.status, location.fullPath, runtime.config]);
+    syncAuthNavSnapshot(authNav.sync(location.fullPath, session.status));
+  }, [authNav, session.status, location.fullPath, syncAuthNavSnapshot]);
 
   const runDiagnostics = useCallback(() => {
     abortRef.current?.abort();
@@ -474,7 +461,7 @@ function AppContent(props: AppProps) {
 
   const handleSignIn = async (event: FormEvent) => {
     event.preventDefault();
-    const actionSeq = ++authActionSeqRef.current;
+    const actionSeq = authNav.beginSignIn();
     setAuthError(null);
     const submittedPassword = password;
     setPassword("");
@@ -487,27 +474,21 @@ function AppContent(props: AppProps) {
         },
         { requireDiscoveredIdentity: true },
       );
-      if (authActionSeqRef.current !== actionSeq) {
-        return;
-      }
       const postLogin = runtime.sessionManager.getSnapshot();
-      if (postLogin.status !== "authenticated") {
+      const liveFullPath =
+        initialPath === undefined && typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : undefined;
+      const resolution = authNav.completeSignIn(actionSeq, postLogin.status, liveFullPath);
+      if (resolution === null) {
         return;
       }
-      const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-      const resolution = resolvePostLoginDestination(
-        pendingReturnTo,
-        location.fullPath,
-        runtime.config,
-        origin,
-      );
       if (resolution.shouldNavigate) {
         navigate(resolution.target, { replace: true });
       }
-      setRestoredRoute(resolution.restoredRoute);
-      setPendingReturnTo(null);
+      syncAuthNavSnapshot(authNav.getSnapshot());
     } catch (error) {
-      if (authActionSeqRef.current !== actionSeq) {
+      if (!authNav.isCurrentAction(actionSeq)) {
         return;
       }
       setAuthError(
@@ -532,17 +513,14 @@ function AppContent(props: AppProps) {
   };
 
   const handleSignOut = async () => {
-    const actionSeq = ++authActionSeqRef.current;
-    const postLogoutPath = resolvePostLogoutDestination(location.pathname);
-    explicitLogoutPathRef.current = postLogoutPath;
+    const plan = authNav.beginSignOut(location.pathname, location.fullPath);
     setAuthError(null);
-    setRestoredRoute(null);
-    setPendingReturnTo(null);
-    if (location.fullPath !== postLogoutPath) {
-      navigate(postLogoutPath, { replace: true });
+    syncAuthNavSnapshot(authNav.getSnapshot());
+    if (plan.shouldNavigate) {
+      navigate(plan.postLogoutPath, { replace: true });
     }
     await runtime.sessionManager.logout();
-    if (authActionSeqRef.current !== actionSeq) {
+    if (!authNav.isCurrentAction(plan.actionSeq)) {
       return;
     }
   };

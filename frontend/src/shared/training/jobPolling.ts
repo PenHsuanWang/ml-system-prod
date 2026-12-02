@@ -10,21 +10,26 @@
  */
 
 import type { ApiFailure } from "../errors/apiFailure";
+import {
+  computeRemainingObservationMs,
+  DEFAULT_OBSERVATION_BUDGET_MS,
+  DEFAULT_OBSERVATION_POLL_INTERVAL_MS,
+  evaluateBoundedObservationDecision,
+  ObservationBudgetExceededError,
+  ObservationStoppedError,
+  TRAINING_JOB_OBSERVATION_POLICY,
+  TRAINING_NONTERMINAL_STATES,
+  TRAINING_TERMINAL_STATES,
+} from "../observation/jobObservation";
 
-export const TERMINAL_TRAINING_JOB_STATES = Object.freeze([
-  "SUCCEEDED",
-  "FAILED",
-  "CANCELLED",
-] as const);
+export {
+  computeRemainingObservationMs,
+  ObservationBudgetExceededError,
+  ObservationStoppedError,
+};
 
-export const NONTERMINAL_TRAINING_JOB_STATES = Object.freeze([
-  "ACCEPTED",
-  "QUEUED",
-  "RUNNING",
-  "RETRY_WAIT",
-  "CANCEL_REQUESTED",
-  "NEEDS_RECONCILIATION",
-] as const);
+export const TERMINAL_TRAINING_JOB_STATES = TRAINING_TERMINAL_STATES;
+export const NONTERMINAL_TRAINING_JOB_STATES = TRAINING_NONTERMINAL_STATES;
 
 export type TerminalTrainingJobState = (typeof TERMINAL_TRAINING_JOB_STATES)[number];
 export type NonterminalTrainingJobState = (typeof NONTERMINAL_TRAINING_JOB_STATES)[number];
@@ -50,40 +55,8 @@ export interface PollingPolicyOptions {
   readonly maxObservationMs?: number;
 }
 
-export const DEFAULT_JOB_POLL_INTERVAL_MS = 1_500;
-export const DEFAULT_JOB_OBSERVATION_BUDGET_MS = 120_000;
-
-/** Local sentinel indicating observation stopped because the local budget elapsed (not job failure). */
-export class ObservationBudgetExceededError extends Error {
-  readonly code = "OBSERVATION_BUDGET_ELAPSED";
-  readonly budgetMs: number;
-
-  constructor(budgetMs: number) {
-    super(
-      `Local observation budget (${budgetMs}ms) elapsed; backend job was not cancelled and has not failed.`,
-    );
-    this.name = "ObservationBudgetExceededError";
-    this.budgetMs = budgetMs;
-  }
-}
-
-/** Local sentinel indicating the user stopped observing locally (not a backend error or cancel). */
-export class ObservationStoppedError extends Error {
-  readonly code = "OBSERVATION_STOPPED";
-
-  constructor() {
-    super("Local job observation stopped by user; backend job was not cancelled.");
-    this.name = "ObservationStoppedError";
-  }
-}
-
-export function computeRemainingObservationMs(
-  observationStartedAtMs: number,
-  maxObservationMs: number = DEFAULT_JOB_OBSERVATION_BUDGET_MS,
-  nowMs: number = Date.now(),
-): number {
-  return Math.max(0, maxObservationMs - Math.max(0, nowMs - observationStartedAtMs));
-}
+export const DEFAULT_JOB_POLL_INTERVAL_MS = DEFAULT_OBSERVATION_POLL_INTERVAL_MS;
+export const DEFAULT_JOB_OBSERVATION_BUDGET_MS = DEFAULT_OBSERVATION_BUDGET_MS;
 
 export type PollingDecision =
   | { readonly continuePolling: true; readonly nextDelayMs: number }
@@ -91,6 +64,7 @@ export type PollingDecision =
       readonly continuePolling: false;
       readonly reason:
         | "terminal_state"
+        | "unknown_state"
         | "observation_budget_elapsed"
         | "auth_or_access_denied"
         | "not_found"
@@ -100,8 +74,7 @@ export type PollingDecision =
 
 /**
  * Evaluate whether a non-overlapping Training Job status polling cycle should schedule another read.
- * Respects Retry-After and stops cleanly if Retry-After or the next poll interval would exceed the
- * remaining local observation budget.
+ * Delegates to the shared domain-parameterized bounded observation evaluator (`jobObservation.ts`).
  */
 export function evaluateTrainingPollDecision(params: {
   readonly observing: boolean;
@@ -111,42 +84,13 @@ export function evaluateTrainingPollDecision(params: {
   readonly elapsedObservationMs: number;
   readonly options?: PollingPolicyOptions;
 }): PollingDecision {
-  if (!params.sessionActive) {
-    return { continuePolling: false, reason: "session_ended" };
-  }
-  if (!params.observing) {
-    return { continuePolling: false, reason: "user_stopped" };
-  }
-  if (params.latestState !== null && isTerminalTrainingJobState(params.latestState)) {
-    return { continuePolling: false, reason: "terminal_state" };
-  }
-  if (params.latestFailure !== null) {
-    if (params.latestFailure.status === 401 || params.latestFailure.status === 403) {
-      return { continuePolling: false, reason: "auth_or_access_denied" };
-    }
-    if (params.latestFailure.status === 404) {
-      return { continuePolling: false, reason: "not_found" };
-    }
-  }
-
-  const intervalMs = params.options?.intervalMs ?? DEFAULT_JOB_POLL_INTERVAL_MS;
-  const maxObservationMs = params.options?.maxObservationMs ?? DEFAULT_JOB_OBSERVATION_BUDGET_MS;
-  if (params.elapsedObservationMs >= maxObservationMs) {
-    return { continuePolling: false, reason: "observation_budget_elapsed" };
-  }
-
-  const remaining = maxObservationMs - params.elapsedObservationMs;
-  const retryAfterMs =
-    params.latestFailure?.retryAfterSeconds !== null &&
-    params.latestFailure?.retryAfterSeconds !== undefined
-      ? params.latestFailure.retryAfterSeconds * 1000
-      : 0;
-  const desiredDelayMs = Math.max(intervalMs, retryAfterMs);
-
-  // Never shorten Retry-After or schedule a poll at/after budget exhaustion.
-  if (desiredDelayMs >= remaining) {
-    return { continuePolling: false, reason: "observation_budget_elapsed" };
-  }
-
-  return { continuePolling: true, nextDelayMs: desiredDelayMs };
+  return evaluateBoundedObservationDecision({
+    policy: TRAINING_JOB_OBSERVATION_POLICY,
+    observing: params.observing,
+    sessionActive: params.sessionActive,
+    latestState: params.latestState,
+    latestFailure: params.latestFailure,
+    elapsedObservationMs: params.elapsedObservationMs,
+    options: params.options,
+  });
 }

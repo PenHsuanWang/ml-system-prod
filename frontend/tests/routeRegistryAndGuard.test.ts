@@ -10,16 +10,20 @@ import {
   buildBreadcrumbs,
   IMPLEMENTED_ROUTES,
   matchApplicationRoute,
+  matchPathPattern,
   PLANNED_FEATURE_ROUTES,
+  ROUTE_PARAM_VALIDATORS,
 } from "../src/app/routeRegistry";
 import { parseInternalLocation } from "../src/app/router";
 import {
+  ALLOWED_UI_ROUTES,
   capturePendingReturnTo,
   DEFAULT_UI_FALLBACK_ROUTE,
   resolvePostLoginDestination,
   resolvePostLogoutDestination,
   validateReturnTo,
 } from "../src/shared/auth/returnTo";
+import { buildValidatedHandoffUrl } from "../src/shared/workflow/contextHandoff";
 import type { CapabilityLoadState } from "../src/shared/capabilities/capabilities";
 import type { ApiFailure } from "../src/shared/errors/apiFailure";
 
@@ -390,5 +394,134 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
       status: "authorized",
       accessible: true,
     });
+  });
+
+  it("F08-B: matchPathPattern fails closed on unregistered, empty, malformed, reserved, and duplicate parameter names", () => {
+    // Registered parameter validates strictly and stores extracted values on a prototype-free object
+    const validMatch = matchPathPattern(
+      "/portal/endpoints/:endpointId",
+      "/portal/endpoints/synthetic-mlp",
+    );
+    expect(validMatch).toEqual({ endpointId: "synthetic-mlp" });
+    expect(Object.getPrototypeOf(validMatch)).toBeNull();
+    expect(ROUTE_PARAM_VALIDATORS.has("endpointId")).toBe(true);
+
+    // Invalid value for registered parameter fails closed
+    expect(
+      matchPathPattern("/portal/endpoints/:endpointId", "/portal/endpoints/UPPER_INVALID"),
+    ).toBeNull();
+    expect(
+      matchPathPattern("/portal/endpoints/:endpointId", "/portal/endpoints/:endpointId"),
+    ).toBeNull();
+
+    // Unregistered dynamic parameter names MUST fail closed (never silently accept arbitrary values)
+    expect(matchPathPattern("/studio/jobs/:jobId", "/studio/jobs/job-123")).toBeNull();
+    expect(matchPathPattern("/studio/datasets/:datasetId", "/studio/datasets/ds-1")).toBeNull();
+
+    // Empty or malformed parameter tokens fail closed
+    expect(matchPathPattern("/portal/:", "/portal/abc")).toBeNull();
+    expect(matchPathPattern("/portal/endpoints/:", "/portal/endpoints/abc")).toBeNull();
+    expect(matchPathPattern("/portal/foo:bar", "/portal/foo:bar")).toBeNull();
+    expect(matchPathPattern("/portal/:123bad", "/portal/abc")).toBeNull();
+    expect(matchPathPattern("/portal/:bad-name", "/portal/abc")).toBeNull();
+
+    // Reserved/prototype-polluting parameter names fail closed without throwing
+    for (const reserved of [
+      "__proto__",
+      "constructor",
+      "prototype",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+    ]) {
+      expect(() => matchPathPattern(`/portal/:${reserved}`, "/portal/value")).not.toThrow();
+      expect(matchPathPattern(`/portal/:${reserved}`, "/portal/value")).toBeNull();
+    }
+
+    // Duplicate parameter names in the same pattern fail closed
+    expect(
+      matchPathPattern("/portal/:endpointId/:endpointId", "/portal/synthetic-mlp/synthetic-mlp"),
+    ).toBeNull();
+  });
+
+  it("F09: enforces cross-layer consistency across routeRegistry, returnTo, parseInternalLocation, and handoff", () => {
+    const samplePathForPattern = (pattern: string): string =>
+      pattern.replace(/:([A-Za-z][A-Za-z0-9_]*)/g, (_m, paramName: string) => {
+        if (paramName === "endpointId") {
+          return "synthetic-mlp";
+        }
+        throw new Error(
+          `Unregistered route parameter ':${paramName}' in pattern '${pattern}' — register a validator in ROUTE_PARAM_VALIDATORS and update the consistency test.`,
+        );
+      });
+
+    // 1. Every implemented route with allowReturnTo=true must be consistent across all four layers
+    const implementedReturnToStaticPaths = new Set<string>();
+    for (const route of IMPLEMENTED_ROUTES) {
+      const samplePath = samplePathForPattern(route.pathPattern);
+
+      // Route matcher recognizes the sample path as this implemented route
+      const matched = matchApplicationRoute(samplePath);
+      expect(matched.kind).toBe("implemented");
+      if (matched.kind === "implemented") {
+        expect(matched.route.id).toBe(route.id);
+      }
+
+      // Internal location parser accepts the sample path
+      const parsed = parseInternalLocation(samplePath, ORIGIN);
+      expect(parsed.rejected).toBe(false);
+      expect(parsed.location.fullPath).toBe(samplePath);
+
+      if (route.allowReturnTo) {
+        if (!route.pathPattern.includes(":")) {
+          implementedReturnToStaticPaths.add(route.pathPattern);
+          expect((ALLOWED_UI_ROUTES as readonly string[]).includes(route.pathPattern)).toBe(true);
+        }
+        expect(validateReturnTo(samplePath, undefined, ORIGIN)).toBe(samplePath);
+        expect(buildValidatedHandoffUrl({ destinationPath: samplePath, origin: ORIGIN })).toBe(
+          samplePath,
+        );
+      } else {
+        expect((ALLOWED_UI_ROUTES as readonly string[]).includes(route.pathPattern)).toBe(false);
+        expect(validateReturnTo(samplePath, undefined, ORIGIN)).toBeNull();
+        expect(
+          buildValidatedHandoffUrl({ destinationPath: samplePath, origin: ORIGIN }),
+        ).toBeNull();
+      }
+    }
+
+    // 2. Every static ALLOWED_UI_ROUTES entry must map to an implemented route with allowReturnTo=true
+    for (const allowedStaticPath of ALLOWED_UI_ROUTES) {
+      expect(implementedReturnToStaticPaths.has(allowedStaticPath)).toBe(true);
+    }
+
+    // 3. Every planned route is classified as 'planned' in the router AND rejected by returnTo & handoff
+    for (const planned of PLANNED_FEATURE_ROUTES) {
+      const samplePath = samplePathForPattern(planned.pathPattern);
+      const matched = matchApplicationRoute(samplePath);
+      expect(matched.kind).toBe("planned");
+      if (matched.kind === "planned") {
+        expect(matched.route.id).toBe(planned.id);
+      }
+      expect(validateReturnTo(samplePath, undefined, ORIGIN)).toBeNull();
+      expect(buildValidatedHandoffUrl({ destinationPath: samplePath, origin: ORIGIN })).toBeNull();
+    }
+
+    // 4. Cross-layer rejection of API prefixes, traversal, unknown routes, and prototype/unsafe queries
+    for (const unsafe of [
+      "/mgmt/api/v1/datasets",
+      "/gateway/api/v1/prediction/endpoints",
+      "/api/v1/platform/info",
+      "/assets/index.js",
+      "/studio/../portal",
+      "/portal/%2e%2e/studio",
+      "/unknown/path",
+      "/portal?token=secret",
+      "/?constructor=1",
+      "/?__proto__=1",
+    ]) {
+      expect(validateReturnTo(unsafe, undefined, ORIGIN)).toBeNull();
+      expect(buildValidatedHandoffUrl({ destinationPath: unsafe, origin: ORIGIN })).toBeNull();
+    }
   });
 });

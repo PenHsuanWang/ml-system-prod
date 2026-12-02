@@ -35,15 +35,15 @@ function isAllowedUiPathname(pathname: string): boolean {
   return ALLOWED_PARAM_UI_ROUTES.some((pattern) => pattern.test(pathname));
 }
 
-/** Allowlisted non-sensitive query parameters permitted on restored UI routes. */
-const ALLOWED_QUERY_PARAMS: Readonly<Record<string, RegExp>> = Object.freeze({
-  section: /^(?:overview|session|capabilities|resources|prediction|training)$/,
-  tab: /^(?:management|prediction|overview|contract|integration)$/,
-  endpoint: /^[a-z][a-z0-9-]{0,63}$/,
-  job: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  dataset: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  binding: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-});
+/** Allowlisted non-sensitive query parameters permitted on restored UI routes (Map avoids prototype lookups). */
+const ALLOWED_QUERY_PARAMS: ReadonlyMap<string, RegExp> = new Map<string, RegExp>([
+  ["section", /^(?:overview|session|capabilities|resources|prediction|training)$/],
+  ["tab", /^(?:management|prediction|overview|contract|integration)$/],
+  ["endpoint", /^[a-z][a-z0-9-]{0,63}$/],
+  ["job", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],
+  ["dataset", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],
+  ["binding", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],
+]);
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -140,10 +140,10 @@ export function validateReturnTo(
     return parsed.pathname;
   }
 
-  // Validate every query parameter strictly against the non-sensitive allowlist.
+  // Validate every query parameter strictly against the non-sensitive allowlist (own entries only).
   const sanitizedParams = new URLSearchParams();
   for (const [key, value] of parsed.searchParams.entries()) {
-    const pattern = ALLOWED_QUERY_PARAMS[key];
+    const pattern = ALLOWED_QUERY_PARAMS.get(key);
     if (!pattern || !pattern.test(value)) {
       return null;
     }

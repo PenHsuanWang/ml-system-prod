@@ -15,6 +15,9 @@ describe("FE02-V09: Safe returnTo validation and route protection", () => {
     ["/diagnostics", "/diagnostics"],
     ["/diagnostics?section=capabilities", "/diagnostics?section=capabilities"],
     ["/diagnostics?section=session&tab=prediction", "/diagnostics?section=session&tab=prediction"],
+    ["/studio?job=job-123&dataset=ds_01&binding=bind.v1", "/studio?job=job-123&dataset=ds_01&binding=bind.v1"],
+    ["/spike?endpoint=synthetic-mlp", "/spike?endpoint=synthetic-mlp"],
+    ["/portal/endpoints/synthetic-mlp", "/portal/endpoints/synthetic-mlp"],
   ])("accepts allowlisted same-origin UI route: %s", (input, expected) => {
     expect(validateReturnTo(input, DEFAULT_PUBLIC_SERVICES_CONFIG, ORIGIN)).toBe(expected);
     expect(resolveSafeReturnTo(input, DEFAULT_PUBLIC_SERVICES_CONFIG, ORIGIN)).toBe(expected);
@@ -40,10 +43,27 @@ describe("FE02-V09: Safe returnTo validation and route protection", () => {
     ["login redirect loop", "/login"],
     ["unlisted UI route", "/admin/users"],
     ["sensitive query parameter", "/diagnostics?token=secret"],
+    ["arbitrary unsupported query parameter", "/studio?foo=bar"],
     ["unknown query parameter value", "/diagnostics?section=evil"],
+    ["invalid endpoint query parameter value", "/spike?endpoint=UPPER_CASE"],
+    ["invalid job query parameter value", "/studio?job=../escape"],
+    ["invalid dataset query parameter value", "/studio?dataset=bad/value"],
+    ["invalid binding query parameter value", "/studio?binding=-leading-dash"],
+    ["prototype property query key: constructor", "/?constructor=1"],
+    ["prototype property query key: toString", "/?toString=1"],
+    ["prototype property query key: __proto__", "/?__proto__=1"],
+    ["prototype property query key: hasOwnProperty", "/?hasOwnProperty=1"],
+    ["prototype property query key: valueOf", "/?valueOf=1"],
+    ["prototype property query key: isPrototypeOf", "/diagnostics?isPrototypeOf=1"],
+    ["URL-encoded prototype query key: constructor", "/?%63onstructor=1"],
+    ["URL-encoded prototype query key: toString", "/?%74oString=1"],
+    ["URL-encoded prototype query key: __proto__", "/?%5f%5fproto%5f%5f=1"],
+    ["URL-encoded prototype query key: hasOwnProperty", "/?%68asOwnProperty=1"],
+    ["URL-encoded prototype query key: valueOf", "/?%76alueOf=1"],
     ["empty string", ""],
     ["non-string input", null],
-  ])("rejects unsafe returnTo (%s) and falls back to /", (_label, candidate) => {
+  ])("rejects unsafe returnTo (%s) and falls back to / without throwing", (_label, candidate) => {
+    expect(() => validateReturnTo(candidate, DEFAULT_PUBLIC_SERVICES_CONFIG, ORIGIN)).not.toThrow();
     expect(validateReturnTo(candidate, DEFAULT_PUBLIC_SERVICES_CONFIG, ORIGIN)).toBeNull();
     expect(resolveSafeReturnTo(candidate, DEFAULT_PUBLIC_SERVICES_CONFIG, ORIGIN)).toBe(
       DEFAULT_UI_FALLBACK_ROUTE,

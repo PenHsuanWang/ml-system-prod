@@ -183,6 +183,11 @@ function lookupLocalRefTarget(
   return current;
 }
 
+export interface RuntimeSchemaSecurityOptions {
+  /** Explicit allowlist of reviewed regular expression patterns permitted for this schema domain. */
+  readonly allowedPatterns?: ReadonlySet<string> | undefined;
+}
+
 /**
  * Inspect an untrusted runtime JSON Schema before compiling it.
  * Rejects external/remote `$ref`, unknown dialects, `$dynamicRef`/`$recursiveRef`,
@@ -190,7 +195,11 @@ function lookupLocalRefTarget(
  * circular/unresolved/pathological `$ref` graphs across the entire schema,
  * oversized payloads, excessive node counts, and deep nesting.
  */
-export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown> {
+export function assertSafeRuntimeSchema(
+  schema: unknown,
+  options?: RuntimeSchemaSecurityOptions,
+): Record<string, unknown> {
+  const allowedPatterns = options?.allowedPatterns ?? REVIEWED_SCHEMA_PATTERNS;
   if (!isPlainObject(schema)) {
     throw new SchemaSecurityError("INVALID_SCHEMA", "Input schema must be a JSON object");
   }
@@ -300,7 +309,7 @@ export function assertSafeRuntimeSchema(schema: unknown): Record<string, unknown
         if (
           typeof value !== "string" ||
           value.length > MAX_SCHEMA_PATTERN_LENGTH ||
-          !REVIEWED_SCHEMA_PATTERNS.has(value)
+          !allowedPatterns.has(value)
         ) {
           throw new SchemaSecurityError(
             "UNSAFE_SCHEMA_PATTERN",
@@ -760,7 +769,7 @@ export function preparePredictionContract(
   };
 }
 
-function formatAjvErrors(errors: readonly ErrorObject[] | null | undefined): string[] {
+export function formatAjvErrors(errors: readonly ErrorObject[] | null | undefined): string[] {
   if (!errors || errors.length === 0) {
     return [];
   }
@@ -925,7 +934,7 @@ export function removeDraftInstance(
   };
 }
 
-function hasNonFiniteNumber(value: unknown, depth = 0): boolean {
+export function hasNonFiniteNumber(value: unknown, depth = 0): boolean {
   if (depth > 64) {
     return true;
   }
