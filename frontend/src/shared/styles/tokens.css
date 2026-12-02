@@ -1,0 +1,107 @@
+/**
+ * Restraint-first Morandi-inspired light visual tokens for Enterprise ML Platform (FE04-T04).
+ *
+ * Reversible visual baseline pending final human wireframe sign-off.
+ * All text/background pairs target WCAG AA >= 4.5:1 contrast and never rely on color alone.
+ */
+
+:root {
+  /* Surfaces */
+  --ml-bg-canvas: #f5f4f0;
+  --ml-bg-surface: #ffffff;
+  --ml-bg-subtle: #efeee9;
+  --ml-bg-sidebar: #fbfaf7;
+  --ml-bg-header: #ffffff;
+
+  /* Borders */
+  --ml-border-subtle: #e2dfd7;
+  --ml-border-strong: #c7c3b8;
+
+  /* Typography & Ink */
+  --ml-ink-primary: #1f262a;
+  --ml-ink-secondary: #4c565c;
+  --ml-ink-muted: #626b70;
+  --ml-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --ml-font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  /* Morandi Accents (AA-compliant ink variants) */
+  --ml-accent-sage: #456057;
+  --ml-accent-sage-hover: #374f47;
+  --ml-accent-sage-soft: #e9f0ed;
+  --ml-accent-slate: #445d72;
+  --ml-accent-slate-soft: #e8eef3;
+
+  /* Semantic Status (always paired with text + symbol) */
+  --ml-status-ok-fg: #2f5a47;
+  --ml-status-ok-bg: #e7f2ec;
+  --ml-status-ok-border: #bdd6c8;
+
+  --ml-status-info-fg: #345269;
+  --ml-status-info-bg: #e8f0f6;
+  --ml-status-info-border: #bfd2e0;
+
+  --ml-status-warn-fg: #75531a;
+  --ml-status-warn-bg: #f8f1e2;
+  --ml-status-warn-border: #e2cda2;
+
+  --ml-status-danger-fg: #8c342e;
+  --ml-status-danger-bg: #faecea;
+  --ml-status-danger-border: #e4bbb7;
+
+  --ml-status-neutral-fg: #4a4f52;
+  --ml-status-neutral-bg: #eeede8;
+  --ml-status-neutral-border: #d4d1c8;
+
+  /* Focus ring */
+  --ml-focus-ring: 2px solid #3c5d78;
+  --ml-focus-offset: 2px;
+
+  /* Layout & Spacing */
+  --ml-space-1: 4px;
+  --ml-space-2: 8px;
+  --ml-space-3: 12px;
+  --ml-space-4: 16px;
+  --ml-space-5: 20px;
+  --ml-space-6: 24px;
+  --ml-radius-sm: 4px;
+  --ml-radius-md: 6px;
+  --ml-header-height: 56px;
+  --ml-sidebar-width: 244px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--ml-bg-canvas);
+  color: var(--ml-ink-primary);
+  font-family: var(--ml-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre {
+  font-family: var(--ml-font-mono);
+}
+
+a {
+  color: var(--ml-accent-slate);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: var(--ml-focus-ring);
+  outline-offset: var(--ml-focus-offset);
+}

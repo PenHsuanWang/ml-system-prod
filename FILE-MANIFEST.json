@@ -559,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3529,
-      "sha256": "aef5513a30b5c7e6f64966567c7a5225613a36a265ba181f2d8dfe2c3b1dae13"
+      "bytes": 3586,
+      "sha256": "9604fe39f5f500ccd750bf999a84adafc424e644040436cffeb30f2bbd585590"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -808,6 +808,11 @@
       "sha256": "7723d16fb88c54a5d9549cd5bb74ae2a4677020147b212e13eed34e24ea8a941"
     },
     {
+      "path": "docs/frontend/architecture.md",
+      "bytes": 14470,
+      "sha256": "9d157ff92c78d6dc24a1958017430dcb88db293107c3d7117585e8c81fc71903"
+    },
+    {
       "path": "docs/frontend/browser-integration-spike.md",
       "bytes": 14771,
       "sha256": "376700aae9371869d01efdcfdca5e125efa62eeff2871baaeaa2a85268155737"
@@ -923,6 +928,11 @@
       "sha256": "d2b351e68dc7436b5638f6d425880df4336edd6ff2d96c6cbe685643657c4027"
     },
     {
+      "path": "frontend/e2e/application-shell.spec.ts",
+      "bytes": 6771,
+      "sha256": "ac54be2fc951ea426e35096abf480b43e6c36a7457aa04dfeeb9770a54a3bd7e"
+    },
+    {
       "path": "frontend/e2e/integration-spike.spec.ts",
       "bytes": 18889,
       "sha256": "d027af0347dcc092d966acb457560df7db63ba8444808004ef0bdb364bd8123a"
@@ -999,8 +1009,28 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 31308,
-      "sha256": "4eeb52c8b1489e8f72650ca7fbfcdd9b8d4b83a3bd1bfd83a3337df86a3acb32"
+      "bytes": 23882,
+      "sha256": "1c4d6ab28d0cf865ca6aea97617ba52c66f73574b5e59c5fcdbcf9b23a71b755"
+    },
+    {
+      "path": "frontend/src/app/CapabilitiesContext.tsx",
+      "bytes": 5609,
+      "sha256": "fdeda9c0f274a5c311d7664e8f9ed39100b997e4ceada3405f83c1ce2017d522"
+    },
+    {
+      "path": "frontend/src/app/routeGuard.ts",
+      "bytes": 9381,
+      "sha256": "b354956140cc637bfb3155e7b16c64d6e290a8fbaf58f8a3c122f12f57ced8e8"
+    },
+    {
+      "path": "frontend/src/app/routeRegistry.ts",
+      "bytes": 15663,
+      "sha256": "a3bebe86c27f5faa095d9000f7329680b90beb131ad909306e21cacc86e54a45"
+    },
+    {
+      "path": "frontend/src/app/router.tsx",
+      "bytes": 8232,
+      "sha256": "34906f3f8740427d9c4bc7099a990d540ff9ccb6823f1e4b2802d92477e29c6a"
     },
     {
       "path": "frontend/src/app/sessionRuntime.ts",
@@ -1028,9 +1058,24 @@
       "sha256": "3eef92736344fcea81b331234efc185806b45a2986e8f57f69743340e8d1e018"
     },
     {
+      "path": "frontend/src/features/operations/PlatformOperationsPage.tsx",
+      "bytes": 11363,
+      "sha256": "934653e288847facea23ceecf308a5136c3b18f420b937c959e145d557ccb67a"
+    },
+    {
+      "path": "frontend/src/features/overview/LifecycleOverviewPage.tsx",
+      "bytes": 26251,
+      "sha256": "331e35d1f01a9d9801715cd13f964885b75dfacecde3980e50946cb427736844"
+    },
+    {
+      "path": "frontend/src/features/portal/PortalPages.tsx",
+      "bytes": 12915,
+      "sha256": "c48027dea11e1e4aece92653e5adb9cb1586c4ad185a8e13417ab60c9d7003fb"
+    },
+    {
       "path": "frontend/src/main.tsx",
-      "bytes": 323,
-      "sha256": "a4e9164555645fdfe453129fc833078fdcf9cf6a2c2abbc5866fde9ab08c172d"
+      "bytes": 397,
+      "sha256": "e2b7a693cc6ed67b44861b1c885fa86f3bd0e915586fe9ca7f3858cadb60c48d"
     },
     {
       "path": "frontend/src/shared/auth/cancellation.ts",
@@ -1039,8 +1084,8 @@
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
-      "bytes": 4481,
-      "sha256": "97e0018b75552d564c1d5c52ca130697ea615c09f0a52d5db46ee82808ca87a1"
+      "bytes": 7662,
+      "sha256": "1c293627d537bde3f511fce801decf4fa89dfa052c63ee14dd6ab10b7b68d290"
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
@@ -1083,9 +1128,74 @@
       "sha256": "2606c75ca91cc2a720707d26875314a407c495fed3069a798c5b6539c50e08c9"
     },
     {
+      "path": "frontend/src/shared/styles/shell.css",
+      "bytes": 9964,
+      "sha256": "71647fdc60712dd44a4db3cac8d6384da04dcf398ed3c017de4e35413017473a"
+    },
+    {
+      "path": "frontend/src/shared/styles/tokens.css",
+      "bytes": 2524,
+      "sha256": "eb8ef83aa3ab378e575d6002f3aeab7cce53412bf3e23496f45a70def23138e0"
+    },
+    {
       "path": "frontend/src/shared/training/jobPolling.ts",
       "bytes": 5420,
       "sha256": "ababfda5434ad531cd97a02707eed357c82be2c22b42fffc0afcc0484eb098e9"
+    },
+    {
+      "path": "frontend/src/shared/ui/AppShell.tsx",
+      "bytes": 8752,
+      "sha256": "54ab980c688f8b573a7c3d0957eae032b9730a21689d602e9e461b44cda4235a"
+    },
+    {
+      "path": "frontend/src/shared/ui/Breadcrumb.tsx",
+      "bytes": 1057,
+      "sha256": "77e9a192a38649912b9760823310367d3c92847d3adf46c7adcf473f1f7f1e9f"
+    },
+    {
+      "path": "frontend/src/shared/ui/Button.tsx",
+      "bytes": 809,
+      "sha256": "b7e4ec02f01f55446395fa1d73853ee4f55f3e5de2c53956a360a2857246ca7c"
+    },
+    {
+      "path": "frontend/src/shared/ui/ConfirmDialog.tsx",
+      "bytes": 6833,
+      "sha256": "46b07406218ead766574220442c04a9c92887aa891157e48f722fcd73d81ebbc"
+    },
+    {
+      "path": "frontend/src/shared/ui/FieldPrimitive.tsx",
+      "bytes": 1021,
+      "sha256": "602bbdefc284f4efee7bd87cb98d8ef7e303e5538604905f77b6d7f999f4fc2f"
+    },
+    {
+      "path": "frontend/src/shared/ui/PageHeader.tsx",
+      "bytes": 1076,
+      "sha256": "4a1f83d675278abf51ffd67d181cdb8e3d85a6d9b7aa311b394748f92b0ef25a"
+    },
+    {
+      "path": "frontend/src/shared/ui/ResourceDetailLayout.tsx",
+      "bytes": 1543,
+      "sha256": "b4dd765d782972a716d655145a9af8ad481acadba4f69d09427036f784de72c6"
+    },
+    {
+      "path": "frontend/src/shared/ui/ResourceTable.tsx",
+      "bytes": 3195,
+      "sha256": "73dd22023509b7212c9153fc0ac25e77f8ea38f7696e7b38ebd0171f4520e169"
+    },
+    {
+      "path": "frontend/src/shared/ui/StateViews.tsx",
+      "bytes": 8057,
+      "sha256": "50bf08e1b1247cd69762112a4d05340401f68742ccba8bdf565cbcb29ade3f36"
+    },
+    {
+      "path": "frontend/src/shared/ui/StatusIndicator.tsx",
+      "bytes": 904,
+      "sha256": "fed8ccc865fd46f021137e5d6f7582d03aae49c7beaf0cf675aee818603d378b"
+    },
+    {
+      "path": "frontend/src/shared/ui/index.ts",
+      "bytes": 1080,
+      "sha256": "807516d3faec2a2a37588de54060035ef99611863ca3648597aca730d2f79ccc"
     },
     {
       "path": "frontend/tests/capabilitiesAndErrors.test.ts",
@@ -1113,9 +1223,19 @@
       "sha256": "25c7e59f26f99a2d2c3b6f8c5daf7571d73c25abcfde78a2dac990616cd57968"
     },
     {
+      "path": "frontend/tests/routeRegistryAndGuard.test.ts",
+      "bytes": 14634,
+      "sha256": "9cfc22e7307af6db1ef51a13538c8a6b8761ef0115aeda1f1661a46e07170c87"
+    },
+    {
       "path": "frontend/tests/session.test.ts",
       "bytes": 56011,
       "sha256": "fd64aee8294f6b7b9f758e1ff9d7cb36bafb82878a12b82b219f3294cc18ab4c"
+    },
+    {
+      "path": "frontend/tests/shellAndComponents.test.tsx",
+      "bytes": 25232,
+      "sha256": "205649073377a7c177f5777072324009adc747ce5ff06e3034e7b4f76117ce14"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",
