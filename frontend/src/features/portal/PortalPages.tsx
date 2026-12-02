@@ -7,8 +7,8 @@
  *   (`PortalEndpointPlaygroundPage`, FE06-T04 / T05 / T06 / T07)
  */
 
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type { EndpointDetail, EndpointSummary } from "../../api/prediction/client";
@@ -447,6 +447,36 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
   const predStatus = capabilities.prediction.status;
   const hasPredictionDiscovery = capabilities.hasCapability("prediction", "prediction-discovery");
   const endpointsEnabled = isAuthenticated && hasPredictionDiscovery;
+  const queryClient = useQueryClient();
+
+  const portalEndpointsPrefix = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "prediction",
+            "portal-endpoints",
+          )
+        : null,
+    [principal, session.epoch],
+  );
+  const settledDiscoveryLost =
+    predStatus === "forbidden" ||
+    predStatus === "empty" ||
+    predStatus === "invalid" ||
+    (predStatus === "available" && !hasPredictionDiscovery);
+
+  useEffect(() => {
+    if (!settledDiscoveryLost || !portalEndpointsPrefix) {
+      return;
+    }
+    // Evict only this account's portal-endpoints pages on confirmed capability loss so
+    // restoring capability within the same session requires an authoritative HTTP GET (R02).
+    void queryClient.cancelQueries({ queryKey: portalEndpointsPrefix });
+    queryClient.removeQueries({ queryKey: portalEndpointsPrefix });
+  }, [settledDiscoveryLost, portalEndpointsPrefix, queryClient]);
 
   const endpointsQuery = useQuery({
     queryKey: principal

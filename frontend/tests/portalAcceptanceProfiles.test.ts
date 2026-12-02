@@ -1,0 +1,90 @@
+/**
+ * R01 — Strict M1 acceptance compatibility & EBM MVP profile selection regression tests.
+ *
+ * Verifies via actual Playwright test discovery (`playwright test --list`) that:
+ * 1. Default M1 profile (`PLAYWRIGHT_E2E_PROFILE` unset or `m1`) selects all mandatory M1,
+ *    Application Shell, and MLP Portal tests while excluding `ebm-portal-qualification.spec.ts`.
+ * 2. Explicit `ebm-mvp` profile selects ONLY `B1-E2E-EBM`, which contains zero `test.skip`
+ *    calls and fails closed when `PORTAL_EBM_ENDPOINT_ID` is absent.
+ * 3. `all` profile selects both M1/Shell/MLP and EBM qualification suites.
+ * 4. Unsupported profile values fail closed with non-zero exit code.
+ */
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+const TESTS_DIR = fileURLToPath(new URL(".", import.meta.url));
+const FRONTEND_DIR = resolve(TESTS_DIR, "..");
+const PLAYWRIGHT_BIN = resolve(
+  FRONTEND_DIR,
+  "node_modules/.bin",
+  process.platform === "win32" ? "playwright.cmd" : "playwright",
+);
+
+function listPlaywrightTests(profile?: string): string {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (profile === undefined) {
+    delete env["PLAYWRIGHT_E2E_PROFILE"];
+  } else {
+    env["PLAYWRIGHT_E2E_PROFILE"] = profile;
+  }
+  return execFileSync(PLAYWRIGHT_BIN, ["test", "--list"], {
+    cwd: FRONTEND_DIR,
+    env,
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
+  it("selects all mandatory M1, Shell, and MLP Portal scenarios in default M1 profile without selecting EBM qualification", () => {
+    const output = listPlaywrightTests(undefined);
+
+    // Every mandatory M1 scenario prefix required by scripts/run_frontend_compose_e2e.py
+    expect(output).toContain("S02:");
+    expect(output).toContain("S03–S06 & S08:");
+    expect(output).toContain("S07:");
+    expect(output).toContain("FE03-V29 / V30 / V36:");
+    // Shell + MLP Portal regressions
+    expect(output).toContain("FE04-SHELL:");
+    expect(output).toContain("B1-E2E-MLP:");
+    // Unprovisioned EBM qualification MUST NOT be selected under default M1 profile
+    expect(output).not.toContain("B1-E2E-EBM:");
+    expect(output).not.toContain("ebm-portal-qualification.spec.ts");
+  }, 15_000);
+
+  it("selects ONLY B1-E2E-EBM under explicit ebm-mvp profile, and selects all suites under all profile", () => {
+    const ebmOnly = listPlaywrightTests("ebm-mvp");
+    expect(ebmOnly).toContain("B1-E2E-EBM:");
+    expect(ebmOnly).toContain("ebm-portal-qualification.spec.ts");
+    expect(ebmOnly).not.toContain("B1-E2E-MLP:");
+    expect(ebmOnly).not.toContain("S02:");
+
+    const combined = listPlaywrightTests("all");
+    expect(combined).toContain("S02:");
+    expect(combined).toContain("FE04-SHELL:");
+    expect(combined).toContain("B1-E2E-MLP:");
+    expect(combined).toContain("B1-E2E-EBM:");
+  }, 15_000);
+
+  it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal E2E specs", () => {
+    expect(() => listPlaywrightTests("unsupported-profile")).toThrow();
+
+    const mlpSpec = readFileSync(
+      resolve(FRONTEND_DIR, "e2e/model-service-portal.spec.ts"),
+      "utf-8",
+    );
+    const ebmSpec = readFileSync(
+      resolve(FRONTEND_DIR, "e2e/ebm-portal-qualification.spec.ts"),
+      "utf-8",
+    );
+    expect(mlpSpec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(ebmSpec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(ebmSpec).toContain("PORTAL_EBM_ENDPOINT_ID");
+    expect(ebmSpec).toContain("throw new Error");
+  }, 15_000);
+});

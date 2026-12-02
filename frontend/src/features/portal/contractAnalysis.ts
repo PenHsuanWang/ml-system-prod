@@ -325,7 +325,7 @@ export type ClassifiedPredictionRow =
   | GenericPredictionRow;
 
 function resolveContractWorkloadKind(
-  context?: OutputClassificationContext,
+  context?: OutputClassificationContext | null,
 ): "ebm" | "mlp" | "unknown" {
   if (!context) {
     return "unknown";
@@ -344,10 +344,12 @@ function resolveContractWorkloadKind(
   ) {
     return "ebm";
   }
+  // Never treat generic schema version "1" alone as an MLP signal (R03); require explicit
+  // documented MLP classification semantics alongside compatible schema version when present.
   if (
-    outVer === "1" ||
-    inVer === "1" ||
-    semScoreKind === "uncalibrated_softmax"
+    semScoreKind === "uncalibrated_softmax" &&
+    (outVer === null || outVer === "1") &&
+    (inVer === null || inVer === "1")
   ) {
     return "mlp";
   }
@@ -357,11 +359,11 @@ function resolveContractWorkloadKind(
 /**
  * Inspect actual prediction output items using authoritative contract identity/semantics.
  * Never fabricates missing `score_kind` values and falls back to generic key/value rendering
- * for unrelated workloads even if they share similar field names (B1-F04).
+ * for unrelated workloads even if they share similar field names (B1-F04 / R03).
  */
 export function classifyPredictionRows(
   predictions: readonly unknown[],
-  context?: OutputClassificationContext,
+  context?: OutputClassificationContext | null,
 ): readonly ClassifiedPredictionRow[] {
   const workloadKind = resolveContractWorkloadKind(context);
 

@@ -10,17 +10,19 @@
  *   acknowledgement, and never gets stuck in `refreshing`.
  */
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, StrictMode, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
 import { createFrontendRuntime, type FrontendRuntime } from "../src/app/sessionRuntime";
 import {
   usePredictionEndpoint,
   type UsePredictionEndpointResult,
 } from "../src/shared/prediction/predictionController";
 import type { PredictionCapabilityGate } from "../src/shared/prediction/provenance";
+import { buildProtectedQueryKeyFromPrincipal } from "../src/shared/query/sessionQueryCache";
 import { makeSyntheticMlpEndpointDetail } from "./portalFixtures";
 
 const ORIGIN = "http://127.0.0.1:8080";
@@ -728,5 +730,131 @@ describe("B1-F01 / B1-F02 / B1-F06: Real mounted React <StrictMode> lifecycle, a
     });
     expect(latestEngine!.state.staleState).toBe("fresh");
     expect(latestEngine!.canSubmit).toBe(true);
+
+    // R03: Because execution ran on mismatched gen 2 vs discovered gen 1, executionContractContext
+    // must NOT carry gen 1's outputSemantics or gen 2's refreshed contract!
+    expect(latestEngine!.state.execution?.executionContractContext).toEqual({
+      outputSchemaVersion: null,
+      inputSchemaVersion: "1",
+      outputSemantics: null,
+    });
+  });
+
+  it("R02: evicts only affected endpoint-detail cache on capability loss, preserves unrelated session queries, and requires an authoritative GET upon restoration", async () => {
+    activeDom = installMiniDom();
+    const mlp = makeSyntheticMlpEndpointDetail({ generation: 1 });
+    const mlpAfterRestore = makeSyntheticMlpEndpointDetail({ generation: 3, model_version: "9" });
+    let detailRequestCount = 0;
+    let holdRestoredGet = false;
+    let releaseRestoredGet: ((res: Response) => void) | null = null;
+
+    activeRuntime = await createAuthedRuntime(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/prediction/endpoints/${mlp.endpoint_id}`)) {
+        detailRequestCount += 1;
+        if (holdRestoredGet) {
+          return await new Promise<Response>((resolve) => {
+            releaseRestoredGet = resolve;
+          });
+        }
+        return jsonRes(mlp, 200, `req-r02-${detailRequestCount}`);
+      }
+      return jsonRes({});
+    });
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    const principal = session.principal!;
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+
+    const detailQueryKey = buildProtectedQueryKeyFromPrincipal(
+      CONTRACT_BUILD_METADATA.deployment_profile,
+      session.epoch,
+      principal,
+      "prediction",
+      "endpoint-detail",
+      [mlp.endpoint_id],
+    );
+    const unrelatedMgmtKey = buildProtectedQueryKeyFromPrincipal(
+      CONTRACT_BUILD_METADATA.deployment_profile,
+      session.epoch,
+      principal,
+      "management",
+      "overview-datasets",
+      [10],
+    );
+    const unrelatedPayload = { items: [{ dataset_id: "dataset-demo" }] };
+    let mgmtObservedData: typeof unrelatedPayload | undefined;
+
+    function UnrelatedMgmtObserver(): null {
+      const mgmtQuery = useQuery({
+        queryKey: unrelatedMgmtKey,
+        queryFn: async () => unrelatedPayload,
+        staleTime: 60_000,
+      });
+      mgmtObservedData = mgmtQuery.data;
+      return null;
+    }
+
+    let latestEngine: UsePredictionEndpointResult | null = null;
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+
+    const renderWith = async (discoveryAuthorized: boolean) => {
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <QueryClientProvider client={queryClient}>
+              <UnrelatedMgmtObserver />
+              <PredictionHookHarness
+                runtime={activeRuntime!}
+                endpointId={mlp.endpoint_id}
+                capabilityGate="available"
+                discoveryAuthorized={discoveryAuthorized}
+                onEngine={(eng) => {
+                  latestEngine = eng;
+                }}
+              />
+            </QueryClientProvider>
+          </StrictMode>,
+        );
+      });
+    };
+
+    // 1. Authorized baseline populates both endpoint-detail and unrelated Management caches
+    await renderWith(true);
+    await waitForCondition(
+      () => latestEngine?.detail?.generation === 1 && mgmtObservedData !== undefined,
+    );
+    expect(queryClient.getQueryData(detailQueryKey)).toBeDefined();
+    expect(queryClient.getQueryData(unrelatedMgmtKey)).toEqual(unrelatedPayload);
+
+    // 2. Capability loss within the SAME authenticated session evicts endpoint-detail cache
+    //    WITHOUT disturbing unrelated Management session queries
+    await renderWith(false);
+    await waitForCondition(() => queryClient.getQueryData(detailQueryKey) === undefined);
+    expect(queryClient.getQueryData(detailQueryKey)).toBeUndefined();
+    const evictedQuery = queryClient.getQueryCache().find({ queryKey: detailQueryKey, exact: true });
+    if (evictedQuery !== undefined) {
+      expect(evictedQuery.state.status).toBe("pending");
+      expect(evictedQuery.state.data).toBeUndefined();
+      expect(evictedQuery.state.dataUpdateCount).toBe(0);
+      expect(evictedQuery.state.dataUpdatedAt).toBe(0);
+    }
+    expect(queryClient.getQueryData(unrelatedMgmtKey)).toEqual(unrelatedPayload);
+    expect(mgmtObservedData).toEqual(unrelatedPayload);
+
+    // 3. Restoring capability within the same session MUST NOT render stale cached data
+    //    before the fresh authoritative GET completes
+    holdRestoredGet = true;
+    await renderWith(true);
+    await waitForCondition(() => releaseRestoredGet !== null);
+    expect(latestEngine!.detail).toBeNull();
+    expect(latestEngine!.detailPending).toBe(true);
+
+    // 4. Only once authoritative GET succeeds does fresh data appear
+    await act(async () => {
+      releaseRestoredGet!(jsonRes(mlpAfterRestore, 200, "req-r02-restored"));
+    });
+    await waitForCondition(() => latestEngine?.detail?.generation === 3);
+    expect(latestEngine!.detail?.model_version).toBe("9");
   });
 });

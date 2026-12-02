@@ -1,11 +1,55 @@
 import { existsSync } from "node:fs";
 
-import { defineConfig } from "@playwright/test";
+import { defineConfig, type PlaywrightTestConfig } from "@playwright/test";
 
 const MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const executablePath =
   process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"] ||
   (process.platform === "darwin" && existsSync(MAC_CHROME) ? MAC_CHROME : undefined);
+
+/**
+ * Explicit Playwright acceptance profiles (R01):
+ * - `m1` (default): M1 Compose spike (`integration-spike.spec.ts`), Application Shell
+ *   (`application-shell.spec.ts`), and MLP Model Service Portal (`model-service-portal.spec.ts`).
+ *   Excludes `ebm-portal-qualification.spec.ts` so strict no-skip M1 runs never skip unprovisioned EBM tests.
+ * - `ebm-mvp`: Formal EBM MVP Portal qualification (`ebm-portal-qualification.spec.ts`), failing
+ *   closed if `PORTAL_EBM_ENDPOINT_ID` is absent.
+ * - `all`: Combined M1 + Shell + MLP + EBM suite (requires both M1 and EBM fixtures).
+ */
+const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
+
+type AcceptanceProfile = "m1" | "ebm-mvp" | "all";
+
+function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
+  const normalized = (raw ?? "m1").trim().toLowerCase();
+  if (normalized === "m1" || normalized === "ebm-mvp" || normalized === "all") {
+    return normalized;
+  }
+  throw new Error(
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', or 'all'.`,
+  );
+}
+
+const activeProfile = resolveAcceptanceProfile(process.env["PLAYWRIGHT_E2E_PROFILE"]);
+
+const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
+  name: "chromium",
+  testIgnore: [EBM_SPEC_PATTERN],
+  use: { browserName: "chromium" },
+};
+
+const EBM_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
+  name: "ebm-mvp",
+  testMatch: [EBM_SPEC_PATTERN],
+  use: { browserName: "chromium" },
+};
+
+const projects: NonNullable<PlaywrightTestConfig["projects"]> =
+  activeProfile === "ebm-mvp"
+    ? [EBM_PROJECT]
+    : activeProfile === "all"
+      ? [M1_PROJECT, EBM_PROJECT]
+      : [M1_PROJECT];
 
 export default defineConfig({
   testDir: "./e2e",
@@ -33,10 +77,5 @@ export default defineConfig({
     screenshot: "off",
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
-  projects: [
-    {
-      name: "chromium",
-      use: { browserName: "chromium" },
-    },
-  ],
+  projects,
 });

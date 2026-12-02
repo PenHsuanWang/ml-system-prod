@@ -47,11 +47,10 @@ export function PredictionOutputView(props: PredictionOutputViewProps) {
   const { execution, staleState, contractContext } = props;
   const { result, httpStatus, requestId, provenanceComparison, discoveredAtSubmit } = execution;
   const provenance = result.provenance;
-  const effectiveContext: OutputClassificationContext = {
-    outputSchemaVersion: contractContext?.outputSchemaVersion ?? null,
-    inputSchemaVersion: contractContext?.inputSchemaVersion ?? provenance.input_schema_version,
-    outputSemantics: contractContext?.outputSemantics ?? null,
-  };
+  // Bind output interpretation strictly to the execution's own captured identity/contract
+  // metadata (never to a newer refreshed EndpointDetail) (R03).
+  const effectiveContext: OutputClassificationContext =
+    contractContext ?? execution.executionContractContext;
   const classified = classifyPredictionRows(
     result.predictions as readonly unknown[],
     effectiveContext,

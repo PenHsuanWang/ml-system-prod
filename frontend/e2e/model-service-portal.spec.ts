@@ -1,13 +1,12 @@
 /**
- * FE-PR06 Model Service Portal real-HTTP browser acceptance suite (B1).
+ * FE-PR06 Model Service Portal real-HTTP browser regression suite (MLP + Incomplete + RBAC).
  *
- * Exercises the production Model Service Portal flows against real Management and
- * Prediction Gateway services through the same-origin Web reverse proxy (`PLAYWRIGHT_BASE_URL`).
- * Zero `page.route()` success mocks, zero fabricated responses.
+ * Selected by the default M1 acceptance profile (`PLAYWRIGHT_E2E_PROFILE=m1`) alongside
+ * `integration-spike.spec.ts` and `application-shell.spec.ts`. Uses only the fixtures
+ * provisioned by the M1 Compose runner with zero skipped tests and zero mocks.
  *
- * Keeps MLP regression (`B1-E2E-MLP`) and EBM MVP acceptance (`B1-E2E-EBM`) as distinct
- * tests so an absent `PORTAL_EBM_ENDPOINT_ID` fixture is never reported as EBM acceptance.
- * Set `PORTAL_REQUIRE_EBM=1` for formal EBM MVP qualification (fails closed if unset).
+ * Formal EBM MVP Portal qualification lives in `frontend/e2e/ebm-portal-qualification.spec.ts`
+ * under explicit profile `PLAYWRIGHT_E2E_PROFILE=ebm-mvp` (or `all`).
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -18,8 +17,6 @@ const TRAINER_USER = process.env["SPIKE_TRAINER_USER"] ?? "alpha_trainer";
 const PASSWORD = process.env["SPIKE_PASSWORD"] ?? "";
 const COMPLETE_ENDPOINT_ID = process.env["SPIKE_COMPLETE_ENDPOINT_ID"] ?? "synthetic-mlp";
 const INCOMPLETE_ENDPOINT_ID = process.env["SPIKE_INCOMPLETE_ENDPOINT_ID"] ?? "legacy-incomplete";
-const EBM_ENDPOINT_ID = process.env["PORTAL_EBM_ENDPOINT_ID"] ?? "";
-const REQUIRE_EBM = process.env["PORTAL_REQUIRE_EBM"] === "1";
 
 async function signIn(page: Page, tenant: string, username: string, password: string): Promise<void> {
   await expect(page.getByTestId("sign-in-button")).toBeEnabled();
@@ -30,7 +27,7 @@ async function signIn(page: Page, tenant: string, username: string, password: st
   await expect(page.getByTestId("principal-username")).toHaveText(username);
 }
 
-test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance", () => {
+test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance (MLP Profile)", () => {
   test("B1-E2E-MLP: prediction-only login -> Service Catalog -> Endpoint Detail / Contract / Guide -> dedicated Playground -> real MLP prediction & provenance -> incomplete contract -> restricted management-only check", async ({
     page,
   }) => {
@@ -109,31 +106,5 @@ test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance", () => {
     await signIn(page, TENANT_A, TRAINER_USER, PASSWORD);
     await expect(page.getByTestId("forbidden-state")).toBeVisible();
     await expect(page.getByTestId("portal-endpoint-playground-page")).toHaveCount(0);
-  });
-
-  test("B1-E2E-EBM: real deployed EBM endpoint tensor summary, validated Raw JSON submission, EBM neural output, and provenance", async ({
-    page,
-  }) => {
-    if (!PASSWORD) {
-      throw new Error("SPIKE_PASSWORD environment variable must be set");
-    }
-    if (!EBM_ENDPOINT_ID) {
-      if (REQUIRE_EBM) {
-        throw new Error(
-          "PORTAL_EBM_ENDPOINT_ID is required when PORTAL_REQUIRE_EBM=1 for formal EBM MVP acceptance.",
-        );
-      }
-      test.skip(true, "PORTAL_EBM_ENDPOINT_ID is not provisioned; EBM acceptance NOT RUN.");
-    }
-
-    await page.goto(`/portal/endpoints/${EBM_ENDPOINT_ID}/playground`);
-    await signIn(page, TENANT_A, PREDICTOR_USER, PASSWORD);
-    await expect(page.getByTestId("portal-endpoint-playground-page")).toBeVisible();
-    await expect(page.getByTestId("playground-tensor-summary")).toContainText("[7, 4, 9, 31]");
-    await expect(page.getByTestId("raw-json-editor")).toBeVisible();
-    await expect(page.getByTestId("validation-status")).toContainText("valid");
-    await page.getByTestId("submit-prediction-button").click();
-    await expect(page.getByTestId("ebm-output-0")).toBeVisible();
-    await expect(page.getByTestId("provenance-endpoint-id")).toHaveText(EBM_ENDPOINT_ID);
   });
 });

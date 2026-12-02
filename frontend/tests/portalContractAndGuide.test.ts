@@ -107,7 +107,7 @@ describe("FE06-T03 / T06 / T08 & B1-F03..F05: Portal contract analysis, output c
     expect(mixedDepth?.uniform).toBe(false);
   });
 
-  it("B1-F04: classifies EBM/MLP only with trustworthy contract context, never fabricates missing score_kind, and keeps unrelated workloads generic", () => {
+  it("B1-F04 / R03: classifies EBM/MLP only with trustworthy contract semantics, never treats schema version '1' alone as MLP, and preserves execution identity across generation changes", () => {
     // EBM contract with explicit score_kind AND missing score_kind
     const ebmRows = classifyPredictionRows(
       [
@@ -136,10 +136,14 @@ describe("FE06-T03 / T06 / T08 & B1-F03..F05: Portal contract analysis, output c
       score_kind: null, // never synthesized!
     });
 
-    // MLP contract with missing score_kind -> null, never fabricated
+    // Real MLP contract (explicit uncalibrated_softmax semantics) with missing score_kind -> null, never fabricated
     const mlpRows = classifyPredictionRows(
       [{ class_id: 1, label: "positive", score: 0.78 }],
-      { outputSchemaVersion: "1", inputSchemaVersion: "1" },
+      {
+        outputSchemaVersion: "1",
+        inputSchemaVersion: "1",
+        outputSemantics: { score_kind: "uncalibrated_softmax", labels: ["negative", "positive"] },
+      },
     );
     expect(mlpRows[0]).toEqual({
       kind: "mlp",
@@ -149,6 +153,23 @@ describe("FE06-T03 / T06 / T08 & B1-F03..F05: Portal contract analysis, output c
       score: 0.78,
       score_kind: null,
     });
+
+    // R03: Generic schema version "1" ALONE (without MLP output semantics) MUST stay generic!
+    const genericV1NoSemantics = classifyPredictionRows(
+      [{ class_id: 1, label: "positive", score: 0.78 }],
+      { outputSchemaVersion: "1", inputSchemaVersion: "1", outputSemantics: null },
+    );
+    expect(genericV1NoSemantics[0]?.kind).toBe("generic");
+
+    const genericV1DifferentSemantics = classifyPredictionRows(
+      [{ class_id: 1, label: "positive", score: 0.78 }],
+      {
+        outputSchemaVersion: "1",
+        inputSchemaVersion: "1",
+        outputSemantics: { score_kind: "custom_regression_head" },
+      },
+    );
+    expect(genericV1DifferentSemantics[0]?.kind).toBe("generic");
 
     // Unrelated workload returning similar keys (`mu`/`sigma`/`latent` or `class_id`/`label`/`score`) stays generic!
     const unrelatedRows = classifyPredictionRows(
@@ -166,19 +187,20 @@ describe("FE06-T03 / T06 / T08 & B1-F03..F05: Portal contract analysis, output c
       "generic",
     );
 
-    // Rendered PredictionOutputView shows "not reported" when score_kind is absent
+    // Rendered PredictionOutputView binds to execution.executionContractContext (not live detail)
+    // and shows "not reported" when score_kind is absent
     const ebm = makeSyntheticEbmEndpointDetail();
     const html = renderToStaticMarkup(
       createElement(PredictionOutputView, {
         staleState: "fresh",
-        contractContext: {
-          outputSchemaVersion: ebm.contract?.output_schema_version,
-          inputSchemaVersion: ebm.contract?.input_schema_version,
-          outputSemantics: ebm.contract?.output_semantics,
-        },
         execution: {
           endpointId: ebm.endpoint_id,
           discoveredAtSubmit: captureEndpointIdentity(ebm),
+          executionContractContext: {
+            outputSchemaVersion: ebm.contract?.output_schema_version ?? null,
+            inputSchemaVersion: ebm.contract?.input_schema_version ?? null,
+            outputSemantics: ebm.contract?.output_semantics ?? null,
+          },
           httpStatus: 200,
           requestId: "req-no-sk",
           provenanceComparison: { matched: true, diffs: [] },
@@ -204,6 +226,48 @@ describe("FE06-T03 / T06 / T08 & B1-F03..F05: Portal contract analysis, output c
     );
     expect(html).toContain("not reported");
     expect(html).not.toContain("<code>uncalibrated_latent_mean_plus_std</code>");
+
+    // R03: Mismatched generation execution whose executionContractContext has no trusted
+    // outputSemantics renders via generic fallback (never misinterpreting schema version "1" as MLP)
+    const mlp = makeSyntheticMlpEndpointDetail();
+    const mismatchedHtml = renderToStaticMarkup(
+      createElement(PredictionOutputView, {
+        staleState: "awaiting_review",
+        execution: {
+          endpointId: mlp.endpoint_id,
+          discoveredAtSubmit: captureEndpointIdentity(mlp),
+          executionContractContext: {
+            outputSchemaVersion: null,
+            inputSchemaVersion: "1",
+            outputSemantics: null,
+          },
+          httpStatus: 200,
+          requestId: "req-gen-shift-generic",
+          provenanceComparison: {
+            matched: false,
+            diffs: [{ field: "generation", discovered: 1, executed: 2 }],
+          },
+          result: {
+            request_id: "req-gen-shift-generic",
+            predictions: [{ class_id: 1, label: "positive", score: 0.82, score_kind: "custom_v2_score" }],
+            provenance: {
+              endpoint_id: mlp.endpoint_id,
+              deployment_id: "dep-mlp-002",
+              generation: 2,
+              registered_model: mlp.registered_model,
+              model_version: "4",
+              input_schema_version: "1",
+              spec_digest: "e".repeat(64),
+              manifest_digest: "f".repeat(64),
+              pod_uid: "",
+            },
+          },
+        },
+      }),
+    );
+    expect(mismatchedHtml).toContain('data-testid="generic-output-0"');
+    expect(mismatchedHtml).not.toContain('data-testid="mlp-output-0"');
+    expect(mismatchedHtml).toContain("custom_v2_score");
   });
 
   it("B1-F03: disables runnable snippets for incomplete contracts and safely escapes apostrophes & shell metacharacters in complete contracts", () => {

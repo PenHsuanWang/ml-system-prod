@@ -650,11 +650,6 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
             <PredictionOutputView
               execution={state.execution}
               staleState={state.staleState}
-              contractContext={{
-                outputSchemaVersion: detail.contract?.output_schema_version,
-                inputSchemaVersion: detail.contract?.input_schema_version,
-                outputSemantics: detail.contract?.output_semantics,
-              }}
             />
           ) : (
             <section className="ml-card" data-testid="prediction-response-empty">

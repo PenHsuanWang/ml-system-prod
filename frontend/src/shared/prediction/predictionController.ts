@@ -21,7 +21,7 @@
  *   blocks further submission, refreshes authoritative detail, and requires explicit user review.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
@@ -57,9 +57,21 @@ import {
   type StaleContractState,
 } from "./provenance";
 
+export interface ExecutedContractContext {
+  readonly outputSchemaVersion: string | null;
+  readonly inputSchemaVersion: string | null;
+  readonly outputSemantics: Readonly<Record<string, unknown>> | null;
+}
+
 export interface ExecutedPredictionState {
   readonly endpointId: string;
   readonly discoveredAtSubmit: CapturedEndpointIdentity;
+  /**
+   * Contract interpretation metadata bound strictly to this execution's actual identity (R03).
+   * Populated from pre-submit contract metadata ONLY when response provenance matched discovery;
+   * otherwise restricted to provenance-authoritative `input_schema_version` alone.
+   */
+  readonly executionContractContext: ExecutedContractContext;
   readonly result: GatewayPredictionResult;
   readonly httpStatus: number;
   readonly requestId: string | null;
@@ -456,6 +468,11 @@ export class PredictionExecutionController {
     const initiatingEpoch = this.#runtime.sessionManager.getSnapshot().epoch;
     const targetEndpointId = ctx.detail.endpoint_id;
     const capturedIdentity = captureEndpointIdentity(ctx.detail);
+    const submittedOutputSchemaVersion = ctx.detail.contract?.output_schema_version ?? null;
+    const submittedOutputSemantics: Readonly<Record<string, unknown>> | null =
+      ctx.detail.contract?.output_semantics
+        ? Object.freeze(structuredClone(ctx.detail.contract.output_semantics))
+        : null;
     const submitSeq = ++this.#submitSeq;
 
     this.#inFlight = true;
@@ -484,11 +501,25 @@ export class PredictionExecutionController {
         return;
       }
       const comparison = compareProvenanceWithDiscovery(capturedIdentity, res.data.provenance);
+      const executionContractContext: ExecutedContractContext = Object.freeze(
+        comparison.matched
+          ? {
+              outputSchemaVersion: submittedOutputSchemaVersion,
+              inputSchemaVersion: res.data.provenance.input_schema_version,
+              outputSemantics: submittedOutputSemantics,
+            }
+          : {
+              outputSchemaVersion: null,
+              inputSchemaVersion: res.data.provenance.input_schema_version,
+              outputSemantics: null,
+            },
+      );
       this.#emit({
         ...this.#snapshot,
         execution: {
           endpointId: targetEndpointId,
           discoveredAtSubmit: capturedIdentity,
+          executionContractContext,
           result: res.data,
           httpStatus: res.status,
           requestId: res.requestId ?? res.data.request_id,
@@ -647,9 +678,11 @@ export function usePredictionEndpoint(
     controller.getSnapshot,
   );
 
+  const queryClient = useQueryClient();
   const discoveryAllowed = discoveryAuthorized !== false;
-  const detailQuery = useQuery({
-    queryKey:
+  const isProtectedDetailKey = Boolean(principal && endpointId);
+  const detailQueryKey = useMemo(
+    () =>
       principal && endpointId
         ? buildProtectedQueryKeyFromPrincipal(
             CONTRACT_BUILD_METADATA.deployment_profile,
@@ -659,7 +692,12 @@ export function usePredictionEndpoint(
             "endpoint-detail",
             [endpointId],
           )
-        : ["anonymous", "prediction", "endpoint-detail"],
+        : (["anonymous", "prediction", "endpoint-detail"] as const),
+    [principal, endpointId, session.epoch],
+  );
+
+  const detailQuery = useQuery({
+    queryKey: detailQueryKey,
     enabled: Boolean(
       principal && session.status === "authenticated" && endpointId && discoveryAllowed,
     ),
@@ -679,16 +717,49 @@ export function usePredictionEndpoint(
     ? normalizeApiFailure(detailQuery.error, { service: "prediction", operationKind: "read" })
     : null;
 
+  const isCapabilityRevoked = !discoveryAllowed || predictionCapabilityGate === "denied";
+  const isDetailAuthOrVisibilityFailure = isAuthorizationOrVisibilityFailure(detailFailure);
   const isAuthorizationOrVisibilityRevoked =
-    !discoveryAllowed ||
-    predictionCapabilityGate === "denied" ||
-    isAuthorizationOrVisibilityFailure(detailFailure);
+    isCapabilityRevoked || isDetailAuthOrVisibilityFailure;
 
   useEffect(() => {
-    if (isAuthorizationOrVisibilityRevoked) {
-      controller.revokeProtectedResource();
+    if (!isAuthorizationOrVisibilityRevoked) {
+      return;
     }
-  }, [controller, isAuthorizationOrVisibilityRevoked]);
+    controller.revokeProtectedResource();
+    schemaCache.clear();
+    if (!isProtectedDetailKey) {
+      return;
+    }
+    void queryClient.cancelQueries({ queryKey: detailQueryKey, exact: true });
+    if (isCapabilityRevoked) {
+      // Evict only this protected endpoint-detail cache entry so restoring capability within
+      // the same session requires an authoritative HTTP GET (R02).
+      queryClient.removeQueries({ queryKey: detailQueryKey, exact: true });
+    } else if (isDetailAuthOrVisibilityFailure) {
+      // Strip stale cached data while keeping the 403/404 error state visible in the UI (R02).
+      const existing = queryClient.getQueryCache().find({
+        queryKey: detailQueryKey,
+        exact: true,
+      });
+      if (existing && existing.state.data !== undefined) {
+        existing.setState({
+          ...existing.state,
+          data: undefined,
+          dataUpdatedAt: 0,
+        });
+      }
+    }
+  }, [
+    controller,
+    schemaCache,
+    queryClient,
+    detailQueryKey,
+    isProtectedDetailKey,
+    isAuthorizationOrVisibilityRevoked,
+    isCapabilityRevoked,
+    isDetailAuthOrVisibilityFailure,
+  ]);
 
   // Hide previously cached protected detail whenever authorization is revoked or authoritative retrieval fails.
   const detail: EndpointDetail | null =
