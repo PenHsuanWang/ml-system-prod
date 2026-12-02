@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 21025,
-      "sha256": "9be56187fe7770cf8606506533ca9b1a11d3f55410693e7c97f0b21ff75ddbd5"
+      "bytes": 21977,
+      "sha256": "94c67983a69676e9e5eef08aa49c089c8c45a9671cbcbed1cb3e058549c4bf72"
     },
     {
       "path": ".gitignore",
@@ -74,8 +74,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4120,
-      "sha256": "985f9205f8c13ab4b9b2c33157bb2f1ddbc7773510e40124e79eb8429cc5ea15"
+      "bytes": 4214,
+      "sha256": "976f0593245e3a86e80616855c0d7990bc3578dc912ee0e77a3bbe6c2a8bfbdf"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -674,8 +674,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-day1-deployment.md",
-      "bytes": 22544,
-      "sha256": "b5733b3bf06c3c981d7a04af4001b2d478febd22f3aa400afb4bb140d81d0475"
+      "bytes": 22545,
+      "sha256": "b8573e32ddfa4d510c204d4fe25ab2b085064d7ccc8d7931753f2a19643b1573"
     },
     {
       "path": "docs/deployment/kubernetes-production-acceptance.md",
@@ -829,8 +829,8 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 51115,
-      "sha256": "9692c0c9fb9c1ea1f389d573d27567704b6eb390b51daa3384da43a06c478e09"
+      "bytes": 52499,
+      "sha256": "04a33c55e3665814c2eddb833cb0747c78d2a676886c3239246fcdc2da5c60b6"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
@@ -1331,6 +1331,11 @@
       "path": "scripts/k8s_training_fixture.py",
       "bytes": 9392,
       "sha256": "ce09c18d4b3d4e8c7ad33fb77011528b1ce9a7e180ff6d8a329908f9e9bbdbaf"
+    },
+    {
+      "path": "scripts/prepare_backend_acceptance.py",
+      "bytes": 9308,
+      "sha256": "265a2e6bb44c30749b737e71c7534b0a3055a6647c5e5b1371de55fbbdad54c9"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -3226,6 +3231,11 @@
       "path": "tests/ml/test_backend_acceptance.py",
       "bytes": 11895,
       "sha256": "9a39dc19a674327a8b8e82e462b11a52abce439568fdfcadd892f9546b16d7e5"
+    },
+    {
+      "path": "tests/ml/test_backend_acceptance_startup.py",
+      "bytes": 3405,
+      "sha256": "aab401af3a178bd0455b65aa5f41f7a751bd04eb9dda1f4cf5882a9f5300b018"
     },
     {
       "path": "tests/ml/test_checkpoint.py",

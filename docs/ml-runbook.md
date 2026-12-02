@@ -396,29 +396,47 @@ Local unit tests do not qualify backup/restore or production SLOs. These remain 
 
 ## 完整 Compose 回歸
 
-使用受支援的 Python 3.12／Torch 2.6 CPU 映像與全新的隔離 project／資料目錄；
-先建立私有測試 `.env.ml`，不可指向 production DB／Identity／Artifact Store。
-產生器拒絕覆寫既有檔案；不要為重跑而刪除未確認用途的既有設定。
+使用受支援的 Python 3.12／Torch 2.6 CPU 映像。從此次測試版本的全新拋棄式 checkout
+執行，確認本機 loopback 8000、8001 可用，並使用專屬 Compose project、資料目錄與合成測試
+憑證。`.env.ml` 產生器拒絕覆寫既有檔案。保留既有工作區的設定與資源。
 
-```sh
+```bash
+set -euo pipefail
+umask 077
 python scripts/create_ml_env.py
-export ML_ACCEPTANCE_VAR_DIR="$PWD/var/acceptance-new-run"
+PROJECT="ml-acceptance-$(python -c 'import secrets; print(secrets.token_hex(8))')"
+export ML_ACCEPTANCE_VAR_DIR="$PWD/var/$PROJECT"
 export ML_E2E_SOURCE_COMMIT="$(git rev-parse HEAD)"
-mkdir -p "$ML_ACCEPTANCE_VAR_DIR"
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
-  -p ml-acceptance-new-run up --build -d management relay supervisor control gateway redis
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
-  -p ml-acceptance-new-run run --build --rm --no-deps acceptance
+mkdir "$ML_ACCEPTANCE_VAR_DIR"
+compose=(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "$PROJECT")
+"${compose[@]}" --profile acceptance build \
+  migrate management relay supervisor control gateway acceptance mlflow minio minio-init
+"${compose[@]}" run --rm --no-deps -T acceptance sh -ec '
+  test "$(id -u)" -ne 0
+  python -m pytest tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q'
+python scripts/prepare_backend_acceptance.py --project "$PROJECT"
+"${compose[@]}" run --rm --no-deps -T acceptance
 ```
 
-`verify_ml_acceptance.py --require-stack` 缺少端點、runtime 不符、必要案例跳過或任一
-檢查失敗都不能通過。Protected Databricks 與 Docker host-only 檢查保留獨立範圍。
-報告保存在 `$ML_ACCEPTANCE_VAR_DIR/acceptance/`；先核對狀態、JUnit 與 blockers，
-再清除自己建立的 disposable project：
+Readiness helper 透過原本的 Compose graph 啟動 MLflow 和應用角色。它要求兩個 PostgreSQL、
+RabbitMQ、MongoDB 與 MLflow 為 healthy，MinIO、Redis 與各應用角色為 running，
+`minio-init` 與 `migrate` 已退出且 exit code 為零。一次性的 Acceptance 容器會從同一個網路
+測試 MLflow `/health`、Management `/health/ready`、以及 Control 網路命名空間上的 Gateway
+`/health/ready`。啟動或探測失敗時先看 `$ML_ACCEPTANCE_VAR_DIR/acceptance/startup.json`，
+停止驗收並保留證據。正式驗收容器使用 `--no-deps`，因此上述檢查必須先通過。
 
-```sh
-docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
-  -p ml-acceptance-new-run down --volumes --remove-orphans
+`verify_ml_acceptance.py --require-stack` 缺少端點、runtime 不符、必要案例跳過或任一檢查失敗均
+回傳非零。核對 `result.json` 的 `FUNCTIONAL_BACKEND_ACCEPTED`、兩份 JUnit 的實際執行數與
+零失敗／錯誤／跳過，以及 EBM E2E 報告。`production_accepted` 仍為 `false`。Protected
+Databricks 與 Docker host-only 檢查保留獨立範圍。[Backend Stack CI](../.github/workflows/ml-ci.yml)
+在成功後以執行中 Management／Gateway 映像 ID 與原始 build 記錄驗證來源，從實際 HTTP 端點匯出並
+驗證 OpenAPI，再上傳 `frontend-api-contracts-compose-acceptance`。
+
+在同一個 shell 核對 project 名稱，只清除這次建立的 disposable project。資料與診斷留在專屬目錄，
+分享前確認沒有合成憑證、連線字串或私有環境檔。
+
+```bash
+"${compose[@]}" down --volumes --remove-orphans
 ```
 
 K8s 完整回歸使用 [Acceptance 手冊](deployment/kubernetes-acceptance.md)，兩套結果

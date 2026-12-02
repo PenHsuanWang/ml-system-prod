@@ -39,6 +39,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
 COPY tests ./tests
 COPY scripts ./scripts
 COPY deploy/k8s ./deploy/k8s
+COPY --chmod=0644 .github/workflows/k8s-acceptance.yml ./.github/workflows/k8s-acceptance.yml
 COPY .gitignore .env.ml.production.example compose.ml*.yaml ./
 RUN pip install --no-cache-dir '.[dev,training,ebm,observability]'
 USER mlapp

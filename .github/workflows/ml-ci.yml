@@ -247,7 +247,7 @@ jobs:
           set -euo pipefail
           COMPOSE="docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p ml-acceptance-${GITHUB_RUN_ID}"
           CHECKED_OUT_REV="$(git rev-parse HEAD)"
-          $COMPOSE --profile acceptance build migrate management relay supervisor control gateway acceptance
+          $COMPOSE --profile acceptance build migrate management relay supervisor control gateway acceptance mlflow minio minio-init
           EXPECTED_MGMT_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-management")"
           EXPECTED_GW_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-gateway")"
           test -n "$EXPECTED_MGMT_IMG" && test -n "$EXPECTED_GW_IMG"
@@ -272,10 +272,25 @@ jobs:
               encoding="utf-8",
           )
           PY
-      - name: Start isolated real Backend roles
-        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" up --no-build -d management relay supervisor control gateway redis
+      - name: Verify workflow fixture as the non-root Acceptance user
+        run: |
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
+            -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps -T acceptance sh -ec '
+              test "$(id -u)" -ne 0
+              python -m pytest tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q'
+      - name: Start real dependencies and verify Backend readiness
+        run: python scripts/prepare_backend_acceptance.py --project "ml-acceptance-${GITHUB_RUN_ID}"
       - name: Require supported runtime and zero skipped integration cases
         run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance
+      - name: Report acceptance counts and durations
+        if: always()
+        run: |
+          if test -f "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"; then
+            jq '{status,local_checks_passed,functional_backend_accepted,production_accepted,python,torch,pytest,checks:[.checks[]|{name,exit_code,elapsed_seconds}]}' \
+              "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"
+          else
+            echo "No acceptance result was produced. Review the preceding gates."
+          fi
       - name: Capture disposable stack diagnostics
         if: failure()
         run: |
@@ -288,6 +303,7 @@ jobs:
           name: ml-backend-acceptance
           path: |
             var/acceptance-stack-data/acceptance/result.json
+            var/acceptance-stack-data/acceptance/startup.json
             var/acceptance-stack-data/acceptance/junit.xml
             var/acceptance-stack-data/acceptance/ebm-e2e.json
             var/acceptance-stack-data/acceptance/mlflow-recovery.json
