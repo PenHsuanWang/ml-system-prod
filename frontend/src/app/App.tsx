@@ -30,6 +30,7 @@ import { LifecycleOverviewPage } from "../features/overview/LifecycleOverviewPag
 import {
   PortalCatalogPage,
   PortalEndpointDetailPage,
+  PortalEndpointPlaygroundPage,
 } from "../features/portal/PortalPages";
 import {
   capturePendingReturnTo,
@@ -212,6 +213,19 @@ function AuthenticatedShellView(props: {
         }
         return (
           <PortalEndpointDetailPage
+            runtime={runtime}
+            session={session}
+            endpointId={endpointId}
+          />
+        );
+      }
+      case "portal-endpoint-playground": {
+        const endpointId = match.params["endpointId"];
+        if (!endpointId) {
+          return <NotFoundState pathname={location.pathname} />;
+        }
+        return (
+          <PortalEndpointPlaygroundPage
             runtime={runtime}
             session={session}
             endpointId={endpointId}

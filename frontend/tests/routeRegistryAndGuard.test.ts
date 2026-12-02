@@ -80,8 +80,22 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
       ]);
     }
 
+    const portalPlaygroundMatch = matchApplicationRoute("/portal/endpoints/synthetic-ebm/playground");
+    expect(portalPlaygroundMatch.kind).toBe("implemented");
+    if (portalPlaygroundMatch.kind === "implemented") {
+      expect(portalPlaygroundMatch.route.id).toBe("portal-endpoint-playground");
+      expect(portalPlaygroundMatch.params["endpointId"]).toBe("synthetic-ebm");
+      expect(buildBreadcrumbs(portalPlaygroundMatch).map((b) => b.label)).toEqual([
+        "Model Service Portal",
+        "Service Catalog",
+        "synthetic-ebm",
+        "Playground",
+      ]);
+    }
+
     // Invalid endpointId segment must fail closed as not_found
     expect(matchApplicationRoute("/portal/endpoints/UPPER_INVALID").kind).toBe("not_found");
+    expect(matchApplicationRoute("/portal/endpoints/UPPER_INVALID/playground").kind).toBe("not_found");
     expect(matchApplicationRoute("/portal/endpoints/..").kind).toBe("not_found");
 
     // Planned M3 routes are explicitly classified as planned (never fake implemented pages)
@@ -130,9 +144,23 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     expect(canNavigateSidebarRoute(portalRoute, mgmtOnly)).toBe(false);
 
     // 2. Prediction-only user (empty Management capabilities) -> Portal & Operations remain allowed
+    const playgroundRoute = IMPLEMENTED_ROUTES.find((r) => r.id === "portal-endpoint-playground")!;
     const predictionOnly: DualCapabilityState = { management: emptyCap, prediction: availableGw };
     expect(evaluateRouteAccess(portalRoute, predictionOnly)).toEqual({ decision: "allow" });
+    expect(evaluateRouteAccess(playgroundRoute, predictionOnly)).toEqual({ decision: "allow" });
     expect(evaluateRouteAccess(opsRoute, predictionOnly)).toEqual({ decision: "allow" });
+
+    // Discovery-only user (lacks prediction POST grant) -> Catalog allowed, Playground forbidden
+    const discoveryOnly: DualCapabilityState = {
+      management: emptyCap,
+      prediction: {
+        status: "available",
+        items: [makeCap("prediction-discovery", "prediction")],
+        requestId: "r-disc",
+      },
+    };
+    expect(evaluateRouteAccess(portalRoute, discoveryOnly)).toEqual({ decision: "allow" });
+    expect(evaluateRouteAccess(playgroundRoute, discoveryOnly).decision).toBe("forbidden");
     const predWorkspaces = evaluateWorkspaceAvailability(predictionOnly);
     expect(predWorkspaces.find((w) => w.id === "portal")?.status).toBe("authorized");
     expect(predWorkspaces.find((w) => w.id === "studio")?.status).toBe("empty");
@@ -179,6 +207,9 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
       "/studio?dataset=dataset-demo&binding=bind-1",
       "/portal",
       "/portal/endpoints/synthetic-mlp",
+      "/portal/endpoints/synthetic-mlp?tab=contract",
+      "/portal/endpoints/synthetic-mlp?tab=integration",
+      "/portal/endpoints/synthetic-ebm/playground",
       "/operations",
       "/diagnostics",
       "/spike?endpoint=synthetic-mlp",

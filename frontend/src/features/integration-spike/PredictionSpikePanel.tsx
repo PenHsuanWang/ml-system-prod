@@ -1,40 +1,18 @@
 /**
  * Prediction Endpoint Detail, Runtime Schema-Driven Editor, Raw JSON Editor,
  * UTF-8 Payload Enforcement, Real Inference Execution, and Provenance Comparison (FE03-T04–T08).
+ *
+ * Delegates all endpoint detail loading, schema compilation, draft management, submission
+ * guarding, fencing, and stale-contract refresh to the shared `usePredictionEndpoint` engine.
  */
 
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
-
-import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
-import type {
-  EndpointDetail,
-  GatewayPredictionResult,
-} from "../../api/prediction/client";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
-import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
+import { usePredictionEndpoint } from "../../shared/prediction/predictionController";
+import type { PredictionCapabilityGate } from "../../shared/prediction/provenance";
 import {
-  captureEndpointIdentity,
-  compareProvenanceWithDiscovery,
-  evaluatePredictionSubmissionGuard,
-  type PredictionCapabilityGate,
-  type ProvenanceComparison,
-  type StaleContractState,
-} from "../../shared/prediction/provenance";
-import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
-import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
-import {
-  appendDraftInstance,
-  createPredictionDraftFromExample,
-  evaluatePredictionDraft,
-  PredictionSchemaCache,
-  removeDraftInstance,
   selectEnumOptionByIndex,
-  updateDraftFromRawText,
-  updateDraftInstanceField,
   type BasicFormScalarField,
-  type SharedPredictionDraft,
 } from "../../shared/schema/predictionSchema";
 
 export interface PredictionSpikePanelProps {
@@ -43,14 +21,6 @@ export interface PredictionSpikePanelProps {
   readonly endpointId: string | null;
   readonly advertisedDetailUrl?: string | undefined;
   readonly predictionCapabilityGate: PredictionCapabilityGate;
-}
-
-interface ExecutedPredictionState {
-  readonly endpointId: string;
-  readonly result: GatewayPredictionResult;
-  readonly httpStatus: number;
-  readonly requestId: string | null;
-  readonly provenanceComparison: ProvenanceComparison;
 }
 
 function readInstanceFieldValue(
@@ -80,220 +50,37 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
   const { runtime, session, endpointId, advertisedDetailUrl, predictionCapabilityGate } = props;
   const principal = session.principal;
 
-  const schemaCacheRef = useRef<PredictionSchemaCache | null>(null);
-  if (schemaCacheRef.current === null) {
-    schemaCacheRef.current = new PredictionSchemaCache(16);
-  }
-  useEffect(() => {
-    const cache = schemaCacheRef.current;
-    return () => {
-      cache?.clear();
-    };
-  }, []);
-
-  const [editorMode, setEditorMode] = useState<"form" | "json">("form");
-  const [draft, setDraft] = useState<SharedPredictionDraft | null>(null);
-  const [draftKey, setDraftKey] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<ApiFailure | null>(null);
-  const [execution, setExecution] = useState<ExecutedPredictionState | null>(null);
-  const [staleState, setStaleState] = useState<StaleContractState>("fresh");
-  const [staleRefreshError, setStaleRefreshError] = useState<ApiFailure | null>(null);
-
-  const submitSeqRef = useRef(0);
-  const submitAbortRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
-  const activeEndpointIdRef = useRef<string | null>(endpointId);
-  activeEndpointIdRef.current = endpointId;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      submitSeqRef.current += 1;
-      submitAbortRef.current?.abort();
-    };
-  }, []);
-
-  const detailQuery = useQuery({
-    queryKey:
-      principal && endpointId
-        ? buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            session.epoch,
-            principal,
-            "prediction",
-            "endpoint-detail",
-            [endpointId],
-          )
-        : ["anonymous", "prediction", "endpoint-detail"],
-    enabled: Boolean(principal && session.status === "authenticated" && endpointId),
-    queryFn: async ({ signal }) =>
-      executeReadWithRetry(
-        (_attempt, ctx) =>
-          runtime.predictionClient.getEndpointDetail(endpointId!, {
-            signal: ctx.signal,
-            timeoutMs: ctx.remainingMs,
-            ...(advertisedDetailUrl ? { advertisedUrl: advertisedDetailUrl } : {}),
-          }),
-        { service: "prediction", signal },
-      ),
+  const engine = usePredictionEndpoint({
+    runtime,
+    session,
+    endpointId,
+    advertisedDetailUrl,
+    predictionCapabilityGate,
   });
-
-  const detail: EndpointDetail | null = detailQuery.data?.data ?? null;
-
-  const prepared = useMemo(() => {
-    if (!detail) return null;
-    return schemaCacheRef.current!.getOrPrepare(detail);
-  }, [detail]);
-
-  // Initialize shared draft from top-level detail.request_example when endpoint/contract changes.
-  useEffect(() => {
-    if (!detail) {
-      setDraft(null);
-      setDraftKey(null);
-      return;
-    }
-    const nextKey = `${detail.endpoint_id}:${detail.generation}:${detail.contract_digest ?? "none"}`;
-    if (nextKey === draftKey) {
-      return;
-    }
-    setDraftKey(nextKey);
-    setSubmitError(null);
-    if (detail.contract_status === "complete" && detail.request_example) {
-      setDraft(createPredictionDraftFromExample(detail.request_example));
-      if (prepared && prepared.supported && prepared.form.supported) {
-        setEditorMode("form");
-      } else {
-        setEditorMode("json");
-      }
-    } else {
-      setDraft(null);
-      setEditorMode("json");
-    }
-  }, [detail, draftKey, prepared]);
-
-  const evaluated = useMemo(() => {
-    if (!draft || !prepared) return null;
-    return evaluatePredictionDraft(draft, prepared);
-  }, [draft, prepared]);
 
   if (!principal || session.status !== "authenticated" || !endpointId) {
     return null;
   }
 
-  const detailFailure = detailQuery.isError
-    ? normalizeApiFailure(detailQuery.error, { service: "prediction", operationKind: "read" })
-    : null;
-
-  const currentDetailKey = detail
-    ? `${detail.endpoint_id}:${detail.generation}:${detail.contract_digest ?? "none"}`
-    : null;
-
-  const submissionGuard = evaluatePredictionSubmissionGuard({
-    capabilityGate: predictionCapabilityGate,
-    contractComplete: Boolean(
-      detail && detail.contract_status === "complete" && detail.contract && detail.request_example,
-    ),
-    detailKey: currentDetailKey,
-    draftKey,
-    staleState,
-    detailRefreshing: detailQuery.isFetching,
-    detailFailed: detailQuery.isError,
-    schemaSupported: Boolean(prepared?.supported),
-    draftCanSubmit: Boolean(evaluated?.canSubmit),
-    hasSerializedBody: evaluated?.serializedBody !== null && evaluated !== null,
+  const {
+    detail,
+    detailPending,
+    detailFailure,
+    prepared,
+    evaluated,
+    state,
+    submissionGuard,
+    canSubmit,
+  } = engine;
+  const {
+    editorMode,
+    draft,
     submitting,
-  });
-  const canSubmit = submissionGuard.allowed;
-
-  const triggerStaleDetailRefresh = async (initiatingEpoch: number, submitSeq: number) => {
-    setStaleState("refreshing");
-    setStaleRefreshError(null);
-    const refreshResult = await detailQuery.refetch();
-    if (
-      !mountedRef.current ||
-      submitSeqRef.current !== submitSeq ||
-      activeEndpointIdRef.current !== endpointId ||
-      runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
-    ) {
-      return;
-    }
-    if (refreshResult.isError || !refreshResult.data) {
-      setStaleState("refresh_failed");
-      setStaleRefreshError(
-        normalizeApiFailure(refreshResult.error ?? new Error("Endpoint detail refresh failed"), {
-          service: "prediction",
-          operationKind: "read",
-        }),
-      );
-      return;
-    }
-    setStaleState("awaiting_review");
-    setStaleRefreshError(null);
-  };
-
-  const handleSubmitPrediction = async () => {
-    if (!canSubmit || !detail || !evaluated || !evaluated.canSubmit || evaluated.serializedBody === null) {
-      return;
-    }
-    const initiatingEpoch = runtime.sessionManager.getSnapshot().epoch;
-    const targetEndpointId = detail.endpoint_id;
-    const capturedIdentity = captureEndpointIdentity(detail);
-    const submitSeq = ++submitSeqRef.current;
-
-    submitAbortRef.current?.abort();
-    const controller = new AbortController();
-    submitAbortRef.current = controller;
-
-    setSubmitting(true);
-    setSubmitError(null);
-
-    try {
-      // Zero automatic retries on Prediction POST (FE03-T07).
-      const res = await runtime.predictionClient.predict(evaluated.serializedBody, {
-        advertisedUrl: detail.predict_url,
-        signal: controller.signal,
-      });
-      if (
-        !mountedRef.current ||
-        submitSeqRef.current !== submitSeq ||
-        activeEndpointIdRef.current !== targetEndpointId ||
-        runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
-      ) {
-        return;
-      }
-      const comparison = compareProvenanceWithDiscovery(capturedIdentity, res.data.provenance);
-      setExecution({
-        endpointId: targetEndpointId,
-        result: res.data,
-        httpStatus: res.status,
-        requestId: res.requestId ?? res.data.request_id,
-        provenanceComparison: comparison,
-      });
-      if (!comparison.matched) {
-        // Re-read current endpoint detail via authorized GET without replaying prediction;
-        // keep submission blocked until refresh succeeds and user explicitly acknowledges.
-        void triggerStaleDetailRefresh(initiatingEpoch, submitSeq);
-      }
-    } catch (error) {
-      if (
-        !mountedRef.current ||
-        submitSeqRef.current !== submitSeq ||
-        activeEndpointIdRef.current !== targetEndpointId ||
-        runtime.sessionManager.getSnapshot().epoch !== initiatingEpoch
-      ) {
-        return;
-      }
-      setSubmitError(
-        normalizeApiFailure(error, { service: "prediction", operationKind: "mutation" }),
-      );
-    } finally {
-      if (mountedRef.current && submitSeqRef.current === submitSeq) {
-        setSubmitting(false);
-      }
-    }
-  };
+    submitError,
+    execution,
+    staleState,
+    staleRefreshError,
+  } = state;
 
   const basicForm = prepared?.supported && prepared.form.supported ? prepared.form : null;
 
@@ -321,7 +108,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
         Prediction Endpoint Contract & Execution (<code>{endpointId}</code>)
       </h2>
 
-      {detailQuery.isPending && (
+      {detailPending && (
         <p data-testid="endpoint-detail-loading">Loading endpoint contract detail...</p>
       )}
 
@@ -335,12 +122,65 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
             border: "1px solid #fecaca",
             borderRadius: 4,
             color: "#991b1b",
+            marginBottom: !detail && staleState === "refresh_failed" ? 10 : 0,
           }}
         >
           <strong>
             Endpoint Detail Error (HTTP {detailFailure.status ?? "n/a"}):
           </strong>{" "}
           {detailFailure.message} (Request-ID: <code>{detailFailure.requestId ?? "none"}</code>)
+        </div>
+      )}
+
+      {!detail && staleState === "refresh_failed" && (
+        <div
+          role="alert"
+          data-testid="stale-contract-gate-notice"
+          style={{
+            padding: 10,
+            marginBottom: 10,
+            backgroundColor: "#fef2f2",
+            border: "1px solid #fecaca",
+            borderRadius: 4,
+            color: "#991b1b",
+            fontSize: 13,
+          }}
+        >
+          <strong>Endpoint Detail Refresh Failed:</strong>{" "}
+          {staleRefreshError?.message ?? "Could not reload endpoint contract."} (HTTP{" "}
+          {staleRefreshError?.status ?? "n/a"}, Request-ID:{" "}
+          <code>{staleRefreshError?.requestId ?? "none"}</code>). Submission remains blocked until
+          refresh succeeds.{" "}
+          <button
+            type="button"
+            data-testid="retry-detail-refresh-button"
+            onClick={() => void engine.retryStaleRefresh()}
+            style={{ marginLeft: 8 }}
+          >
+            Retry Detail Refresh
+          </button>
+        </div>
+      )}
+
+      {!detail && execution && execution.endpointId === endpointId && (
+        <div
+          data-testid="prediction-result-panel"
+          style={{
+            marginTop: 10,
+            padding: 12,
+            backgroundColor: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderRadius: 4,
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>
+            Prior Prediction Result (HTTP <code>{execution.httpStatus}</code>)
+          </h3>
+          <p style={{ margin: "0 0 8px 0", fontSize: 12, color: "#475569" }}>
+            Preserved execution provenance from <code>{execution.result.provenance.deployment_id}</code>{" "}
+            (gen <code>{execution.result.provenance.generation}</code>) while endpoint detail refresh
+            is unavailable.
+          </p>
         </div>
       )}
 
@@ -431,7 +271,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                   type="button"
                   data-testid="mode-form-button"
                   disabled={!prepared?.supported || !prepared.form.supported}
-                  onClick={() => setEditorMode("form")}
+                  onClick={() => engine.setEditorMode("form")}
                   style={{ fontWeight: editorMode === "form" ? 700 : 400 }}
                 >
                   Structured Form
@@ -439,7 +279,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                 <button
                   type="button"
                   data-testid="mode-json-button"
-                  onClick={() => setEditorMode("json")}
+                  onClick={() => engine.setEditorMode("json")}
                   style={{ fontWeight: editorMode === "json" ? 700 : 400 }}
                 >
                   Raw JSON Editor
@@ -447,11 +287,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                 <button
                   type="button"
                   data-testid="reset-example-button"
-                  onClick={() => {
-                    if (detail.request_example) {
-                      setDraft(createPredictionDraftFromExample(detail.request_example));
-                    }
-                  }}
+                  onClick={engine.resetToExample}
                 >
                   Reset to Example
                 </button>
@@ -514,7 +350,12 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                     <div>
                       <p style={{ margin: "0 0 8px 0", fontSize: 12, color: "#475569" }}>
                         Bound context: endpoint <code>{detail.endpoint_id}</code>, schema{" "}
-                        <code>{prepared?.supported ? (prepared.expectedSchemaVersion ?? "unspecified") : "unspecified"}</code> (read-only).
+                        <code>
+                          {prepared?.supported
+                            ? (prepared.expectedSchemaVersion ?? "unspecified")
+                            : "unspecified"}
+                        </code>{" "}
+                        (read-only).
                       </p>
                       {instancesArray.map((_inst, idx) => (
                         <fieldset
@@ -558,14 +399,11 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                                       type="checkbox"
                                       checked={Boolean(currentVal)}
                                       onChange={(e) =>
-                                        setDraft(
-                                          updateDraftInstanceField(
-                                            draft,
-                                            idx,
-                                            basicForm.instanceWrapperKey,
-                                            field.name,
-                                            e.target.checked,
-                                          ),
+                                        engine.updateInstanceField(
+                                          idx,
+                                          basicForm.instanceWrapperKey,
+                                          field.name,
+                                          e.target.checked,
                                         )
                                       }
                                     />
@@ -587,14 +425,11 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                                         if (selected === undefined) {
                                           return;
                                         }
-                                        setDraft(
-                                          updateDraftInstanceField(
-                                            draft,
-                                            idx,
-                                            basicForm.instanceWrapperKey,
-                                            field.name,
-                                            selected,
-                                          ),
+                                        engine.updateInstanceField(
+                                          idx,
+                                          basicForm.instanceWrapperKey,
+                                          field.name,
+                                          selected,
                                         );
                                       }}
                                     >
@@ -606,7 +441,10 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                                         </option>
                                       )}
                                       {field.enumValues.map((opt, optIdx) => (
-                                        <option key={`${optIdx}-${String(opt)}`} value={String(optIdx)}>
+                                        <option
+                                          key={`${optIdx}-${String(opt)}`}
+                                          value={String(optIdx)}
+                                        >
                                           {String(opt)}
                                         </option>
                                       ))}
@@ -631,37 +469,27 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                                         const raw = e.target.value;
                                         if (field.type === "number" || field.type === "integer") {
                                           if (raw.trim() === "") {
-                                            // Keep invalid empty value as string so validator catches it instead of coercing to 0/null.
-                                            setDraft(
-                                              updateDraftInstanceField(
-                                                draft,
-                                                idx,
-                                                basicForm.instanceWrapperKey,
-                                                field.name,
-                                                raw,
-                                              ),
-                                            );
-                                            return;
-                                          }
-                                          const num = Number(raw);
-                                          setDraft(
-                                            updateDraftInstanceField(
-                                              draft,
-                                              idx,
-                                              basicForm.instanceWrapperKey,
-                                              field.name,
-                                              Number.isFinite(num) ? num : raw,
-                                            ),
-                                          );
-                                        } else {
-                                          setDraft(
-                                            updateDraftInstanceField(
-                                              draft,
+                                            engine.updateInstanceField(
                                               idx,
                                               basicForm.instanceWrapperKey,
                                               field.name,
                                               raw,
-                                            ),
+                                            );
+                                            return;
+                                          }
+                                          const num = Number(raw);
+                                          engine.updateInstanceField(
+                                            idx,
+                                            basicForm.instanceWrapperKey,
+                                            field.name,
+                                            Number.isFinite(num) ? num : raw,
+                                          );
+                                        } else {
+                                          engine.updateInstanceField(
+                                            idx,
+                                            basicForm.instanceWrapperKey,
+                                            field.name,
+                                            raw,
                                           );
                                         }
                                       }}
@@ -675,7 +503,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                             <button
                               type="button"
                               data-testid={`remove-instance-${idx}`}
-                              onClick={() => setDraft(removeDraftInstance(draft, idx))}
+                              onClick={() => engine.removeInstance(idx)}
                               style={{ marginTop: 6, fontSize: 12 }}
                             >
                               Remove Instance
@@ -683,19 +511,16 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                           )}
                         </fieldset>
                       ))}
-                      {instancesArray.length < basicForm.maxItems &&
-                        instancesArray.length > 0 && (
-                          <button
-                            type="button"
-                            data-testid="add-instance-button"
-                            onClick={() =>
-                              setDraft(appendDraftInstance(draft, instancesArray[0]))
-                            }
-                            style={{ fontSize: 12 }}
-                          >
-                            Add Instance
-                          </button>
-                        )}
+                      {instancesArray.length < basicForm.maxItems && instancesArray.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="add-instance-button"
+                          onClick={() => engine.appendInstance(instancesArray[0])}
+                          style={{ fontSize: 12 }}
+                        >
+                          Add Instance
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -714,7 +539,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                     data-testid="raw-json-editor"
                     rows={12}
                     value={draft.rawText}
-                    onChange={(e) => setDraft(updateDraftFromRawText(e.target.value))}
+                    onChange={(e) => engine.updateRawText(e.target.value)}
                     style={{
                       width: "100%",
                       fontFamily: "ui-monospace, SFMono-Regular, monospace",
@@ -733,10 +558,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                     {evaluated.exceedsByteLimit ? "(EXCEEDS LIMIT)" : "(within limit)"}
                   </div>
                   <div data-testid="validation-status">
-                    Validation:{" "}
-                    <code>
-                      {evaluated.canSubmit ? "valid" : "invalid"}
-                    </code>
+                    Validation: <code>{evaluated.canSubmit ? "valid" : "invalid"}</code>
                   </div>
                   {evaluated.validationErrors.length > 0 && (
                     <ul
@@ -806,12 +628,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                       <button
                         type="button"
                         data-testid="retry-detail-refresh-button"
-                        onClick={() =>
-                          void triggerStaleDetailRefresh(
-                            runtime.sessionManager.getSnapshot().epoch,
-                            submitSeqRef.current,
-                          )
-                        }
+                        onClick={() => void engine.retryStaleRefresh()}
                         style={{ marginLeft: 8 }}
                       >
                         Retry Detail Refresh
@@ -826,7 +643,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                       <button
                         type="button"
                         data-testid="acknowledge-refreshed-contract-button"
-                        onClick={() => setStaleState("fresh")}
+                        onClick={engine.acknowledgeRefreshedContract}
                         style={{ marginLeft: 8 }}
                       >
                         Acknowledge Refreshed Contract
@@ -840,7 +657,7 @@ export function PredictionSpikePanel(props: PredictionSpikePanelProps) {
                 type="button"
                 data-testid="submit-prediction-button"
                 disabled={!canSubmit}
-                onClick={() => void handleSubmitPrediction()}
+                onClick={() => void engine.submitPrediction()}
                 style={{
                   padding: "6px 14px",
                   borderRadius: 4,
