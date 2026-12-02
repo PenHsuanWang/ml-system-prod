@@ -104,5 +104,13 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(ebmSpec).toContain("throw new Error");
     expect(ingestionSpec).toContain("INGESTION_SOURCES");
     expect(ingestionSpec).toContain("throw new Error");
+    // B2-F05: Preserve volatile memory-only session across multi-source loop (only 1 initial page.goto,
+    // authenticated SPA navigation via nav-link-studio-sources, multi-source EBM requirement, and
+    // authoritative detail readiness before observation).
+    const gotoMatches = ingestionSpec.match(/\bpage\.goto\s*\(/g) ?? [];
+    expect(gotoMatches.length).toBe(1);
+    expect(ingestionSpec).toContain("nav-link-studio-sources");
+    expect(ingestionSpec).toContain("INGESTION_ALLOW_SINGLE_SOURCE_SMOKE");
+    expect(ingestionSpec).toContain("job-detail-terminality-badge");
   }, 15_000);
 });

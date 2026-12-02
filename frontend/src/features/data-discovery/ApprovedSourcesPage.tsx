@@ -1,10 +1,13 @@
 /**
  * FE07-T02 & FE07-T03: Approved Data Sources Discovery & Immutable Source Version Inspection
- * (`/studio/sources`), integrated with explicit FE07-T04 Ingestion Submission.
+ * (`/studio/sources`), integrated with explicit FE07-T04 Ingestion Submission (hardened for
+ * B2-F01 & B2-F02).
  *
  * Uses `GET /mgmt/api/v1/ingestion/available-sources` (`ml:ingest` / `ingestion-submit`), NOT
- * administrative source listing (`ml:source:manage`). Full source registration, editing,
- * enabling/disabling, and credential administration remain operator-controlled / outside B2.
+ * administrative source listing (`ml:source:manage`). Enforces synchronous authorization gating
+ * on confirmed 403 / capability loss, preserves distinct temporary-failure labeling without
+ * implying verified admission, and retains volatile same-session unresolved submission recovery
+ * across source transitions.
  */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,6 +18,7 @@ import type {
   AvailableSourceItem,
   AvailableSourcePageResponse,
 } from "../../api/management/client";
+import { useCapabilities } from "../../app/CapabilitiesContext";
 import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
@@ -28,6 +32,7 @@ import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQ
 import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
 import {
   Button,
+  ConfirmDialog,
   ErrorState,
   ForbiddenState,
   LoadingState,
@@ -42,7 +47,10 @@ import {
   extractApprovedSourceLimits,
   formatByteCount,
 } from "../ingestion/ingestionDomain";
-import { IngestionSubmitForm } from "../ingestion/IngestionSubmitForm";
+import {
+  IngestionSubmitForm,
+  type UnresolvedIngestionSubmission,
+} from "../ingestion/IngestionSubmitForm";
 
 export interface ApprovedSourcesPageProps {
   readonly runtime: FrontendRuntime;
@@ -52,12 +60,13 @@ export interface ApprovedSourcesPageProps {
 const DEFAULT_SOURCES_LIMIT = 50;
 const SOURCES_LIMIT_OPTIONS = [25, 50, 100] as const;
 
-function sourceRowKey(item: AvailableSourceItem): string {
+function sourceRowKey(item: Pick<AvailableSourceItem, "source_id" | "version">): string {
   return `${item.source_id}::${item.version}`;
 }
 
 export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   const { runtime, session } = props;
+  const capabilities = useCapabilities();
   const queryClient = useQueryClient();
   const principal = session.principal;
 
@@ -65,6 +74,14 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   const [offset, setOffset] = useState<number>(0);
   const [pageFilter, setPageFilter] = useState<string>("");
   const [selectedSourceKey, setSelectedSourceKey] = useState<string | null>(null);
+  // Last authorized selected source in this session epoch, retained ONLY during temporary discovery
+  // failures with explicit "unverified" labeling; cleared immediately on 403 or session change.
+  const [lastAuthorizedSelection, setLastAuthorizedSelection] =
+    useState<AvailableSourceItem | null>(null);
+  // Volatile session-scoped unresolved admission recovery record (B2-F01).
+  const [unresolvedSubmission, setUnresolvedSubmission] =
+    useState<UnresolvedIngestionSubmission | null>(null);
+  const [abandonBannerDialogOpen, setAbandonBannerDialogOpen] = useState<boolean>(false);
 
   const scopePrefix = useMemo(
     () =>
@@ -92,12 +109,21 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     }
   }, [queryClient, scopePrefix]);
 
-  // Reset selections on session epoch / principal change.
+  // Strict session/tenant/principal isolation: clear all volatile selections and recovery records.
   useEffect(() => {
     setOffset(0);
     setPageFilter("");
     setSelectedSourceKey(null);
+    setLastAuthorizedSelection(null);
+    setUnresolvedSubmission(null);
+    setAbandonBannerDialogOpen(false);
   }, [session.epoch, principal?.tenant_id, principal?.user_id]);
+
+  const capabilityRevoked =
+    capabilities.management.status === "forbidden" ||
+    capabilities.management.status === "empty" ||
+    (capabilities.management.status === "available" &&
+      !capabilities.hasCapability("management", "ingestion-submit"));
 
   const sourcesQuery = useQuery<{
     readonly raw: AvailableSourcePageResponse;
@@ -113,7 +139,10 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           [limit, offset],
         )
       : ["anonymous", "available-sources"],
-    enabled: session.status === "authenticated" && principal !== null,
+    enabled:
+      session.status === "authenticated" &&
+      principal !== null &&
+      !capabilityRevoked,
     queryFn: async ({ signal }) => {
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
@@ -131,19 +160,25 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     ? normalizeApiFailure(sourcesQuery.error, { service: "management", operationKind: "read" })
     : null;
 
-  // Scoped cache eviction on confirmed 403 authorization loss without clearing unrelated queries.
+  // Synchronous authoritative visibility gates (B2-F02):
+  const isAuthorizationDenied = capabilityRevoked || failure?.status === 403;
+  const isTemporaryFailure = !isAuthorizationDenied && failure !== null;
+
+  // Reconcile affected protected query cache on confirmed authorization denial without clearing
+  // unrelated Management or Prediction Gateway queries.
   useEffect(() => {
-    if (failure?.status === 403) {
+    if (isAuthorizationDenied) {
       setSelectedSourceKey(null);
+      setLastAuthorizedSelection(null);
       clearAvailableSourcesCache();
     }
-  }, [failure?.status, clearAvailableSourcesCache]);
+  }, [isAuthorizationDenied, clearAvailableSourcesCache]);
 
   const interpreted:
     | { readonly ok: true; readonly page: InterpretedPage<AvailableSourceItem> }
     | { readonly ok: false; readonly message: string }
     | null = useMemo(() => {
-    if (!sourcesQuery.data) return null;
+    if (isAuthorizationDenied || !sourcesQuery.data) return null;
     try {
       return {
         ok: true,
@@ -158,9 +193,9 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
             : "Available sources pagination response violated the filtered-offset contract.",
       };
     }
-  }, [sourcesQuery.data, offset]);
+  }, [isAuthorizationDenied, sourcesQuery.data, offset]);
 
-  const loadedItems = interpreted?.ok ? interpreted.page.items : [];
+  const loadedItems = !isAuthorizationDenied && interpreted?.ok ? interpreted.page.items : [];
   const normalizedFilter = pageFilter.trim().toLowerCase();
   const visibleRows = useMemo(() => {
     if (!normalizedFilter) return loadedItems;
@@ -174,10 +209,34 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     );
   }, [loadedItems, normalizedFilter]);
 
-  const selectedSource = useMemo(() => {
-    if (!selectedSourceKey) return null;
+  // Authoritative selected source:
+  // - Synchronously `null` on confirmed 403 / capability loss (never renders stale source/form).
+  // - On healthy read, strictly matched against the current authoritative page.
+  // - On temporary failure (503/504/network), retains last authorized observation ONLY with
+  //   explicit "unverified" labeling and new submissions disabled.
+  const selectedSourceFromPage = useMemo(() => {
+    if (isAuthorizationDenied || isTemporaryFailure || !selectedSourceKey) {
+      return null;
+    }
     return loadedItems.find((item) => sourceRowKey(item) === selectedSourceKey) ?? null;
-  }, [loadedItems, selectedSourceKey]);
+  }, [isAuthorizationDenied, isTemporaryFailure, loadedItems, selectedSourceKey]);
+
+  useEffect(() => {
+    if (selectedSourceFromPage) {
+      setLastAuthorizedSelection(selectedSourceFromPage);
+    } else if (!isTemporaryFailure) {
+      setLastAuthorizedSelection(null);
+    }
+  }, [selectedSourceFromPage, isTemporaryFailure]);
+
+  const selectedSource: AvailableSourceItem | null = isAuthorizationDenied
+    ? null
+    : isTemporaryFailure
+      ? lastAuthorizedSelection &&
+        selectedSourceKey === sourceRowKey(lastAuthorizedSelection)
+        ? lastAuthorizedSelection
+        : null
+      : selectedSourceFromPage;
 
   const selectedLimits = useMemo(
     () => (selectedSource ? extractApprovedSourceLimits(selectedSource) : null),
@@ -187,6 +246,25 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   const nextOffset =
     interpreted?.ok && interpreted.page.continuation.kind === "offset"
       ? interpreted.page.continuation.nextOffset
+      : null;
+
+  const handleSelectSource = (item: AvailableSourceItem) => {
+    setSelectedSourceKey(sourceRowKey(item));
+    setLastAuthorizedSelection(item);
+  };
+
+  const handleResumeUnresolved = () => {
+    if (!unresolvedSubmission || isAuthorizationDenied) return;
+    setSelectedSourceKey(sourceRowKey(unresolvedSubmission.source));
+    setLastAuthorizedSelection(unresolvedSubmission.source);
+  };
+
+  const crossSourceUnresolved =
+    !isAuthorizationDenied &&
+    unresolvedSubmission !== null &&
+    (selectedSource === null ||
+      `${selectedSource.source_id}@${selectedSource.version}` !== unresolvedSubmission.sourceKey)
+      ? unresolvedSubmission
       : null;
 
   const columns: readonly ResourceTableColumn<AvailableSourceItem>[] = [
@@ -225,7 +303,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           <Button
             size="sm"
             variant={isSelected ? "primary" : "secondary"}
-            onClick={() => setSelectedSourceKey(key)}
+            onClick={() => handleSelectSource(row)}
             data-testid={`select-source-${row.source_id}-${row.version}`}
           >
             {isSelected ? "Selected" : "Inspect & Ingest"}
@@ -245,6 +323,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           <div style={{ display: "flex", gap: 8 }}>
             <Button
               onClick={() => void sourcesQuery.refetch()}
+              disabled={capabilityRevoked}
               data-testid="sources-refresh-button"
             >
               Refresh
@@ -256,58 +335,100 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
         }
       />
 
-      {/* Loaded-page filter bar */}
-      <section className="ml-card" style={{ marginBottom: 16 }}>
+      {/* Cross-source unresolved ambiguous admission banner (B2-F01) */}
+      {crossSourceUnresolved && (
         <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 12,
-            alignItems: "flex-end",
-            justifyContent: "space-between",
-          }}
+          className="ml-notice ml-notice-warn"
+          style={{ marginBottom: 16 }}
+          role="status"
+          data-testid="unresolved-admission-banner"
         >
-          <div style={{ flex: "1 1 260px" }}>
-            <label
-              htmlFor="sources-loaded-filter"
-              style={{ display: "block", fontSize: 12, fontWeight: 600, marginBottom: 4 }}
-            >
-              Filter loaded sources (current page only)
-            </label>
-            <input
-              id="sources-loaded-filter"
-              className="ml-input"
-              placeholder="Filter current page by source_id, version, adapter, or schema..."
-              value={pageFilter}
-              onChange={(e) => setPageFilter(e.target.value)}
-              data-testid="sources-page-filter-input"
-            />
+          <div style={{ marginBottom: 6 }}>
+            <strong>Unresolved Ingestion Admission Preserved:</strong>{" "}
+            <code>{crossSourceUnresolved.sourceKey}</code> has an uncertain admission outcome under{" "}
+            <code>Idempotency-Key</code>{" "}
+            <code data-testid="unresolved-banner-key">
+              {crossSourceUnresolved.intent.idempotencyKey}
+            </code>
+            . {crossSourceUnresolved.reason}
           </div>
-          <div style={{ fontSize: 12 }} className="ml-muted">
-            Client-side filtering applies only to the currently loaded page (no global catalog
-            totals are inferred).
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={handleResumeUnresolved}
+              data-testid="unresolved-banner-resume"
+            >
+              Return to {crossSourceUnresolved.sourceKey} for Same-Key Recovery
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => setAbandonBannerDialogOpen(true)}
+              data-testid="unresolved-banner-abandon"
+            >
+              Abandon Recovery (Backend Job May Exist)
+            </Button>
           </div>
         </div>
-      </section>
+      )}
 
-      {sourcesQuery.isPending ? (
+      {/* Loaded-page filter bar */}
+      {!isAuthorizationDenied && (
+        <section className="ml-card" style={{ marginBottom: 16 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 12,
+              alignItems: "flex-end",
+              justifyContent: "space-between",
+            }}
+          >
+            <div style={{ flex: "1 1 260px" }}>
+              <label
+                htmlFor="sources-loaded-filter"
+                style={{ display: "block", fontSize: 12, fontWeight: 600, marginBottom: 4 }}
+              >
+                Filter loaded sources (current page only)
+              </label>
+              <input
+                id="sources-loaded-filter"
+                className="ml-input"
+                placeholder="Filter current page by source_id, version, adapter, or schema..."
+                value={pageFilter}
+                onChange={(e) => setPageFilter(e.target.value)}
+                data-testid="sources-page-filter-input"
+              />
+            </div>
+            <div style={{ fontSize: 12 }} className="ml-muted">
+              Client-side filtering applies only to the currently loaded page (no global catalog
+              totals are inferred).
+            </div>
+          </div>
+        </section>
+      )}
+
+      {isAuthorizationDenied ? (
+        <ForbiddenState
+          title="Approved Source Discovery Restricted"
+          message={
+            failure?.message ??
+            "Required Management capability (ingestion-submit) is not granted for this account."
+          }
+          failure={failure}
+          fallbackTo="/studio"
+          fallbackLabel="Return to Studio Overview"
+          testId="sources-error"
+        />
+      ) : sourcesQuery.isPending ? (
         <LoadingState
           message="Loading approved ingestion source versions..."
           testId="sources-loading"
         />
       ) : failure ? (
-        failure.status === 403 ? (
-          <ForbiddenState
-            title="Approved Source Discovery Restricted"
-            message={failure.message}
-            failure={failure}
-            fallbackTo="/studio"
-            fallbackLabel="Return to Studio Overview"
-            testId="sources-error"
-          />
-        ) : failure.outcome === "unavailable" || failure.status === 404 ? (
+        failure.outcome === "unavailable" || failure.status === 404 ? (
           <UnavailableState
-            title="Ingestion Source Discovery Unavailable"
+            title="Ingestion Source Discovery Temporarily Unavailable"
             message={failure.message}
             failure={failure}
             onRetry={() => void sourcesQuery.refetch()}
@@ -414,32 +535,71 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
       )}
 
       {/* FE07-T03: Selected Source Version Inspection + FE07-T04: Explicit Ingestion Submission */}
-      {selectedSource && selectedLimits && (
+      {selectedSource && selectedLimits && !isAuthorizationDenied && (
         <div style={{ marginTop: 16 }} data-testid="source-inspection-panel">
           <ResourceDetailLayout
             title={`Source Version Inspection: ${selectedSource.source_id}@${selectedSource.version}`}
             summaryBanner={
-              <div className="ml-notice ml-notice-info" style={{ fontSize: 13 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                  <StatusIndicator label="Explicitly Selected Immutable Version" tone="ok" />
-                  <span className="ml-muted">
-                    Backend revalidates admission at submission time.
-                  </span>
+              isTemporaryFailure ? (
+                <div
+                  className="ml-notice ml-notice-warn"
+                  style={{ fontSize: 13 }}
+                  data-testid="source-unverified-observation-notice"
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                    <StatusIndicator
+                      label="Last Authorized Observation · Admission Unverified"
+                      tone="warn"
+                    />
+                  </div>
+                  Approved-source discovery is currently unavailable. This metadata reflects your
+                  last authorized observation in this session and does not verify current backend
+                  admission. New ingestion submissions are disabled until refresh succeeds; existing
+                  same-key recovery remains available if an admission was ambiguous.
                 </div>
-                <strong>Identity &amp; Provenance Distinctions:</strong>{" "}
-                <code>source_id</code> identifies the source family; <code>version</code> pins an
-                immutable approved source configuration; upstream <code>source_revision</code> is
-                observed during extraction; <code>snapshot_id</code> identifies a published raw
-                snapshot; and <code>manifest_digest</code> cryptographically binds the published raw
-                snapshot manifest.
-              </div>
+              ) : (
+                <div className="ml-notice ml-notice-info" style={{ fontSize: 13 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                    <StatusIndicator label="Explicitly Selected Immutable Version" tone="ok" />
+                    <span className="ml-muted">
+                      Backend revalidates admission at submission time.
+                    </span>
+                  </div>
+                  <strong>Identity &amp; Provenance Distinctions:</strong>{" "}
+                  <code>source_id</code> identifies the source family; <code>version</code> pins an
+                  immutable approved source configuration; upstream <code>source_revision</code> is
+                  observed during extraction; <code>snapshot_id</code> identifies a published raw
+                  snapshot; and <code>manifest_digest</code> cryptographically binds the published
+                  raw snapshot manifest.
+                </div>
+              )
             }
             metadata={[
-              { label: "Source ID", value: <code>{selectedSource.source_id}</code>, testId: "inspect-source-id" },
-              { label: "Immutable Version", value: <code>{selectedSource.version}</code>, testId: "inspect-source-version" },
-              { label: "Adapter Type", value: <code>{selectedSource.adapter_type}</code>, testId: "inspect-adapter-type" },
-              { label: "Data Format", value: <code>{selectedSource.data_format}</code>, testId: "inspect-data-format" },
-              { label: "Raw Schema Version", value: <code>{selectedSource.schema_version}</code>, testId: "inspect-schema-version" },
+              {
+                label: "Source ID",
+                value: <code>{selectedSource.source_id}</code>,
+                testId: "inspect-source-id",
+              },
+              {
+                label: "Immutable Version",
+                value: <code>{selectedSource.version}</code>,
+                testId: "inspect-source-version",
+              },
+              {
+                label: "Adapter Type",
+                value: <code>{selectedSource.adapter_type}</code>,
+                testId: "inspect-adapter-type",
+              },
+              {
+                label: "Data Format",
+                value: <code>{selectedSource.data_format}</code>,
+                testId: "inspect-data-format",
+              },
+              {
+                label: "Raw Schema Version",
+                value: <code>{selectedSource.schema_version}</code>,
+                testId: "inspect-schema-version",
+              },
               {
                 label: "Approved max_bytes",
                 value: <code>{formatByteCount(selectedLimits.max_bytes)}</code>,
@@ -476,7 +636,10 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
             actions={
               <Button
                 size="sm"
-                onClick={() => setSelectedSourceKey(null)}
+                onClick={() => {
+                  setSelectedSourceKey(null);
+                  setLastAuthorizedSelection(null);
+                }}
                 data-testid="source-clear-selection"
               >
                 Clear Selection
@@ -488,6 +651,9 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
               runtime={runtime}
               session={session}
               source={selectedSource}
+              allowNewSubmission={!isTemporaryFailure && !isAuthorizationDenied}
+              unresolvedSubmission={unresolvedSubmission}
+              onUnresolvedSubmissionChange={setUnresolvedSubmission}
             />
           </ResourceDetailLayout>
         </div>
@@ -508,6 +674,20 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           immutable source version.
         </p>
       </section>
+
+      <ConfirmDialog
+        open={abandonBannerDialogOpen}
+        title="Abandon Unresolved Admission Recovery?"
+        description="A durable ingestion job may already have been admitted on the backend under the preserved Idempotency-Key. Abandoning recovery discards this key without checking or cancelling any backend job. Inspect Ingestion Jobs if you are unsure."
+        confirmLabel="Abandon Recovery"
+        cancelLabel="Keep Preserved Key"
+        destructive
+        onConfirm={() => {
+          setUnresolvedSubmission(null);
+          setAbandonBannerDialogOpen(false);
+        }}
+        onCancel={() => setAbandonBannerDialogOpen(false)}
+      />
     </div>
   );
 }

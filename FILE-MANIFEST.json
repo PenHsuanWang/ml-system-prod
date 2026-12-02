@@ -824,8 +824,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 13213,
-      "sha256": "53d01aa20ff968d563b3f328c7b2ec8146a8d4535683561165da84e36fff5726"
+      "bytes": 14921,
+      "sha256": "8f1e078e28fb51ba925a1116dcfed6b5591cf64133c832f0f812bf86553e7058"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -949,8 +949,8 @@
     },
     {
       "path": "frontend/e2e/data-ingestion-qualification.spec.ts",
-      "bytes": 5929,
-      "sha256": "f8d55e81c8e33ad04f60d48b2d74a4f75984235f8f7a785a011e0c9c9f859ed6"
+      "bytes": 9393,
+      "sha256": "38aa3e55c94493fa0a73b3f5fce8808d26a439826ac34fcd0941694e7f77dfb1"
     },
     {
       "path": "frontend/e2e/ebm-portal-qualification.spec.ts",
@@ -1019,8 +1019,8 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 32400,
-      "sha256": "4d8469023d8eecf2903562adc56949c9bd4de950bc66ae4fab30dfd4a474aa08"
+      "bytes": 38399,
+      "sha256": "ce4970b644554b3e639c48a3a2c17399cc6db26764a28ee3939d92a4190f8bc6"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1069,28 +1069,28 @@
     },
     {
       "path": "frontend/src/features/data-discovery/ApprovedSourcesPage.tsx",
-      "bytes": 18989,
-      "sha256": "6aea66e06ecac237753c4e8304cc148ca8a9f450dbff1e1b901dc72bfe0b2f4c"
+      "bytes": 26479,
+      "sha256": "ecafc158c8e8737a525ca2d4ebcb81050f181ab6798b21f980569e2988d4369a"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 40261,
-      "sha256": "2d55c2c405293245f09a325d34366e4772918825ba41404a8a8f020bc3ed4892"
+      "bytes": 40632,
+      "sha256": "2833b11be2ad03eab4c0c88bb4370ea02b2e7838f11ff95318f2756d8cf51630"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobDetail.tsx",
-      "bytes": 34122,
-      "sha256": "64e475b662b9f95dfe9e9d562f73aa2e71ace25818033853c4484b52d4df66d9"
+      "bytes": 38019,
+      "sha256": "322cabc01078a09852f6b1c1c962b51333032fa32d93af8aa8a87efb370f3789"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobsPage.tsx",
-      "bytes": 18653,
-      "sha256": "9dee8579d2222246caf3ce25ef25a41bd44bca8eb1a456eb5558ba1e031b2d3d"
+      "bytes": 18680,
+      "sha256": "d337f8f630fb9dd470a0e9b571d58f79468f8e5fe32a33af67adef6d1dd516ef"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionSubmitForm.tsx",
-      "bytes": 21558,
-      "sha256": "a5e61890e587164df41cff258e31b8030025f07fb3663a1bb37e4455e037636d"
+      "bytes": 30726,
+      "sha256": "2261e28e6875c72c016cb5fcfca5542e04981745a6789db3befb9dbbf497f075"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionDomain.ts",
@@ -1169,13 +1169,13 @@
     },
     {
       "path": "frontend/src/features/snapshots/RawSnapshotsPage.tsx",
-      "bytes": 17735,
-      "sha256": "34425a344cf4030c940edd4488ee33baade304ff59f57f81ec0aa2ff7d424b60"
+      "bytes": 17762,
+      "sha256": "1f3994daf9ae253ed569d31d250fa1d2c6ed763b160c075e5808822d40412c9a"
     },
     {
       "path": "frontend/src/features/snapshots/snapshotHandoff.ts",
-      "bytes": 2274,
-      "sha256": "a6f59926efd1878ea3d82a95b86e9abbebb9b93e38a8510bb7a41cd7fdbb054b"
+      "bytes": 3433,
+      "sha256": "050e35bcee2a568b5523e1a24abdf3b4f82980becc463e3658793bf053482f31"
     },
     {
       "path": "frontend/src/main.tsx",
@@ -1314,13 +1314,13 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 21859,
-      "sha256": "8911f1073ed7e5edc0fd0707125cfe9a1037d51476010e13e83469585867395e"
+      "bytes": 28913,
+      "sha256": "0ce9cec070b133a419d6dbccd09a8f93c5df6b357009760aced592e7203e27db"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 43561,
-      "sha256": "7690cd8f28c8f56d693906111da771bd584f65e3417d9658d1f031998b6da85f"
+      "bytes": 64181,
+      "sha256": "6eda7b442f387cca63461111b15ae5b0dbb5c6d28b8893c044801ac142d8fd8b"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
@@ -1334,8 +1334,8 @@
     },
     {
       "path": "frontend/tests/portalAcceptanceProfiles.test.ts",
-      "bytes": 4663,
-      "sha256": "1ef833023be1c88a1d76e741ac8ff97614e0d11ced61ecd043601685a0096e16"
+      "bytes": 5248,
+      "sha256": "5a72b433ee856742b5f21848bd79d570969361d04808377d51238642c4172c1a"
     },
     {
       "path": "frontend/tests/portalBehavior.test.tsx",

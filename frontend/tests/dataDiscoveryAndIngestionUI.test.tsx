@@ -1134,4 +1134,416 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       "Published Raw Snapshot Not Found",
     );
   });
+
+  it("B2-F01: fences stale submission lock on source transition (Submit A -> switch to B -> Submit B -> A settles late) and preserves same-key recovery for A", async () => {
+    activeDom = installMiniDom();
+    const submitted: Array<{ key: string; body: { source_id: string; source_version: string; max_records?: number } }> = [];
+    const resolvers: Array<(res: Response) => void> = [];
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.includes("/api/v1/ingestion/available-sources")) {
+        return jsonRes({ items: SYNTHETIC_SOURCES, limit: 50, next_offset: null, has_more: false });
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs") && init?.method === "POST") {
+        const headers = new Headers(init.headers);
+        const key = headers.get("Idempotency-Key") ?? "";
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          source_id: string;
+          source_version: string;
+          max_records?: number;
+        };
+        submitted.push({ key, body });
+        return await new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        });
+      }
+      return jsonRes({});
+    });
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/sources">
+            <QueryClientProvider client={activeRuntime!.queryCache.getSnapshot().client}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={session}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["ingestion-submit", "snapshot-read"])}
+              >
+                <ApprovedSourcesPage runtime={activeRuntime!} session={session} />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
+
+    // 1. Select A (c2-fdc@v1), narrow max_records=250, and submit A (held in flight)
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "250");
+    const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(1);
+    expect(submitted[0]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 250 } });
+
+    // 2. Switch to source B (c2-wafer@v1) while A is in flight -> A preserved in volatile recovery banner!
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+    expect(findByTestId(activeDom!.container, "inspect-source-id")!.textContent).toBe("c2-wafer");
+
+    // 3. Submit B (held in flight), then resolve A late -> A MUST NOT unlock B or mutate B's state!
+    const keyB = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+    expect(keyB).not.toBe(keyA);
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(2);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+
+    // Resolve stale A late
+    await act(async () => {
+      resolvers[0]!(jsonRes(makeJob({ job_id: "job-late-a", source_id: "c2-fdc" }), 202, "r-late-a"));
+    });
+    // B MUST STILL BE LOCKED and duplicate submit on B MUST BE IGNORED
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-admitted")).toBeNull();
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(2);
+
+    // 4. Resolve B cleanly -> B admits
+    await act(async () => {
+      resolvers[1]!(jsonRes(makeJob({ job_id: "job-b-ok", source_id: "c2-wafer" }), 202, "r-b-ok"));
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
+    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-b-ok");
+
+    // 5. Resume recovery for A via banner -> restores exact original keyA and payload (max_records=250)
+    await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null);
+    expect(findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent).toBe(keyA);
+
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    expect(submitted.length).toBe(3);
+    expect(submitted[2]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 250 } });
+    await act(async () => {
+      resolvers[2]!(jsonRes(makeJob({ job_id: "job-a-recovered", source_id: "c2-fdc" }), 202, "r-a-rec"));
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
+    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-a-recovered");
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+  });
+
+  it("B2-F02: hides selected source synchronously on 403, distinguishes temporary 503 with unverified label, requires fresh GET after permission restore, and preserves unrelated queries", async () => {
+    activeDom = installMiniDom();
+    let mode: "ok" | "temp503" | "forbidden403" | "holdRestore" = "ok";
+    let releaseRestored: ((res: Response) => void) | null = null;
+
+    activeRuntime = await createAuthedRuntime(async (url) => {
+      if (url.includes("/api/v1/ingestion/available-sources")) {
+        if (mode === "temp503") {
+          return jsonRes(
+            { code: "DEPENDENCY_UNAVAILABLE", message: "Source store temporarily unavailable", request_id: "r-503", retryable: false },
+            503,
+            "r-503",
+          );
+        }
+        if (mode === "forbidden403") {
+          return jsonRes(
+            { code: "FORBIDDEN", message: "ml:ingest revoked", request_id: "r-403", retryable: false },
+            403,
+            "r-403",
+          );
+        }
+        if (mode === "holdRestore") {
+          return await new Promise<Response>((resolve) => {
+            releaseRestored = resolve;
+          });
+        }
+        return jsonRes({ items: SYNTHETIC_SOURCES, limit: 50, next_offset: null, has_more: false });
+      }
+      return jsonRes({});
+    });
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    const unrelatedKey = buildProtectedQueryKeyFromPrincipal(
+      CONTRACT_BUILD_METADATA.deployment_profile,
+      session.epoch,
+      session.principal!,
+      "management",
+      "overview-datasets",
+      [10],
+    );
+    const unrelatedPayload = { items: [{ dataset_id: "ds-preserved" }] };
+    function UnrelatedObserver(): null {
+      useQuery({ queryKey: unrelatedKey, queryFn: async () => unrelatedPayload, staleTime: 60_000 });
+      return null;
+    }
+
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/sources">
+            <QueryClientProvider client={queryClient}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={session}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["ingestion-submit", "snapshot-read"])}
+              >
+                <UnrelatedObserver />
+                <ApprovedSourcesPage runtime={activeRuntime!} session={session} />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+
+    // 1. Authorized discovery and selection
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "source-inspection-panel") !== null);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(false);
+
+    // 2. Temporary 503 failure while source is selected -> labeled unverified, new submit disabled
+    mode = "temp503";
+    await clickNode(findByTestId(activeDom!.container, "sources-refresh-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "source-unverified-observation-notice") !== null);
+    expect(findByTestId(activeDom!.container, "sources-error")!.textContent).toContain("Temporarily Unavailable");
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(queryClient.getQueryData(unrelatedKey)).toEqual(unrelatedPayload);
+
+    // 3. Confirmed 403 denial -> immediately hides inspection panel & submit form, clears available-sources data
+    mode = "forbidden403";
+    await clickNode(findByTestId(activeDom!.container, "sources-refresh-button")!);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "sources-error")?.textContent.includes(
+          "Approved Source Discovery Restricted",
+        ) ?? false,
+    );
+    expect(findByTestId(activeDom!.container, "source-inspection-panel")).toBeNull();
+    expect(findByTestId(activeDom!.container, "ingestion-submit-form")).toBeNull();
+    expect(
+      queryClient.getQueryData(
+        buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          session.epoch,
+          session.principal!,
+          "management",
+          "available-sources",
+          [50, 0],
+        ),
+      ),
+    ).toBeUndefined();
+    expect(queryClient.getQueryData(unrelatedKey)).toEqual(unrelatedPayload);
+
+    // 4. Same-session permission restoration -> no stale source renders until fresh GET resolves
+    mode = "holdRestore";
+    await clickNode(findByTestId(activeDom!.container, "sources-refresh-button")!);
+    await waitForCondition(() => releaseRestored !== null);
+    expect(findByTestId(activeDom!.container, "source-inspection-panel")).toBeNull();
+    expect(findByTestId(activeDom!.container, "approved-sources-table")).toBeNull();
+
+    await act(async () => {
+      releaseRestored!(jsonRes({ items: SYNTHETIC_SOURCES, limit: 50, next_offset: null, has_more: false }));
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "approved-sources-table") !== null);
+    expect(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")).not.toBeNull();
+  });
+
+  it("B2-F03 & B2-F04: cancellation 202 followed by 503/403 readback keeps reread gate, switching jobs fences late cancel cleanup, and result 403/invalid digest never builds handoff", async () => {
+    activeDom = installMiniDom();
+    let jobAGetMode: "ok" | "fail503" | "fail403" | "published" = "ok";
+    let resultMode: "badDigest" | "ok" | "fail403" = "badDigest";
+    let holdCancelJobA = false;
+    let holdCancelJobB = false;
+    let releaseCancelA: ((res: Response) => void) | null = null;
+    let releaseCancelB: ((res: Response) => void) | null = null;
+    let cancelBCount = 0;
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.endsWith("/api/v1/ingestion/jobs/job-a/cancel") && init?.method === "POST") {
+        if (holdCancelJobA) {
+          return await new Promise<Response>((resolve) => {
+            releaseCancelA = resolve;
+          });
+        }
+        return jsonRes(makeJob({ job_id: "job-a", state: "ACQUIRING", cancel_requested: true }), 202, "r-ca-202");
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-b/cancel") && init?.method === "POST") {
+        cancelBCount += 1;
+        if (holdCancelJobB) {
+          return await new Promise<Response>((resolve) => {
+            releaseCancelB = resolve;
+          });
+        }
+        return jsonRes(makeJob({ job_id: "job-b", state: "CANCELLED", cancel_requested: true }), 202, "r-cb-202");
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-a/result")) {
+        if (resultMode === "badDigest") {
+          return jsonRes(makeSnapshot({ job_id: "job-a", snapshot_id: "snap-pub-a", manifest_digest: "NOT-SHA256" }));
+        }
+        if (resultMode === "fail403") {
+          return jsonRes(
+            { code: "FORBIDDEN", message: "Result read revoked", request_id: "r-res-403", retryable: false },
+            403,
+            "r-res-403",
+          );
+        }
+        return jsonRes(makeSnapshot({ job_id: "job-a", snapshot_id: "snap-pub-a" }));
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-a")) {
+        if (jobAGetMode === "fail503") {
+          return jsonRes(
+            { code: "DEPENDENCY_UNAVAILABLE", message: "Status store unavailable", request_id: "r-get-503", retryable: false },
+            503,
+            "r-get-503",
+          );
+        }
+        if (jobAGetMode === "fail403") {
+          return jsonRes(
+            { code: "FORBIDDEN", message: "Job read revoked", request_id: "r-get-403", retryable: false },
+            403,
+            "r-get-403",
+          );
+        }
+        if (jobAGetMode === "published") {
+          return jsonRes(makeJob({ job_id: "job-a", state: "PUBLISHED", snapshot_id: "snap-pub-a" }));
+        }
+        return jsonRes(makeJob({ job_id: "job-a", state: "ACQUIRING", snapshot_id: "snap-pub-a" }));
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-b")) {
+        return jsonRes(makeJob({ job_id: "job-b", state: "ACQUIRING", snapshot_id: "snap-pub-b" }));
+      }
+      return jsonRes({});
+    });
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+
+    const renderJob = async (targetJobId: string) => {
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <RouterProvider initialPath={`/studio/ingestion/jobs/${targetJobId}`}>
+              <QueryClientProvider client={queryClient}>
+                <CapabilitiesProvider
+                  runtime={activeRuntime!}
+                  session={session}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCapabilities(["snapshot-read", "ingestion-submit"])}
+                >
+                  <IngestionJobDetail runtime={activeRuntime!} session={session} jobId={targetJobId} />
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+    };
+
+    // 1. B2-F03 Case 1: HTTP 202 cancel followed by HTTP 503 status readback retains reread gate!
+    await renderJob("job-a");
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-cancel-button") !== null);
+    jobAGetMode = "fail503";
+    await clickNode(findByTestId(activeDom!.container, "ingestion-cancel-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-detail-error") !== null);
+    expect(findByTestId(activeDom!.container, "job-cancel-accepted")).toBeNull();
+
+    // 2. B2-F03 Case 3: Subsequent successful authoritative status recovery clears reread gate
+    jobAGetMode = "ok";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-cancel-button") !== null);
+    expect(findByTestId(activeDom!.container, "ingestion-cancel-button")!.disabled).toBe(false);
+
+    // 3. B2-F03 Case 2: HTTP 202 followed by HTTP 403 readback renders ForbiddenState without false success
+    jobAGetMode = "fail403";
+    await clickNode(findByTestId(activeDom!.container, "ingestion-cancel-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-detail-error") !== null);
+    expect(findByTestId(activeDom!.container, "job-detail-error")!.textContent).toContain(
+      "Ingestion Job Access Restricted",
+    );
+    expect(findByTestId(activeDom!.container, "job-cancel-accepted")).toBeNull();
+
+    // 4. B2-F03 Cases 4 & 5: Switching jobs during active cancel & late A completion cannot unlock active B
+    jobAGetMode = "ok";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-cancel-button") !== null);
+    holdCancelJobA = true;
+    await clickNode(findByTestId(activeDom!.container, "ingestion-cancel-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => releaseCancelA !== null);
+
+    // Switch to job-b and start cancel on job-b (held)
+    await renderJob("job-b");
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-cancel-button") !== null);
+    holdCancelJobB = true;
+    await clickNode(findByTestId(activeDom!.container, "ingestion-cancel-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => releaseCancelB !== null);
+    expect(cancelBCount).toBe(1);
+
+    // Resolve stale job-a cancel late -> MUST NOT unlock job-b or allow duplicate cancel on job-b!
+    await act(async () => {
+      releaseCancelA!(
+        jsonRes(makeJob({ job_id: "job-a", state: "CANCELLED", cancel_requested: true }), 202, "r-late-ca"),
+      );
+    });
+    expect(findByTestId(activeDom!.container, "ingestion-cancel-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "job-cancel-accepted")).toBeNull();
+
+    // Finish job-b cleanly
+    await act(async () => {
+      releaseCancelB!(
+        jsonRes(makeJob({ job_id: "job-b", state: "CANCELLED", cancel_requested: true }), 202, "r-cb-done"),
+      );
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-cancel-accepted") !== null);
+
+    // 5. B2-F04 UI: Malformed manifest digest blocks handoff; subsequent 403 on result strips cached snapshot
+    jobAGetMode = "published";
+    resultMode = "badDigest";
+    await renderJob("job-a");
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-result-error") !== null);
+    expect(findByTestId(activeDom!.container, "job-result-published")).toBeNull();
+
+    resultMode = "ok";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-result-published") !== null);
+
+    resultMode = "fail403";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-result-error") !== null);
+    expect(findByTestId(activeDom!.container, "job-result-published")).toBeNull();
+    expect(
+      queryClient.getQueryData(
+        buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          session.epoch,
+          session.principal!,
+          "management",
+          "ingestion-job-result",
+          ["job-a"],
+        ),
+      ),
+    ).toBeUndefined();
+  });
 });

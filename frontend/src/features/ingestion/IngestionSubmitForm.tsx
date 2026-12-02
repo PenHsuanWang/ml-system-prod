@@ -1,18 +1,19 @@
 /**
- * FE07-T04: Explicit Ingestion Job Submission Form with durable Idempotency-Key safety.
+ * FE07-T04: Explicit Ingestion Job Submission Form with mutation ownership fencing and durable
+ * Idempotency-Key recovery (hardened for B2-F01 & B2-F04).
  *
  * Enforces:
  * - Narrowing-only optional extraction limits (`max_bytes`, `max_records`, `timeout_seconds`)
  *   against both hard backend bounds and the selected approved source's configured budget.
- * - Synchronous in-flight submission lock preventing concurrent duplicate requests.
- * - Stable `Idempotency-Key` preservation across ambiguous failures (`outcome === "unknown"`),
- *   using shared `createIdempotentSubmissionIntent` / `evaluateIdempotentReplay` so unchanged
- *   requests can be recovered explicitly with the original key while changed requests cannot
- *   silently reuse it.
- * - Explicit `409 IDEMPOTENCY_CONFLICT` and `400 SOURCE_REJECTED` handling without automatic
- *   key regeneration or source substitution.
- * - Truthful HTTP 202 admission semantics (admitted !== completed; preallocated snapshot_id !== published).
- * - Session-epoch fencing and unmount abort cleanup.
+ * - Monotonic per-mutation ownership token (`activeMutationIdRef`): only the currently owned
+ *   request may update completion state or release the submission lock (`finally` fenced).
+ * - Preserves the exact original `Idempotency-Key` and canonical payload in volatile session
+ *   memory whenever admission remains uncertain (timeout, 5xx, network, post-admission response/URL
+ *   validation failure, or source transition while a request is in flight).
+ * - Never silently discards an unresolved ambiguous admission on source transition; abandoning
+ *   recovery requires explicit user confirmation explaining that a backend job may already exist.
+ * - Clears all volatile state immediately on session epoch, tenant, or principal change.
+ * - Zero browser storage persistence (`localStorage` / `sessionStorage` / `IndexedDB`).
  */
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -33,7 +34,13 @@ import {
   type IdempotentSubmissionIntent,
   type ReplayAuthorityContext,
 } from "../../shared/retry/retryPolicy";
-import { Button, DiagnosticReference, FieldPrimitive, StatusIndicator } from "../../shared/ui";
+import {
+  Button,
+  ConfirmDialog,
+  DiagnosticReference,
+  FieldPrimitive,
+  StatusIndicator,
+} from "../../shared/ui";
 import {
   extractApprovedSourceLimits,
   formatByteCount,
@@ -43,10 +50,28 @@ import {
   type IngestionLimitDraft,
 } from "./ingestionDomain";
 
+export interface UnresolvedIngestionSubmission {
+  readonly source: AvailableSourceItem;
+  readonly sourceKey: string;
+  readonly draft: IngestionLimitDraft;
+  readonly intent: IdempotentSubmissionIntent;
+  readonly reason: string;
+  readonly failure: ApiFailure | null;
+}
+
 export interface IngestionSubmitFormProps {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly source: AvailableSourceItem;
+  /**
+   * False during temporary discovery failures when current source admission is unverified.
+   * Blocks new submissions while preserving explicit same-key recovery for an existing
+   * unresolved ambiguous admission (B2-F01 / B2-F02).
+   */
+  readonly allowNewSubmission?: boolean;
+  /** Optional volatile session-scoped unresolved submission lifted by parent page. */
+  readonly unresolvedSubmission?: UnresolvedIngestionSubmission | null;
+  readonly onUnresolvedSubmissionChange?: (next: UnresolvedIngestionSubmission | null) => void;
   readonly onJobAdmitted?: (job: IngestionJobMetadataResponse, requestId: string | null) => void;
 }
 
@@ -56,53 +81,170 @@ const EMPTY_DRAFT: IngestionLimitDraft = {
   timeoutSeconds: "",
 };
 
+function makeSourceKey(source: Pick<AvailableSourceItem, "source_id" | "version">): string {
+  return `${source.source_id}@${source.version}`;
+}
+
 export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
-  const { runtime, session, source, onJobAdmitted } = props;
+  const {
+    runtime,
+    session,
+    source,
+    allowNewSubmission = true,
+    unresolvedSubmission: externalUnresolved,
+    onUnresolvedSubmissionChange,
+    onJobAdmitted,
+  } = props;
   const queryClient = useQueryClient();
   const principal = session.principal;
 
-  const sourceKey = `${source.source_id}@${source.version}`;
+  const sourceKey = makeSourceKey(source);
+  const sessionScopeKey = `${session.epoch}::${principal?.tenant_id ?? ""}::${principal?.user_id ?? ""}`;
   const approvedLimits = useMemo(() => extractApprovedSourceLimits(source), [source]);
 
-  const [draft, setDraft] = useState<IngestionLimitDraft>(EMPTY_DRAFT);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
-    generateIngestionIdempotencyKey(),
+  const [internalUnresolved, setInternalUnresolved] =
+    useState<UnresolvedIngestionSubmission | null>(null);
+  const isExternallyManaged = onUnresolvedSubmissionChange !== undefined;
+  const unresolved = isExternallyManaged ? (externalUnresolved ?? null) : internalUnresolved;
+  const setUnresolved = (next: UnresolvedIngestionSubmission | null) => {
+    if (isExternallyManaged) {
+      onUnresolvedSubmissionChange(next);
+    } else {
+      setInternalUnresolved(next);
+    }
+  };
+
+  const matchingUnresolved =
+    unresolved !== null && unresolved.sourceKey === sourceKey ? unresolved : null;
+  const ambiguousIntent: IdempotentSubmissionIntent | null = matchingUnresolved?.intent ?? null;
+
+  const [draft, setDraft] = useState<IngestionLimitDraft>(
+    () => matchingUnresolved?.draft ?? EMPTY_DRAFT,
   );
-  const [ambiguousIntent, setAmbiguousIntent] = useState<IdempotentSubmissionIntent | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(
+    () => matchingUnresolved?.intent.idempotencyKey ?? generateIngestionIdempotencyKey(),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [admitted, setAdmitted] = useState<{
     readonly job: IngestionJobMetadataResponse;
     readonly requestId: string | null;
     readonly replayedOriginalKey: boolean;
   } | null>(null);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const [failure, setFailure] = useState<ApiFailure | null>(
+    () => matchingUnresolved?.failure ?? null,
+  );
+  const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
 
-  const inFlightRef = useRef(false);
+  // Per-mutation ownership refs (B2-F01): only the currently owned mutationId may release the lock
+  // or write completion state. Late settled/aborted requests cannot release a newer request's lock.
+  const nextMutationIdRef = useRef<number>(0);
+  const activeMutationIdRef = useRef<number | null>(null);
+  const activeAttemptRef = useRef<{
+    readonly source: AvailableSourceItem;
+    readonly sourceKey: string;
+    readonly draft: IngestionLimitDraft;
+    readonly intent: IdempotentSubmissionIntent;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef<boolean>(true);
   const epochRef = useRef<number>(session.epoch);
-  epochRef.current = session.epoch;
+  const sessionScopeRef = useRef<string>(sessionScopeKey);
+  const prevSessionScopeRef = useRef<string>(sessionScopeKey);
+  const prevSourceKeyRef = useRef<string>(sourceKey);
+  const unresolvedRef = useRef<UnresolvedIngestionSubmission | null>(unresolved);
+  const setUnresolvedRef = useRef(setUnresolved);
 
-  // Reset form state and abort any active request when selected source or session epoch changes.
+  epochRef.current = session.epoch;
+  sessionScopeRef.current = sessionScopeKey;
+  unresolvedRef.current = unresolved;
+  setUnresolvedRef.current = setUnresolved;
+
+  // Track mount status across React <StrictMode> replay.
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      activeMutationIdRef.current = null;
+      activeAttemptRef.current = null;
+    };
+  }, []);
+
+  // Strict session/tenant/principal isolation: epoch or identity transitions immediately abort and
+  // discard all volatile submission/recovery state.
+  useEffect(() => {
+    if (prevSessionScopeRef.current === sessionScopeKey) {
+      return;
+    }
+    prevSessionScopeRef.current = sessionScopeKey;
+    prevSourceKeyRef.current = sourceKey;
     abortRef.current?.abort();
     abortRef.current = null;
-    inFlightRef.current = false;
+    activeMutationIdRef.current = null;
+    activeAttemptRef.current = null;
     setSubmitting(false);
     setDraft(EMPTY_DRAFT);
     setIdempotencyKey(generateIngestionIdempotencyKey());
-    setAmbiguousIntent(null);
+    setUnresolvedRef.current(null);
     setAdmitted(null);
     setFailure(null);
-  }, [sourceKey, session.epoch, principal?.tenant_id, principal?.user_id]);
+    setAbandonDialogOpen(false);
+  }, [sessionScopeKey, sourceKey]);
 
-  // Abort on unmount.
+  // Source transitions within the SAME authenticated session NEVER silently discard an active or
+  // unresolved ambiguous admission (B2-F01).
   useEffect(() => {
-    return () => {
+    if (prevSourceKeyRef.current === sourceKey) {
+      return;
+    }
+    prevSourceKeyRef.current = sourceKey;
+
+    // If a submission for the previous source was still in flight, abort the frontend HTTP request
+    // (fencing its late completion via activeMutationIdRef) AND record it as an unresolved ambiguous
+    // admission because aborting in the browser does not prove the backend did not admit the job.
+    if (activeMutationIdRef.current !== null && activeAttemptRef.current !== null) {
+      const interrupted = activeAttemptRef.current;
       abortRef.current?.abort();
       abortRef.current = null;
-      inFlightRef.current = false;
-    };
-  }, []);
+      activeMutationIdRef.current = null;
+      activeAttemptRef.current = null;
+      setSubmitting(false);
+      setUnresolvedRef.current({
+        source: interrupted.source,
+        sourceKey: interrupted.sourceKey,
+        draft: interrupted.draft,
+        intent: interrupted.intent,
+        reason:
+          "Source selection changed while HTTP submission was in flight. Aborting the browser request does not prove the backend did not durably admit an ingestion job.",
+        failure: null,
+      });
+    }
+
+    const existingForNext =
+      unresolvedRef.current !== null && unresolvedRef.current.sourceKey === sourceKey
+        ? unresolvedRef.current
+        : null;
+
+    if (existingForNext) {
+      setDraft(existingForNext.draft);
+      setIdempotencyKey(existingForNext.intent.idempotencyKey);
+      setFailure(existingForNext.failure);
+    } else {
+      setDraft(EMPTY_DRAFT);
+      setIdempotencyKey(generateIngestionIdempotencyKey());
+      setFailure(null);
+    }
+    setAdmitted(null);
+    setAbandonDialogOpen(false);
+  }, [sourceKey]);
+
+  // Synchronize draft & key if parent restores an unresolved recovery for this source.
+  useEffect(() => {
+    if (matchingUnresolved) {
+      setIdempotencyKey(matchingUnresolved.intent.idempotencyKey);
+    }
+  }, [matchingUnresolved]);
 
   const validation = useMemo(
     () => validateIngestionSubmitDraft(source, draft),
@@ -140,24 +282,29 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     failure !== null && (failure.status === 409 || failure.code === "IDEMPOTENCY_CONFLICT");
 
   const startFreshSubmission = () => {
-    if (inFlightRef.current) return;
+    if (activeMutationIdRef.current !== null) return;
     setIdempotencyKey(generateIngestionIdempotencyKey());
-    setAmbiguousIntent(null);
+    if (matchingUnresolved) {
+      setUnresolved(null);
+    }
     setAdmitted(null);
     setFailure(null);
+    setAbandonDialogOpen(false);
   };
 
   const executeSubmission = async (useAmbiguousOriginalKey: boolean) => {
-    if (inFlightRef.current || !validation.valid || !currentAuthority) {
+    if (activeMutationIdRef.current !== null || !validation.valid || !currentAuthority) {
       return;
     }
     if (useAmbiguousOriginalKey) {
       if (!ambiguousIntent || !replayDecision?.allowed) {
         return;
       }
-    } else if (ambiguousIntent !== null) {
-      // Never submit an edited or unrecovered request while an ambiguous intent holds the key.
-      return;
+    } else {
+      if (ambiguousIntent !== null || !allowNewSubmission) {
+        // Never submit while an unresolved intent holds this source's key or while source admission is unverified.
+        return;
+      }
     }
 
     const keyToSend = useAmbiguousOriginalKey
@@ -173,12 +320,33 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
             validation.canonicalPayload,
           );
 
+    const mutationId = nextMutationIdRef.current + 1;
+    nextMutationIdRef.current = mutationId;
+    activeMutationIdRef.current = mutationId;
+
     const submittingEpoch = session.epoch;
+    const submittingScope = sessionScopeKey;
+    const submittingSource = source;
+    const submittingSourceKey = sourceKey;
+    const submittingDraft = draft;
+
     const controller = new AbortController();
     abortRef.current = controller;
-    inFlightRef.current = true;
+    activeAttemptRef.current = {
+      source: submittingSource,
+      sourceKey: submittingSourceKey,
+      draft: submittingDraft,
+      intent,
+    };
     setSubmitting(true);
     setFailure(null);
+
+    const isStillOwned = () =>
+      mountedRef.current &&
+      activeMutationIdRef.current === mutationId &&
+      epochRef.current === submittingEpoch &&
+      sessionScopeRef.current === submittingScope &&
+      !controller.signal.aborted;
 
     try {
       const response = await runtime.managementClient.submitIngestionJob(
@@ -186,11 +354,12 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         keyToSend,
         { signal: controller.signal },
       );
-      // Fence late response if session ended or rotated while in flight.
-      if (epochRef.current !== submittingEpoch || controller.signal.aborted) {
+      if (!isStillOwned()) {
         return;
       }
-      setAmbiguousIntent(null);
+      if (unresolvedRef.current?.sourceKey === submittingSourceKey) {
+        setUnresolved(null);
+      }
       setAdmitted({
         job: response.data,
         requestId: response.requestId,
@@ -212,7 +381,6 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
           });
         }
       });
-      // Also notify QueryClient if tests pass a custom QueryClientProvider.
       if (principal) {
         void queryClient.invalidateQueries({
           queryKey: [
@@ -228,7 +396,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       }
       onJobAdmitted?.(response.data, response.requestId);
     } catch (error) {
-      if (epochRef.current !== submittingEpoch || controller.signal.aborted) {
+      if (!isStillOwned()) {
         return;
       }
       const normalized = normalizeApiFailure(error, {
@@ -237,21 +405,46 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       });
       setFailure(normalized);
       if (normalized.outcome === "unknown") {
-        // Retain exact original key and canonical payload for explicit recovery.
-        setAmbiguousIntent(intent);
+        // Retain exact original key and canonical payload across timeouts, 5xx, network errors,
+        // AND post-admission response/URL validation failures (B2-F01 & B2-F04).
+        const isPostAdmissionValidation =
+          normalized.causeKind === "invalid_response" &&
+          normalized.status !== null &&
+          normalized.status >= 200 &&
+          normalized.status < 300;
+        setUnresolved({
+          source: submittingSource,
+          sourceKey: submittingSourceKey,
+          draft: submittingDraft,
+          intent,
+          reason: isPostAdmissionValidation
+            ? `HTTP ${normalized.status} reached the backend, but response validation failed (${normalized.code ?? "INVALID_RESPONSE"}). A durable job may already have been admitted; the original Idempotency-Key is preserved for safe recovery.`
+            : "The backend admission result could not be confirmed (timeout or transient failure). The original Idempotency-Key and exact payload are preserved for safe recovery.",
+          failure: normalized,
+        });
       } else if (normalized.status === 409) {
         // Keep the conflicting key visible and do NOT silently regenerate it.
-        setAmbiguousIntent(null);
+        if (unresolvedRef.current?.sourceKey === submittingSourceKey) {
+          setUnresolved(null);
+        }
       } else {
-        // Definitive rejection (400/403/404/422/429): clear ambiguous state; key remains visible.
-        setAmbiguousIntent(null);
+        // Definitive rejection (400/403/404/422/429 or pre-dispatch URL rejection).
+        if (unresolvedRef.current?.sourceKey === submittingSourceKey) {
+          setUnresolved(null);
+        }
       }
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      // Strictly fenced lock release: an older aborted/stale mutation can NEVER unlock a newer one.
+      if (activeMutationIdRef.current === mutationId) {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        activeMutationIdRef.current = null;
+        activeAttemptRef.current = null;
+        if (mountedRef.current) {
+          setSubmitting(false);
+        }
       }
-      inFlightRef.current = false;
-      setSubmitting(false);
     }
   };
 
@@ -285,6 +478,18 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
           testId="ingestion-submit-policy-badge"
         />
       </div>
+
+      {!allowNewSubmission && !ambiguousIntent && (
+        <div
+          className="ml-notice ml-notice-warn"
+          style={{ marginBottom: 12 }}
+          data-testid="ingestion-submit-unverified-blocked"
+        >
+          <strong>New Submission Paused:</strong> Current approved-source discovery is temporarily
+          unavailable, so this source&apos;s current admission has not been re-verified. Refresh
+          Approved Data Sources before starting a new submission.
+        </div>
+      )}
 
       <p className="ml-muted" style={{ fontSize: 13, marginTop: 0 }}>
         Submits <code>POST /mgmt/api/v1/ingestion/jobs</code> for{" "}
@@ -408,22 +613,19 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         </div>
 
         {/* Ambiguous failure recovery guidance */}
-        {ambiguousIntent && (
+        {ambiguousIntent && matchingUnresolved && (
           <div
             className="ml-notice ml-notice-warn"
             style={{ marginTop: 12 }}
             data-testid="ingestion-ambiguous-recovery"
           >
-            <strong>Ambiguous Admission Outcome:</strong> The backend admission result could not be
-            confirmed (timeout or transient failure). The original{" "}
-            <code>Idempotency-Key</code> (<code>{ambiguousIntent.idempotencyKey}</code>) and exact
-            payload have been preserved so you can safely recover the existing accepted job without
-            creating a duplicate.
+            <strong>Ambiguous Admission Outcome:</strong> {matchingUnresolved.reason} Preserved{" "}
+            <code>Idempotency-Key</code>: <code>{ambiguousIntent.idempotencyKey}</code>.
             {keyBlockedByDrift && replayDecision && !replayDecision.allowed && (
               <div style={{ marginTop: 6 }} data-testid="ingestion-key-drift-notice">
                 <strong>Payload Changed:</strong> {replayDecision.reason} Revert your changes to
-                recover with the original key, or click <em>Start Fresh Submission (New Key)</em>{" "}
-                for a distinct new submission.
+                recover with the original key, or explicitly abandon recovery to start a new
+                submission (a backend job may already exist for the original key).
               </div>
             )}
           </div>
@@ -447,7 +649,13 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                   ? "Idempotency Conflict (HTTP 409)"
                   : failure.status === 400 && failure.code === "SOURCE_REJECTED"
                     ? "Approved Source No Longer Eligible (Backend Rejected)"
-                    : "Ingestion Submission Failed"}
+                    : failure.outcome === "unknown" &&
+                        failure.causeKind === "invalid_response" &&
+                        failure.status !== null &&
+                        failure.status >= 200 &&
+                        failure.status < 300
+                      ? "Post-Admission Response Validation Failed (Admission Uncertain)"
+                      : "Ingestion Submission Failed"}
                 :
               </strong>{" "}
               {failure.message}
@@ -544,10 +752,10 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                 </Button>
                 <Button
                   disabled={submitting}
-                  onClick={startFreshSubmission}
-                  data-testid="ingestion-new-key-button"
+                  onClick={() => setAbandonDialogOpen(true)}
+                  data-testid="ingestion-abandon-recovery-button"
                 >
-                  Start Fresh Submission (New Key)
+                  Abandon Recovery &amp; Start New Key
                 </Button>
               </>
             ) : (
@@ -555,7 +763,12 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={submitting || !validation.valid || isIdempotencyConflict}
+                  disabled={
+                    submitting ||
+                    !validation.valid ||
+                    isIdempotencyConflict ||
+                    !allowNewSubmission
+                  }
                   data-testid="ingestion-submit-button"
                 >
                   {submitting ? "Submitting Ingestion..." : "Submit Ingestion"}
@@ -574,6 +787,17 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
           </div>
         )}
       </form>
+
+      <ConfirmDialog
+        open={abandonDialogOpen}
+        title="Abandon Unresolved Admission Recovery?"
+        description="A durable ingestion job may already have been admitted on the backend under the preserved Idempotency-Key. Abandoning recovery discards this key and starts a new distinct submission key without checking or cancelling any backend job. Inspect Ingestion Jobs if you are unsure."
+        confirmLabel="Abandon Recovery & Generate New Key"
+        cancelLabel="Keep Preserved Key"
+        destructive
+        onConfirm={startFreshSubmission}
+        onCancel={() => setAbandonDialogOpen(false)}
+      />
     </section>
   );
 }

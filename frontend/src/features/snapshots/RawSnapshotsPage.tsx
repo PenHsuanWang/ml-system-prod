@@ -172,7 +172,7 @@ export function RawSnapshotsPage(props: RawSnapshotsPageProps) {
     | { readonly ok: true; readonly page: InterpretedPage<RawSnapshotMetadataResponse> }
     | { readonly ok: false; readonly message: string }
     | null = useMemo(() => {
-    if (!snapshotsQuery.data) return null;
+    if (failure?.status === 403 || !snapshotsQuery.data) return null;
     try {
       return {
         ok: true,

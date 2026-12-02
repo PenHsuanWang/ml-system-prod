@@ -12,7 +12,9 @@ import {
   assertValidResourceIdentifier,
   resolveTrustedIngestionJobResultUrl,
   resolveTrustedIngestionJobStatusUrl,
+  UrlResolutionError,
 } from "../src/api/transport/urlResolver";
+import { normalizeApiFailure } from "../src/shared/errors/apiFailure";
 import {
   canNavigateSidebarRoute,
   evaluateRouteAccess,
@@ -578,6 +580,191 @@ describe("B2-V09..V10, V12..V14, V21..V22, V26, V30: Pagination, limits, polling
       expect(() =>
         resolveTrustedIngestionJobResultUrl("/mgmt/api/v1/ingestion/jobs/j2/result", "j1", undefined, ORIGIN),
       ).toThrow();
+    } finally {
+      sessionManager.dispose();
+    }
+  });
+
+  it("B2-F04: validates post-admission source identity, unsafe advertised URLs, published snapshot identity, and 64-char SHA-256 digests", async () => {
+    let submitScenario: "sourceMismatch" | "unsafeUrl" = "sourceMismatch";
+    let resultScenario: "wrongSnapshot" | "wrongSourceVersion" | "badDigest" | "valid" = "wrongSnapshot";
+
+    const { client, sessionManager } = await createAuthedClient((url, init) => {
+      if (url.endsWith("/api/v1/ingestion/jobs") && init?.method === "POST") {
+        if (submitScenario === "sourceMismatch") {
+          return jsonRes(
+            {
+              job_id: "job-admit-1",
+              state: "QUEUED",
+              revision: 1,
+              source_id: "c2-wafer", // mismatched! submitted c2-fdc
+              source_version: "v1",
+              attempt_id: null,
+              attempt_count: 0,
+              snapshot_id: "snap-pre-1",
+              created_at: 1768435200,
+              deadline: 1768435800,
+              cancel_requested: false,
+              error_code: null,
+              status_url: "/mgmt/api/v1/ingestion/jobs/job-admit-1",
+              result_url: "/mgmt/api/v1/ingestion/jobs/job-admit-1/result",
+            },
+            202,
+            "req-post-mismatch",
+          );
+        }
+        return jsonRes(
+          {
+            job_id: "job-admit-2",
+            state: "QUEUED",
+            revision: 1,
+            source_id: "c2-fdc",
+            source_version: "v1",
+            attempt_id: null,
+            attempt_count: 0,
+            snapshot_id: "snap-pre-2",
+            created_at: 1768435200,
+            deadline: 1768435800,
+            cancel_requested: false,
+            error_code: null,
+            status_url: "https://evil.example/mgmt/api/v1/ingestion/jobs/job-admit-2",
+            result_url: "/mgmt/api/v1/ingestion/jobs/job-admit-2/result",
+          },
+          202,
+          "req-post-unsafe-url",
+        );
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-pub-1/result")) {
+        const base = {
+          snapshot_id: "snap-pub-1",
+          job_id: "job-pub-1",
+          source_id: "c2-fdc",
+          source_version: "v1",
+          source_configuration_digest: "1".repeat(64),
+          content_digest: "2".repeat(64),
+          manifest_digest: "3".repeat(64),
+          data_format: "jsonl",
+          schema_version: "raw-json-object-v1",
+          size_bytes: 1024,
+          record_count: 20,
+          created_at: 1768435260,
+          source_revision: "sha256:rev1",
+        };
+        if (resultScenario === "wrongSnapshot") {
+          return jsonRes({ ...base, snapshot_id: "snap-different" });
+        }
+        if (resultScenario === "wrongSourceVersion") {
+          return jsonRes({ ...base, source_version: "v2" });
+        }
+        if (resultScenario === "badDigest") {
+          return jsonRes({ ...base, manifest_digest: "NOT-A-VALID-SHA256-HEX" });
+        }
+        return jsonRes(base);
+      }
+      return jsonRes({});
+    });
+
+    try {
+      // Pre-dispatch invalid key throws UrlResolutionError -> outcome="rejected", status=null
+      let preErr: unknown = null;
+      try {
+        await client.submitIngestionJob({ source_id: "c2-fdc", source_version: "v1" }, "bad key with spaces");
+      } catch (err) {
+        preErr = err;
+      }
+      expect(preErr).toBeInstanceOf(UrlResolutionError);
+      const preNormalized = normalizeApiFailure(preErr, {
+        service: "management",
+        operationKind: "mutation",
+      });
+      expect(preNormalized.outcome).toBe("rejected");
+      expect(preNormalized.status).toBeNull();
+
+      // Post-admission mismatched source_id -> outcome="unknown", status=202, code="ADMITTED_SOURCE_MISMATCH"
+      submitScenario = "sourceMismatch";
+      let mismatchErr: unknown = null;
+      try {
+        await client.submitIngestionJob({ source_id: "c2-fdc", source_version: "v1" }, "ingest-key-f04-1");
+      } catch (err) {
+        mismatchErr = err;
+      }
+      const mismatchNormalized = normalizeApiFailure(mismatchErr, {
+        service: "management",
+        operationKind: "mutation",
+      });
+      expect(mismatchNormalized.outcome).toBe("unknown");
+      expect(mismatchNormalized.status).toBe(202);
+      expect(mismatchNormalized.code).toBe("ADMITTED_SOURCE_MISMATCH");
+      expect(mismatchNormalized.requestId).toBe("req-post-mismatch");
+
+      // Post-admission unsafe advertised URL -> outcome="unknown", status=202 (never treated as pre-dispatch!)
+      submitScenario = "unsafeUrl";
+      let unsafeUrlErr: unknown = null;
+      try {
+        await client.submitIngestionJob({ source_id: "c2-fdc", source_version: "v1" }, "ingest-key-f04-2");
+      } catch (err) {
+        unsafeUrlErr = err;
+      }
+      const unsafeUrlNormalized = normalizeApiFailure(unsafeUrlErr, {
+        service: "management",
+        operationKind: "mutation",
+      });
+      expect(unsafeUrlNormalized.outcome).toBe("unknown");
+      expect(unsafeUrlNormalized.status).toBe(202);
+      expect(unsafeUrlNormalized.requestId).toBe("req-post-unsafe-url");
+
+      // Published result validation against authoritative observed job metadata
+      resultScenario = "wrongSnapshot";
+      await expect(
+        client.getIngestionJobResult("job-pub-1", {
+          expectedSnapshotId: "snap-pub-1",
+          expectedSourceId: "c2-fdc",
+          expectedSourceVersion: "v1",
+        }),
+      ).rejects.toThrow(/snapshot ID/i);
+
+      resultScenario = "wrongSourceVersion";
+      await expect(
+        client.getIngestionJobResult("job-pub-1", {
+          expectedSnapshotId: "snap-pub-1",
+          expectedSourceId: "c2-fdc",
+          expectedSourceVersion: "v1",
+        }),
+      ).rejects.toThrow(/source identity/i);
+
+      resultScenario = "badDigest";
+      await expect(
+        client.getIngestionJobResult("job-pub-1", {
+          expectedSnapshotId: "snap-pub-1",
+          expectedSourceId: "c2-fdc",
+          expectedSourceVersion: "v1",
+        }),
+      ).rejects.toThrow(/SHA-256/i);
+
+      // Valid result passes and builds exact handoff
+      resultScenario = "valid";
+      const validResult = await client.getIngestionJobResult("job-pub-1", {
+        expectedSnapshotId: "snap-pub-1",
+        expectedSourceId: "c2-fdc",
+        expectedSourceVersion: "v1",
+      });
+      const handoff = buildPublishedSnapshotHandoff(validResult.data);
+      expect(handoff.snapshot_id).toBe("snap-pub-1");
+      expect(handoff.manifest_digest).toBe("3".repeat(64));
+
+      // Handoff rejects malformed manifest_digest (short / uppercase / non-hex)
+      expect(() =>
+        buildPublishedSnapshotHandoff({
+          ...validResult.data,
+          manifest_digest: "A".repeat(64),
+        }),
+      ).toThrow(/SHA-256/i);
+      expect(() =>
+        buildPublishedSnapshotHandoff({
+          ...validResult.data,
+          manifest_digest: "deadbeef",
+        }),
+      ).toThrow(/SHA-256/i);
     } finally {
       sessionManager.dispose();
     }

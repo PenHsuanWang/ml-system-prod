@@ -594,21 +594,26 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     }
   };
 
-  const connectionsInterpreted = connectionsQuery.data
-    ? interpretCatalogPageSafe(connectionsQuery.data.raw, connOffset)
-    : null;
-  const catalogsInterpreted = catalogsQuery.data
-    ? interpretCatalogPageSafe(catalogsQuery.data.raw, catalogOffset)
-    : null;
-  const schemasInterpreted = schemasQuery.data
-    ? interpretCatalogPageSafe(schemasQuery.data.raw, schemaOffset)
-    : null;
-  const tablesInterpreted = tablesQuery.data
-    ? interpretCatalogPageSafe(tablesQuery.data.raw, tableOffset)
-    : null;
-  const columnsInterpreted = columnsQuery.data
-    ? interpretCatalogPageSafe(columnsQuery.data.raw, columnOffset)
-    : null;
+  const connectionsInterpreted =
+    connectionsFailure?.status === 403 || !connectionsQuery.data
+      ? null
+      : interpretCatalogPageSafe(connectionsQuery.data.raw, connOffset);
+  const catalogsInterpreted =
+    connectionsFailure?.status === 403 || catalogsFailure?.status === 403 || !catalogsQuery.data
+      ? null
+      : interpretCatalogPageSafe(catalogsQuery.data.raw, catalogOffset);
+  const schemasInterpreted =
+    connectionsFailure?.status === 403 || schemasFailure?.status === 403 || !schemasQuery.data
+      ? null
+      : interpretCatalogPageSafe(schemasQuery.data.raw, schemaOffset);
+  const tablesInterpreted =
+    connectionsFailure?.status === 403 || tablesFailure?.status === 403 || !tablesQuery.data
+      ? null
+      : interpretCatalogPageSafe(tablesQuery.data.raw, tableOffset);
+  const columnsInterpreted =
+    connectionsFailure?.status === 403 || columnsFailure?.status === 403 || !columnsQuery.data
+      ? null
+      : interpretCatalogPageSafe(columnsQuery.data.raw, columnOffset);
 
   const observedVersionDiscovery =
     columnsQuery.data?.raw.version_discovery ??

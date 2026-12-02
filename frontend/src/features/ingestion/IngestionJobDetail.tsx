@@ -100,7 +100,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const [cancelDialogOpen, setCancelDialogOpen] = useState<boolean>(false);
   const [cancelBusy, setCancelBusy] = useState<boolean>(false);
   const [cancelNotice, setCancelNotice] = useState<{
-    readonly kind: "accepted" | "conflict" | "error";
+    readonly kind: "accepted" | "readback_failed" | "conflict" | "error";
     readonly message: string;
     readonly requestId: string | null;
     readonly failure?: ApiFailure;
@@ -108,10 +108,12 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const [cancelNeedsReread, setCancelNeedsReread] = useState<boolean>(false);
   const [copiedHandoff, setCopiedHandoff] = useState<boolean>(false);
 
+  const mountedRef = useRef<boolean>(true);
   const observingRef = useRef<boolean>(autoObserve);
   const observationStartedAtRef = useRef<number>(Date.now());
   const advertisedStatusUrlRef = useRef<string | undefined>(undefined);
-  const cancelInFlightRef = useRef<boolean>(false);
+  const nextCancelIdRef = useRef<number>(0);
+  const activeCancelIdRef = useRef<number | null>(null);
   const cancelAbortRef = useRef<AbortController | null>(null);
   const epochRef = useRef<number>(session.epoch);
   const jobIdRef = useRef<string>(jobId);
@@ -158,11 +160,23 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     [queryClient, jobQueryKey],
   );
 
+  // Track mount status across React <StrictMode> replay.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      observingRef.current = false;
+      cancelAbortRef.current?.abort();
+      cancelAbortRef.current = null;
+      activeCancelIdRef.current = null;
+    };
+  }, []);
+
   // Reset state and cancel in-flight mutations on jobId or session change.
   useEffect(() => {
     cancelAbortRef.current?.abort();
     cancelAbortRef.current = null;
-    cancelInFlightRef.current = false;
+    activeCancelIdRef.current = null;
     advertisedStatusUrlRef.current = undefined;
     observingRef.current = autoObserve;
     observationStartedAtRef.current = Date.now();
@@ -177,7 +191,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       observingRef.current = false;
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
-      cancelInFlightRef.current = false;
+      activeCancelIdRef.current = null;
     };
   }, [jobId, session.epoch, principal?.tenant_id, principal?.user_id, autoObserve]);
 
@@ -338,6 +352,8 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   }, [jobFailure?.status, queryClient, jobQueryKey, resultQueryKey]);
 
   // Query 2: Publication Gate — ONLY fetch `/result` when authoritative state is PUBLISHED.
+  // Validates returned snapshot_id, job_id, source_id, source_version, and SHA-256 digests
+  // against the authoritative observed job (B2-F04).
   const isPublished = currentJob?.state === "PUBLISHED";
   const resultQuery = useQuery<ResultQueryData>({
     queryKey: resultQueryKey,
@@ -352,6 +368,15 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
           runtime.managementClient.getIngestionJobResult(jobId, {
             ...(currentJob?.result_url !== undefined
               ? { advertisedUrl: currentJob.result_url }
+              : {}),
+            ...(currentJob?.snapshot_id !== undefined
+              ? { expectedSnapshotId: currentJob.snapshot_id }
+              : {}),
+            ...(currentJob?.source_id !== undefined
+              ? { expectedSourceId: currentJob.source_id }
+              : {}),
+            ...(currentJob?.source_version !== undefined
+              ? { expectedSourceVersion: currentJob.source_version }
               : {}),
             signal: ctx.signal,
             timeoutMs: ctx.remainingMs,
@@ -369,7 +394,21 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     ? normalizeApiFailure(resultQuery.error, { service: "management", operationKind: "read" })
     : null;
 
-  const publishedSnapshot = resultQuery.data?.snapshot ?? null;
+  // Scoped eviction of cached publication result on confirmed 403/404 so revoked result data
+  // cannot resurface without a fresh authoritative GET /result (B2-F04).
+  useEffect(() => {
+    if (resultFailure?.status === 403 || resultFailure?.status === 404) {
+      void queryClient.cancelQueries({ queryKey: resultQueryKey, exact: true });
+      const cached = queryClient.getQueryCache().find({ queryKey: resultQueryKey, exact: true });
+      if (cached && cached.state.data !== undefined) {
+        cached.setState({ data: undefined, dataUpdatedAt: 0 });
+      }
+    }
+  }, [resultFailure?.status, queryClient, resultQueryKey]);
+
+  // Never render or construct handoff from stale/failed result or preallocated snapshot_id.
+  const publishedSnapshot =
+    !isPublished || resultFailure !== null ? null : (resultQuery.data?.snapshot ?? null);
   const handoff = useMemo(() => {
     if (!publishedSnapshot) return null;
     try {
@@ -393,12 +432,21 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   };
 
   const handleManualRefresh = async () => {
+    const targetJobId = jobId;
+    const targetEpoch = session.epoch;
     const refreshed = await jobQuery.refetch();
-    if (!refreshed.error) {
-      setCancelNeedsReread(false);
+    if (
+      !mountedRef.current ||
+      epochRef.current !== targetEpoch ||
+      jobIdRef.current !== targetJobId
+    ) {
+      return;
     }
-    if (refreshed.data?.job.state === "PUBLISHED") {
-      void resultQuery.refetch();
+    if (!refreshed.isError && !refreshed.error && refreshed.data) {
+      setCancelNeedsReread(false);
+      if (refreshed.data.job.state === "PUBLISHED") {
+        void resultQuery.refetch();
+      }
     }
   };
 
@@ -408,37 +456,79 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     !isTerminalIngestionJobState(currentJob.state);
 
   const handleConfirmCancel = async () => {
-    if (cancelInFlightRef.current || !currentJob) return;
+    // Re-verify current permission, non-terminal state, and exclusive lock at confirmation time (B2-F03).
+    if (
+      activeCancelIdRef.current !== null ||
+      !canRequestIngestionCancel(session) ||
+      !currentJob ||
+      isTerminalIngestionJobState(currentJob.state)
+    ) {
+      return;
+    }
+
+    const cancelId = nextCancelIdRef.current + 1;
+    nextCancelIdRef.current = cancelId;
+    activeCancelIdRef.current = cancelId;
+
     const targetJobId = jobId;
     const targetEpoch = session.epoch;
     const controller = new AbortController();
     cancelAbortRef.current = controller;
-    cancelInFlightRef.current = true;
     setCancelBusy(true);
     setCancelNotice(null);
+
+    const isCancelOwned = () =>
+      mountedRef.current &&
+      activeCancelIdRef.current === cancelId &&
+      epochRef.current === targetEpoch &&
+      jobIdRef.current === targetJobId &&
+      !controller.signal.aborted;
 
     try {
       const response = await runtime.managementClient.cancelIngestionJob(targetJobId, {
         signal: controller.signal,
       });
-      if (epochRef.current !== targetEpoch || jobIdRef.current !== targetJobId) {
+      if (!isCancelOwned()) {
         return;
       }
       setCancelDialogOpen(false);
+
       // Immediately reread authoritative job status after HTTP 202 acceptance.
       const reread = await jobQuery.refetch();
-      const observedState = reread.data?.job.state ?? response.data.state;
+      // Recheck ownership AFTER awaiting status readback (job switch or logout may have occurred).
+      if (!isCancelOwned()) {
+        return;
+      }
+
+      // Explicitly inspect refetch outcome; NEVER use stale cached data or mutation response to
+      // claim an authoritative readback succeeded (B2-F03).
+      if (reread.isError || reread.error || !reread.data) {
+        const readbackFailure = normalizeApiFailure(
+          reread.error ?? new Error("Authoritative status readback did not return job data"),
+          { service: "management", operationKind: "read" },
+        );
+        setCancelNeedsReread(true);
+        setCancelNotice({
+          kind: "readback_failed",
+          message: `Cancellation request was admitted (HTTP 202), but authoritative status readback failed (${readbackFailure.status ?? readbackFailure.code ?? "error"}: ${readbackFailure.message}). Do not assume the job has stopped; reread authoritative status before taking further action.`,
+          requestId: response.requestId,
+          failure: readbackFailure,
+        });
+        return;
+      }
+
+      const observedState = reread.data.job.state;
       setCancelNeedsReread(false);
       setCancelNotice({
         kind: "accepted",
         message:
           observedState === "CANCELLED"
             ? "Cancellation accepted (HTTP 202) and authoritative status readback confirmed state CANCELLED."
-            : `Cancellation request accepted (HTTP 202). Authoritative status readback reports state ${observedState} (cancel_requested=${String(reread.data?.job.cancel_requested ?? response.data.cancel_requested)}). Remote worker stop is not confirmed until state reaches CANCELLED.`,
+            : `Cancellation request accepted (HTTP 202). Authoritative status readback reports state ${observedState} (cancel_requested=${String(reread.data.job.cancel_requested)}). Remote worker stop is not confirmed until state reaches CANCELLED.`,
         requestId: response.requestId,
       });
     } catch (error) {
-      if (epochRef.current !== targetEpoch || jobIdRef.current !== targetJobId) {
+      if (!isCancelOwned()) {
         return;
       }
       const normalized = normalizeApiFailure(error, {
@@ -467,11 +557,16 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         });
       }
     } finally {
-      if (cancelAbortRef.current === controller) {
-        cancelAbortRef.current = null;
+      // Strictly fenced lock release: an older aborted/stale cancellation can NEVER unlock a newer one.
+      if (activeCancelIdRef.current === cancelId) {
+        if (cancelAbortRef.current === controller) {
+          cancelAbortRef.current = null;
+        }
+        activeCancelIdRef.current = null;
+        if (mountedRef.current) {
+          setCancelBusy(false);
+        }
       }
-      cancelInFlightRef.current = false;
-      setCancelBusy(false);
     }
   };
 
@@ -736,9 +831,11 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                 data-testid={
                   cancelNotice.kind === "conflict"
                     ? "job-cancel-conflict"
-                    : cancelNotice.kind === "accepted"
-                      ? "job-cancel-accepted"
-                      : "job-cancel-error"
+                    : cancelNotice.kind === "readback_failed"
+                      ? "job-cancel-readback-failed"
+                      : cancelNotice.kind === "accepted"
+                        ? "job-cancel-accepted"
+                        : "job-cancel-error"
                 }
               >
                 <div>{cancelNotice.message}</div>

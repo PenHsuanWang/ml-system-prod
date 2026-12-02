@@ -7,6 +7,14 @@
  */
 
 import type { RawSnapshotMetadataResponse } from "../../api/management/client";
+import { assertValidResourceIdentifier } from "../../api/transport/urlResolver";
+
+/** Backend SHA-256 hex digest contract (64 lowercase hexadecimal characters). */
+export const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+
+export function isValidSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && SHA256_HEX_PATTERN.test(value);
+}
 
 export interface PublishedSnapshotReference {
   readonly snapshot_id: string;
@@ -27,19 +35,35 @@ export interface PublishedSnapshotHandoff extends PublishedSnapshotReference {
 
 /**
  * Construct an immutable Dataset Workspace handoff reference from authoritative published
- * raw snapshot metadata. Fails closed if `snapshot_id` or `manifest_digest` is absent.
+ * raw snapshot metadata. Fails closed if `snapshot_id`, `manifest_digest` (64-char hex SHA-256),
+ * `content_digest`, `source_configuration_digest`, or core source identity fields are malformed.
  */
 export function buildPublishedSnapshotHandoff(
   snapshot: RawSnapshotMetadataResponse,
 ): PublishedSnapshotHandoff {
+  try {
+    assertValidResourceIdentifier(snapshot.snapshot_id, "Snapshot ID");
+    assertValidResourceIdentifier(snapshot.job_id, "Job ID");
+    assertValidResourceIdentifier(snapshot.source_id, "Source ID");
+    assertValidResourceIdentifier(snapshot.source_version, "Source version");
+  } catch (error) {
+    throw new Error(
+      error instanceof Error
+        ? `Cannot build Dataset Workspace handoff: ${error.message}`
+        : "Cannot build Dataset Workspace handoff: malformed publication identifier.",
+    );
+  }
+  if (!isValidSha256Hex(snapshot.manifest_digest)) {
+    throw new Error(
+      "Cannot build Dataset Workspace handoff: manifest_digest must be a 64-character lowercase SHA-256 hex digest.",
+    );
+  }
   if (
-    typeof snapshot.snapshot_id !== "string" ||
-    snapshot.snapshot_id.trim() === "" ||
-    typeof snapshot.manifest_digest !== "string" ||
-    snapshot.manifest_digest.trim() === ""
+    !isValidSha256Hex(snapshot.content_digest) ||
+    !isValidSha256Hex(snapshot.source_configuration_digest)
   ) {
     throw new Error(
-      "Cannot build Dataset Workspace handoff without authoritative snapshot_id and manifest_digest.",
+      "Cannot build Dataset Workspace handoff: content_digest and source_configuration_digest must be valid 64-character SHA-256 hex digests.",
     );
   }
   return Object.freeze({

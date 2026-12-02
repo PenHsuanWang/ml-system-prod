@@ -180,7 +180,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
     | { readonly ok: true; readonly page: InterpretedPage<IngestionJobMetadataResponse> }
     | { readonly ok: false; readonly message: string }
     | null = useMemo(() => {
-    if (!jobsQuery.data) return null;
+    if (failure?.status === 403 || !jobsQuery.data) return null;
     try {
       return {
         ok: true,
