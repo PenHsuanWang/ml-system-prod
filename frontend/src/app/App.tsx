@@ -30,6 +30,7 @@ import { LifecycleOverviewPage } from "../features/overview/LifecycleOverviewPag
 import {
   PortalCatalogPage,
   PortalEndpointDetailPage,
+  PortalEndpointPlaygroundPage,
 } from "../features/portal/PortalPages";
 import {
   DEFAULT_UI_FALLBACK_ROUTE,
@@ -208,6 +209,14 @@ function AuthenticatedShellView(props: {
       case "portal-endpoint-detail":
         return (
           <PortalEndpointDetailPage
+            runtime={runtime}
+            session={session}
+            endpointId={match.params["endpointId"]!}
+          />
+        );
+      case "portal-endpoint-playground":
+        return (
+          <PortalEndpointPlaygroundPage
             runtime={runtime}
             session={session}
             endpointId={match.params["endpointId"]!}

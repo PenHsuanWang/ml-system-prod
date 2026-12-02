@@ -1,0 +1,132 @@
+/**
+ * Model Service Portal feature-local layout styles (FE-PR06).
+ * Strictly reuses Agent A's existing `--ml-*` design tokens without introducing a second design system.
+ */
+
+.ml-portal-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--ml-space-1);
+  border-bottom: 1px solid var(--ml-border-subtle);
+  margin-bottom: var(--ml-space-4);
+  flex-wrap: wrap;
+}
+
+.ml-portal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ml-ink-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--ml-radius-sm) var(--ml-radius-sm) 0 0;
+  cursor: pointer;
+  text-decoration: none;
+  margin-bottom: -1px;
+}
+
+.ml-portal-tab:hover {
+  background: var(--ml-bg-subtle);
+  color: var(--ml-ink-primary);
+}
+
+.ml-portal-tab[aria-selected="true"],
+.ml-portal-tab[aria-current="page"] {
+  color: var(--ml-accent-sage);
+  border-bottom-color: var(--ml-accent-sage);
+  background: var(--ml-accent-sage-soft);
+  font-weight: 600;
+}
+
+.ml-portal-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  margin-bottom: var(--ml-space-3);
+  flex-wrap: wrap;
+}
+
+.ml-portal-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  padding-top: var(--ml-space-3);
+  margin-top: var(--ml-space-2);
+  border-top: 1px solid var(--ml-border-subtle);
+  font-size: 12px;
+  color: var(--ml-ink-secondary);
+  flex-wrap: wrap;
+}
+
+.ml-portal-playground-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: var(--ml-space-4);
+  align-items: start;
+}
+
+.ml-portal-code {
+  margin: 0;
+  padding: var(--ml-space-3);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-sm);
+  font-family: var(--ml-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 360px;
+  white-space: pre;
+}
+
+.ml-portal-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--ml-space-3);
+  border: 1px solid var(--ml-border-strong);
+  border-radius: var(--ml-radius-sm);
+  background: var(--ml-bg-surface);
+  color: var(--ml-ink-primary);
+  font-family: var(--ml-font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ml-portal-gate-list {
+  list-style: none;
+  margin: var(--ml-space-2) 0 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px 12px;
+  font-size: 12px;
+}
+
+.ml-portal-details {
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-sm);
+  padding: var(--ml-space-2) var(--ml-space-3);
+  background: var(--ml-bg-surface);
+  margin-top: var(--ml-space-2);
+}
+
+.ml-portal-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ml-ink-primary);
+}
+
+@media (max-width: 960px) {
+  .ml-portal-playground-grid {
+    grid-template-columns: 1fr;
+  }
+}

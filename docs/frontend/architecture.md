@@ -36,7 +36,8 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 | --- | --- | --- | --- | --- |
 | `/`, `/studio` | Management Studio | `root`, `studio-overview` | Authenticated session (per-card authorized reads) | [LifecycleOverviewPage.tsx](../../frontend/src/features/overview/LifecycleOverviewPage.tsx) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
-| `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
+| `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
+| `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/operations`, `/diagnostics` | Platform Operations | `operations-status`, `diagnostics` | Authenticated session | [PlatformOperationsPage.tsx](../../frontend/src/features/operations/PlatformOperationsPage.tsx) |
 | `/spike` | Platform Operations | `spike` | Authenticated session | Preserved FE-PR03 [IntegrationSpikeWorkspace.tsx](../../frontend/src/features/integration-spike/IntegrationSpikeWorkspace.tsx) |
 
@@ -45,7 +46,6 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
 - **Management Studio (FE-PR07–FE-PR11):** `/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`, `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
-- **Model Service Portal (FE-PR06):** `/portal/endpoints/:endpointId/playground`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
