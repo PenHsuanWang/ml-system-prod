@@ -174,6 +174,20 @@ const obs = useBoundedJobObservation({
 - **B5 / Governance (`FE-PR10`):** `ModelBindingRef`/`EvaluationResultRef`/`ApprovalRecordRef`, `ConfirmDialog`, `useSafeMutation` (`model.approve`, no blind replay), `RoleHandoffCard` (Operator CLI Technical Contract publication boundary).
 - **B6 / Deployment (`FE-PR11`):** `ApprovalRecordRef`/`PredictionEndpointRef`, `useSafeMutation` (`deployment.create`, `deployment.rollback`, no blind replay), `useBoundedJobObservation` (`DEPLOYMENT_OBSERVATION_POLICY`).
 
+### 8.4 Navigation Contract Hardening & Agent B Route Registration Procedure
+
+Navigation validation is fail-closed across four layers (`routeRegistry.ts`, `router.tsx`, `returnTo.ts`, and `contextHandoff.ts`), coordinated with session transitions through [authNavigation.ts](../../frontend/src/shared/auth/authNavigation.ts):
+
+- **Prototype-free query validation:** `ALLOWED_QUERY_PARAMS` in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) uses `ReadonlyMap<string, RegExp>`, ensuring prototype keys (`constructor`, `toString`, `__proto__`, `hasOwnProperty`, `valueOf`, and URL-encoded forms) return `null` without throwing.
+- **Explicit route parameter validators:** `matchPathPattern()` in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts) uses `ROUTE_PARAM_VALIDATORS` (`ReadonlyMap`) and fails closed on unregistered, empty, malformed, reserved (`__proto__`, `constructor`, `prototype`, `toString`, `valueOf`, `hasOwnProperty`), or duplicate dynamic parameter names.
+- **Session-coupled async navigation safety:** `AuthNavigationController` tracks live route updates across `"authenticating"` and `"signing-out"` states, preserves `explicitLogoutPath` until logout finishes so account switches never carry prior query/resource context, fences delayed auth responses with monotonic action sequence numbers, and resolves post-login destinations against the live URL rather than pre-`await` React closures.
+- **Agent B registration checklist when promoting a planned route:**
+  1. Move the route entry from `PLANNED_FEATURE_ROUTES` to `IMPLEMENTED_ROUTES` in `frontend/src/app/routeRegistry.ts` and explicitly set `allowReturnTo: true | false` (never auto-authorized).
+  2. If the route introduces a new `:param` segment, register its strict validator in `ROUTE_PARAM_VALIDATORS` (`frontend/src/app/routeRegistry.ts`).
+  3. If `allowReturnTo: true`, add the corresponding static path to `ALLOWED_UI_ROUTES` or parameterized regex to `ALLOWED_PARAM_UI_ROUTES` in `frontend/src/shared/auth/returnTo.ts`.
+  4. Wire the route `id` branch in `frontend/src/app/App.tsx` and update the cross-layer consistency test in `frontend/tests/routeRegistryAndGuard.test.ts` (which enforces alignment across `IMPLEMENTED_ROUTES`, `PLANNED_FEATURE_ROUTES`, `ALLOWED_UI_ROUTES`, `parseInternalLocation`, `validateReturnTo`, and `buildValidatedHandoffUrl`).
+  5. **B1 rebase note (`feature/frontend-model-service-portal`):** B1 promotes `portal-endpoint-playground` (`/portal/endpoints/:endpointId/playground`) in `routeRegistry.ts` and `returnTo.ts`. When rebasing B1 onto FE-PR05, retain `allowReturnTo: true` on `portal-endpoint-playground`, preserve `ROUTE_PARAM_VALIDATORS` and `ReadonlyMap` lookups, and keep the F09 consistency test passing.
+
 ## 9. Agent C Real Runtime Verification Requirements
 
 Formal M2 acceptance requires Agent C to execute real-HTTP Compose Nginx browser qualification using verified OpenAPI contracts and synthetic fixtures covering:

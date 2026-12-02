@@ -98,9 +98,10 @@ Agent B integrates Release 1 business features (`FE-PR06`–`FE-PR13`) against t
 ### Minimal Real Consumer Example (`PortalCatalogPage`)
 
 See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a live consumer pattern:
-1. Registered in `IMPLEMENTED_ROUTES` with `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`.
-2. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
-3. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
+1. Registered in `IMPLEMENTED_ROUTES` with explicit `allowReturnTo: true | false`, `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`, and (for any new `:param` segment) a validator in `ROUTE_PARAM_VALIDATORS`.
+2. When `allowReturnTo: true`, mirrored in `ALLOWED_UI_ROUTES` or `ALLOWED_PARAM_UI_ROUTES` in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) and verified by the cross-layer navigation consistency test in `frontend/tests/routeRegistryAndGuard.test.ts` (never auto-authorizing planned routes).
+3. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
+4. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
 
 ## 7. Known Limitations & Deferred FE-PR05 Scope
 

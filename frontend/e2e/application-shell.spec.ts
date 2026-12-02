@@ -102,9 +102,14 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     await expect(page.getByTestId("clear-selected-job-button")).toHaveCount(0);
     expect(new URL(page.url()).searchParams.has("job")).toBe(false);
 
-    // 8. Sign out and verify Finding 01: unsafe URL (?token=secret) is replaced with '/' after login
+    // 8. Sign out and verify Finding 01 & F08-A: unsafe URL (?token=secret) and prototype query
+    // keys (?constructor=1) never throw and are replaced with '/' after login
     await page.getByTestId("sign-out-button").click();
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
+
+    await page.goto("/?constructor=1");
+    await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
+    await expect(page.getByTestId("pending-return-to")).toHaveCount(0);
 
     await page.goto("/portal?token=secret");
     await expect(page.getByTestId("pending-return-to")).toHaveCount(0);

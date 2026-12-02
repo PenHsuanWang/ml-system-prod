@@ -80,6 +80,8 @@ export interface ImplementedRouteDef {
   readonly navGroup: string;
   readonly showInSidebar: boolean;
   readonly summary: string;
+  /** Explicit security declaration: must match `shared/auth/returnTo.ts` allowlist when true. */
+  readonly allowReturnTo: boolean;
   readonly requiredCapabilities?: readonly CapabilityRequirement[];
 }
 
@@ -107,6 +109,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Overview",
     navGroup: "Lifecycle",
     showInSidebar: false,
+    allowReturnTo: true,
     summary: "Generic lifecycle overview and authorized resource entry points.",
   },
   {
@@ -116,6 +119,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Overview",
     navGroup: "Lifecycle",
     showInSidebar: true,
+    allowReturnTo: true,
     summary: "Guided resource overview using bounded authorized backend queries.",
   },
   {
@@ -125,6 +129,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Service Catalog",
     navGroup: "Prediction Services",
     showInSidebar: true,
+    allowReturnTo: true,
     summary: "Discover assigned Prediction Gateway endpoints and contract readiness.",
     requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }],
   },
@@ -135,6 +140,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Endpoint Detail",
     navGroup: "Prediction Services",
     showInSidebar: false,
+    allowReturnTo: true,
     summary: "Inspect endpoint technical contract, schema-validated draft, and inference provenance.",
     requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }],
   },
@@ -145,6 +151,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Platform Status",
     navGroup: "Status & Diagnostics",
     showInSidebar: true,
+    allowReturnTo: true,
     summary: "Dual-service discovery, health probes, independent capabilities, and contract provenance.",
   },
   {
@@ -154,6 +161,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Diagnostics",
     navGroup: "Status & Diagnostics",
     showInSidebar: true,
+    allowReturnTo: true,
     summary: "Session diagnostics, discovery links, and build-input contract metadata.",
   },
   {
@@ -163,6 +171,7 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     label: "Integration Spike (M1)",
     navGroup: "Verification Harness",
     showInSidebar: true,
+    allowReturnTo: true,
     summary: "Preserved FE-PR03 real-HTTP diagnostic harness for M1 regression coverage.",
   },
 ]);
@@ -376,7 +385,39 @@ function splitStrictPathSegments(pathname: string): string[] | null {
   return segments;
 }
 
-function matchPathPattern(
+const SAFE_ROUTE_PARAM_NAME = /^[a-z][A-Za-z0-9]{0,31}$/;
+const RESERVED_ROUTE_PARAM_NAMES: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+]);
+
+/**
+ * Explicit registry of dynamic route parameter validators (Map avoids prototype lookups).
+ * Only parameter names justified by actual implemented/planned routes are registered;
+ * any unregistered dynamic parameter fails closed.
+ */
+export const ROUTE_PARAM_VALIDATORS: ReadonlyMap<string, (segment: string) => boolean> = new Map<
+  string,
+  (segment: string) => boolean
+>([
+  [
+    "endpointId",
+    (segment: string): boolean => {
+      try {
+        assertValidEndpointId(segment);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  ],
+]);
+
+export function matchPathPattern(
   pattern: string,
   pathname: string,
 ): Readonly<Record<string, string>> | null {
@@ -389,24 +430,30 @@ function matchPathPattern(
   if (!patternParts || !pathParts || patternParts.length !== pathParts.length) {
     return null;
   }
-  const params: Record<string, string> = {};
+  const params: Record<string, string> = Object.create(null) as Record<string, string>;
+  const seenParamNames = new Set<string>();
+
   for (let i = 0; i < patternParts.length; i += 1) {
     const pSeg = patternParts[i]!;
     const actualSeg = pathParts[i]!;
     if (pSeg.startsWith(":")) {
       const paramName = pSeg.slice(1);
-      if (!paramName || actualSeg.startsWith(":")) {
+      if (
+        !paramName ||
+        !SAFE_ROUTE_PARAM_NAME.test(paramName) ||
+        RESERVED_ROUTE_PARAM_NAMES.has(paramName) ||
+        seenParamNames.has(paramName) ||
+        actualSeg.startsWith(":")
+      ) {
         return null;
       }
-      if (paramName === "endpointId") {
-        try {
-          assertValidEndpointId(actualSeg);
-        } catch {
-          return null;
-        }
+      const validator = ROUTE_PARAM_VALIDATORS.get(paramName);
+      if (!validator || !validator(actualSeg)) {
+        return null;
       }
+      seenParamNames.add(paramName);
       params[paramName] = actualSeg;
-    } else if (pSeg !== actualSeg) {
+    } else if (pSeg.includes(":") || pSeg !== actualSeg) {
       return null;
     }
   }
