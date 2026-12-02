@@ -1,0 +1,718 @@
+"""Run the opt-in EBM public HTTP acceptance suite on an owned disposable Compose project."""
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml  # type: ignore[import-untyped]
+
+from scripts.fixtures.ebm_public_api import (
+    GRANTS,
+    REVIEW,
+    SPLIT_SEED,
+    WEB,
+    Failure,
+    build_dataset,
+    deploy_and_predict,
+    fixture_sources,
+    governance,
+    ingest,
+    login,
+    match,
+    object_json,
+    public,
+    require,
+    safe,
+    scenario,
+    train,
+    url_request,
+    verify_tracking,
+    wait_ready,
+)
+from scripts.prepare_backend_acceptance import SERVICES, ready, service_states
+from src.domain.ml import digest
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = (
+    "compose.ml.yaml",
+    "compose.ml.ingestion.yaml",
+    "compose.ml.dataset-build.yaml",
+    "scripts/fixtures/ebm-public-api.compose.yaml",
+)
+WORKERS = ("ingestion-worker", "dataset-build-worker")
+MODELS = ("migrate", "management", "relay", "supervisor", "control", "gateway")
+BUILD = (*MODELS, *WORKERS, "mlflow", "minio", "minio-init")
+SCENARIOS = tuple(f"S{i:02}" for i in range(1, 21))
+FAILURE_CATEGORIES = {
+    "S01": "DEPENDENCY_STARTUP_FAILURE",
+    "S02": "AUTHORIZATION_FAILURE",
+    "S03": "INGESTION_FAILURE",
+    "S04": "DATASET_BUILD_FAILURE",
+    "S05": "LINEAGE_MISMATCH",
+    "S06": "TRAINING_FAILURE",
+    "S07": "MLFLOW_INTEGRATION_FAILURE",
+    "S08": "EVALUATION_FAILURE",
+    "S09": "APPROVAL_FAILURE",
+    "S10": "CONTRACT_PUBLICATION_FAILURE",
+    "S11": "DEPLOYMENT_FAILURE",
+    "S12": "AUTHORIZATION_FAILURE",
+    "S13": "PREDICTION_FAILURE",
+    "S14": "LINEAGE_MISMATCH",
+    "S17": "APPROVAL_FAILURE",
+    "S18": "AUTHORIZATION_FAILURE",
+    "S19": "PREDICTION_FAILURE",
+}
+
+
+def policy_fixture() -> str:
+    # Keep the existing thresholds as a single source of truth.
+    services = yaml.safe_load((ROOT / "compose.ml.acceptance.yaml").read_text())["services"]
+    values = {
+        services[name]["environment"]["ML_EBM_QUALITY_POLICY_JSON"]
+        for name in ("management", "supervisor", "acceptance")
+    }
+    require(len(values) == 1, "INCONSISTENT_ENGINEERING_QUALITY_POLICY")
+    raw = values.pop()
+    if not isinstance(raw, str) or not json.loads(raw)["policy_version"].startswith(
+        "engineering-test-only-"
+    ):
+        raise Failure("ENGINEERING_QUALITY_POLICY_REQUIRED")
+    return raw
+
+
+def check_ports(ports: list[int]) -> None:
+    require(
+        len(set(ports)) == len(ports) and all(1024 <= port <= 65535 for port in ports),
+        "INVALID_LOOPBACK_PORT",
+    )
+    for port in ports:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                raise Failure("LOOPBACK_PORT_UNAVAILABLE") from None
+
+
+class Stack:
+    """Only this invocation's project, credential file and absolute bind source paths."""
+
+    def __init__(self, work: Path, project: str, ports: list[int], report: dict[str, Any]):
+        self.project = project
+        self.work = work
+        self.report = report
+        self.runtime = work / "runtime"
+        self.inbox = work / "inbox"
+        for path in (
+            self.inbox,
+            *(self.runtime / sub for sub in ("datasets", "executions", "raw-snapshots")),
+        ):
+            path.mkdir(parents=True)
+        self.env = {
+            key: val
+            for key, val in os.environ.items()
+            if not key.startswith(("ML_", "MLFLOW_", "APP_", "COMPOSE_", "OTEL_", "C2_"))
+        }
+        self.worker_password = secrets.token_hex(24)
+        self.env.update(
+            C2_RUNTIME_DIR=str(self.runtime),
+            C2_MANAGEMENT_PORT=str(ports[0]),
+            C2_GATEWAY_PORT=str(ports[1]),
+            C2_MLFLOW_PORT=str(ports[2]),
+            ML_INGESTION_INPUT_DIR=str(self.inbox),
+            ML_DATASET_BUILD_MONGO_URI=(
+                f"mongodb://c2lookup:{self.worker_password}@mongo:27017/backend?authSource=backend"
+            ),
+            ML_EBM_QUALITY_POLICY_JSON=policy_fixture(),
+            OTEL_EXPORTER_OTLP_ENDPOINT="",
+        )
+        self.compose = [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(ROOT),
+            "--project-name",
+            project,
+            "--env-file",
+            str(work / ".env.ml"),
+            "--profile",
+            "ingestion",
+            "--profile",
+            "dataset-build",
+            *(argument for name in PROFILES for argument in ("-f", str(ROOT / name))),
+        ]
+        self.started = False
+
+    def run(
+        self,
+        label: str,
+        command: list[str],
+        *,
+        seconds: int,
+        data: str | None = None,
+        cwd: Path = ROOT,
+    ) -> str:
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                command,
+                cwd=cwd,
+                env=self.env,
+                input=data,
+                capture_output=True,
+                text=True,
+                timeout=seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise Failure(label + "_DEADLINE") from None
+        except OSError:
+            raise Failure(label + "_UNAVAILABLE") from None
+        self.report.setdefault("runtime_operations", {})[label] = {
+            "exit_code": result.returncode,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        if result.returncode and "no space left on device" in result.stderr.lower():
+            raise Failure(label + "_STORAGE_EXHAUSTED")
+        require(result.returncode == 0, f"{label}_EXIT_{result.returncode}")
+        return result.stdout
+
+    def command(
+        self, label: str, *arguments: str, seconds: int = 35, data: str | None = None
+    ) -> str:
+        return self.run(label, [*self.compose, *arguments], seconds=seconds, data=data)
+
+    def configure(self) -> None:
+        self.run(
+            "DISPOSABLE_ENV",
+            [sys.executable, str(ROOT / "scripts/create_ml_env.py")],
+            seconds=10,
+            cwd=self.work,
+        )
+        self.command("COMPOSE_MODEL", "config", "--quiet")
+
+    def startup(self) -> None:
+        self.command("IMAGE_BUILD", "build", *BUILD, seconds=1200)
+        self.started = True
+        self.command(
+            "MONGO_START", "up", "-d", "--wait", "--wait-timeout", "90", "mongo", seconds=110
+        )
+        self.provision_lookup()
+        self.start_backend()
+
+    def provision_lookup(self) -> None:
+        # Use the current disposable Mongo root identity inside its own container. The bounded
+        # JS is passed on stdin, keeping both passwords out of command lines and evidence.
+        javascript = f"""
+const admin = encodeURIComponent(process.env.MONGO_INITDB_ROOT_USERNAME);
+const secret = encodeURIComponent(process.env.MONGO_INITDB_ROOT_PASSWORD);
+const connection = new Mongo("mongodb://" + admin + ":" + secret + "@127.0.0.1:27017/admin");
+const identity = connection.getDB("backend");
+identity.createRole({{role: "c2IdentityLookup", privileges: [
+  {{resource: {{db: "backend", collection: "identity_users"}}, actions: ["find"]}}
+], roles: []}});
+identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
+  roles: [{{role: "c2IdentityLookup", db: "backend"}}]}});
+"""
+        self.command(
+            "DATASET_BUILD_LOOKUP_SETUP",
+            "exec",
+            "-T",
+            "mongo",
+            "mongosh",
+            "--nodb",
+            "--quiet",
+            "--file",
+            "/dev/stdin",
+            data=javascript,
+        )
+
+    def start_backend(self) -> None:
+        self.command(
+            "BACKEND_START",
+            "up",
+            "--no-build",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            "180",
+            "mlflow",
+            "management",
+            "relay",
+            "supervisor",
+            "control",
+            "gateway",
+            "redis",
+            *WORKERS,
+            seconds=210,
+        )
+        snapshot = self.command("COMPOSE_DEPENDENCIES", "ps", "-a", "--format", "json")
+        states = service_states(snapshot)
+        require(ready(states), "BACKEND_DEPENDENCIES_NOT_READY")
+        self.report["services"] = states
+        self.command(
+            "INGESTION_WORKER_HEALTH",
+            "exec",
+            "-T",
+            "ingestion-worker",
+            "python",
+            "-m",
+            "bootstrap.ingestion_cli",
+            "health",
+        )
+        redis = self.command("REDIS_HEALTH", "exec", "-T", "redis", "redis-cli", "ping").strip()
+        require(redis == "PONG", "REDIS_READINESS")
+        runtime = self.command(
+            "SUPPORTED_COMPUTE_RUNTIME",
+            "exec",
+            "-T",
+            "supervisor",
+            "python",
+            "-c",
+            "import json,os,sys,torch; "
+            "print(json.dumps({'python':sys.version.split()[0],'torch':torch.__version__,"
+            "'uid':os.getuid(),'torch_cuda':torch.version.cuda}))",
+        )
+        version = object_json(json.loads(runtime))
+        require(
+            version["python"].startswith("3.12.")
+            and version["torch"].split("+")[0] == "2.6.0"
+            and version["torch_cuda"] is None
+            and type(version["uid"]) is int
+            and version["uid"] > 0,
+            "UNSUPPORTED_COMPUTE_RUNTIME",
+        )
+        self.report["compute_runtime"] = {
+            "python": safe(version["python"]),
+            "torch": version["torch"],
+            "uid": version["uid"],
+        }
+        self.report["runtime_image_ids"] = {}
+        for service in sorted(SERVICES | set(WORKERS)):
+            (cid,) = self.command("RUNTIME_CONTAINER", "ps", "-aq", service).splitlines()
+            state = self.run(
+                "RUNTIME_IMAGE",
+                ["docker", "inspect", "--format", "{{.Image}} {{.State.Status}}", safe(cid)],
+                seconds=10,
+            ).split()
+            image_id, status = state
+            require(
+                image_id.startswith("sha256:")
+                and len(image_id) == 71
+                and status == ("exited" if service in {"minio-init", "migrate"} else "running"),
+                "RUNTIME_CONTAINER_STATE",
+            )
+            self.report["runtime_image_ids"][service] = safe(image_id)
+
+    def admin(self, tenant: str, password: str, users: list[str]) -> None:
+        permissions = sorted({permission for name in users for permission in GRANTS[name]})
+        self.command(
+            "TENANT_ADMIN_SETUP",
+            "exec",
+            "-T",
+            "management",
+            "python",
+            "manage.py",
+            "create-admin",
+            "--tenant-id",
+            tenant,
+            "--username",
+            "c2-admin",
+            "--password-stdin",
+            *(item for permission in permissions for item in ("--permission", permission)),
+            data=password + "\n",
+        )
+
+    def register_source(self, tenant: str, role: str) -> dict[str, Any]:
+        output = self.command(
+            "FILE_SOURCE_ENROLLMENT",
+            "exec",
+            "-T",
+            "ingestion-worker",
+            "python",
+            "-m",
+            "bootstrap.ingestion_cli",
+            "register-source",
+            "--tenant-id",
+            tenant,
+            "--definition-path",
+            f"/app/ingestion-input/{role}.json",
+        )
+        return object_json(json.loads(output))
+
+    def verify_snapshot(self, tenant: str, snapshot: str, manifest: str) -> dict[str, Any]:
+        output = self.command(
+            "RAW_SNAPSHOT_VERIFICATION",
+            "exec",
+            "-T",
+            "ingestion-worker",
+            "python",
+            "-m",
+            "bootstrap.ingestion_cli",
+            "verify-snapshot",
+            "--tenant-id",
+            tenant,
+            "--snapshot-id",
+            snapshot,
+            "--manifest-digest",
+            manifest,
+        )
+        return object_json(json.loads(output))
+
+    def publish_contract(self, binding: str, token: str) -> dict[str, Any]:
+        token_path = self.runtime / ".c2-token"
+        review_path = self.runtime / ".c2-review.json"
+        try:
+            with token_path.open("x", encoding="utf-8") as stream:
+                stream.write(token + "\n")
+            with review_path.open("x", encoding="utf-8") as stream:
+                json.dump(REVIEW, stream)
+            result = self.command(
+                "TECHNICAL_PUBLICATION",
+                "exec",
+                "-T",
+                "control",
+                "python",
+                "-m",
+                "bootstrap.prediction_contract_cli",
+                "--binding-id",
+                binding,
+                "--token-file",
+                "/app/var/.c2-token",
+                "--review-file",
+                "/app/var/.c2-review.json",
+                seconds=90,
+            )
+            return object_json(json.loads(result))
+        finally:
+            token_path.unlink(missing_ok=True)
+            review_path.unlink(missing_ok=True)
+
+    def cleanup(self) -> None:
+        if self.started:
+            self.command("COMPOSE_TEARDOWN", "down", "--volumes", "--remove-orphans", seconds=150)
+            label = f"label=com.docker.compose.project={self.project}"
+            for resource, flag in (("ps", "-aq"), ("volume", "ls"), ("network", "ls")):
+                cmd = ["docker", resource, flag, "--filter", label]
+                if resource != "ps":
+                    cmd.append("--quiet")
+                require(
+                    not self.run("PROJECT_RESOURCES", cmd, seconds=15).strip(),
+                    "COMPOSE_RESOURCES_REMAIN",
+                )
+        shutil.rmtree(self.work)
+
+    def diagnose(self) -> None:
+        # Retain status and known safe failure codes only. Raw role logs may contain secrets.
+        try:
+            status = self.command("FAILED_SERVICE_STATUS", "ps", "-a", "--format", "json")
+            self.report["failed_service_states"] = service_states(status)
+            logs = self.command("FAILED_SERVICE_LOG_CHECK", "logs", "--no-color", "--tail", "30")
+            if "no space left on device" in logs.lower():
+                self.report.update(
+                    status="BLOCKED",
+                    failure={
+                        **self.report["failure"],
+                        "category": "RESOURCE_LIMITATION",
+                        "code": "COMPOSE_STORAGE_EXHAUSTED",
+                    },
+                )
+        except (Failure, ValueError, KeyError):
+            self.report["failed_service_diagnostics"] = "unavailable"
+
+
+def client(stack: ExitStack, origin: str, token: str | None = None) -> httpx.Client:
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    return stack.enter_context(
+        httpx.Client(
+            base_url=origin,
+            headers=headers,
+            timeout=15,
+            trust_env=False,
+            follow_redirects=False,
+        )
+    )
+
+
+def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
+    management, gateway, tracking = [f"http://127.0.0.1:{port}" for port in ports]
+    tenant, foreign = stack.project, stack.project + "-foreign"
+    dataset_id, endpoint = "dataset-" + stack.project, "endpoint-" + stack.project
+    policy = json.loads(stack.env["ML_EBM_QUALITY_POLICY_JSON"])
+    report["evaluation_policy"] = {"version": policy["policy_version"], "digest": digest(policy)}
+    with ExitStack() as clients:
+        with scenario(report, "S01"):
+            stack.startup()
+            manager = client(clients, management)
+            prediction_api = client(clients, gateway)
+            flow = client(clients, tracking)
+            wait_ready(flow, "/health", readiness_json=False)
+            contract_hashes = {}
+            for role, api in (("management", manager), ("prediction-gateway", prediction_api)):
+                wait_ready(api, "/health/ready")
+                info = public(api, "GET", WEB + "/platform/info")
+                match(
+                    info, {"service": role, "openapi_url": "/openapi.json"}, "HTTP_SERVICE_IDENTITY"
+                )
+                document = api.get(info["openapi_url"])
+                require(
+                    document.status_code == 200 and document.json()["openapi"].startswith("3.1."),
+                    "HTTP_OPENAPI_CONTRACT",
+                )
+                contract_hashes[role] = digest(document.json())
+            report["openapi_document_digests"] = contract_hashes
+
+        roles: dict[str, httpx.Client] = {}
+        actors: dict[str, str] = {}
+        reviewer_token = ""
+        for scope, names in ((tenant, list(GRANTS)), (foreign, ["predictor"])):
+            password = secrets.token_urlsafe(24)
+            stack.admin(scope, password, names)
+            admin = client(clients, management, login(manager, scope, "c2-admin", password))
+            for name in names:
+                password = secrets.token_urlsafe(24)
+                public(
+                    admin,
+                    "POST",
+                    WEB + "/identity/register",
+                    201,
+                    json={
+                        "username": name,
+                        "password": password,
+                        "permissions": sorted(GRANTS[name]),
+                    },
+                )
+                token = login(manager, scope, name, password)
+                principal_client = client(clients, management, token)
+                identity = public(principal_client, "GET", WEB + "/identity/me")
+                match(
+                    identity,
+                    {
+                        "tenant_id": scope,
+                        "username": name,
+                        "permissions": sorted(GRANTS[name]),
+                    },
+                    "ROLE_ISOLATION",
+                )
+                if scope == tenant:
+                    actors[name] = safe(identity["user_id"])
+                if name == "reviewer":
+                    reviewer_token = token
+                key = "foreign" if scope == foreign else name
+                roles[key] = (
+                    client(clients, gateway, token) if name == "predictor" else principal_client
+                )
+                if name == "predictor":
+                    url_request(principal_client, "GET", WEB + "/datasets", 403)
+        require(len(set(actors.values())) == 4, "DISTINCT_SYNTHETIC_ACTORS")
+        report["actors"] = actors
+        producer = roles["producer"]
+        definitions = fixture_sources(stack.inbox, tenant, actors["producer"])
+        for role, definition, _ in definitions:
+            match(
+                stack.register_source(tenant, role),
+                {
+                    "source_id": definition.source_id,
+                    "version": "v1",
+                    "configuration_digest": definition.configuration_digest,
+                },
+                "ENROLLED_SOURCE",
+            )
+        snapshots = ingest(
+            producer,
+            definitions,
+            lambda sid, value: stack.verify_snapshot(tenant, sid, value),
+            report,
+        )
+        dataset, held_out = build_dataset(
+            producer, snapshots, stack.runtime, tenant, dataset_id, report
+        )
+        binding, spec, metrics = train(producer, dataset, policy, report)
+        verify_tracking(tracking, binding, spec, metrics, stack.work / "bundle-readback", report)
+        reviewer = roles["reviewer"]
+        deployer = roles["deployer"]
+        approval = governance(
+            producer,
+            reviewer,
+            deployer,
+            binding,
+            dataset,
+            held_out,
+            policy,
+            actors["reviewer"],
+            tenant,
+            endpoint,
+            report,
+        )
+        with scenario(report, "S10"):
+            published = stack.publish_contract(binding["binding_id"], reviewer_token)
+            contract = public(
+                reviewer, "GET", f"{WEB}/model_registry/bindings/{binding['binding_id']}/contract"
+            )
+            match(
+                contract,
+                {
+                    "binding_id": binding["binding_id"],
+                    "manifest_digest": binding["manifest_digest"],
+                    "status": "complete",
+                    "usage": REVIEW,
+                    "usage_revision": published["usage_revision"],
+                },
+                "VERIFIED_TECHNICAL_CONTRACT",
+            )
+            contract_digest = digest(
+                [
+                    "prediction-contract-v1",
+                    binding["binding_id"],
+                    binding["manifest_digest"],
+                    contract["contract"],
+                ]
+            )
+            match(contract, {"contract_digest": contract_digest}, "TECHNICAL_CONTRACT_DIGEST")
+            report["technical_contract"] = {
+                "digest": contract_digest,
+                "usage_revision": contract["usage_revision"],
+            }
+        deploy_and_predict(
+            deployer,
+            roles["predictor"],
+            roles["foreign"],
+            binding,
+            approval["approval_id"],
+            contract_digest,
+            endpoint,
+            report,
+        )
+        require(len(report["idempotency"]) == 4, "IDEMPOTENCY_EVIDENCE_INCOMPLETE")
+        report["scenarios"]["S15"] = {
+            "status": "PASS",
+            "verified": "admission_replay_and_conflicts",
+            "regression": "nonidempotent transport-loss readback; no retry",
+        }
+
+
+def interrupted(_signal: int, _frame: object) -> None:
+    raise KeyboardInterrupt
+
+
+def failure(report: dict[str, Any], stage: str, error: BaseException) -> None:
+    failed = next(
+        (name for name, entry in report["scenarios"].items() if entry["status"] == "FAIL"),
+        None,
+    )
+    category = FAILURE_CATEGORIES.get(failed, stage) if failed else stage
+    code = str(error) if isinstance(error, Failure) else type(error).__name__
+    if code.endswith("_STORAGE_EXHAUSTED"):
+        category = "RESOURCE_LIMITATION"
+    report.update(
+        status="BLOCKED" if category in {"ENVIRONMENT_BLOCKER", "RESOURCE_LIMITATION"} else "FAIL",
+        failure={"category": category, "scenario": failed, "code": code},
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--report", type=Path, required=True, help="New JSON path outside the checkout"
+    )
+    parser.add_argument("--management-port", type=int, default=18010)
+    parser.add_argument("--gateway-port", type=int, default=18011)
+    parser.add_argument("--mlflow-port", type=int, default=18012)
+    parser.add_argument(
+        "--check-config", action="store_true", help="Render only; start no services"
+    )
+    args = parser.parse_args()
+    if args.report.resolve().is_relative_to(ROOT):
+        parser.error("--report must be outside the checkout")
+    os.umask(0o077)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, interrupted)
+    for name in tuple(os.environ):
+        if name.startswith("MLFLOW_"):
+            del os.environ[name]
+    os.environ.update(MLFLOW_HTTP_REQUEST_TIMEOUT="5", MLFLOW_HTTP_REQUEST_MAX_RETRIES="1")
+    project = "ml-c2-" + secrets.token_hex(8)
+    report: dict[str, Any] = {
+        "report_version": "ebm-public-api-c2-v1",
+        "fixture_version": "ebm-canonical-ten-lot-v1",
+        "test_seed": SPLIT_SEED,
+        "project": project,
+        "execution_profile": "compose-ebm-public-http",
+        "started_at": datetime.now(UTC).isoformat(),
+        "production_accepted": False,
+        "status": "NOT_RUN",
+        "scenarios": {name: {"status": "NOT_RUN"} for name in SCENARIOS},
+    }
+    ports = [args.management_port, args.gateway_port, args.mlflow_port]
+    with args.report.open("x", encoding="utf-8") as destination:
+        work = None
+        stack = None
+        stage = "ENVIRONMENT_BLOCKER"
+        try:
+            report["source_revision"] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"],
+                cwd=ROOT,
+                text=True,
+                timeout=10,
+            ).strip()
+            require(os.getuid() > 0, "RUN_AS_NON_ROOT")
+            if not args.check_config:
+                status = subprocess.check_output(
+                    ["git", "status", "--porcelain"],
+                    cwd=ROOT,
+                    text=True,
+                    timeout=10,
+                )
+                require(not status, "QUALIFICATION_REQUIRES_CLEAN_CHECKOUT")
+                check_ports(ports)
+            work = Path(tempfile.mkdtemp(prefix=f".{project}-", dir=args.report.absolute().parent))
+            stack = Stack(work, project, ports, report)
+            stack.configure()
+            report["compose_config"] = "PASS"
+            if not args.check_config:
+                stage = "TEST_HARNESS_DEFECT"
+                exercise(stack, ports, report)
+                require(
+                    all(report["scenarios"][name]["status"] == "PASS" for name in SCENARIOS[:-1]),
+                    "MANDATORY_SCENARIO_INCOMPLETE",
+                )
+                report["status"] = "PASS"
+        except (KeyboardInterrupt, Exception) as error:
+            # Do not serialize exception text, URLs, process arguments or response bodies.
+            failure(report, stage, error)
+            if stack and stack.started and report["failure"]["scenario"] == "S01":
+                stack.diagnose()
+        finally:
+            try:
+                if stack:
+                    stack.cleanup()
+                elif work:
+                    shutil.rmtree(work)
+                report["cleanup"] = "PASS"
+            except (OSError, Failure) as error:
+                report.update(status="FAIL", cleanup="FAIL", cleanup_error=type(error).__name__)
+            if not args.check_config:
+                report["scenarios"]["S20"] = {"status": report["cleanup"]}
+            report["completed_at"] = datetime.now(UTC).isoformat()
+            json.dump(report, destination, indent=2, allow_nan=False)
+            destination.write("\n")
+    print(
+        json.dumps({"status": report["status"], "cleanup": report["cleanup"], "project": project})
+    )
+    return {"PASS": 0, "NOT_RUN": 0, "BLOCKED": 2, "FAIL": 1}[report["status"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
