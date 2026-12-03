@@ -39,6 +39,18 @@ export interface RawSnapshotRef {
   readonly snapshot_id: string;
   readonly manifest_digest: string;
   readonly content_digest?: string | undefined;
+  readonly source_id?: string | undefined;
+  readonly source_version?: string | undefined;
+  readonly source_configuration_digest?: string | undefined;
+}
+
+/**
+ * Minimal immutable snapshot identity required by `POST /api/v1/datasets/build-jobs`
+ * (`SnapshotInput` excluding the Dataset Engineer-selected `role` field).
+ */
+export interface BuilderSnapshotInputRef {
+  readonly snapshot_id: string;
+  readonly manifest_digest: string;
 }
 
 export interface DatasetVersionRef {
@@ -118,7 +130,11 @@ export function isValidImmutableResourceRef(ref: ResourceRef): boolean {
       return (
         SAFE_KEY128_PATTERN.test(ref.snapshot_id) &&
         SAFE_SHA256_DIGEST_PATTERN.test(ref.manifest_digest) &&
-        (ref.content_digest === undefined || SAFE_SHA256_DIGEST_PATTERN.test(ref.content_digest))
+        (ref.content_digest === undefined || SAFE_SHA256_DIGEST_PATTERN.test(ref.content_digest)) &&
+        (ref.source_id === undefined || SAFE_KEY128_PATTERN.test(ref.source_id)) &&
+        (ref.source_version === undefined || SAFE_KEY128_PATTERN.test(ref.source_version)) &&
+        (ref.source_configuration_digest === undefined ||
+          SAFE_SHA256_DIGEST_PATTERN.test(ref.source_configuration_digest))
       );
     case "dataset_version":
       return (
@@ -231,6 +247,11 @@ export function formatCopyableResourceRef(ref: ResourceRef): string | null {
         `snapshot_id=${ref.snapshot_id}`,
         `manifest_digest=${ref.manifest_digest}`,
         ref.content_digest ? `content_digest=${ref.content_digest}` : null,
+        ref.source_id ? `source_id=${ref.source_id}` : null,
+        ref.source_version ? `source_version=${ref.source_version}` : null,
+        ref.source_configuration_digest
+          ? `source_configuration_digest=${ref.source_configuration_digest}`
+          : null,
       ]
         .filter(Boolean)
         .join(" ");
@@ -341,12 +362,32 @@ export interface HandoffIdentityCheckResult {
   readonly reason?: string | undefined;
 }
 
+/**
+ * Project a validated published `RawSnapshotRef` down to the minimal required Dataset Builder
+ * input identity (`{ snapshot_id, manifest_digest }`). Explicitly omits optional diagnostic and
+ * lineage metadata and never infers input roles (such as `"fdc"` or `"wafer"`).
+ */
+export function toBuilderSnapshotInputReference(
+  ref: RawSnapshotRef,
+): BuilderSnapshotInputRef | null {
+  if (!isValidImmutableResourceRef(ref)) {
+    return null;
+  }
+  return Object.freeze({
+    snapshot_id: ref.snapshot_id,
+    manifest_digest: ref.manifest_digest,
+  });
+}
+
 export function verifyRawSnapshotIdentity(
   expected: RawSnapshotRef,
   actual: {
     readonly snapshot_id: string;
     readonly manifest_digest: string;
     readonly content_digest?: string | null | undefined;
+    readonly source_id?: string | null | undefined;
+    readonly source_version?: string | null | undefined;
+    readonly source_configuration_digest?: string | null | undefined;
   },
 ): HandoffIdentityCheckResult {
   if (actual.snapshot_id !== expected.snapshot_id) {
@@ -365,6 +406,27 @@ export function verifyRawSnapshotIdentity(
     return {
       matched: false,
       reason: `Returned content_digest for snapshot '${expected.snapshot_id}' does not match the pinned reference.`,
+    };
+  }
+  if (expected.source_id !== undefined && actual.source_id !== expected.source_id) {
+    return {
+      matched: false,
+      reason: `Returned source_id '${String(actual.source_id)}' does not match pinned source '${expected.source_id}'.`,
+    };
+  }
+  if (expected.source_version !== undefined && actual.source_version !== expected.source_version) {
+    return {
+      matched: false,
+      reason: `Returned source_version '${String(actual.source_version)}' does not match pinned version '${expected.source_version}'.`,
+    };
+  }
+  if (
+    expected.source_configuration_digest !== undefined &&
+    actual.source_configuration_digest !== expected.source_configuration_digest
+  ) {
+    return {
+      matched: false,
+      reason: `Returned source_configuration_digest for snapshot '${expected.snapshot_id}' does not match the pinned reference.`,
     };
   }
   return { matched: true };
@@ -629,7 +691,13 @@ export interface HandoffQueryParams {
   readonly binding?: string | undefined;
   readonly endpoint?: string | undefined;
   readonly section?: "overview" | "session" | "capabilities" | "resources" | "prediction" | "training" | undefined;
-  readonly tab?: "management" | "prediction" | undefined;
+  readonly tab?:
+    | "management"
+    | "prediction"
+    | "overview"
+    | "contract"
+    | "integration"
+    | undefined;
 }
 
 export interface ContextHandoffDescriptor {
