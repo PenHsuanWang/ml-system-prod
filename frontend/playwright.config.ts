@@ -8,25 +8,34 @@ const executablePath =
   (process.platform === "darwin" && existsSync(MAC_CHROME) ? MAC_CHROME : undefined);
 
 /**
- * Explicit Playwright acceptance profiles (R01):
+ * Explicit Playwright acceptance profiles:
  * - `m1` (default): M1 Compose spike (`integration-spike.spec.ts`), Application Shell
  *   (`application-shell.spec.ts`), and MLP Model Service Portal (`model-service-portal.spec.ts`).
- *   Excludes `ebm-portal-qualification.spec.ts` so strict no-skip M1 runs never skip unprovisioned EBM tests.
+ *   Excludes `ebm-portal-qualification.spec.ts` and `data-ingestion-qualification.spec.ts` so
+ *   strict no-skip M1 runs never skip unprovisioned release fixtures.
  * - `ebm-mvp`: Formal EBM MVP Portal qualification (`ebm-portal-qualification.spec.ts`), failing
  *   closed if `PORTAL_EBM_ENDPOINT_ID` is absent.
- * - `all`: Combined M1 + Shell + MLP + EBM suite (requires both M1 and EBM fixtures).
+ * - `all`: Combined M1 + Shell + MLP + EBM Portal suite (preserves existing FE-PR06 `all` contract).
+ * - `ingestion-mvp`: Formal FE-PR07 Data Discovery & Ingestion qualification
+ *   (`data-ingestion-qualification.spec.ts`), failing closed if ingestion fixtures are absent.
  */
 const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
+const INGESTION_SPEC_PATTERN = /data-ingestion-qualification\.spec\.ts$/;
 
-type AcceptanceProfile = "m1" | "ebm-mvp" | "all";
+type AcceptanceProfile = "m1" | "ebm-mvp" | "all" | "ingestion-mvp";
 
 function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
   const normalized = (raw ?? "m1").trim().toLowerCase();
-  if (normalized === "m1" || normalized === "ebm-mvp" || normalized === "all") {
+  if (
+    normalized === "m1" ||
+    normalized === "ebm-mvp" ||
+    normalized === "all" ||
+    normalized === "ingestion-mvp"
+  ) {
     return normalized;
   }
   throw new Error(
-    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', or 'all'.`,
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', or 'ingestion-mvp'.`,
   );
 }
 
@@ -34,7 +43,7 @@ const activeProfile = resolveAcceptanceProfile(process.env["PLAYWRIGHT_E2E_PROFI
 
 const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
   name: "chromium",
-  testIgnore: [EBM_SPEC_PATTERN],
+  testIgnore: [EBM_SPEC_PATTERN, INGESTION_SPEC_PATTERN],
   use: { browserName: "chromium" },
 };
 
@@ -44,12 +53,20 @@ const EBM_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
   use: { browserName: "chromium" },
 };
 
+const INGESTION_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
+  name: "ingestion-mvp",
+  testMatch: [INGESTION_SPEC_PATTERN],
+  use: { browserName: "chromium" },
+};
+
 const projects: NonNullable<PlaywrightTestConfig["projects"]> =
   activeProfile === "ebm-mvp"
     ? [EBM_PROJECT]
-    : activeProfile === "all"
-      ? [M1_PROJECT, EBM_PROJECT]
-      : [M1_PROJECT];
+    : activeProfile === "ingestion-mvp"
+      ? [INGESTION_PROJECT]
+      : activeProfile === "all"
+        ? [M1_PROJECT, EBM_PROJECT]
+        : [M1_PROJECT];
 
 export default defineConfig({
   testDir: "./e2e",
