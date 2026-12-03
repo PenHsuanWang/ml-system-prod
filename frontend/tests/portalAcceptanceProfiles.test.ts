@@ -58,6 +58,7 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(output).not.toContain("B2-E2E-INGESTION:");
     expect(output).not.toContain("data-ingestion-qualification.spec.ts");
     expect(output).not.toContain("dataset-build-qualification.spec.ts");
+    expect(output).not.toContain("training-qualification.spec.ts");
   }, 15_000);
 
   it("selects ONLY B1-E2E-EBM under ebm-mvp, ONLY B2-E2E-INGESTION under ingestion-mvp, and preserves all profile", () => {
@@ -88,6 +89,17 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(datasetOnly).not.toContain("B2-E2E-INGESTION:");
     expect(datasetOnly).not.toContain("S02:");
   }, 20_000);
+
+  it("isolates B4 real runtime fixtures from M1, all, and dataset-build qualification", () => {
+    const training = listPlaywrightTests("training-mvp");
+    expect(training).toContain("B4-E2E-TRAINING:");
+    expect(training).toContain("Total: 1 test in 1 file");
+    expect(listPlaywrightTests("all")).not.toContain("B4-E2E-TRAINING:");
+    expect(listPlaywrightTests("dataset-build-mvp")).not.toContain("B4-E2E-TRAINING:");
+    const spec = readFileSync(resolve(FRONTEND_DIR, "e2e/training-qualification.spec.ts"), "utf-8");
+    expect(spec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(spec).toContain('fixture("TRAINING_DATASET_DIGEST")');
+  }, 15_000);
 
   it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {
     expect(() => listPlaywrightTests("unsupported-profile")).toThrow();

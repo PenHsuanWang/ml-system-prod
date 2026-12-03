@@ -48,6 +48,13 @@ export const PROTECTED_RESOURCE_SCOPES = Object.freeze({
   datasetBuildJobDetail: { service: "management", resource: "dataset-build-job-detail" } as const,
   // Training Studio (FE-PR09)
   trainingRecipes: { service: "management", resource: "training-recipes" } as const,
+  trainingRecipeDetail: { service: "management", resource: "training-recipe-detail" } as const,
+  trainingProfiles: { service: "management", resource: "training-profiles" } as const,
+  trainingSpec: { service: "management", resource: "training-job-spec" } as const,
+  trainingAttempts: { service: "management", resource: "training-attempts" } as const,
+  trainingMetrics: { service: "management", resource: "training-metrics" } as const,
+  trainingBinding: { service: "management", resource: "training-binding" } as const,
+  trainingEvaluations: { service: "management", resource: "training-evaluations" } as const,
   trainingJobs: { service: "management", resource: "training-jobs" } as const,
   trainingJobDetail: { service: "management", resource: "training-job-detail" } as const,
   // Overview previews (FE-PR04)
