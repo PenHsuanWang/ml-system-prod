@@ -18,11 +18,14 @@ const executablePath =
  * - `all`: Combined M1 + Shell + MLP + EBM Portal suite (preserves existing FE-PR06 `all` contract).
  * - `ingestion-mvp`: Formal FE-PR07 Data Discovery & Ingestion qualification
  *   (`data-ingestion-qualification.spec.ts`), failing closed if ingestion fixtures are absent.
+ * - `dataset-build-mvp`: FE-PR08 real HTTP build using separately enrolled published snapshots.
  */
 const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
 const INGESTION_SPEC_PATTERN = /data-ingestion-qualification\.spec\.ts$/;
 
-type AcceptanceProfile = "m1" | "ebm-mvp" | "all" | "ingestion-mvp";
+const DATASET_SPEC_PATTERN = /dataset-build-qualification\.spec\.ts$/;
+
+type AcceptanceProfile = "m1" | "ebm-mvp" | "all" | "ingestion-mvp" | "dataset-build-mvp";
 
 function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
   const normalized = (raw ?? "m1").trim().toLowerCase();
@@ -30,12 +33,13 @@ function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
     normalized === "m1" ||
     normalized === "ebm-mvp" ||
     normalized === "all" ||
-    normalized === "ingestion-mvp"
+    normalized === "ingestion-mvp" ||
+    normalized === "dataset-build-mvp"
   ) {
     return normalized;
   }
   throw new Error(
-    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', or 'ingestion-mvp'.`,
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', or 'dataset-build-mvp'.`,
   );
 }
 
@@ -43,7 +47,7 @@ const activeProfile = resolveAcceptanceProfile(process.env["PLAYWRIGHT_E2E_PROFI
 
 const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
   name: "chromium",
-  testIgnore: [EBM_SPEC_PATTERN, INGESTION_SPEC_PATTERN],
+  testIgnore: [EBM_SPEC_PATTERN, INGESTION_SPEC_PATTERN, DATASET_SPEC_PATTERN],
   use: { browserName: "chromium" },
 };
 
@@ -59,14 +63,19 @@ const INGESTION_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] =
   use: { browserName: "chromium" },
 };
 
-const projects: NonNullable<PlaywrightTestConfig["projects"]> =
-  activeProfile === "ebm-mvp"
-    ? [EBM_PROJECT]
-    : activeProfile === "ingestion-mvp"
-      ? [INGESTION_PROJECT]
-      : activeProfile === "all"
-        ? [M1_PROJECT, EBM_PROJECT]
-        : [M1_PROJECT];
+const DATASET_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
+  name: "dataset-build-mvp",
+  testMatch: [DATASET_SPEC_PATTERN],
+  use: { browserName: "chromium" },
+};
+
+const profiles = {
+  m1: [M1_PROJECT],
+  "ebm-mvp": [EBM_PROJECT],
+  "ingestion-mvp": [INGESTION_PROJECT],
+  "dataset-build-mvp": [DATASET_PROJECT],
+  all: [M1_PROJECT, EBM_PROJECT],
+};
 
 export default defineConfig({
   testDir: "./e2e",
@@ -94,5 +103,5 @@ export default defineConfig({
     screenshot: "off",
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
-  projects,
+  projects: profiles[activeProfile],
 });

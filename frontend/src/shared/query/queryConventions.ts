@@ -39,6 +39,10 @@ export const PROTECTED_RESOURCE_SCOPES = Object.freeze({
   // Dataset Workspace (FE-PR08)
   datasets: { service: "management", resource: "datasets" } as const,
   datasetVersions: { service: "management", resource: "dataset-versions" } as const,
+  datasetMetadata: { service: "management", resource: "dataset-metadata" } as const,
+  datasetLineage: { service: "management", resource: "dataset-lineage" } as const,
+  datasetBuilderVersion: { service: "management", resource: "dataset-builder-version" } as const,
+  datasetBuildResults: { service: "management", resource: "dataset-build-results" } as const,
   datasetBuilders: { service: "management", resource: "dataset-builders" } as const,
   datasetBuildJobs: { service: "management", resource: "dataset-build-jobs" } as const,
   datasetBuildJobDetail: { service: "management", resource: "dataset-build-job-detail" } as const,

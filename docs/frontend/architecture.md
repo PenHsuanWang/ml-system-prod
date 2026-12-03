@@ -16,7 +16,7 @@ flowchart TB
   AuthGate -- "Yes (Epoch-keyed QueryClientProvider)" --> Caps["CapabilitiesProvider (Management + Gateway independent)"]
   Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
   Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
-  Guard -- "Allow: Management Studio" --> Studio["LifecycleOverviewPage (/ , /studio)"]
+  Guard -- "Allow: Management Studio" --> Studio["Overview, Data Discovery & Ingestion, Dataset Workspace"]
   Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal), PortalEndpointDetailPage (/portal/endpoints/:endpointId) & PortalEndpointPlaygroundPage (/portal/endpoints/:endpointId/playground)"]
   Guard -- "Allow: Platform Operations" --> Ops["PlatformOperationsPage (/operations, /diagnostics) & Spike Harness (/spike)"]
   Guard -- "Planned M3 Route" --> Planned["PlannedFeatureNotice (Never Fake UI)"]
@@ -30,7 +30,7 @@ flowchart TB
 
 The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
 
-### 2.1 Implemented Routes (FE-PR04, FE-PR06, FE-PR07)
+### 2.1 Implemented Routes
 
 | Route Pattern | Workspace | Route ID | Required Capabilities | Implementation |
 | --- | --- | --- | --- | --- |
@@ -41,6 +41,9 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 | `/studio/ingestion/jobs/:jobId` | Management Studio | `studio-ingestion-job-detail` | `management`: `snapshot-read` or `ingestion-submit` (`:jobId` validated) | [IngestionJobDetail.tsx](../../frontend/src/features/ingestion/IngestionJobDetail.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
 | `/studio/snapshots` | Management Studio | `studio-snapshots` | `management`: `snapshot-read` (`optionalProfile: true`) | [RawSnapshotsPage.tsx](../../frontend/src/features/snapshots/RawSnapshotsPage.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
 | `/studio/snapshots/:snapshotId` | Management Studio | `studio-snapshot-detail` | `management`: `snapshot-read` (`:snapshotId` validated) | [RawSnapshotDetail.tsx](../../frontend/src/features/snapshots/RawSnapshotDetail.tsx) ([data-discovery-ingestion.md](data-discovery-ingestion.md)) |
+| `/studio/datasets`, `/studio/datasets/:datasetId/versions`, `/studio/datasets/:datasetId/versions/:datasetVersion` | Management Studio | Dataset family, versions, version | `management`: `dataset-read` | [Dataset Workspace](dataset-workspace.md) |
+| `/studio/builders`, `/studio/builders/:builderId/versions/:builderVersion` | Management Studio | Builder list and version | `management`: `dataset-build`; submission also needs `snapshot-read` | [Dataset Workspace](dataset-workspace.md) |
+| `/studio/dataset-builds`, `/studio/dataset-builds/:buildJobId` | Management Studio | Build Jobs and detail | Authenticated owner or same-tenant operator per API | [Dataset Workspace](dataset-workspace.md) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
 | `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
@@ -51,7 +54,7 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
-- **Management Studio (FE-PR08–FE-PR11):** `/studio/datasets`, `/studio/builders`, `/studio/dataset-builds`, `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
+- **Management Studio (FE-PR09–FE-PR11):** `/studio/training/recipes`, `/studio/training/jobs`, `/studio/models`, `/studio/deployments`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
@@ -65,7 +68,7 @@ Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesCont
 - Prediction-only users (`ml.predict`) with `management.status === "empty"` remain able to navigate directly to `/portal` and `/portal/endpoints/:endpointId`; on Management Studio Overview, dataset reads are gated by the `dataset-read` capability while owner-based Training Job reads remain available without requiring `training` submission capability.
 - When authorization is denied (`403`) or a required capability is lost after a prior successful read, Overview and Portal Catalog suppress previously cached protected rows instead of rendering stale data or collapsing `403` into an empty list.
 - Management-only users without `prediction-discovery` are blocked from `/portal` by `ForbiddenState` (`role="alert"`) while keeping their session active.
-- Backend permissions are never inferred from UI role names or by string-transforming Identity `permissions`. Frontend route guards are usability boundaries only; backend authorization remains authoritative.
+- Navigation uses advertised capabilities for dataset reads and build submission. Build job reads defer to the backend’s owner and same-tenant operator rules. The existing Identity grant distinguishes missing optional Dataset Build configuration from insufficient access. Backend authorization remains authoritative.
 
 ## 4. Shared Presentation Components & Design Tokens
 
@@ -115,4 +118,5 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 - **Implemented in FE-PR05 (PR #49):** Generalized domain-parameterized bounded job observation, targeted session-fenced cache invalidation, schema-driven configuration validation and editor (Dataset Builder + MLP/EBM Training Recipes), controlled `ResourcePicker`, domain-preserving immutable `ResourceRef` + context handoff, operation-aware mutation safety + synchronous double-submit mutex, and sanitized diagnostics / `RoleHandoffCard` — see [resource-workflow-foundation.md](resource-workflow-foundation.md).
 - **Implemented in FE-PR06 (PR #48):** Complete Model Service Portal, Technical Contract Inspector, Integration Guide, and Dedicated Prediction Playground (`/portal/endpoints/:endpointId/playground`) — see [model-service-portal.md](model-service-portal.md).
 - **Implemented in FE-PR07 (PR #51):** Governed Data Catalog, Approved Sources, Durable Ingestion Jobs, and Published Raw Snapshots (`/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`) — see [data-discovery-ingestion.md](data-discovery-ingestion.md).
-- **Deferred to M3 (Agent B):** Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+- **Implemented in FE-PR08:** [Dataset Workspace](dataset-workspace.md) with explicit build admission and immutable training handoff.
+- **Deferred to M3 (Agent B):** Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).

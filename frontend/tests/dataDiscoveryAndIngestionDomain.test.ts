@@ -204,7 +204,7 @@ describe("B2-V01..V04 & V34: FE-PR07 route promotion, capability guards, and saf
     ]) {
       expect(validateReturnTo(safe, undefined, ORIGIN)).toBe(safe);
     }
-    expect(validateReturnTo("/studio/datasets", undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo("/studio/datasets", undefined, ORIGIN)).toBe("/studio/datasets");
     expect(validateReturnTo("/studio/sources?token=secret", undefined, ORIGIN)).toBeNull();
   });
 

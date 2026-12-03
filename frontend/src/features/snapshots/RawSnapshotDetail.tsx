@@ -351,14 +351,13 @@ export function RawSnapshotDetail(props: RawSnapshotDetailProps) {
               <h2 className="ml-card-title" style={{ margin: 0 }}>
                 Dataset Workspace Handoff Reference
               </h2>
-              <StatusIndicator label="Next Stage: FE-PR08 (Planned)" tone="neutral" />
+              <StatusIndicator label="Dataset Build input" tone="neutral" />
             </div>
             <p className="ml-muted" style={{ fontSize: 13, marginTop: 0 }}>
               Use this exact <code>snapshot_id</code> and <code>manifest_digest</code> pair as an
-              immutable raw snapshot input in a future approved Dataset Builder (FE-PR08 / B3). No
-              dataset build job is submitted automatically and no workload-specific role is
-              assigned here.
+              immutable input in an approved Dataset Builder. Choose the input role in the builder workspace.
             </p>
+            <AppLink to="/studio/builders">Open dataset builders</AppLink>
             <pre
               style={{
                 padding: 10,

@@ -3,6 +3,8 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { DatasetBuilderDetail } from "../src/api/management/client";
+import { prepareBuilderSchema } from "../src/features/datasets/datasetBuildDomain";
 import {
   createConfigDraftFromExample,
   evaluateConfigDraft,
@@ -759,6 +761,12 @@ print(json.dumps({
       for (const builderKey of ["ebm-dataset-builder@1.0.0", "ebm-dataset-builder@2.0.0"] as const) {
         const detail = discovered.builders[builderKey]!;
         expect(detail.input_roles).toEqual(["fdc", "wafer"]);
+        const workspacePrepared = prepareBuilderSchema(detail as DatasetBuilderDetail);
+        expect(workspacePrepared.supported && workspacePrepared.structuredForm.supported).toBe(true);
+        expect(evaluateConfigDraft(
+          createConfigDraftFromExample(detail.submit_example, workspacePrepared.schemaIdentity),
+          workspacePrepared,
+        ).canSubmit).toBe(true);
 
         const prepared = prepareConfigurationSchema({
           schema: detail.request_schema,

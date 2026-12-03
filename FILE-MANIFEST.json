@@ -559,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 3857,
-      "sha256": "785b98e25a5f61fc5ba3085ddb8ad92dce5ae702e12cdf89ddb4516e9860a72e"
+      "bytes": 4006,
+      "sha256": "7cb0b83902b9739cc71dbf400688fc7b77f54404a915cf9d6da5869966074dc5"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -814,8 +814,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 18091,
-      "sha256": "0940fccac1291023d811a158bcb8ff3ea5510b096be18888066fa39c5a71cea2"
+      "bytes": 18933,
+      "sha256": "e9f76643abc8845b69b3d541b941bd6b0bf8ca3b1422ba9fba90bdbcf6763e3c"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -824,8 +824,13 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 16035,
-      "sha256": "a06cb96352ac400e21d42d85fdac9268838f3cfa74f4a4750a39932a815f6baa"
+      "bytes": 16091,
+      "sha256": "8e4440d06477813a22b67bc2bd98e3cc0939d47300b6ad090022742d1873acc7"
+    },
+    {
+      "path": "docs/frontend/dataset-workspace.md",
+      "bytes": 10751,
+      "sha256": "3946b46c94dfc01bd222741bf8868fd18614ae271ae5d26f982218b76b45dd72"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -949,13 +954,18 @@
     },
     {
       "path": "frontend/e2e/application-shell.spec.ts",
-      "bytes": 7033,
-      "sha256": "89c1d49328074828b3d715bd21324bb5fa3819ad55fd46c866e323ed3374a723"
+      "bytes": 7041,
+      "sha256": "335cc52365c866cb71f57cdb5e500037843dbb248190bf3f98ae0ff052a5e4c0"
     },
     {
       "path": "frontend/e2e/data-ingestion-qualification.spec.ts",
       "bytes": 9393,
       "sha256": "38aa3e55c94493fa0a73b3f5fce8808d26a439826ac34fcd0941694e7f77dfb1"
+    },
+    {
+      "path": "frontend/e2e/dataset-build-qualification.spec.ts",
+      "bytes": 7850,
+      "sha256": "beb6b5c0d95b05af33d4a3fd43c8539e73beab233ae8585375b4dc526cbb53a7"
     },
     {
       "path": "frontend/e2e/ebm-portal-qualification.spec.ts",
@@ -1004,8 +1014,8 @@
     },
     {
       "path": "frontend/playwright.config.ts",
-      "bytes": 3502,
-      "sha256": "6e4ba78f77456c3cb84c3af2e704af5f968e72ac9fd9ac94d8daf59429c9d7a3"
+      "bytes": 3902,
+      "sha256": "f8d0583c8f98b1f40945e4b7c60057259431becfda9d4a6b251b8a0d7c36bdc2"
     },
     {
       "path": "frontend/scripts/generate-api.mjs",
@@ -1024,8 +1034,8 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 38399,
-      "sha256": "ce4970b644554b3e639c48a3a2c17399cc6db26764a28ee3939d92a4190f8bc6"
+      "bytes": 47729,
+      "sha256": "2bc62890fbc974f8265aa2d0c232ceb25068fc2ccd3d586d81ac392f6a5a21f5"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1039,13 +1049,13 @@
     },
     {
       "path": "frontend/src/api/transport/urlResolver.ts",
-      "bytes": 16609,
-      "sha256": "0de8cf7651981e27d95723b5fc59c85e2a313caa87324a837f493ea2df3b5792"
+      "bytes": 16977,
+      "sha256": "368487bf4332a5a26a8adce86f4fe6c7c60109ac696fa873e2bf8b5246eb64c7"
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 25463,
-      "sha256": "14e9d1844dffc52b3f3e49fda34edda8ebad6d25bb0d1992aaef7d4a0e6461af"
+      "bytes": 28270,
+      "sha256": "e5d72da000c25ff2ca9909777bd2c35957046f84bcf37dc357bb790133a304a3"
     },
     {
       "path": "frontend/src/app/CapabilitiesContext.tsx",
@@ -1059,8 +1069,8 @@
     },
     {
       "path": "frontend/src/app/routeRegistry.ts",
-      "bytes": 19630,
-      "sha256": "a519a3fe454759abe6f52fb825f0e4ba65b5d6747f2c1b7d4dd179be9dd9eb7c"
+      "bytes": 21618,
+      "sha256": "a762aa7417e2d9548b84cc7ecdc8b42425d544ab9563ceb867b2cf6815210af3"
     },
     {
       "path": "frontend/src/app/router.tsx",
@@ -1081,6 +1091,41 @@
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
       "bytes": 40632,
       "sha256": "2833b11be2ad03eab4c0c88bb4370ea02b2e7838f11ff95318f2756d8cf51630"
+    },
+    {
+      "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
+      "bytes": 9748,
+      "sha256": "64c59c65c1f0e36d24e20b0e4758f75700447b36c10c4ee96727d7ae8df7d6d0"
+    },
+    {
+      "path": "frontend/src/features/datasets/DatasetBuildersPage.tsx",
+      "bytes": 20367,
+      "sha256": "4ff0687025a09107c3e385361db0a966c197111616fd9bc5f94a26ce99854b2a"
+    },
+    {
+      "path": "frontend/src/features/datasets/DatasetsPage.tsx",
+      "bytes": 15798,
+      "sha256": "43655a6437f24a18223c59906df274f94c1558e3b439a81f4d48b8188c023661"
+    },
+    {
+      "path": "frontend/src/features/datasets/buildAdmission.tsx",
+      "bytes": 8018,
+      "sha256": "33f10182a7fb2afdfc3e0735a206df045f9d8484bbed429614c957792bd688c5"
+    },
+    {
+      "path": "frontend/src/features/datasets/datasetBuildDomain.ts",
+      "bytes": 8117,
+      "sha256": "84aa8f9897989b6052558a26ea470695bc9b2ab14f05867cb7c6449b63e623bd"
+    },
+    {
+      "path": "frontend/src/features/datasets/datasets.css",
+      "bytes": 338,
+      "sha256": "6a4abac7c3572dd0d6bb00c31494fa533cf1257886ed2d116a4fde8e69c60ce1"
+    },
+    {
+      "path": "frontend/src/features/datasets/workspaceReads.tsx",
+      "bytes": 7524,
+      "sha256": "9717d3e721cdefcbe50bd56673491ff871bb9456c7790a67553e36726d1098c0"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobDetail.tsx",
@@ -1174,8 +1219,8 @@
     },
     {
       "path": "frontend/src/features/snapshots/RawSnapshotDetail.tsx",
-      "bytes": 14093,
-      "sha256": "d168bf8b2465a627d3e9db3098e3a77a4ef198264815fe6ecf7b61d1824ea27f"
+      "bytes": 14048,
+      "sha256": "0da5e5d3ba622181a9042bbe661211225abf7b38b1f3c2a6a7dbe51f20a8d47a"
     },
     {
       "path": "frontend/src/features/snapshots/RawSnapshotsPage.tsx",
@@ -1204,8 +1249,8 @@
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
-      "bytes": 8255,
-      "sha256": "c84dc424192060d1428627b734149080135ca57112cb32a6a104373f96bc15c4"
+      "bytes": 8602,
+      "sha256": "a00c590faa5999af9e03de54f28ad575b939acd2db57d8b29ba76d81af85468d"
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
@@ -1264,8 +1309,8 @@
     },
     {
       "path": "frontend/src/shared/query/queryConventions.ts",
-      "bytes": 10880,
-      "sha256": "4d38a9a09d58777ed69dfbcdeec4aaa71ca36de2a457626f8b2256cc0203f140"
+      "bytes": 11240,
+      "sha256": "6edf9d3e21c2c32d1e6f7fa1db664abd87651db1fc1743e1f791958ba16eb6f8"
     },
     {
       "path": "frontend/src/shared/query/sessionQueryCache.ts",
@@ -1379,8 +1424,8 @@
     },
     {
       "path": "frontend/tests/authNavigationRace.test.ts",
-      "bytes": 17607,
-      "sha256": "1e429372bd4999187ad0e13f06f26306af8613268b1127c2ece579649c9487b4"
+      "bytes": 17615,
+      "sha256": "a191a6a1e030eed671575109786b07cf733ea61abbf3249320626c1b54b6e9bc"
     },
     {
       "path": "frontend/tests/capabilitiesAndErrors.test.ts",
@@ -1389,23 +1434,28 @@
     },
     {
       "path": "frontend/tests/configurationSchema.test.tsx",
-      "bytes": 31079,
-      "sha256": "ff63a6b118ceb0f9f10d7433459643b54774baa6afbc43876dcbdad543b33625"
+      "bytes": 31622,
+      "sha256": "68bf28b3812387daddc61b031f1692189fed8a8d8d02dd33b057b8de71af6592"
     },
     {
       "path": "frontend/tests/consumerIntegration.test.tsx",
-      "bytes": 20286,
-      "sha256": "bf853ca517a2c5bc193d3502c411e41d148de4e1a30f563a39e4823494d466c7"
+      "bytes": 20340,
+      "sha256": "b0ea4dd96f7f7e3fdb6cb4373805fc692e7285fe134979c408aa5681d36f6bf9"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 31718,
-      "sha256": "08262d35056273f89e2bc500ca481be35a1163f8dde85dc890e8b33f4ecb2e20"
+      "bytes": 31732,
+      "sha256": "3f1742e2251038f63d007596e0aaac8e19d589c5a4994330185231e2eae63b53"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
       "bytes": 85470,
       "sha256": "1a8abd8f5057b82cae9c2fb5a9677bf4ff67e8b596a8b949caadceadcc71b103"
+    },
+    {
+      "path": "frontend/tests/datasetWorkspace.test.tsx",
+      "bytes": 28761,
+      "sha256": "b74a75c4459c4669bfb818b396fb4167da4beeb68b6adcad7d87c0941a98a383"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
@@ -1414,8 +1464,8 @@
     },
     {
       "path": "frontend/tests/helpers/reactStrictModeDom.ts",
-      "bytes": 12168,
-      "sha256": "b2a782ef21e862cebfaf43021c66e522becb653b3d4e47ba9727ab7fce394d80"
+      "bytes": 12342,
+      "sha256": "f666129a8b7e228c439d3e29e903aa9425301ceb3d4c15d9c346ab8ae97454c6"
     },
     {
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
@@ -1434,8 +1484,8 @@
     },
     {
       "path": "frontend/tests/portalAcceptanceProfiles.test.ts",
-      "bytes": 5248,
-      "sha256": "5a72b433ee856742b5f21848bd79d570969361d04808377d51238642c4172c1a"
+      "bytes": 5657,
+      "sha256": "69e5e286df4cbe28b2166702b98b1e42f0b2c2b7f2cbbc8433c24b62696cd595"
     },
     {
       "path": "frontend/tests/portalBehavior.test.tsx",
@@ -1474,8 +1524,8 @@
     },
     {
       "path": "frontend/tests/routeRegistryAndGuard.test.ts",
-      "bytes": 23304,
-      "sha256": "5813da7b6b553b471e3ee2c68ac5402d57cc612f072e01ab98ea631d503dea9a"
+      "bytes": 24203,
+      "sha256": "c14295ab930bfe560b51dcd0e7b95116947cbf161d10abbfff2d073aaf06f9af"
     },
     {
       "path": "frontend/tests/session.test.ts",
@@ -1484,8 +1534,8 @@
     },
     {
       "path": "frontend/tests/shellAndComponents.test.tsx",
-      "bytes": 25232,
-      "sha256": "205649073377a7c177f5777072324009adc747ce5ff06e3034e7b4f76117ce14"
+      "bytes": 25240,
+      "sha256": "b2f0948b97a016430edaf05333e7504a5c48e6bca033a920cf8bb9d61f752664"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",

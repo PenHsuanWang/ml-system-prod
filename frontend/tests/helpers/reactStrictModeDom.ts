@@ -294,7 +294,13 @@ export class TestTextAreaElement extends TestElement {
     super.value = next;
   }
 }
-export class TestSelectElement extends TestElement {}
+export class TestSelectElement extends TestElement {
+  get options(): TestElement[] {
+    return this.childNodes.filter((node): node is TestElement =>
+      node instanceof TestElement && node.tagName === "OPTION",
+    );
+  }
+}
 export class TestIFrameElement extends TestElement {}
 
 export class TestDocument extends TestNode {

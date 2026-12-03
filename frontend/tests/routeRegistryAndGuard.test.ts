@@ -103,11 +103,11 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     expect(matchApplicationRoute("/portal/endpoints/..").kind).toBe("not_found");
 
     // Planned M3 routes are explicitly classified as planned (never fake implemented pages)
-    const plannedDatasets = matchApplicationRoute("/studio/datasets");
-    expect(plannedDatasets.kind).toBe("planned");
-    if (plannedDatasets.kind === "planned") {
-      expect(plannedDatasets.route.targetWorkPackage).toBe("FE-PR08");
-      expect(plannedDatasets.route.owner).toBe("Agent B");
+    const plannedTraining = matchApplicationRoute("/studio/training/recipes");
+    expect(plannedTraining.kind).toBe("planned");
+    if (plannedTraining.kind === "planned") {
+      expect(plannedTraining.route.targetWorkPackage).toBe("FE-PR09");
+      expect(plannedTraining.route.owner).toBe("Agent B");
     }
 
     // Unknown route returns not_found
@@ -222,7 +222,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     }
 
     for (const rejected of [
-      "/studio/datasets", // planned, not yet implemented
+      "/studio/training/recipes", // planned, not yet implemented
       "/portal/endpoints/INVALID_ID",
       "/portal/endpoints/:endpointId",
       "/portal/endpoints/synthetic-mlp/extra",
@@ -249,7 +249,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     });
 
     // Unimplemented/planned route on active URL -> login replaces with '/'
-    expect(resolvePostLoginDestination(null, "/studio/datasets", undefined, ORIGIN)).toEqual({
+    expect(resolvePostLoginDestination(null, "/studio/training/recipes", undefined, ORIGIN)).toEqual({
       target: DEFAULT_UI_FALLBACK_ROUTE,
       shouldNavigate: true,
       restoredRoute: null,
@@ -439,7 +439,15 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
 
     // Unregistered dynamic parameter names MUST fail closed (never silently accept arbitrary values)
     expect(matchPathPattern("/studio/training/:runId", "/studio/training/run-123")).toBeNull();
-    expect(matchPathPattern("/studio/datasets/:datasetId", "/studio/datasets/ds-1")).toBeNull();
+    expect(matchPathPattern("/studio/datasets/:datasetId", "/studio/datasets/ds-1")?.["datasetId"]).toBe("ds-1");
+    for (const path of ["/studio/datasets/ds-1/versions", "/studio/datasets/ds-1/versions/v1",
+      "/studio/builders/ebm-dataset-builder/versions/2.0.0", "/studio/dataset-builds/job-1"]) {
+      expect(matchApplicationRoute(path).kind).toBe("implemented");
+      expect(validateReturnTo(path, undefined, ORIGIN)).toBe(path);
+    }
+    const oversized = `/studio/datasets/${"x".repeat(65)}/versions/v1`;
+    expect(matchApplicationRoute(oversized).kind).toBe("not_found");
+    expect(validateReturnTo(oversized, undefined, ORIGIN)).toBeNull();
 
     // Empty or malformed parameter tokens fail closed
     expect(matchPathPattern("/portal/:", "/portal/abc")).toBeNull();
@@ -479,6 +487,11 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
         if (paramName === "snapshotId") {
           return "snap-123";
         }
+        if (paramName === "datasetId") return "synthetic-dataset";
+        if (paramName === "datasetVersion") return "v1";
+        if (paramName === "builderId") return "ebm-dataset-builder";
+        if (paramName === "builderVersion") return "2.0.0";
+        if (paramName === "buildJobId") return "build-123";
         throw new Error(
           `Unregistered route parameter ':${paramName}' in pattern '${pattern}' — register a validator in ROUTE_PARAM_VALIDATORS and update the consistency test.`,
         );
