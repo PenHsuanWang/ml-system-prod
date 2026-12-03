@@ -1454,8 +1454,8 @@
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
-      "bytes": 25561,
-      "sha256": "86e123a32ebaa63191b57de6ae4b16c5ac9557c2418353e7229268b9425cfc6b"
+      "bytes": 26672,
+      "sha256": "688e9facef2c8caa5f0e721fdeff6d1aad2b93078f945a179faff723a1051798"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",

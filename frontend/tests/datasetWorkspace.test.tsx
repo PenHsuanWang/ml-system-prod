@@ -415,6 +415,8 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
         });
         if (posts.length === 1) return postFirst;
         if (posts.length === 2)
+          return json({ code: "CAPACITY_EXHAUSTED" }, 429);
+        if (posts.length === 3)
           return json(
             { ...job("QUEUED"), result_url: `${jobsPath}/another/result` },
             202,
@@ -497,11 +499,18 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
     );
     expect(ui.id("dataset-build-admitted")).toBeUndefined();
     await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(posts).toHaveLength(3));
+    await ui.until(() =>
+      expect(ui.control("Recover original admission")).toBeDefined(),
+    );
+    expect(ui.id("dataset-build-admitted")).toBeUndefined();
+    await ui.click(ui.control("Recover original admission"));
     await ui.until(() => expect(ui.id("dataset-build-admitted")).toBeDefined());
-    expect(posts).toHaveLength(3);
+    expect(posts).toHaveLength(4);
     expect(posts[0]?.key).toMatch(/^[\x21-\x7e]{1,128}$/);
     expect(posts[1]).toEqual(posts[0]);
     expect(posts[2]).toEqual(posts[0]);
+    expect(posts[3]).toEqual(posts[0]);
     expect(JSON.parse(posts[0]!.body)).toEqual(payload);
     expect(ui.id("training-dataset-handoff")).toBeUndefined();
     await act(async () => {
@@ -515,7 +524,7 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
 
 it("requires current job status, gates result on SUCCEEDED, and removes complete receipt content after 200 restricted", async () => {
   let state: DatasetBuildJob["state"] = "RUNNING";
-  let denied = false;
+  let status: DatasetLineage["status"] = "complete";
   let resultReads = 0;
   let mutations = 0;
   const ui = await mount(
@@ -532,13 +541,13 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
       if (url.pathname === datasetPath) return json(metadata);
       if (url.pathname === `${datasetPath}/lineage`)
         return json(
-          denied
-            ? {
+          status === "complete"
+            ? lineage
+            : {
                 ...lineage,
-                status: "restricted",
-                reason: "input_access_required",
-              }
-            : lineage,
+                status,
+                reason: status === "restricted" ? "input_access_required" : "legacy_metadata_missing",
+              },
         );
       return json({}, 404);
     },
@@ -580,7 +589,11 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
     );
     expect(ui.id("training-dataset-handoff-copy")).toBeDefined();
 
-    denied = true;
+    expect(ui.container.textContent).toContain("Training samplesUnavailable");
+    expect(ui.container.textContent).toContain("Validation samplesUnavailable");
+    expect(ui.container.textContent).toContain("Test samplesUnavailable");
+
+    status = "restricted";
     await ui.click(ui.control("Refresh lineage"));
     await ui.until(() =>
       expect(ui.container.textContent).toContain("Restricted lineage"),
@@ -599,6 +612,12 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
       receipt: null,
       receipt_digest: null,
     });
+    status = "incomplete";
+    await ui.click(ui.control("Refresh lineage"));
+    await ui.until(() => expect(ui.container.textContent).toContain("Incomplete lineage"));
+    expect(ui.container.textContent).toContain("legacy_metadata_missing");
+    expect(ui.id("dataset-receipt-digest")).toBeUndefined();
+    expect(ui.id("training-dataset-handoff")).toBeDefined();
   } finally {
     await ui.close();
   }
