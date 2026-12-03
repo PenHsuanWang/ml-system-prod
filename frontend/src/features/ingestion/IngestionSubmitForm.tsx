@@ -40,6 +40,7 @@ import {
   ConfirmDialog,
   DiagnosticReference,
   FieldPrimitive,
+  ForbiddenState,
   StatusIndicator,
 } from "../../shared/ui";
 import {
@@ -68,6 +69,12 @@ export interface IngestionSubmitFormProps {
    */
   readonly allowNewSubmission?: boolean;
   readonly onJobAdmitted?: (job: IngestionJobMetadataResponse, requestId: string | null) => void;
+  /**
+   * Invoked when `POST /mgmt/api/v1/ingestion/jobs` returns HTTP 403 FORBIDDEN so the parent
+   * page can synchronously hide protected source/recovery UI and require re-authorization
+   * while preserving any existing ambiguous admission record in volatile session memory.
+   */
+  readonly onAuthorizationDenied?: (failure: ApiFailure) => void;
 }
 
 const EMPTY_DRAFT: IngestionLimitDraft = {
@@ -87,6 +94,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     source,
     allowNewSubmission = true,
     onJobAdmitted,
+    onAuthorizationDenied,
   } = props;
   const queryClient = useQueryClient();
   const principal = session.principal;
@@ -128,6 +136,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   const [failure, setFailure] = useState<ApiFailure | null>(
     () => matchingAmbiguous?.failure ?? null,
   );
+  const [submitAuthDenied, setSubmitAuthDenied] = useState<ApiFailure | null>(null);
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
 
   // Per-mutation ownership refs (B2-F01 / R01-A / R01-B).
@@ -188,6 +197,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     setIdempotencyKey(generateIngestionIdempotencyKey());
     setAdmitted(null);
     setFailure(null);
+    setSubmitAuthDenied(null);
     setAbandonDialogOpen(false);
   }, [sessionScopeKey, sourceKey]);
 
@@ -357,6 +367,8 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         return;
       }
       recoveryStore.resolveRecord(recordId);
+      activeRecordIdRef.current = null;
+      setSubmitAuthDenied(null);
       setAdmitted({
         job: response.data,
         requestId: response.requestId,
@@ -416,10 +428,34 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
             : "The backend admission result could not be confirmed (timeout or transient failure). The original Idempotency-Key and exact payload are preserved for safe recovery.",
           normalized,
         );
+        activeRecordIdRef.current = null;
+      } else if (useAmbiguousOriginalKey) {
+        // A rejected same-key recovery request (e.g. HTTP 403 checked before idempotency lookup,
+        // HTTP 429 capacity/rate rejection, or other non-authoritative failure) does NOT prove
+        // the original ambiguous submission failed to create a durable job. Preserve the exact
+        // original Idempotency-Key and canonical payload until authoritative 202 recovery,
+        // explicit confirmed abandonment, or session termination.
+        const recoveryRejectedReason =
+          normalized.status === 403
+            ? "Recovery request was rejected with HTTP 403 before the backend could verify the original admission record. The original Idempotency-Key and canonical payload remain preserved; re-verify authorization before attempting recovery again."
+            : normalized.status === 429
+              ? "Recovery request was rejected with HTTP 429 without resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved for later same-key recovery or explicit abandonment."
+              : `Recovery request was rejected (${normalized.status !== null ? `HTTP ${normalized.status}` : (normalized.code ?? "request error")}) without authoritatively resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved.`;
+        recoveryStore.markAmbiguous(recordId, recoveryRejectedReason, normalized);
+        activeRecordIdRef.current = null;
+        if (normalized.status === 403) {
+          setSubmitAuthDenied(normalized);
+          onAuthorizationDenied?.(normalized);
+        }
       } else {
-        // Definitive rejection (400/403/404/409/422/429 or pre-dispatch URL rejection).
+        // Initial submission definitive rejection (400/403/404/409/422/429 or pre-dispatch URL rejection).
         // For 409 conflict, keep the conflicting key visible locally without auto-regenerating.
         recoveryStore.resolveRecord(recordId);
+        activeRecordIdRef.current = null;
+        if (normalized.status === 403) {
+          setSubmitAuthDenied(normalized);
+          onAuthorizationDenied?.(normalized);
+        }
       }
     } finally {
       // Strictly fenced lock release: an older aborted/stale mutation can NEVER unlock a newer one.
@@ -438,8 +474,30 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submitAuthDenied !== null) {
+      return;
+    }
     void executeSubmission(ambiguousIntent !== null);
   };
+
+  if (submitAuthDenied !== null) {
+    return (
+      <section
+        className="ml-card"
+        style={{ marginTop: 16 }}
+        data-testid="ingestion-submit-section"
+      >
+        <ForbiddenState
+          title="Ingestion Submission Restricted"
+          message={submitAuthDenied.message}
+          failure={submitAuthDenied}
+          fallbackTo="/studio"
+          fallbackLabel="Return to Studio Overview"
+          testId="ingestion-submit-forbidden"
+        />
+      </section>
+    );
+  }
 
   return (
     <section
@@ -747,7 +805,9 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                 <Button
                   type="submit"
                   variant="primary"
-                  disabled={submitting || !validation.valid || keyBlockedByDrift}
+                  disabled={
+                    submitting || !validation.valid || keyBlockedByDrift || isIdempotencyConflict
+                  }
                   data-testid="ingestion-retry-same-key-button"
                 >
                   {submitting

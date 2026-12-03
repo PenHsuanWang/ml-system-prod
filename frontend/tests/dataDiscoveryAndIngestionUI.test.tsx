@@ -25,6 +25,7 @@ import { createFrontendRuntime, type FrontendRuntime } from "../src/app/sessionR
 import { ApprovedSourcesPage } from "../src/features/data-discovery/ApprovedSourcesPage";
 import { CatalogExplorerPage } from "../src/features/data-discovery/CatalogExplorerPage";
 import { IngestionJobDetail } from "../src/features/ingestion/IngestionJobDetail";
+import { getIngestionRecoveryStore } from "../src/features/ingestion/ingestionRecoveryStore";
 import { RawSnapshotDetail } from "../src/features/snapshots/RawSnapshotDetail";
 import { buildProtectedQueryKeyFromPrincipal } from "../src/shared/query/sessionQueryCache";
 
@@ -1375,6 +1376,292 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     });
     await renderPage(true);
     expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+  });
+
+  it("Preserves original ambiguous admission when same-key recovery returns 429 or 403, hides recovery UI during 403 until re-authorized, and clears only on 202 recovery or confirmed abandonment", async () => {
+    activeDom = installMiniDom();
+    let sourcesMode: "ok" | "forbidden403" = "ok";
+    const submitOutcomes: Array<"fail503" | "fail429" | "fail403" | "ok202"> = [
+      "fail503", // 0: original submission (ambiguous)
+      "fail429", // 1: same-key recovery rejected with 429 -> must preserve keyA
+      "fail403", // 2: same-key recovery rejected with 403 -> must preserve keyA & hide recovery UI
+      "ok202", // 3: authorized same-key recovery succeeds -> clears record
+      "fail429", // 4: fresh initial submission rejected with 429 -> definitive initial rejection clears record
+      "fail503", // 5: fresh submission becomes ambiguous (keyB)
+      "fail429", // 6: same-key recovery for keyB returns 429 -> preserves keyB until confirmed abandonment
+    ];
+    let submitIndex = 0;
+    const submitted: Array<{
+      key: string;
+      body: { source_id: string; source_version: string; max_records?: number };
+    }> = [];
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.includes("/api/v1/ingestion/available-sources")) {
+        if (sourcesMode === "forbidden403") {
+          return jsonRes(
+            {
+              code: "FORBIDDEN",
+              message: "ml:ingest permission revoked",
+              request_id: "r-src-403",
+              retryable: false,
+            },
+            403,
+            "r-src-403",
+          );
+        }
+        return jsonRes({
+          items: SYNTHETIC_SOURCES,
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+        });
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs") && init?.method === "POST") {
+        const headers = new Headers(init.headers);
+        const key = headers.get("Idempotency-Key") ?? "";
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          source_id: string;
+          source_version: string;
+          max_records?: number;
+        };
+        submitted.push({ key, body });
+        const outcome = submitOutcomes[submitIndex] ?? "ok202";
+        submitIndex += 1;
+        if (outcome === "fail503") {
+          return jsonRes(
+            {
+              code: "DEPENDENCY_UNAVAILABLE",
+              message: "Admission outcome unknown",
+              request_id: `r-sub-503-${submitIndex}`,
+              retryable: true,
+            },
+            503,
+            `r-sub-503-${submitIndex}`,
+          );
+        }
+        if (outcome === "fail429") {
+          return jsonRes(
+            {
+              code: "CAPACITY_EXCEEDED",
+              message: "Ingestion capacity temporarily saturated",
+              request_id: `r-sub-429-${submitIndex}`,
+              retryable: true,
+            },
+            429,
+            `r-sub-429-${submitIndex}`,
+          );
+        }
+        if (outcome === "fail403") {
+          return jsonRes(
+            {
+              code: "FORBIDDEN",
+              message: "ml:ingest permission required before idempotency lookup",
+              request_id: `r-sub-403-${submitIndex}`,
+              retryable: false,
+            },
+            403,
+            `r-sub-403-${submitIndex}`,
+          );
+        }
+        return jsonRes(
+          makeJob({
+            job_id: "job-recovered-after-429-403",
+            source_id: body.source_id,
+            source_version: body.source_version,
+          }),
+          202,
+          `r-sub-202-${submitIndex}`,
+        );
+      }
+      return jsonRes({});
+    });
+
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    const recoveryStore = getIngestionRecoveryStore(activeRuntime.sessionManager);
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+
+    const renderPage = async (mounted: boolean) => {
+      const currentSession = activeRuntime!.sessionManager.getSnapshot();
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <RouterProvider initialPath={mounted ? "/studio/sources" : "/studio/ingestion/jobs"}>
+              <QueryClientProvider client={queryClient}>
+                <CapabilitiesProvider
+                  runtime={activeRuntime!}
+                  session={currentSession}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCapabilities(["ingestion-submit", "snapshot-read"])}
+                >
+                  {mounted ? (
+                    <ApprovedSourcesPage runtime={activeRuntime!} session={currentSession} />
+                  ) : (
+                    <div data-testid="navigated-away-page">Navigated away</div>
+                  )}
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+    };
+
+    // 1. Original ambiguous submission (503) for c2-fdc@v1 with max_records=444
+    await renderPage(true);
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "444");
+    const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-ambiguous-recovery") !== null);
+    expect(submitted).toEqual([
+      { key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 444 } },
+    ]);
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+    // 2. Same-key recovery rejected with 429 -> MUST preserve original keyA & payload, no auto-retry,
+    //    and single-outstanding-intent MUST still block Source B (c2-wafer@v1).
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "ingestion-submit-error")?.textContent.includes(
+          "CAPACITY_EXCEEDED",
+        ) ?? false,
+    );
+    expect(submitted.length).toBe(2);
+    expect(submitted[1]).toEqual({
+      key: keyA,
+      body: { source_id: "c2-fdc", source_version: "v1", max_records: 444 },
+    });
+    expect(findByTestId(activeDom!.container, "ingestion-ambiguous-recovery")).not.toBeNull();
+    expect(findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent).toBe(keyA);
+    expect(recoveryStore.getSnapshot()?.status).toBe("ambiguous");
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
+    await waitForCondition(
+      () => findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved") !== null,
+    );
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+
+    // 3. Resume Source A, same-key recovery returns 403 FORBIDDEN -> MUST preserve keyA in volatile store,
+    //    immediately hide protected recovery UI & clear cached sources, and require authorization before retry.
+    await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
+    await waitForCondition(
+      () => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null,
+    );
+    sourcesMode = "forbidden403";
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "sources-error")?.textContent.includes(
+          "Approved Source Discovery Restricted",
+        ) ?? false,
+    );
+    expect(submitted.length).toBe(3);
+    expect(submitted[2]).toEqual({
+      key: keyA,
+      body: { source_id: "c2-fdc", source_version: "v1", max_records: 444 },
+    });
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+    expect(findByTestId(activeDom!.container, "source-inspection-panel")).toBeNull();
+    expect(findByTestId(activeDom!.container, "ingestion-submit-form")).toBeNull();
+    expect(findByTestId(activeDom!.container, "approved-sources-table")).toBeNull();
+    // Volatile recovery store still holds the exact original ambiguous intent
+    expect(recoveryStore.getSnapshot()?.status).toBe("ambiguous");
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+    // Refresh while still unauthorized keeps recovery hidden and preserves keyA
+    await clickNode(findByTestId(activeDom!.container, "sources-refresh-button")!);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "sources-error")?.textContent.includes(
+          "r-src-403",
+        ) ?? false,
+    );
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+    // Navigating away and back while still unauthorized never leaks recovery banner
+    await renderPage(false);
+    await renderPage(true);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "sources-error")?.textContent.includes(
+          "Approved Source Discovery Restricted",
+        ) ?? false,
+    );
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+    // 4. Restore authorization in same session -> Refresh succeeds -> recovery banner reappears with keyA
+    //    -> authorized same-key recovery returns 202 and clears recovery record.
+    sourcesMode = "ok";
+    await clickNode(findByTestId(activeDom!.container, "sources-refresh-button")!);
+    await waitForCondition(
+      () => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null,
+    );
+    expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+
+    await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
+    await waitForCondition(
+      () => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null,
+    );
+    expect(findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent).toBe(keyA);
+    expect(findByTestId(activeDom!.container, "ingestion-retry-same-key-button")!.disabled).toBe(false);
+
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
+    expect(submitted.length).toBe(4);
+    expect(submitted[3]).toEqual({
+      key: keyA,
+      body: { source_id: "c2-fdc", source_version: "v1", max_records: 444 },
+    });
+    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe(
+      "job-recovered-after-429-403",
+    );
+    expect(findByTestId(activeDom!.container, "unresolved-admission-banner")).toBeNull();
+    expect(recoveryStore.getSnapshot()).toBeNull();
+
+    // 5. Contrast with initial submission failure (429 clears record immediately) vs rejected recovery
+    //    followed by explicit confirmed abandonment.
+    await clickNode(findByTestId(activeDom!.container, "ingestion-start-another-button")!);
+    const keyB = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+    expect(keyB).not.toBe(keyA);
+
+    // Initial submission returns 429 -> definitive initial rejection clears in-flight record
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-submit-error") !== null);
+    expect(findByTestId(activeDom!.container, "ingestion-ambiguous-recovery")).toBeNull();
+    expect(recoveryStore.getSnapshot()).toBeNull();
+
+    // Next submission returns 503 (ambiguous, keyB preserved), then recovery returns 429 (still preserved),
+    // then explicit confirmed abandonment clears record and generates a distinct new keyC.
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-ambiguous-recovery") !== null);
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyB);
+
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "ingestion-submit-error")?.textContent.includes(
+          "CAPACITY_EXCEEDED",
+        ) ?? false,
+    );
+    expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyB);
+
+    await clickNode(findByTestId(activeDom!.container, "ingestion-abandon-recovery-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-ambiguous-recovery") === null);
+    expect(recoveryStore.getSnapshot()).toBeNull();
+    const keyC = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
+    expect(keyC).not.toBe(keyB);
   });
 
   it("B2-F02: hides selected source synchronously on 403, distinguishes temporary 503 with unverified label, requires fresh GET after permission restore, and preserves unrelated queries", async () => {

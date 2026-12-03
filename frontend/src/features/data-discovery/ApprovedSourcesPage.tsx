@@ -22,7 +22,7 @@ import { useCapabilities } from "../../app/CapabilitiesContext";
 import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
-import { normalizeApiFailure } from "../../shared/errors/apiFailure";
+import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
 import {
   interpretFilteredOffsetPage,
   PaginationContractError,
@@ -84,6 +84,10 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     session,
   );
   const [abandonBannerDialogOpen, setAbandonBannerDialogOpen] = useState<boolean>(false);
+  const [submitAuthDeniedFailure, setSubmitAuthDeniedFailure] = useState<ApiFailure | null>(null);
+  const [reauthorizedRecoveryRecordId, setReauthorizedRecoveryRecordId] = useState<number | null>(
+    null,
+  );
 
   const scopePrefix = useMemo(
     () =>
@@ -118,6 +122,8 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     setSelectedSourceKey(null);
     setLastAuthorizedSelection(null);
     setAbandonBannerDialogOpen(false);
+    setSubmitAuthDeniedFailure(null);
+    setReauthorizedRecoveryRecordId(null);
   }, [session.epoch, principal?.tenant_id, principal?.user_id]);
 
   const capabilityRevoked =
@@ -161,19 +167,91 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     ? normalizeApiFailure(sourcesQuery.error, { service: "management", operationKind: "read" })
     : null;
 
-  // Synchronous authoritative visibility gates (B2-F02):
-  const isAuthorizationDenied = capabilityRevoked || failure?.status === 403;
+  // Synchronous authoritative visibility gates (B2-F02 + rejected-recovery 403 preservation):
+  // If a preserved ambiguous recovery record was rejected with HTTP 403, keep protected source
+  // and recovery UI hidden until fresh authoritative authorization succeeds via GET /available-sources.
+  const recoveryAuthDenied =
+    unresolvedSubmission !== null &&
+    unresolvedSubmission.status === "ambiguous" &&
+    unresolvedSubmission.failure?.status === 403 &&
+    reauthorizedRecoveryRecordId !== unresolvedSubmission.recordId;
+  const isAuthorizationDenied =
+    capabilityRevoked ||
+    failure?.status === 403 ||
+    submitAuthDeniedFailure !== null ||
+    recoveryAuthDenied;
+  const authDeniedFailure: ApiFailure | null =
+    failure?.status === 403
+      ? failure
+      : submitAuthDeniedFailure ??
+        (recoveryAuthDenied ? (unresolvedSubmission?.failure ?? null) : null);
   const isTemporaryFailure = !isAuthorizationDenied && failure !== null;
 
+  // When returning to /studio/sources after a prior 403 recovery rejection, lift the recovery
+  // authorization gate ONLY after a fresh authoritative GET /available-sources succeeds.
+  useEffect(() => {
+    if (
+      submitAuthDeniedFailure === null &&
+      recoveryAuthDenied &&
+      unresolvedSubmission !== null &&
+      sourcesQuery.status === "success" &&
+      !sourcesQuery.isFetching &&
+      sourcesQuery.data !== undefined &&
+      sourcesQuery.dataUpdatedAt > 0
+    ) {
+      setReauthorizedRecoveryRecordId(unresolvedSubmission.recordId);
+    }
+  }, [
+    submitAuthDeniedFailure,
+    recoveryAuthDenied,
+    unresolvedSubmission,
+    sourcesQuery.status,
+    sourcesQuery.isFetching,
+    sourcesQuery.data,
+    sourcesQuery.dataUpdatedAt,
+  ]);
+
   // Reconcile affected protected query cache on confirmed authorization denial without clearing
-  // unrelated Management or Prediction Gateway queries.
+  // unrelated Management or Prediction Gateway queries. Do not cancel an in-flight re-verification
+  // GET /available-sources fetch when remounting solely under a prior recovery 403 gate.
+  const activeAuthDenial =
+    capabilityRevoked || failure?.status === 403 || submitAuthDeniedFailure !== null;
   useEffect(() => {
     if (isAuthorizationDenied) {
       setSelectedSourceKey(null);
       setLastAuthorizedSelection(null);
-      clearAvailableSourcesCache();
+      if (activeAuthDenial) {
+        clearAvailableSourcesCache();
+      } else if (scopePrefix) {
+        for (const q of queryClient.getQueryCache().findAll({ queryKey: [...scopePrefix] })) {
+          if (q.state.data !== undefined) {
+            q.setState({ data: undefined, dataUpdatedAt: 0 });
+          }
+        }
+      }
     }
-  }, [isAuthorizationDenied, clearAvailableSourcesCache]);
+  }, [isAuthorizationDenied, activeAuthDenial, clearAvailableSourcesCache, queryClient, scopePrefix]);
+
+  const handleRefreshSources = useCallback(async () => {
+    const result = await sourcesQuery.refetch();
+    if (!result.isError && !result.error && result.data !== undefined) {
+      setSubmitAuthDeniedFailure(null);
+      const latestUnresolved = recoveryStore.getSnapshot();
+      if (latestUnresolved?.failure?.status === 403) {
+        setReauthorizedRecoveryRecordId(latestUnresolved.recordId);
+      }
+    }
+  }, [sourcesQuery, recoveryStore]);
+
+  const handleSubmitAuthorizationDenied = useCallback(
+    (denied: ApiFailure) => {
+      setSubmitAuthDeniedFailure(denied);
+      setSelectedSourceKey(null);
+      setLastAuthorizedSelection(null);
+      clearAvailableSourcesCache();
+    },
+    [clearAvailableSourcesCache],
+  );
 
   const interpreted:
     | { readonly ok: true; readonly page: InterpretedPage<AvailableSourceItem> }
@@ -340,7 +418,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
         actions={
           <div style={{ display: "flex", gap: 8 }}>
             <Button
-              onClick={() => void sourcesQuery.refetch()}
+              onClick={() => void handleRefreshSources()}
               disabled={capabilityRevoked}
               data-testid="sources-refresh-button"
             >
@@ -430,10 +508,10 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
         <ForbiddenState
           title="Approved Source Discovery Restricted"
           message={
-            failure?.message ??
+            authDeniedFailure?.message ??
             "Required Management capability (ingestion-submit) is not granted for this account."
           }
-          failure={failure}
+          failure={authDeniedFailure}
           fallbackTo="/studio"
           fallbackLabel="Return to Studio Overview"
           testId="sources-error"
@@ -680,6 +758,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
               session={session}
               source={selectedSource}
               allowNewSubmission={!isTemporaryFailure && !isAuthorizationDenied}
+              onAuthorizationDenied={handleSubmitAuthorizationDenied}
             />
           </ResourceDetailLayout>
         </div>
