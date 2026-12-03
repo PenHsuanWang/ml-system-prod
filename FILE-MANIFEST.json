@@ -814,8 +814,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 15964,
-      "sha256": "5737c34f57a9576e7a54b9540e84ec5ad5af36b15e072a86094e0e49118aa845"
+      "bytes": 16152,
+      "sha256": "bd0a2f30c9bb4e8fa94d85d02632d35eab7f624c3d95b779f920b8c433ed9336"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -834,8 +834,8 @@
     },
     {
       "path": "docs/frontend/resource-workflow-foundation.md",
-      "bytes": 29836,
-      "sha256": "9e999d577908030ecf8ebfc242081285d910b3545e148b2e8a3221715306c94f"
+      "bytes": 32278,
+      "sha256": "b13b281e8e53c9bcf74b3a6625d859c5ab22b017f049ec76919f2cc857e0bc3b"
     },
     {
       "path": "docs/glossary.md",
@@ -1314,8 +1314,8 @@
     },
     {
       "path": "frontend/src/shared/workflow/contextHandoff.ts",
-      "bytes": 28342,
-      "sha256": "b57995f711d79ef0778927d2310dd927b92ee4d4f3fad2a0cfbeff2caee85e99"
+      "bytes": 31034,
+      "sha256": "fa54da14dd4f572a25a8d72ebf6f675f7e7d9d3a22e3e42270701e523de3e9f0"
     },
     {
       "path": "frontend/tests/authNavigationRace.test.ts",
@@ -1331,6 +1331,11 @@
       "path": "frontend/tests/configurationSchema.test.tsx",
       "bytes": 31079,
       "sha256": "ff63a6b118ceb0f9f10d7433459643b54774baa6afbc43876dcbdad543b33625"
+    },
+    {
+      "path": "frontend/tests/consumerIntegration.test.tsx",
+      "bytes": 20286,
+      "sha256": "bf853ca517a2c5bc193d3502c411e41d148de4e1a30f563a39e4823494d466c7"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
