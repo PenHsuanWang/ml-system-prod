@@ -964,8 +964,8 @@
     },
     {
       "path": "frontend/e2e/application-shell.spec.ts",
-      "bytes": 7031,
-      "sha256": "156d9b343e70c5998814e51fca13aa757e7ce0edca20a78876b7effb7d64b5f0"
+      "bytes": 7036,
+      "sha256": "19ae0d0754f88d25a37d1bc47cc936a6196b02b7dd9ccc71725fef7c6a18d0cb"
     },
     {
       "path": "frontend/e2e/data-ingestion-qualification.spec.ts",
@@ -1509,8 +1509,8 @@
     },
     {
       "path": "frontend/tests/authNavigationRace.test.ts",
-      "bytes": 17605,
-      "sha256": "e40ceccfb7189b64571ad9d298ada95be04a19af0efe5beec02ad5710e2c5bc0"
+      "bytes": 17610,
+      "sha256": "b3c12639e7d5a8253b9322f3eff733c208d53b6519d71270eb5be015566daafc"
     },
     {
       "path": "frontend/tests/capabilitiesAndErrors.test.ts",
@@ -1629,8 +1629,8 @@
     },
     {
       "path": "frontend/tests/shellAndComponents.test.tsx",
-      "bytes": 25230,
-      "sha256": "2d1ca4cb416c655f4fa1f51fc3fff00adb8e53a180d4179e344c443352a64cbb"
+      "bytes": 25235,
+      "sha256": "ece458db0eb6d2abbf25b8f3c2096f568f9903e4de6647dc56b23fa7360c75db"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",
