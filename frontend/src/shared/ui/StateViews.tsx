@@ -9,6 +9,7 @@
 import { useState, type ReactNode } from "react";
 
 import { AppLink } from "../../app/router";
+import { buildSanitizedDiagnosticSummary } from "../diagnostics/diagnostics";
 import type { ApiFailure } from "../errors/apiFailure";
 import { Button } from "./Button";
 
@@ -17,20 +18,38 @@ export interface DiagnosticReferenceProps {
   readonly code?: string | null | undefined;
   readonly status?: number | null | undefined;
   readonly service?: string | undefined;
+  readonly operation?: string | null | undefined;
+  readonly resourceType?: string | null | undefined;
+  readonly resourceId?: string | null | undefined;
+  readonly observedAtIso?: string | null | undefined;
+  readonly recoveryGuidance?: string | null | undefined;
 }
 
 export function DiagnosticReference(props: DiagnosticReferenceProps) {
-  const { requestId, code, status, service } = props;
+  const {
+    requestId,
+    code,
+    status,
+    service,
+    operation,
+    resourceType,
+    resourceId,
+    observedAtIso,
+    recoveryGuidance,
+  } = props;
   const [copied, setCopied] = useState(false);
 
-  const safeSummary = [
-    service ? `service=${service}` : null,
-    status !== null && status !== undefined ? `status=${status}` : null,
-    code ? `code=${code}` : null,
-    `request_id=${requestId ?? "none"}`,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const safeSummary = buildSanitizedDiagnosticSummary({
+    service,
+    operation,
+    status,
+    code,
+    requestId,
+    resourceType,
+    resourceId,
+    observedAtIso,
+    recoveryGuidance,
+  }).text;
 
   const handleCopy = () => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {

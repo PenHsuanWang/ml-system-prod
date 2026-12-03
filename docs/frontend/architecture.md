@@ -1,8 +1,8 @@
 # Frontend Application Shell & Workspace Architecture (FE-PR04)
 
-This document defines the implemented **FE-PR04 Application Shell** architecture, workspace and route inventory, capability-aware navigation, shared presentation components, session integration, Agent B feature integration handoff, and current limitations/deferred FE-PR05 scope. For low-level HTTP transport, proxy routing, OpenAPI generation, and session security contracts, see [integration-contract.md](integration-contract.md). For M1 real-HTTP spike evidence, see [browser-integration-spike.md](browser-integration-spike.md).
+This document defines the implemented **FE-PR04 Application Shell** architecture, workspace and route inventory, capability-aware navigation, shared presentation components, session integration, Agent B feature integration handoff, and current limitations. For reusable workflow hooks, domain job observation, protected cache invalidation, configuration schemas, resource pickers, and mutation safety (FE-PR05), see [resource-workflow-foundation.md](resource-workflow-foundation.md). For low-level HTTP transport, proxy routing, OpenAPI generation, and session security contracts, see [integration-contract.md](integration-contract.md). For M1 real-HTTP spike evidence, see [browser-integration-spike.md](browser-integration-spike.md).
 
-> **Qualification Status Note:** FE-PR04 is implemented on an isolated feature branch (`feature/frontend-application-shell`) as an **`UNQUALIFIED`** pre-gate foundation while formal M1 Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain pending. All visual tokens and routing choices are intentionally reversible and add zero new npm dependencies.
+> **Qualification Status Note:** FE-PR04 has been merged into `master` via PR #46 (`652327b74339b840d0466e6cf3c108f174800e24`) under owner authorization, but remains **`UNQUALIFIED`** until formal M1/M2 real Compose Nginx browser acceptance (Agent C) and human IA/wireframe sign-off are supported by actual runtime evidence. All visual tokens and routing choices are intentionally reversible and add zero new npm dependencies.
 
 ## 1. High-level Architecture & Workspace Boundaries
 
@@ -17,7 +17,7 @@ flowchart TB
   Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
   Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
   Guard -- "Allow: Management Studio" --> Studio["LifecycleOverviewPage (/ , /studio)"]
-  Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal) & PortalEndpointDetailPage (/portal/endpoints/:endpointId)"]
+  Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal), PortalEndpointDetailPage (/portal/endpoints/:endpointId) & PortalEndpointPlaygroundPage (/portal/endpoints/:endpointId/playground)"]
   Guard -- "Allow: Platform Operations" --> Ops["PlatformOperationsPage (/operations, /diagnostics) & Spike Harness (/spike)"]
   Guard -- "Planned M3 Route" --> Planned["PlannedFeatureNotice (Never Fake UI)"]
   Guard -- "Forbidden / Unavailable / Invalid / 404" --> States["ForbiddenState / UnavailableState / ErrorState / NotFoundState"]
@@ -104,12 +104,14 @@ Agent B integrates Release 1 business features (`FE-PR06`–`FE-PR13`) against t
 ### Minimal Real Consumer Example (`PortalCatalogPage`)
 
 See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a live consumer pattern:
-1. Registered in `IMPLEMENTED_ROUTES` with `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`.
-2. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
-3. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
+1. Registered in `IMPLEMENTED_ROUTES` with explicit `allowReturnTo: true | false`, `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`, and (for any new `:param` segment) a validator in `ROUTE_PARAM_VALIDATORS`.
+2. When `allowReturnTo: true`, mirrored in `ALLOWED_UI_ROUTES` or `ALLOWED_PARAM_UI_ROUTES` in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) and verified by the cross-layer navigation consistency test in `frontend/tests/routeRegistryAndGuard.test.ts` (never auto-authorizing planned routes).
+3. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
+4. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
 
 ## 7. Known Limitations & Deferred FE-PR05 Scope
 
 - **Unqualified pre-gate status:** Formal M1 real Compose browser acceptance (Agent C) and human IA/wireframe sign-off remain required before merging FE-PR04 or declaring M2 accepted.
-- **Deferred to FE-PR05 (Agent A next package):** Generalized domain-parameterized polling hook, shared query-invalidation conventions, generalized schema-driven config form wrapper (for Dataset Builders & Training Recipes), URL context handoff parser, and React mutation-safety/double-submit hooks.
-- **Deferred to M3 (Agent B):** Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+- **Implemented in FE-PR05:** Generalized domain-parameterized bounded job observation, targeted session-fenced cache invalidation, schema-driven configuration validation and editor (Dataset Builder + MLP/EBM Training Recipes), controlled `ResourcePicker`, domain-preserving immutable `ResourceRef` + context handoff, operation-aware mutation safety + synchronous double-submit mutex, and sanitized diagnostics / `RoleHandoffCard` — see [resource-workflow-foundation.md](resource-workflow-foundation.md).
+- **Implemented in FE-PR06 (PR #48):** Complete Model Service Portal, Technical Contract Inspector, Integration Guide, and Dedicated Prediction Playground (`/portal/endpoints/:endpointId/playground`) — see [model-service-portal.md](model-service-portal.md).
+- **Deferred to M3 (Agent B):** Data Discovery & Ingestion (FE-PR07), Dataset Workspace (FE-PR08), Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
