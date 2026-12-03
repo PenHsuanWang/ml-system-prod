@@ -15,10 +15,15 @@ import {
   type JsonResponse,
 } from "../transport/httpClient";
 import {
+  assertValidCatalogIdentifier,
   assertValidJobId,
+  assertValidResourceIdentifier,
   resolveAdvertisedUrl,
   resolveOperationUrl,
+  resolveTrustedIngestionJobResultUrl,
+  resolveTrustedIngestionJobStatusUrl,
   resolveTrustedTrainingJobStatusUrl,
+  UrlResolutionError,
 } from "../transport/urlResolver";
 import { combineAbortSignals } from "../../shared/auth/cancellation";
 import type { SessionManager } from "../../shared/auth/sessionManager";
@@ -26,6 +31,30 @@ import {
   validateCapabilitiesResponse,
   type ValidatedCapability,
 } from "../../shared/capabilities/capabilities";
+
+const VISIBLE_ASCII_IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
+const SHA256_HEX_DIGEST = /^[0-9a-f]{64}$/;
+const VALID_INGESTION_STATES: ReadonlySet<string> = new Set([
+  "QUEUED",
+  "ACQUIRING",
+  "VALIDATING",
+  "PUBLISHING",
+  "PUBLISHED",
+  "RETRY_WAIT",
+  "NEEDS_RECONCILIATION",
+  "FAILED",
+  "CANCELLED",
+]);
+
+function validateIdempotencyKeyHeader(key: string): string {
+  if (typeof key !== "string" || !VISIBLE_ASCII_IDEMPOTENCY_KEY.test(key)) {
+    throw new UrlResolutionError(
+      "INVALID_IDEMPOTENCY_KEY",
+      "Idempotency-Key must be 1-128 visible ASCII characters",
+    );
+  }
+  return key;
+}
 
 export type ManagementPlatformInfo =
   ManagementPaths["/api/v1/platform/info"]["get"]["responses"][200]["content"]["application/json"];
@@ -45,6 +74,61 @@ export type TrainingJobSummary = ManagementComponents["schemas"]["JobSummary"];
 
 export type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
+
+export type CatalogConnectionsResponse =
+  ManagementPaths["/api/v1/catalog/connections"]["get"]["responses"][200]["content"]["application/json"];
+
+export type CatalogMetadataPageResponse =
+  ManagementPaths["/api/v1/catalog/{connection_ref}/catalogs"]["get"]["responses"][200]["content"]["application/json"];
+
+export type CatalogMetadataItem = ManagementComponents["schemas"]["MetadataResponse"];
+
+export type AvailableSourcePageResponse =
+  ManagementPaths["/api/v1/ingestion/available-sources"]["get"]["responses"][200]["content"]["application/json"];
+
+export type AvailableSourceItem = ManagementComponents["schemas"]["AvailableSourceResponse"];
+
+export type IngestionSubmitRequestBody = ManagementComponents["schemas"]["IngestionSubmitRequest"];
+
+export type IngestionJobMetadataResponse = ManagementComponents["schemas"]["IngestionJobMetadata"];
+
+export type IngestionJobPageResponse =
+  ManagementPaths["/api/v1/ingestion/jobs"]["get"]["responses"][200]["content"]["application/json"];
+
+export type RawSnapshotMetadataResponse = ManagementComponents["schemas"]["RawSnapshotMetadata"];
+
+export type RawSnapshotPageResponse =
+  ManagementPaths["/api/v1/ingestion/snapshots"]["get"]["responses"][200]["content"]["application/json"];
+
+export type IngestionJobState =
+  | "QUEUED"
+  | "ACQUIRING"
+  | "VALIDATING"
+  | "PUBLISHING"
+  | "PUBLISHED"
+  | "RETRY_WAIT"
+  | "NEEDS_RECONCILIATION"
+  | "FAILED"
+  | "CANCELLED";
+
+export interface IngestionJobListParams {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly source_id?: string;
+  readonly source_version?: string;
+  readonly state?: IngestionJobState;
+  readonly created_after?: number;
+  readonly created_before?: number;
+}
+
+export interface RawSnapshotListParams {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly source_id?: string;
+  readonly source_version?: string;
+  readonly created_after?: number;
+  readonly created_before?: number;
+}
 
 export interface ManagementClientOptions {
   readonly config?: PublicServicesConfig;
@@ -260,9 +344,648 @@ export class ManagementApiClient {
     };
   }
 
+  /** List authorized governed Catalog discovery connection references (FE07-T01). */
+  async listCatalogConnections(
+    params: { readonly limit?: number; readonly offset?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<CatalogConnectionsResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/catalog/connections${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<CatalogConnectionsResponse>(url, options);
+  }
+
+  /** List authorized catalogs for a governed discovery connection (FE07-T01). */
+  async listCatalogs(
+    connectionRef: string,
+    params: { readonly limit?: number; readonly offset?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<CatalogMetadataPageResponse>> {
+    const safeConn = assertValidResourceIdentifier(connectionRef, "Connection reference");
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/catalog/${safeConn}/catalogs${suffix}`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedGet<CatalogMetadataPageResponse>(url, options);
+    return this.validateCatalogMetadataPage(response);
+  }
+
+  /** List authorized schemas within a catalog (FE07-T01). */
+  async listCatalogSchemas(
+    connectionRef: string,
+    params: { readonly catalog: string; readonly limit?: number; readonly offset?: number },
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<CatalogMetadataPageResponse>> {
+    const safeConn = assertValidResourceIdentifier(connectionRef, "Connection reference");
+    const safeCatalog = assertValidCatalogIdentifier(params.catalog, "Catalog name");
+    const search = new URLSearchParams();
+    search.set("catalog", safeCatalog);
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/catalog/${safeConn}/schemas?${search.toString()}`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedGet<CatalogMetadataPageResponse>(url, options);
+    return this.validateCatalogMetadataPage(response);
+  }
+
+  /** List authorized tables within a catalog schema (FE07-T01). */
+  async listCatalogTables(
+    connectionRef: string,
+    params: {
+      readonly catalog: string;
+      readonly schema: string;
+      readonly limit?: number;
+      readonly offset?: number;
+    },
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<CatalogMetadataPageResponse>> {
+    const safeConn = assertValidResourceIdentifier(connectionRef, "Connection reference");
+    const safeCatalog = assertValidCatalogIdentifier(params.catalog, "Catalog name");
+    const safeSchema = assertValidCatalogIdentifier(params.schema, "Schema name");
+    const search = new URLSearchParams();
+    search.set("catalog", safeCatalog);
+    search.set("schema", safeSchema);
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/catalog/${safeConn}/tables?${search.toString()}`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedGet<CatalogMetadataPageResponse>(url, options);
+    return this.validateCatalogMetadataPage(response);
+  }
+
+  /** List authorized columns and ingestion type support metadata for a table (FE07-T01). */
+  async listCatalogColumns(
+    connectionRef: string,
+    params: {
+      readonly catalog: string;
+      readonly schema: string;
+      readonly table: string;
+      readonly limit?: number;
+      readonly offset?: number;
+    },
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<CatalogMetadataPageResponse>> {
+    const safeConn = assertValidResourceIdentifier(connectionRef, "Connection reference");
+    const safeCatalog = assertValidCatalogIdentifier(params.catalog, "Catalog name");
+    const safeSchema = assertValidCatalogIdentifier(params.schema, "Schema name");
+    const safeTable = assertValidCatalogIdentifier(params.table, "Table name");
+    const search = new URLSearchParams();
+    search.set("catalog", safeCatalog);
+    search.set("schema", safeSchema);
+    search.set("table", safeTable);
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/catalog/${safeConn}/columns?${search.toString()}`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedGet<CatalogMetadataPageResponse>(url, options);
+    return this.validateCatalogMetadataPage(response);
+  }
+
+  /** Discover approved immutable ingestion source versions eligible for ml:ingest (FE07-T02). */
+  async listAvailableSources(
+    params: { readonly limit?: number; readonly offset?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<AvailableSourcePageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/ingestion/available-sources${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<AvailableSourcePageResponse>(url, options);
+  }
+
+  /**
+   * Explicitly submit a durable ingestion job with a caller-supplied Idempotency-Key (FE07-T04).
+   * Never automatically retried; caller owns idempotent recovery on ambiguous outcomes.
+   */
+  async submitIngestionJob(
+    body: IngestionSubmitRequestBody,
+    idempotencyKey: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<IngestionJobMetadataResponse>> {
+    assertValidResourceIdentifier(body.source_id, "Source ID");
+    assertValidResourceIdentifier(body.source_version, "Source version");
+    validateIdempotencyKeyHeader(idempotencyKey);
+    const url = resolveOperationUrl(
+      "management",
+      "/api/v1/ingestion/jobs",
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedRequest<IngestionJobMetadataResponse>(url, {
+      method: "POST",
+      body: JSON.stringify(body),
+      extraHeaders: { "Idempotency-Key": idempotencyKey },
+      ...options,
+    });
+    return this.validateIngestionJobResponse(response, {
+      expectedSourceId: body.source_id,
+      expectedSourceVersion: body.source_version,
+    });
+  }
+
+  /** List tenant/owner-scoped ingestion jobs using bounded metadata pagination (FE07-T05). */
+  async listIngestionJobs(
+    params: IngestionJobListParams = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<IngestionJobPageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    if (params.source_id !== undefined) {
+      search.set("source_id", assertValidResourceIdentifier(params.source_id, "Source ID"));
+    }
+    if (params.source_version !== undefined) {
+      search.set(
+        "source_version",
+        assertValidResourceIdentifier(params.source_version, "Source version"),
+      );
+    }
+    if (params.state !== undefined) search.set("state", params.state);
+    if (params.created_after !== undefined) {
+      if (!Number.isFinite(params.created_after) || params.created_after < 0) {
+        throw new TransportError({
+          kind: "invalid_response",
+          message: "created_after filter must be a non-negative finite UTC Unix timestamp",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "INVALID_TIME_FILTER",
+        });
+      }
+      search.set("created_after", String(params.created_after));
+    }
+    if (params.created_before !== undefined) {
+      if (!Number.isFinite(params.created_before) || params.created_before < 0) {
+        throw new TransportError({
+          kind: "invalid_response",
+          message: "created_before filter must be a non-negative finite UTC Unix timestamp",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "INVALID_TIME_FILTER",
+        });
+      }
+      search.set("created_before", String(params.created_before));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/ingestion/jobs${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<IngestionJobPageResponse>(url, options);
+  }
+
+  /** Read authoritative status for a single ingestion job (FE07-T05 / FE07-T06). */
+  async getIngestionJob(
+    jobId: string,
+    options: RequestOptions & { readonly advertisedUrl?: string } = {},
+  ): Promise<JsonResponse<IngestionJobMetadataResponse>> {
+    const safeJobId = assertValidResourceIdentifier(jobId, "Ingestion job ID");
+    const url = options.advertisedUrl
+      ? resolveTrustedIngestionJobStatusUrl(
+          options.advertisedUrl,
+          safeJobId,
+          this.config,
+          this.origin,
+        )
+      : resolveOperationUrl(
+          "management",
+          `/api/v1/ingestion/jobs/${safeJobId}`,
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<IngestionJobMetadataResponse>(url, options);
+    return this.validateIngestionJobResponse(response, { expectedJobId: safeJobId });
+  }
+
+  /** Read authoritative published snapshot result for a PUBLISHED ingestion job (FE07-T07). */
+  async getIngestionJobResult(
+    jobId: string,
+    options: RequestOptions & {
+      readonly advertisedUrl?: string;
+      readonly expectedSnapshotId?: string;
+      readonly expectedSourceId?: string;
+      readonly expectedSourceVersion?: string;
+    } = {},
+  ): Promise<JsonResponse<RawSnapshotMetadataResponse>> {
+    const safeJobId = assertValidResourceIdentifier(jobId, "Ingestion job ID");
+    const url = options.advertisedUrl
+      ? resolveTrustedIngestionJobResultUrl(
+          options.advertisedUrl,
+          safeJobId,
+          this.config,
+          this.origin,
+        )
+      : resolveOperationUrl(
+          "management",
+          `/api/v1/ingestion/jobs/${safeJobId}/result`,
+          this.config,
+          this.origin,
+        );
+    const response = await this.authorizedGet<RawSnapshotMetadataResponse>(url, options);
+    return this.validateRawSnapshotResponse(response, {
+      expectedJobId: safeJobId,
+      ...(options.expectedSnapshotId !== undefined
+        ? { expectedSnapshotId: options.expectedSnapshotId }
+        : {}),
+      ...(options.expectedSourceId !== undefined
+        ? { expectedSourceId: options.expectedSourceId }
+        : {}),
+      ...(options.expectedSourceVersion !== undefined
+        ? { expectedSourceVersion: options.expectedSourceVersion }
+        : {}),
+    });
+  }
+
+  /**
+   * Request cancellation of an ingestion job (FE07-T06).
+   * Requires ml:ingestion:cancel or ml:ingestion:operate. Never automatically retried.
+   */
+  async cancelIngestionJob(
+    jobId: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<IngestionJobMetadataResponse>> {
+    const safeJobId = assertValidResourceIdentifier(jobId, "Ingestion job ID");
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/ingestion/jobs/${safeJobId}/cancel`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedRequest<IngestionJobMetadataResponse>(url, {
+      method: "POST",
+      ...options,
+    });
+    return this.validateIngestionJobResponse(response, { expectedJobId: safeJobId });
+  }
+
+  /** List published immutable raw snapshots using bounded metadata pagination (FE07-T07). */
+  async listRawSnapshots(
+    params: RawSnapshotListParams = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<RawSnapshotPageResponse>> {
+    const search = new URLSearchParams();
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    if (params.offset !== undefined) search.set("offset", String(params.offset));
+    if (params.source_id !== undefined) {
+      search.set("source_id", assertValidResourceIdentifier(params.source_id, "Source ID"));
+    }
+    if (params.source_version !== undefined) {
+      search.set(
+        "source_version",
+        assertValidResourceIdentifier(params.source_version, "Source version"),
+      );
+    }
+    if (params.created_after !== undefined) {
+      if (!Number.isFinite(params.created_after) || params.created_after < 0) {
+        throw new TransportError({
+          kind: "invalid_response",
+          message: "created_after filter must be a non-negative finite UTC Unix timestamp",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "INVALID_TIME_FILTER",
+        });
+      }
+      search.set("created_after", String(params.created_after));
+    }
+    if (params.created_before !== undefined) {
+      if (!Number.isFinite(params.created_before) || params.created_before < 0) {
+        throw new TransportError({
+          kind: "invalid_response",
+          message: "created_before filter must be a non-negative finite UTC Unix timestamp",
+          status: null,
+          requestId: null,
+          contentType: null,
+          errorCode: "INVALID_TIME_FILTER",
+        });
+      }
+      search.set("created_before", String(params.created_before));
+    }
+    const suffix = search.toString() ? `?${search.toString()}` : "";
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/ingestion/snapshots${suffix}`,
+      this.config,
+      this.origin,
+    );
+    return this.authorizedGet<RawSnapshotPageResponse>(url, options);
+  }
+
+  /** Read authoritative metadata for a single published raw snapshot (FE07-T07). */
+  async getRawSnapshot(
+    snapshotId: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<RawSnapshotMetadataResponse>> {
+    const safeSnapshotId = assertValidResourceIdentifier(snapshotId, "Snapshot ID");
+    const url = resolveOperationUrl(
+      "management",
+      `/api/v1/ingestion/snapshots/${safeSnapshotId}`,
+      this.config,
+      this.origin,
+    );
+    const response = await this.authorizedGet<RawSnapshotMetadataResponse>(url, options);
+    return this.validateRawSnapshotResponse(response, { expectedSnapshotId: safeSnapshotId });
+  }
+
+  private validateCatalogMetadataPage(
+    response: JsonResponse<CatalogMetadataPageResponse>,
+  ): JsonResponse<CatalogMetadataPageResponse> {
+    if (
+      typeof response.data !== "object" ||
+      response.data === null ||
+      !Array.isArray(response.data.items) ||
+      response.data.version_discovery !== "unavailable"
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Catalog metadata response did not match the governed metadata contract",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "INVALID_CATALOG_METADATA_RESPONSE",
+      });
+    }
+    return response;
+  }
+
+  private validateIngestionJobResponse(
+    response: JsonResponse<IngestionJobMetadataResponse>,
+    expected: {
+      readonly expectedJobId?: string;
+      readonly expectedSourceId?: string;
+      readonly expectedSourceVersion?: string;
+    } = {},
+  ): JsonResponse<IngestionJobMetadataResponse> {
+    const data = response.data;
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      typeof data.job_id !== "string" ||
+      data.job_id.length === 0 ||
+      typeof data.source_id !== "string" ||
+      data.source_id.length === 0 ||
+      typeof data.source_version !== "string" ||
+      data.source_version.length === 0 ||
+      typeof data.snapshot_id !== "string" ||
+      data.snapshot_id.length === 0 ||
+      typeof data.state !== "string" ||
+      !VALID_INGESTION_STATES.has(data.state) ||
+      typeof data.revision !== "number" ||
+      !Number.isInteger(data.revision) ||
+      data.revision < 0 ||
+      typeof data.attempt_count !== "number" ||
+      !Number.isInteger(data.attempt_count) ||
+      data.attempt_count < 0 ||
+      typeof data.cancel_requested !== "boolean"
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Ingestion job response did not satisfy required lifecycle and identity fields",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "INVALID_INGESTION_JOB_RESPONSE",
+      });
+    }
+    if (expected.expectedJobId !== undefined && data.job_id !== expected.expectedJobId) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Ingestion job response identity did not match requested job ID",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "JOB_IDENTITY_MISMATCH",
+      });
+    }
+    if (
+      (expected.expectedSourceId !== undefined && data.source_id !== expected.expectedSourceId) ||
+      (expected.expectedSourceVersion !== undefined &&
+        data.source_version !== expected.expectedSourceVersion)
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Admitted ingestion job source identity did not match the submitted source version",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "ADMITTED_SOURCE_MISMATCH",
+      });
+    }
+
+    // Wrap post-response identifier/URL failures as TransportError(kind: "invalid_response")
+    // so mutation callers treat post-admission validation failures as uncertain outcomes
+    // (preserving the original Idempotency-Key) rather than pre-dispatch local rejections.
+    let validatedStatusUrl: string;
+    let validatedResultUrl: string;
+    try {
+      const safeJobId = assertValidResourceIdentifier(data.job_id, "Ingestion job ID");
+      assertValidResourceIdentifier(data.source_id, "Source ID");
+      assertValidResourceIdentifier(data.source_version, "Source version");
+      assertValidResourceIdentifier(data.snapshot_id, "Snapshot ID");
+      validatedStatusUrl = resolveTrustedIngestionJobStatusUrl(
+        data.status_url,
+        safeJobId,
+        this.config,
+        this.origin,
+      );
+      validatedResultUrl = resolveTrustedIngestionJobResultUrl(
+        data.result_url,
+        safeJobId,
+        this.config,
+        this.origin,
+      );
+    } catch (error) {
+      const code = error instanceof UrlResolutionError ? error.code : "UNSAFE_ADMITTED_URL";
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Ingestion job response contained an untrusted operation URL";
+      throw new TransportError({
+        kind: "invalid_response",
+        message,
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: code,
+      });
+    }
+    return {
+      ...response,
+      data: {
+        ...data,
+        status_url: validatedStatusUrl,
+        result_url: validatedResultUrl,
+      },
+    };
+  }
+
+  private validateRawSnapshotResponse(
+    response: JsonResponse<RawSnapshotMetadataResponse>,
+    expected: {
+      readonly expectedJobId?: string;
+      readonly expectedSnapshotId?: string;
+      readonly expectedSourceId?: string;
+      readonly expectedSourceVersion?: string;
+    },
+  ): JsonResponse<RawSnapshotMetadataResponse> {
+    const data = response.data;
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      typeof data.snapshot_id !== "string" ||
+      data.snapshot_id.length === 0 ||
+      typeof data.job_id !== "string" ||
+      data.job_id.length === 0 ||
+      typeof data.source_id !== "string" ||
+      data.source_id.length === 0 ||
+      typeof data.source_version !== "string" ||
+      data.source_version.length === 0 ||
+      typeof data.data_format !== "string" ||
+      data.data_format.length === 0 ||
+      typeof data.schema_version !== "string" ||
+      data.schema_version.length === 0 ||
+      typeof data.source_revision !== "string" ||
+      data.source_revision.length === 0 ||
+      typeof data.size_bytes !== "number" ||
+      !Number.isInteger(data.size_bytes) ||
+      data.size_bytes < 0 ||
+      typeof data.record_count !== "number" ||
+      !Number.isInteger(data.record_count) ||
+      data.record_count < 0
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Published raw snapshot response lacked required metadata or identity fields",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "INVALID_SNAPSHOT_RESPONSE",
+      });
+    }
+    try {
+      assertValidResourceIdentifier(data.snapshot_id, "Snapshot ID");
+      assertValidResourceIdentifier(data.job_id, "Job ID");
+      assertValidResourceIdentifier(data.source_id, "Source ID");
+      assertValidResourceIdentifier(data.source_version, "Source version");
+    } catch (error) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Published raw snapshot contained a malformed resource identifier",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "INVALID_SNAPSHOT_IDENTIFIER",
+      });
+    }
+    if (
+      typeof data.manifest_digest !== "string" ||
+      !SHA256_HEX_DIGEST.test(data.manifest_digest) ||
+      typeof data.content_digest !== "string" ||
+      !SHA256_HEX_DIGEST.test(data.content_digest) ||
+      typeof data.source_configuration_digest !== "string" ||
+      !SHA256_HEX_DIGEST.test(data.source_configuration_digest)
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message:
+          "Published raw snapshot integrity digests must be valid 64-character lowercase SHA-256 hex strings",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "MALFORMED_SNAPSHOT_DIGEST",
+      });
+    }
+    if (expected.expectedJobId !== undefined && data.job_id !== expected.expectedJobId) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Published snapshot result job_id did not match requested ingestion job ID",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "SNAPSHOT_JOB_MISMATCH",
+      });
+    }
+    if (
+      expected.expectedSnapshotId !== undefined &&
+      data.snapshot_id !== expected.expectedSnapshotId
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Raw snapshot response identity did not match expected snapshot ID",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "SNAPSHOT_IDENTITY_MISMATCH",
+      });
+    }
+    if (
+      (expected.expectedSourceId !== undefined && data.source_id !== expected.expectedSourceId) ||
+      (expected.expectedSourceVersion !== undefined &&
+        data.source_version !== expected.expectedSourceVersion)
+    ) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: "Published snapshot result source identity did not match authoritative job source",
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "SNAPSHOT_SOURCE_MISMATCH",
+      });
+    }
+    return response;
+  }
+
   private async authorizedGet<T>(
     resolvedUrl: string,
     options: RequestOptions = {},
+  ): Promise<JsonResponse<T>> {
+    return this.authorizedRequest<T>(resolvedUrl, { method: "GET", ...options });
+  }
+
+  private async authorizedRequest<T>(
+    resolvedUrl: string,
+    options: RequestOptions & {
+      readonly method: "GET" | "POST";
+      readonly body?: string;
+      readonly extraHeaders?: Record<string, string>;
+    },
   ): Promise<JsonResponse<T>> {
     if (!this.sessionManager) {
       throw new TransportError({
@@ -278,8 +1001,9 @@ export class ManagementApiClient {
     const combined = combineAbortSignals([ctx.signal, options.signal]);
     try {
       const response = await fetchJson<T>(resolvedUrl, {
-        method: "GET",
-        headers: ctx.headers,
+        method: options.method,
+        headers: options.extraHeaders ? { ...options.extraHeaders, ...ctx.headers } : ctx.headers,
+        ...(options.body !== undefined ? { body: options.body } : {}),
         signal: combined.signal,
         timeoutMs: options.timeoutMs ?? this.timeoutMs ?? 10_000,
         authenticated: false,

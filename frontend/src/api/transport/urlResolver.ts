@@ -161,6 +161,8 @@ export function resolveTrustedIdentityActionUrl(
 
 const SAFE_ENDPOINT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const SAFE_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const SAFE_RESOURCE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const SAFE_CATALOG_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 /**
  * Validate a Prediction endpoint identifier before interpolating it into any URL path.
@@ -182,6 +184,34 @@ export function assertValidJobId(jobId: string): string {
     throw new UrlResolutionError("INVALID_JOB_ID", "Training job ID does not match expected format");
   }
   return jobId;
+}
+
+/**
+ * Validate a Management resource identifier (connection_ref, source_id, source_version,
+ * ingestion job_id, or snapshot_id) matching backend SourceIdentifier / SourceKey rules.
+ */
+export function assertValidResourceIdentifier(value: string, label = "Resource identifier"): string {
+  if (typeof value !== "string" || !SAFE_RESOURCE_IDENTIFIER.test(value)) {
+    throw new UrlResolutionError(
+      "INVALID_RESOURCE_IDENTIFIER",
+      `${label} does not match expected backend identifier format`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Validate a Governed Catalog identifier (catalog, schema, or table name) matching backend
+ * SchemaQuery / TableQuery / ColumnQuery rules (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`).
+ */
+export function assertValidCatalogIdentifier(value: string, label = "Catalog identifier"): string {
+  if (typeof value !== "string" || !SAFE_CATALOG_IDENTIFIER.test(value)) {
+    throw new UrlResolutionError(
+      "INVALID_CATALOG_IDENTIFIER",
+      `${label} does not match expected backend catalog identifier format`,
+    );
+  }
+  return value;
 }
 
 /**
@@ -263,6 +293,64 @@ export function resolveTrustedTrainingJobStatusUrl(
     throw new UrlResolutionError(
       "UNTRUSTED_TRAINING_STATUS_PATH",
       `Training job status URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
+/**
+ * Validate an advertised Ingestion Job status_url against the exact Management operation path
+ * and expected job identity.
+ */
+export function resolveTrustedIngestionJobStatusUrl(
+  candidateUrl: string,
+  expectedJobId: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  assertValidResourceIdentifier(expectedJobId, "Ingestion job ID");
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Ingestion job status URL");
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "OPERATION_QUERY_FORBIDDEN",
+      "Ingestion job status URL must not include query parameters",
+    );
+  }
+  const expectedPath = `${validated.management.prefix}/api/v1/ingestion/jobs/${expectedJobId}`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_INGESTION_STATUS_PATH",
+      `Ingestion job status URL must equal '${expectedPath}'`,
+    );
+  }
+  return parseAndConfirmSameOrigin(rawPath, origin, rawPath);
+}
+
+/**
+ * Validate an advertised Ingestion Job result_url against the exact Management operation path
+ * and expected job identity.
+ */
+export function resolveTrustedIngestionJobResultUrl(
+  candidateUrl: string,
+  expectedJobId: string,
+  config: PublicServicesConfig = DEFAULT_PUBLIC_SERVICES_CONFIG,
+  origin: string = globalThis.location?.origin ?? "http://localhost",
+): string {
+  assertValidResourceIdentifier(expectedJobId, "Ingestion job ID");
+  const validated = validatePublicServicesConfig(config);
+  const { rawPath, rawQuery } = rejectUnsafeRawPath(candidateUrl, "Ingestion job result URL");
+  if (rawQuery !== "") {
+    throw new UrlResolutionError(
+      "OPERATION_QUERY_FORBIDDEN",
+      "Ingestion job result URL must not include query parameters",
+    );
+  }
+  const expectedPath = `${validated.management.prefix}/api/v1/ingestion/jobs/${expectedJobId}/result`;
+  if (rawPath !== expectedPath) {
+    throw new UrlResolutionError(
+      "UNTRUSTED_INGESTION_RESULT_PATH",
+      `Ingestion job result URL must equal '${expectedPath}'`,
     );
   }
   return parseAndConfirmSameOrigin(rawPath, origin, rawPath);

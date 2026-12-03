@@ -405,6 +405,29 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     expect(validMatch).toEqual({ endpointId: "synthetic-mlp" });
     expect(Object.getPrototypeOf(validMatch)).toBeNull();
     expect(ROUTE_PARAM_VALIDATORS.has("endpointId")).toBe(true);
+    expect(ROUTE_PARAM_VALIDATORS.has("jobId")).toBe(true);
+    expect(ROUTE_PARAM_VALIDATORS.has("snapshotId")).toBe(true);
+
+    // Valid registered FE-PR07 parameters match with null-prototype params and fail closed on invalid segments
+    const validJobMatch = matchPathPattern(
+      "/studio/ingestion/jobs/:jobId",
+      "/studio/ingestion/jobs/job-123",
+    );
+    expect(validJobMatch).toEqual({ jobId: "job-123" });
+    expect(Object.getPrototypeOf(validJobMatch)).toBeNull();
+    expect(
+      matchPathPattern("/studio/ingestion/jobs/:jobId", "/studio/ingestion/jobs/..invalid"),
+    ).toBeNull();
+
+    const validSnapMatch = matchPathPattern(
+      "/studio/snapshots/:snapshotId",
+      "/studio/snapshots/snap-123",
+    );
+    expect(validSnapMatch).toEqual({ snapshotId: "snap-123" });
+    expect(Object.getPrototypeOf(validSnapMatch)).toBeNull();
+    expect(
+      matchPathPattern("/studio/snapshots/:snapshotId", "/studio/snapshots/..invalid"),
+    ).toBeNull();
 
     // Invalid value for registered parameter fails closed
     expect(
@@ -415,7 +438,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     ).toBeNull();
 
     // Unregistered dynamic parameter names MUST fail closed (never silently accept arbitrary values)
-    expect(matchPathPattern("/studio/jobs/:jobId", "/studio/jobs/job-123")).toBeNull();
+    expect(matchPathPattern("/studio/training/:runId", "/studio/training/run-123")).toBeNull();
     expect(matchPathPattern("/studio/datasets/:datasetId", "/studio/datasets/ds-1")).toBeNull();
 
     // Empty or malformed parameter tokens fail closed
@@ -449,6 +472,12 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
       pattern.replace(/:([A-Za-z][A-Za-z0-9_]*)/g, (_m, paramName: string) => {
         if (paramName === "endpointId") {
           return "synthetic-mlp";
+        }
+        if (paramName === "jobId") {
+          return "job-123";
+        }
+        if (paramName === "snapshotId") {
+          return "snap-123";
         }
         throw new Error(
           `Unregistered route parameter ':${paramName}' in pattern '${pattern}' — register a validator in ROUTE_PARAM_VALIDATORS and update the consistency test.`,
