@@ -120,4 +120,13 @@ test("B4-E2E-TRAINING: verify an actual EBM admission, recorded evidence and imm
   await page.getByTestId("training-model-handoff-copy").click();
   const handoff = await page.evaluate(() => navigator.clipboard.readText());
   for (const [key, value] of Object.entries(binding)) expect(handoff).toContain(`${key}=${value}`);
+  await test.info().attach("training-evidence", {
+    contentType: "application/json",
+    body: JSON.stringify({
+      job_id: job.job_id, admission_status: accepted.status(), state: final.state, revision: final.revision,
+      attempt_id: final.attempt_id, spec_digest: spec.spec_digest, dataset: spec.dataset, recipe: spec.recipe,
+      recorded_samples: metrics.samples.length, binding_id: binding.binding_id, manifest_digest: binding.manifest_digest,
+      evaluations: evaluations.items.map(row => ({ evaluation_id: row.evaluation_id, decision: row.decision, report_digest: row.report_digest })),
+    }),
+  });
 });

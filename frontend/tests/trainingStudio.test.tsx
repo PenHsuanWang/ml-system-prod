@@ -161,6 +161,57 @@ async function review(ui: Awaited<ReturnType<typeof mount>>) {
   await ui.click(ui.control("Review and submit training"));
 }
 
+it("requires the returned recipe identity and reassesses the dataset when changing recipes", async () => {
+  const alternate = { ...recipe, recipe: { ...recipe.recipe, version: "2.0.0" } };
+  let incorrect = true;
+  const ui = await mount(recipePath, ["ml:train"], ["training"], path => {
+    if (path === `${trainingApi}/recipes`) return json([recipe, alternate]);
+    if (path.endsWith("/nn_classifier/versions/2.0.0")) {
+      return incorrect ? json(recipe) : json({
+        ...alternate, input_schema_version: "incompatible-schema",
+        submit_example: { spec: { ...normalizedSpec, recipe: alternate.recipe }, retry_of_job_id: null },
+      });
+    }
+    if (path.endsWith("/resource-profiles")) {
+      return json([{ resource_profile_id: "cpu-small-v1", device: "cpu", recipes: [recipe.recipe, alternate.recipe] }]);
+    }
+    return recipeRead(path) ?? json(empty);
+  });
+  try {
+    await review(ui);
+    await ui.click(ui.control("Cancel"));
+    await ui.click(ui.control("All recipes", "A"));
+    await ui.until(() => expect(ui.control("nn_classifier @ 2.0.0", "A")).toBeDefined());
+    expect(ui.container.textContent).toContain("Worker capacity and queue health are unavailable here");
+    await ui.click(ui.control("nn_classifier @ 2.0.0", "A"));
+    await ui.until(() => expect(ui.container.textContent).toContain("Invalid response"));
+    expect(ui.byId("training-preview")).toBeUndefined();
+    incorrect = false;
+    await ui.click(ui.control("Retry"));
+    await selectProfile(ui);
+    expect(ui.control("Use this dataset")).toBeUndefined();
+    await ui.until(() => expect(ui.byId("training-dataset-families-select-dataset-demo")).toBeDefined());
+    await ui.click(ui.byId("training-dataset-families-select-dataset-demo"));
+    await ui.until(() => expect(ui.byId("training-dataset-versions-select-v1")).toBeDefined());
+    await ui.click(ui.byId("training-dataset-versions-select-v1"));
+    await ui.until(() => expect(ui.byId("training-dataset-readback")?.textContent).toContain("incompatible"));
+    expect(ui.byId("training-preview")).toBeUndefined();
+  } finally { await ui.close(); }
+});
+
+it("prevents recipe discovery and submission on a deep link without the training capability", async () => {
+  let reads = 0;
+  const ui = await mount(recipePath, ["predict:invoke"], [], path => {
+    if (path.startsWith(trainingApi)) reads += 1;
+    return json(empty);
+  });
+  try {
+    await ui.until(() => expect(ui.byId("forbidden-state")).toBeDefined());
+    expect(ui.byId("training-preview")).toBeUndefined();
+    expect(reads).toBe(0);
+  } finally { await ui.close(); }
+});
+
 it("keeps one captured training admission across navigation, auth rejection, and an invalid 202", async () => {
   const posts: Array<{ key: string | null; body: string }> = [];
   let resolvePost!: (response: Response) => void;
@@ -259,10 +310,14 @@ it("allows owner observation without training scope and replaces attempt-qualifi
     wrongAttempt = false;
     await ui.click(ui.control("Refresh metrics"));
     await ui.until(() => expect(ui.byId("training-metrics")?.textContent).toContain("5678"));
+    status = { ...status, revision: 3, model_binding_id: null };
+    await ui.click(ui.control("Resume observation"));
+    await ui.until(() => expect(ui.container.textContent).toContain("No verified model binding is available"));
+    expect(ui.byId("training-model-handoff")).toBeUndefined();
   } finally { await ui.close(); }
 });
 
-it("requests cancellation once, hides the pre-cancel state on failed readback, and waits for terminal evidence", async () => {
+it.each([202, 503])("requests cancellation once and requires fresh status after HTTP %s", async acknowledgement => {
   let cancellationPosts = 0;
   let canRead = true;
   let state = job.state;
@@ -272,7 +327,7 @@ it("requests cancellation once, hides the pre-cancel state on failed readback, a
       cancellationPosts += 1;
       canRead = false;
       state = "CANCEL_REQUESTED";
-      return json({ ...job, state, revision: 1 }, 202);
+      return acknowledgement === 202 ? json({ ...job, state, revision: 1 }, 202) : json({ code: "UNAVAILABLE" }, 503);
     }
     if (path === jobApi) return canRead ? json({ ...job, state }) : json({ code: "FORBIDDEN" }, 403);
     if (path.endsWith("/spec")) return json(stored);
@@ -298,6 +353,7 @@ it("requests cancellation once, hides the pre-cancel state on failed readback, a
     state = "CANCELLED";
     await ui.click(ui.control("Resume observation"));
     await ui.until(() => expect(ui.byId("training-job-state")?.textContent).toContain("CANCELLED"));
+    expect(cancellationPosts).toBe(1);
   } finally { await ui.close(); }
 });
 

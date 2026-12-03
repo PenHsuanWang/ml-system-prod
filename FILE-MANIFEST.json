@@ -989,8 +989,8 @@
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
-      "bytes": 7308,
-      "sha256": "489c7b07d8f97239693d069b0732f654a220a473cea3b9b2744eb793e4d5b7d8"
+      "bytes": 7925,
+      "sha256": "309b2b2662e02f04cd4040518e885a9279de12c69ae21d4b06b477a8ee2e36b7"
     },
     {
       "path": "frontend/index.html",
@@ -1579,8 +1579,8 @@
     },
     {
       "path": "frontend/tests/trainingStudio.test.tsx",
-      "bytes": 25349,
-      "sha256": "93fe6f1560189013b1391b73a0e9dfb551875d39e5f6c06cf3d7974fb85a91ee"
+      "bytes": 28338,
+      "sha256": "fbad0c796d080b51e5d4f6dab19553ff9b85d709671da6be006b26e4167f6649"
     },
     {
       "path": "frontend/tests/transport.test.ts",
