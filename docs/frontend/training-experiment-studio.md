@@ -54,7 +54,7 @@ The exact spec shows the resolved dataset digest, recipe, model, hyperparameters
 
 Training success and policy decisions appear separately. A successful job can report a model binding ID, while the registry-capable view independently verifies the exact binding, model version and manifest digest. Persisted evaluation records must match that binding, its manifest and the job spec's dataset digest. The report digest identifies the stored report. The browser displays its allowed metric projection and recorded policy decision. It does not compute evaluations, proxy MLflow APIs or guess run links.
 
-Copy the verified binding ID, registered name, model version and manifest digest from **Model Registry handoff** for future governance review. B5 will handle registry browsing, approvals and promotion. Training success alone does not establish policy pass, human approval or readiness for deployment.
+Copy the verified binding ID, registered name, model version and manifest digest from **Model Registry handoff** or open the verified binding directly in [Model Registry & Governance](model-registry-governance.md) (`/studio/models/:bindingId`) for contract, lineage, evaluation and explicit approval review. Training success alone does not establish policy pass, human approval or readiness for deployment.
 
 ## Runtime qualification
 

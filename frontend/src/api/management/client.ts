@@ -18,6 +18,7 @@ import {
   assertValidCatalogIdentifier,
   assertValidDatasetKey,
   assertValidJobId,
+  assertValidModelName,
   assertValidResourceIdentifier,
   resolveAdvertisedUrl,
   resolveOperationUrl,
@@ -113,6 +114,51 @@ function invalidDatasetResponse(response: JsonResponse<unknown>): never {
 type TrainingSchemas = ManagementComponents["schemas"];
 export type TrainingRecipe = TrainingSchemas["RecipeSummary"];
 export type TrainingRecipeDetail = TrainingSchemas["RecipeDetail"];
+
+// Model Registry & Governance (FE-PR10) DTOs strictly typed from generated management.openapi.json
+export type ModelBindingSummary = ManagementComponents["schemas"]["BindingSummary"];
+export type ModelBindingPageResponse = ManagementComponents["schemas"]["MetadataPage_BindingSummary_"];
+export type ModelFamilyResponse = ManagementComponents["schemas"]["ModelFamily"];
+export type ModelContractResponse = ManagementComponents["schemas"]["ModelContract"];
+export type PublicTechnicalContract = ManagementComponents["schemas"]["PublicTechnicalContract"];
+export type ModelLineageResponse = ManagementComponents["schemas"]["ModelLineage"];
+export type ModelTrainingOrigin = ManagementComponents["schemas"]["TrainingOrigin"];
+export type ModelDatasetOrigin = ManagementComponents["schemas"]["DatasetOrigin"];
+export type ModelEvaluationPageResponse = ManagementComponents["schemas"]["MetadataPage_EvaluationRecord_"];
+export type ModelApprovalRecord = ManagementComponents["schemas"]["ApprovalRecord"];
+export type ModelApprovalPageResponse = ManagementComponents["schemas"]["MetadataPage_ApprovalRecord_"];
+export type ModelApprovalRequest = ManagementComponents["schemas"]["ApprovalRequest"];
+export type ModelApprovalResponse = ManagementComponents["schemas"]["ApprovalResponse"];
+export type ApprovalEnvironment = ModelApprovalRequest["environment"];
+
+export interface ModelBindingPageParams {
+  readonly limit?: number | undefined;
+  readonly offset?: number | undefined;
+  readonly registered_name?: string | undefined;
+  readonly model_version?: string | undefined;
+}
+
+export interface GovernancePageParams {
+  readonly limit?: number | undefined;
+  readonly offset?: number | undefined;
+}
+
+function governancePageSearch(params: GovernancePageParams): URLSearchParams {
+  const search = new URLSearchParams();
+  if (params.limit !== undefined) {
+    if (!Number.isSafeInteger(params.limit) || params.limit < 1 || params.limit > 100) {
+      throw new UrlResolutionError("INVALID_COLLECTION_FILTER", "Pagination limit must be an integer between 1 and 100");
+    }
+    search.set("limit", String(params.limit));
+  }
+  if (params.offset !== undefined) {
+    if (!Number.isSafeInteger(params.offset) || params.offset < 0 || params.offset > 1_000_000) {
+      throw new UrlResolutionError("INVALID_COLLECTION_FILTER", "Pagination offset must be an integer between 0 and 1000000");
+    }
+    search.set("offset", String(params.offset));
+  }
+  return search;
+}
 export type TrainingResourceProfile = TrainingSchemas["ResourceProfile"];
 export type TrainingSubmission = TrainingSchemas["SubmitRequest"];
 export type TrainingJobSpec = TrainingSchemas["JobSpec"];
@@ -620,6 +666,135 @@ export class ManagementApiClient {
       `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/evaluation-results`,
       options, datasetPageSearch({ offset }),
     );
+  }
+
+  /** List immutable registered model bindings with bounded pagination and exact filters (FE10-T01). */
+  listModelBindings(
+    params: ModelBindingPageParams = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelBindingPageResponse>> {
+    const search = governancePageSearch(params);
+    if (params.registered_name !== undefined && params.registered_name !== "") {
+      search.set("registered_name", assertValidModelName(params.registered_name));
+    }
+    if (params.model_version !== undefined && params.model_version !== "") {
+      search.set("model_version", assertValidDatasetKey(params.model_version));
+    }
+    return this.getManagementResource<ModelBindingPageResponse>(
+      "/api/v1/model_registry/bindings",
+      options,
+      search,
+    );
+  }
+
+  /** Inspect exact model family version count (FE10-T01). */
+  getModelFamily(
+    name: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelFamilyResponse>> {
+    return this.getManagementResource<ModelFamilyResponse>(
+      `/api/v1/model_registry/models/${assertValidModelName(name)}`,
+      options,
+    );
+  }
+
+  /** Inspect exact immutable model binding detail (FE10-T02; reuses shared GET binding route). */
+  getModelBinding(
+    bindingId: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<TrainingBinding>> {
+    return this.getTrainingBinding(bindingId, options);
+  }
+
+  /** Inspect published technical inference contract and reviewed usage (FE10-T03). */
+  getModelContract(
+    bindingId: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelContractResponse>> {
+    return this.getManagementResource<ModelContractResponse>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/contract`,
+      options,
+    );
+  }
+
+  /** Inspect authorization-sensitive model lineage (FE10-T04). */
+  getModelLineage(
+    bindingId: string,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelLineageResponse>> {
+    return this.getManagementResource<ModelLineageResponse>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/lineage`,
+      options,
+    );
+  }
+
+  /** List paginated persisted evaluation results for a binding, newest first (FE10-T05). */
+  listModelEvaluationResults(
+    bindingId: string,
+    params: GovernancePageParams = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelEvaluationPageResponse>> {
+    return this.getManagementResource<ModelEvaluationPageResponse>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/evaluation-results`,
+      options,
+      governancePageSearch(params),
+    );
+  }
+
+  /** List paginated immutable approvals for a binding, newest first (FE10-T07 / Approval History). */
+  listModelApprovals(
+    bindingId: string,
+    params: GovernancePageParams = {},
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelApprovalPageResponse>> {
+    return this.getManagementResource<ModelApprovalPageResponse>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/approvals`,
+      options,
+      governancePageSearch(params),
+    );
+  }
+
+  /**
+   * Explicitly approve a verified model binding for a target environment (FE10-T06 / T07).
+   * Non-idempotent: intentionally sends NO `Idempotency-Key` header and requires HTTP 201 Created.
+   */
+  async approveModelBinding(
+    bindingId: string,
+    body: ModelApprovalRequest,
+    options: RequestOptions = {},
+  ): Promise<JsonResponse<ModelApprovalResponse>> {
+    const safeBindingId = assertValidDatasetKey(bindingId);
+    assertValidDatasetKey(body.evaluation_id);
+    if (body.environment !== "dev" && body.environment !== "staging" && body.environment !== "prod") {
+      throw new UrlResolutionError("INVALID_APPROVAL_ENVIRONMENT", "Approval environment must be dev, staging, or prod");
+    }
+    const response = await this.authorizedRequest<ModelApprovalResponse>(
+      resolveOperationUrl(
+        "management",
+        `/api/v1/model_registry/bindings/${safeBindingId}/approvals`,
+        this.config,
+        this.origin,
+      ),
+      {
+        method: "POST",
+        body: JSON.stringify({
+          evaluation_id: body.evaluation_id,
+          environment: body.environment,
+        }),
+        ...options,
+      },
+    );
+    if (response.status !== 201) {
+      throw new TransportError({
+        kind: "invalid_response",
+        message: `Expected HTTP 201 Created for model approval, received HTTP ${response.status}.`,
+        status: response.status,
+        requestId: response.requestId,
+        contentType: response.contentType,
+        errorCode: "UNEXPECTED_APPROVAL_STATUS",
+      });
+    }
+    return response;
   }
 
   /** List authorized governed Catalog discovery connection references (FE07-T01). */

@@ -24,6 +24,9 @@ import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerP
 import { TrainingAdmissionStatus, useTrainingAdmission } from "../features/training/trainingAdmission";
 import { TrainingJobPage, TrainingJobsPage } from "../features/training/TrainingJobsPage";
 import { TrainingRecipePage, TrainingRecipesPage } from "../features/training/TrainingRecipesPage";
+import { ModelApprovalStatusBanner, useModelApprovalMutation } from "../features/model-registry/approvalMutation";
+import { ModelBindingDetail } from "../features/model-registry/ModelBindingDetail";
+import { ModelRegistryPage } from "../features/model-registry/ModelRegistryPage";
 import { BuildAdmissionStatus, useDatasetBuildAdmission } from "../features/datasets/buildAdmission";
 import { DatasetBuildJobPage, DatasetBuildJobsPage } from "../features/datasets/DatasetBuildJobsPage";
 import { DatasetBuilderPage, DatasetBuildersPage } from "../features/datasets/DatasetBuildersPage";
@@ -147,6 +150,9 @@ function AuthenticatedShellView(props: {
   const trainingAdmission = useTrainingAdmission({
     runtime, session, canTrain: capabilities.hasCapability("management", "training"),
   });
+  const modelApproval = useModelApprovalMutation({
+    runtime, session, canReadModel: capabilities.hasCapability("management", "model-registry"),
+  });
   const match = matchApplicationRoute(location.pathname);
   const breadcrumbs = buildBreadcrumbs(match);
   const activeWorkspace: WorkspaceId =
@@ -198,6 +204,14 @@ function AuthenticatedShellView(props: {
           session.principal?.permissions.includes("ml:dataset:manage")) {
         return <UnavailableState title="Dataset Build is unavailable"
           message="Management did not advertise Dataset Build for this deployment."
+          onRetry={capabilities.refetchAll} />;
+      }
+      if ((match.route.id === "studio-models" || match.route.id === "studio-model-binding") &&
+          (capabilities.management.status === "available" || capabilities.management.status === "empty") &&
+          (session.principal?.permissions.includes("ml.model.read") ||
+            session.principal?.permissions.includes("ml:model:read"))) {
+        return <UnavailableState title="Model Registry & Governance is unavailable"
+          message="Management did not advertise Model Registry governance discovery for this deployment."
           onRetry={capabilities.refetchAll} />;
       }
       const fallbackTo = capabilities.hasCapability("prediction", "prediction-discovery")
@@ -311,6 +325,22 @@ function AuthenticatedShellView(props: {
           admission={trainingAdmission} canReadModel={capabilities.hasCapability("management", "model-registry")} /> :
           <NotFoundState pathname={location.pathname} />;
       }
+      case "studio-models":
+        return <ModelRegistryPage runtime={runtime} session={session} />;
+      case "studio-model-binding": {
+        const bindingId = match.params["bindingId"];
+        return bindingId ? (
+          <ModelBindingDetail
+            key={bindingId}
+            runtime={runtime}
+            session={session}
+            bindingId={bindingId}
+            approval={modelApproval}
+          />
+        ) : (
+          <NotFoundState pathname={location.pathname} />
+        );
+      }
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
       case "portal-endpoint-detail": {
@@ -395,6 +425,7 @@ function AuthenticatedShellView(props: {
     >
       <BuildAdmissionStatus admission={buildAdmission} />
       <TrainingAdmissionStatus runtime={runtime} session={session} admission={trainingAdmission} />
+      <ModelApprovalStatusBanner approval={modelApproval} activePathname={location.pathname} />
       {renderContent()}
     </AppShell>
   );

@@ -87,6 +87,8 @@ export type ImplementedRouteId =
   | "studio-training-recipe"
   | "studio-training-jobs"
   | "studio-training-job"
+  | "studio-models"
+  | "studio-model-binding"
   | "portal-catalog"
   | "portal-endpoint-detail"
   | "portal-endpoint-playground"
@@ -338,6 +340,28 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     summary: "Observe job state, execution evidence, and registered model identity.",
   },
   {
+    id: "studio-models",
+    pathPattern: "/studio/models",
+    workspace: "studio",
+    label: "Model Registry",
+    navGroup: "Model Governance",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Discover immutable registered model bindings, contracts, lineage, evaluations, and approvals.",
+    requiredCapabilities: [{ service: "management", anyOf: ["model-registry"] }],
+  },
+  {
+    id: "studio-model-binding",
+    pathPattern: "/studio/models/:bindingId",
+    workspace: "studio",
+    label: "Model Binding Governance",
+    navGroup: "Model Governance",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Inspect immutable model binding identity, published contract, lineage, evaluations, and explicit approvals.",
+    requiredCapabilities: [{ service: "management", anyOf: ["model-registry"] }],
+  },
+  {
     id: "portal-catalog",
     pathPattern: "/portal",
     workspace: "portal",
@@ -411,17 +435,6 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
  * presented as working pages during FE-PR04.
  */
 export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
-  {
-    id: "studio-models",
-    pathPattern: "/studio/models",
-    workspace: "studio",
-    label: "Model Registry",
-    navGroup: "Model Governance",
-    targetWorkPackage: "FE-PR10",
-    owner: "Agent B",
-    requiredCapabilities: [{ service: "management", anyOf: ["model-registry"] }],
-    summary: "Immutable model bindings, evaluations, contracts, and approvals.",
-  },
   {
     id: "studio-deployments",
     pathPattern: "/studio/deployments",
@@ -510,7 +523,7 @@ export const ROUTE_PARAM_VALIDATORS: ReadonlyMap<string, (segment: string) => bo
   string,
   (segment: string) => boolean
 >([
-  ...["datasetId", "datasetVersion", "builderVersion", "buildJobId", "recipeId", "recipeVersion", "trainingJobId"].map((name) => [
+  ...["datasetId", "datasetVersion", "builderVersion", "buildJobId", "recipeId", "recipeVersion", "trainingJobId", "bindingId"].map((name) => [
     name,
     (segment: string): boolean => {
       try {
@@ -681,6 +694,15 @@ export function buildBreadcrumbs(match: RouteMatchResult): readonly BreadcrumbIt
       { label: workspace.label, to: "/studio" },
       { label: "Raw Snapshots", to: "/studio/snapshots" },
       { label: snapshotId, to: null },
+    ]);
+  }
+
+  if (match.route.id === "studio-model-binding") {
+    const bindingId = match.params["bindingId"] ?? "unknown";
+    return Object.freeze([
+      { label: workspace.label, to: "/studio" },
+      { label: "Model Registry", to: "/studio/models" },
+      { label: bindingId, to: null },
     ]);
   }
 

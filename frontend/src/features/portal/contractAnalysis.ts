@@ -194,13 +194,23 @@ function asStringList(value: unknown): readonly string[] | null {
   return value;
 }
 
+export interface TensorContractInput {
+  readonly contract: {
+    readonly input_schema: Record<string, unknown>;
+    readonly input_schema_version?: string | null | undefined;
+    readonly limits?: Record<string, unknown> | null | undefined;
+  } | null;
+  readonly input_schema_version?: string | null | undefined;
+  readonly request_example?: Record<string, unknown> | null | undefined;
+}
+
 /**
  * Derive a read-only tensor/array payload summary purely from the published runtime contract
  * and optional parsed request payload. Returns `null` when the contract does not use nested
  * array/tensor features (e.g. scalar MLP inputs).
  */
 export function deriveTensorContractSummary(
-  detail: EndpointDetail,
+  detail: TensorContractInput,
   parsedPayload: unknown = detail.request_example,
 ): TensorContractSummary | null {
   const inputSchema = detail.contract?.input_schema;
