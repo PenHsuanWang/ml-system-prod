@@ -21,6 +21,9 @@ import { TransportError } from "../api/transport/httpClient";
 import { UrlResolutionError } from "../api/transport/urlResolver";
 import { ApprovedSourcesPage } from "../features/data-discovery/ApprovedSourcesPage";
 import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerPage";
+import { TrainingAdmissionStatus, useTrainingAdmission } from "../features/training/trainingAdmission";
+import { TrainingJobPage, TrainingJobsPage } from "../features/training/TrainingJobsPage";
+import { TrainingRecipePage, TrainingRecipesPage } from "../features/training/TrainingRecipesPage";
 import { BuildAdmissionStatus, useDatasetBuildAdmission } from "../features/datasets/buildAdmission";
 import { DatasetBuildJobPage, DatasetBuildJobsPage } from "../features/datasets/DatasetBuildJobsPage";
 import { DatasetBuilderPage, DatasetBuildersPage } from "../features/datasets/DatasetBuildersPage";
@@ -140,6 +143,9 @@ function AuthenticatedShellView(props: {
   const buildAdmission = useDatasetBuildAdmission({
     runtime, session, canBuild: capabilities.hasCapability("management", "dataset-build") &&
       capabilities.hasCapability("management", "snapshot-read"),
+  });
+  const trainingAdmission = useTrainingAdmission({
+    runtime, session, canTrain: capabilities.hasCapability("management", "training"),
   });
   const match = matchApplicationRoute(location.pathname);
   const breadcrumbs = buildBreadcrumbs(match);
@@ -289,6 +295,22 @@ function AuthenticatedShellView(props: {
         return buildJobId ? <DatasetBuildJobPage key={buildJobId} runtime={runtime} session={session} jobId={buildJobId} /> :
           <NotFoundState pathname={location.pathname} />;
       }
+      case "studio-training-recipes":
+        return <TrainingRecipesPage runtime={runtime} session={session} />;
+      case "studio-training-recipe": {
+        const { recipeId, recipeVersion } = match.params;
+        return recipeId && recipeVersion ?
+          <TrainingRecipePage key={`${recipeId}@${recipeVersion}`} runtime={runtime} session={session} recipeId={recipeId} version={recipeVersion} admission={trainingAdmission} /> :
+          <NotFoundState pathname={location.pathname} />;
+      }
+      case "studio-training-jobs":
+        return <TrainingJobsPage runtime={runtime} session={session} />;
+      case "studio-training-job": {
+        const { trainingJobId } = match.params;
+        return trainingJobId ? <TrainingJobPage key={trainingJobId} runtime={runtime} session={session} jobId={trainingJobId}
+          admission={trainingAdmission} canReadModel={capabilities.hasCapability("management", "model-registry")} /> :
+          <NotFoundState pathname={location.pathname} />;
+      }
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
       case "portal-endpoint-detail": {
@@ -372,6 +394,7 @@ function AuthenticatedShellView(props: {
       onSignOut={onSignOut}
     >
       <BuildAdmissionStatus admission={buildAdmission} />
+      <TrainingAdmissionStatus runtime={runtime} session={session} admission={trainingAdmission} />
       {renderContent()}
     </AppShell>
   );

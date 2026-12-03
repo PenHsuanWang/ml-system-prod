@@ -83,6 +83,10 @@ export type ImplementedRouteId =
   | "studio-builder-version"
   | "studio-dataset-builds"
   | "studio-dataset-build"
+  | "studio-training-recipes"
+  | "studio-training-recipe"
+  | "studio-training-jobs"
+  | "studio-training-job"
   | "portal-catalog"
   | "portal-endpoint-detail"
   | "portal-endpoint-playground"
@@ -292,6 +296,48 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     summary: "Observe durable state and read a successful publication.",
   },
   {
+    id: "studio-training-recipes",
+    pathPattern: "/studio/training/recipes",
+    workspace: "studio",
+    label: "Training Recipes",
+    navGroup: "Model Development",
+    showInSidebar: true,
+    allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
+    summary: "Approved training recipes and CPU resource profiles.",
+  },
+  {
+    id: "studio-training-recipe",
+    pathPattern: "/studio/training/recipes/:recipeId/versions/:recipeVersion",
+    workspace: "studio",
+    label: "Training recipe version",
+    navGroup: "Model Development",
+    showInSidebar: false,
+    allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
+    summary: "Configure a run against an approved recipe and an immutable dataset.",
+  },
+  {
+    id: "studio-training-jobs",
+    pathPattern: "/studio/training/jobs",
+    workspace: "studio",
+    label: "Training Jobs",
+    navGroup: "Model Development",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Discover owner-visible and authorized operator training jobs.",
+  },
+  {
+    id: "studio-training-job",
+    pathPattern: "/studio/training/jobs/:trainingJobId",
+    workspace: "studio",
+    label: "Training job",
+    navGroup: "Model Development",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Observe job state, execution evidence, and registered model identity.",
+  },
+  {
     id: "portal-catalog",
     pathPattern: "/portal",
     workspace: "portal",
@@ -365,28 +411,6 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
  * presented as working pages during FE-PR04.
  */
 export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
-  {
-    id: "studio-training-recipes",
-    pathPattern: "/studio/training/recipes",
-    workspace: "studio",
-    label: "Training Recipes",
-    navGroup: "Model Development",
-    targetWorkPackage: "FE-PR09",
-    owner: "Agent B",
-    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
-    summary: "Approved training recipes and CPU resource profiles.",
-  },
-  {
-    id: "studio-training-jobs",
-    pathPattern: "/studio/training/jobs",
-    workspace: "studio",
-    label: "Training Jobs",
-    navGroup: "Model Development",
-    targetWorkPackage: "FE-PR09",
-    owner: "Agent B",
-    requiredCapabilities: [{ service: "management", anyOf: ["training"] }],
-    summary: "Training job submissions, attempts, metrics, and cancellation.",
-  },
   {
     id: "studio-models",
     pathPattern: "/studio/models",
@@ -486,7 +510,7 @@ export const ROUTE_PARAM_VALIDATORS: ReadonlyMap<string, (segment: string) => bo
   string,
   (segment: string) => boolean
 >([
-  ...["datasetId", "datasetVersion", "builderVersion", "buildJobId"].map((name) => [
+  ...["datasetId", "datasetVersion", "builderVersion", "buildJobId", "recipeId", "recipeVersion", "trainingJobId"].map((name) => [
     name,
     (segment: string): boolean => {
       try {

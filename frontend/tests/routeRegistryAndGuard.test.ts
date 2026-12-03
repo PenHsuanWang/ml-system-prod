@@ -103,11 +103,11 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     expect(matchApplicationRoute("/portal/endpoints/..").kind).toBe("not_found");
 
     // Planned M3 routes are explicitly classified as planned (never fake implemented pages)
-    const plannedTraining = matchApplicationRoute("/studio/training/recipes");
-    expect(plannedTraining.kind).toBe("planned");
-    if (plannedTraining.kind === "planned") {
-      expect(plannedTraining.route.targetWorkPackage).toBe("FE-PR09");
-      expect(plannedTraining.route.owner).toBe("Agent B");
+    const plannedRegistry = matchApplicationRoute("/studio/models");
+    expect(plannedRegistry.kind).toBe("planned");
+    if (plannedRegistry.kind === "planned") {
+      expect(plannedRegistry.route.targetWorkPackage).toBe("FE-PR10");
+      expect(plannedRegistry.route.owner).toBe("Agent B");
     }
 
     // Unknown route returns not_found
@@ -208,6 +208,9 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
   it("extends safe returnTo to implemented FE-PR04 routes while blocking unsafe targets and planned routes", () => {
     for (const valid of [
       "/studio",
+      "/studio/training/recipes",
+      "/studio/training/jobs/job-1",
+      "/studio/training/recipes/ebm_poc_replay_v1/versions/1.0.0",
       "/studio?dataset=dataset-demo&binding=bind-1",
       "/portal",
       "/portal/endpoints/synthetic-mlp",
@@ -222,7 +225,9 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     }
 
     for (const rejected of [
-      "/studio/training/recipes", // planned, not yet implemented
+      "/studio/models", // planned, not yet implemented
+      "/studio/training/jobs/job%2Fone",
+      "/studio/training/recipes/recipe/versions/..",
       "/portal/endpoints/INVALID_ID",
       "/portal/endpoints/:endpointId",
       "/portal/endpoints/synthetic-mlp/extra",
@@ -249,7 +254,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     });
 
     // Unimplemented/planned route on active URL -> login replaces with '/'
-    expect(resolvePostLoginDestination(null, "/studio/training/recipes", undefined, ORIGIN)).toEqual({
+    expect(resolvePostLoginDestination(null, "/studio/models", undefined, ORIGIN)).toEqual({
       target: DEFAULT_UI_FALLBACK_ROUTE,
       shouldNavigate: true,
       restoredRoute: null,
@@ -492,6 +497,9 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
         if (paramName === "builderId") return "ebm-dataset-builder";
         if (paramName === "builderVersion") return "2.0.0";
         if (paramName === "buildJobId") return "build-123";
+        if (paramName === "recipeId") return "ebm_poc_replay_v1";
+        if (paramName === "recipeVersion") return "1.0.0";
+        if (paramName === "trainingJobId") return "train-123";
         throw new Error(
           `Unregistered route parameter ':${paramName}' in pattern '${pattern}' — register a validator in ROUTE_PARAM_VALIDATORS and update the consistency test.`,
         );

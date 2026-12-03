@@ -110,6 +110,28 @@ function invalidDatasetResponse(response: JsonResponse<unknown>): never {
   });
 }
 
+type TrainingSchemas = ManagementComponents["schemas"];
+export type TrainingRecipe = TrainingSchemas["RecipeSummary"];
+export type TrainingRecipeDetail = TrainingSchemas["RecipeDetail"];
+export type TrainingResourceProfile = TrainingSchemas["ResourceProfile"];
+export type TrainingSubmission = TrainingSchemas["SubmitRequest"];
+export type TrainingJobSpec = TrainingSchemas["JobSpec"];
+export type TrainingAttempt = TrainingSchemas["TrainingAttemptResponse"];
+export type TrainingMetrics = TrainingSchemas["JobMetrics"];
+export type TrainingBinding = TrainingSchemas["ModelBindingResponse"];
+export type TrainingEvaluation = TrainingSchemas["EvaluationRecord"];
+
+function invalidTrainingResponse(response: JsonResponse<unknown>, code = "INVALID_RESPONSE"): never {
+  throw new TransportError({
+    kind: "invalid_response",
+    message: "Training evidence did not match the requested operation",
+    status: response.status,
+    requestId: response.requestId,
+    contentType: response.contentType,
+    errorCode: code,
+  });
+}
+
 export type TrainingJobPageResponse =
   ManagementPaths["/api/v1/training/jobs"]["get"]["responses"][200]["content"]["application/json"];
 
@@ -309,17 +331,17 @@ export class ManagementApiClient {
   ): Promise<JsonResponse<DatasetFamilyPageResponse>> {
     const search = datasetPageSearch(params);
     if (params.dataset_id !== undefined) search.set("dataset_id", assertValidDatasetKey(params.dataset_id));
-    return this.datasetGet<DatasetFamilyPageResponse>("/api/v1/datasets", options, search);
+    return this.getManagementResource<DatasetFamilyPageResponse>("/api/v1/datasets", options, search);
   }
 
   listDatasetVersions(datasetId: string, params: DatasetPageParams = {}, options: RequestOptions = {}) {
-    return this.datasetGet<DatasetSchemas["MetadataPage_DatasetMetadata_"]>(
+    return this.getManagementResource<DatasetSchemas["MetadataPage_DatasetMetadata_"]>(
       `/api/v1/datasets/${assertValidDatasetKey(datasetId)}/versions`, options, datasetPageSearch(params),
     );
   }
 
   async getDatasetVersion(datasetId: string, version: string, options: RequestOptions = {}) {
-    const response = await this.datasetGet<DatasetMetadata>(this.datasetVersionPath(datasetId, version), options);
+    const response = await this.getManagementResource<DatasetMetadata>(this.datasetVersionPath(datasetId, version), options);
     if (response.data?.dataset_id !== datasetId || response.data?.version !== version ||
         !SHA256_HEX_DIGEST.test(response.data?.content_digest ?? "") ||
         !["public", "tenant"].includes(response.data.visibility) ||
@@ -330,7 +352,7 @@ export class ManagementApiClient {
   }
 
   async getDatasetLineage(datasetId: string, version: string, options: RequestOptions = {}) {
-    const response = await this.datasetGet<DatasetLineage>(`${this.datasetVersionPath(datasetId, version)}/lineage`, options);
+    const response = await this.getManagementResource<DatasetLineage>(`${this.datasetVersionPath(datasetId, version)}/lineage`, options);
     const data = response.data;
     if (data?.dataset_id !== datasetId || data?.version !== version ||
         !SHA256_HEX_DIGEST.test(data?.content_digest ?? "") ||
@@ -344,7 +366,7 @@ export class ManagementApiClient {
   }
 
   async listDatasetBuilders(options: RequestOptions = {}) {
-    const response = await this.datasetGet<DatasetBuilderSummary[]>("/api/v1/datasets/builders", options);
+    const response = await this.getManagementResource<DatasetBuilderSummary[]>("/api/v1/datasets/builders", options);
     try {
       if (!Array.isArray(response.data)) invalidDatasetResponse(response);
       for (const row of response.data) {
@@ -358,7 +380,7 @@ export class ManagementApiClient {
   }
 
   async getDatasetBuilderVersion(builderId: string, version: string, options: RequestOptions = {}) {
-    const response = await this.datasetGet<DatasetBuilderDetail>(
+    const response = await this.getManagementResource<DatasetBuilderDetail>(
       `/api/v1/datasets/builders/${assertValidResourceIdentifier(builderId)}/versions/${assertValidDatasetKey(version)}`, options,
     );
     const data = response.data;
@@ -397,7 +419,7 @@ export class ManagementApiClient {
       }
       search.set("state", params.state);
     }
-    const response = await this.datasetGet<DatasetSchemas["MetadataPage_BuildJobView_"]>(
+    const response = await this.getManagementResource<DatasetSchemas["MetadataPage_BuildJobView_"]>(
       "/api/v1/datasets/build-jobs", options, search,
     );
     if (!Array.isArray(response.data?.items)) invalidDatasetResponse(response);
@@ -406,7 +428,7 @@ export class ManagementApiClient {
   }
 
   async getDatasetBuildJob(jobId: string, options: RequestOptions = {}) {
-    const response = await this.datasetGet<DatasetBuildJob>(
+    const response = await this.getManagementResource<DatasetBuildJob>(
       `/api/v1/datasets/build-jobs/${assertValidDatasetKey(jobId)}`, options,
     );
     return this.validateDatasetBuildJob(response, { job_id: jobId });
@@ -416,7 +438,7 @@ export class ManagementApiClient {
     if (job.state !== "SUCCEEDED") {
       throw new UrlResolutionError("BUILD_NOT_PUBLISHED", "Only a successful build can expose a dataset result");
     }
-    const response = await this.datasetGet<DatasetBuildResult>(
+    const response = await this.getManagementResource<DatasetBuildResult>(
       `/api/v1/datasets/build-jobs/${assertValidDatasetKey(job.job_id)}/result`, options,
     );
     const data = response.data;
@@ -428,7 +450,7 @@ export class ManagementApiClient {
     return response;
   }
 
-  private datasetGet<T>(path: string, options: RequestOptions, search?: URLSearchParams) {
+  private getManagementResource<T>(path: string, options: RequestOptions, search?: URLSearchParams) {
     return this.authorizedGet<T>(resolveOperationUrl(
       "management", search?.size ? `${path}?${search}` : path, this.config, this.origin,
     ), options);
@@ -469,70 +491,135 @@ export class ManagementApiClient {
     return response;
   }
 
-  /** Representative authenticated nullable-offset MetadataPage read (training jobs). */
-  async listTrainingJobs(
-    params: { readonly limit?: number; readonly offset?: number } = {},
+  listTrainingJobs(
+    params: DatasetPageParams & { readonly state?: TrainingJobDetailResponse["state"] } = {},
     options: RequestOptions = {},
   ): Promise<JsonResponse<TrainingJobPageResponse>> {
-    const search = new URLSearchParams();
-    if (params.limit !== undefined) search.set("limit", String(params.limit));
-    if (params.offset !== undefined) search.set("offset", String(params.offset));
-    const suffix = search.toString() ? `?${search.toString()}` : "";
-    const url = resolveOperationUrl(
-      "management",
-      `/api/v1/training/jobs${suffix}`,
-      this.config,
-      this.origin,
-    );
-    return this.authorizedGet<TrainingJobPageResponse>(url, options);
+    const search = datasetPageSearch(params);
+    if (params.state !== undefined) search.set("state", params.state);
+    return this.getManagementResource("/api/v1/training/jobs", options, search);
   }
 
-  /**
-   * Read authoritative status for a single Training Job (FE03-T09).
-   * Validates advertised status_url and confirms matching job_id.
-   */
+  listTrainingRecipes(options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingRecipe[]>("/api/v1/training/recipes", options);
+  }
+
+  async getTrainingRecipe(recipeId: string, version: string, options: RequestOptions = {}) {
+    const response = await this.getManagementResource<TrainingRecipeDetail>(
+      `/api/v1/training/recipes/${assertValidDatasetKey(recipeId)}/versions/${assertValidDatasetKey(version)}`, options,
+    );
+    const recipe = response.data;
+    if (recipe?.recipe?.id !== recipeId || recipe.recipe.version !== version ||
+        typeof recipe.architecture !== "string" || typeof recipe.resource_profile_id !== "string" ||
+        typeof recipe.input_schema_version !== "string" ||
+        !(recipe.dataset_schema_version === null || typeof recipe.dataset_schema_version === "string") ||
+        !Array.isArray(recipe.feature_shape) || recipe.feature_shape.some(value => !Number.isSafeInteger(value) || value < 1) ||
+        !recipe.spec_schema || typeof recipe.spec_schema !== "object" || !recipe.submit_example?.spec ||
+        recipe.submit_example.spec.recipe?.id !== recipeId ||
+        recipe.submit_example.spec.recipe.version !== version) {
+      invalidTrainingResponse(response);
+    }
+    return response;
+  }
+
+  listTrainingResourceProfiles(options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingResourceProfile[]>("/api/v1/training/resource-profiles", options);
+  }
+
+  async submitTraining(body: TrainingSubmission, key: string, options: RequestOptions = {}) {
+    const response = await this.authorizedRequest<TrainingJobDetailResponse>(
+      resolveOperationUrl("management", "/api/v1/training/jobs", this.config, this.origin),
+      { method: "POST", body: JSON.stringify(body), extraHeaders: { "Idempotency-Key": validateIdempotencyKeyHeader(key) }, ...options },
+    );
+    if (response.status !== 202 || response.data?.retry_of_job_id !== (body.retry_of_job_id ?? null) ||
+        (body.retry_of_job_id && response.data.job_id === body.retry_of_job_id)) invalidTrainingResponse(response);
+    return this.validateTrainingJob(response, undefined, true);
+  }
+
   async getTrainingJob(
     jobId: string,
     options: RequestOptions & { readonly advertisedUrl?: string } = {},
   ): Promise<JsonResponse<TrainingJobDetailResponse>> {
     const safeJobId = assertValidJobId(jobId);
     const url = options.advertisedUrl
-      ? resolveTrustedTrainingJobStatusUrl(
-          options.advertisedUrl,
-          safeJobId,
-          this.config,
-          this.origin,
-        )
-      : resolveOperationUrl(
-          "management",
-          `/api/v1/training/jobs/${safeJobId}`,
-          this.config,
-          this.origin,
-        );
-    const response = await this.authorizedGet<TrainingJobDetailResponse>(url, options);
-    if (response.data.job_id !== jobId) {
-      throw new TransportError({
-        kind: "invalid_response",
-        message: "Training job response identity did not match requested job ID",
-        status: response.status,
-        requestId: response.requestId,
-        contentType: response.contentType,
-        errorCode: "JOB_IDENTITY_MISMATCH",
-      });
+      ? resolveTrustedTrainingJobStatusUrl(options.advertisedUrl, safeJobId, this.config, this.origin)
+      : resolveOperationUrl("management", `/api/v1/training/jobs/${safeJobId}`, this.config, this.origin);
+    return this.validateTrainingJob(await this.authorizedGet<TrainingJobDetailResponse>(url, options), jobId);
+  }
+
+  private validateTrainingJob(response: JsonResponse<TrainingJobDetailResponse>, expected?: string, admission = false) {
+    const data = response.data;
+    if (expected !== undefined && data?.job_id !== expected) invalidTrainingResponse(response, "JOB_IDENTITY_MISMATCH");
+    if (!data || !Number.isSafeInteger(data.revision) || data.revision < 0 ||
+        typeof data.phase !== "string" || typeof data.state !== "string" ||
+        (admission && !["ACCEPTED", "QUEUED", "RUNNING", "RETRY_WAIT", "CANCEL_REQUESTED",
+          "NEEDS_RECONCILIATION", "SUCCEEDED", "FAILED", "CANCELLED"].includes(data.state))) {
+      invalidTrainingResponse(response);
     }
-    const validatedStatusUrl = resolveTrustedTrainingJobStatusUrl(
-      response.data.status_url,
-      jobId,
-      this.config,
-      this.origin,
+    try {
+      assertValidJobId(data.job_id);
+      assertValidJobId(data.attempt_id);
+      const statusUrl = resolveTrustedTrainingJobStatusUrl(data.status_url, data.job_id, this.config, this.origin);
+      return { ...response, data: { ...data, status_url: statusUrl } };
+    } catch {
+      invalidTrainingResponse(response);
+    }
+  }
+
+  async cancelTrainingJob(jobId: string, options: RequestOptions = {}) {
+    const response = await this.authorizedRequest<TrainingJobDetailResponse>(
+      resolveOperationUrl("management", `/api/v1/training/jobs/${assertValidJobId(jobId)}/cancel`, this.config, this.origin),
+      { method: "POST", ...options },
     );
-    return {
-      ...response,
-      data: {
-        ...response.data,
-        status_url: validatedStatusUrl,
-      },
-    };
+    if (response.status !== 202) invalidTrainingResponse(response);
+    return this.validateTrainingJob(response, jobId, true);
+  }
+
+  async getTrainingJobSpec(jobId: string, options: RequestOptions = {}) {
+    const response = await this.getManagementResource<TrainingJobSpec>(
+      `/api/v1/training/jobs/${assertValidJobId(jobId)}/spec`, options,
+    );
+    const spec = response.data;
+    if (spec?.job_id !== jobId || !SHA256_HEX_DIGEST.test(spec.spec_digest) ||
+        !SHA256_HEX_DIGEST.test(spec.dataset?.content_digest ?? "") || !spec.recipe || !spec.model || !spec.training ||
+        typeof spec.resource_profile_id !== "string" || typeof spec.schema_version !== "string" ||
+        typeof spec.evaluation_policy !== "string" || typeof spec.feature_schema_version !== "string" ||
+        typeof spec.output_contract_version !== "string") invalidTrainingResponse(response);
+    try {
+      for (const ref of [spec.recipe, spec.dataset]) {
+        assertValidDatasetKey(ref.id);
+        assertValidDatasetKey(ref.version);
+      }
+      if (spec.retry_of_job_id !== null) assertValidJobId(spec.retry_of_job_id);
+    } catch {
+      invalidTrainingResponse(response);
+    }
+    return response;
+  }
+
+  listTrainingAttempts(jobId: string, options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingAttempt[]>(
+      `/api/v1/training/jobs/${assertValidJobId(jobId)}/attempts`, options,
+    );
+  }
+
+  getTrainingMetrics(jobId: string, options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingMetrics>(
+      `/api/v1/training/jobs/${assertValidJobId(jobId)}/metrics`, options,
+    );
+  }
+
+  getTrainingBinding(bindingId: string, options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingBinding>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}`, options,
+    );
+  }
+
+  listTrainingEvaluations(bindingId: string, offset: number, options: RequestOptions = {}) {
+    return this.getManagementResource<TrainingSchemas["MetadataPage_EvaluationRecord_"]>(
+      `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/evaluation-results`,
+      options, datasetPageSearch({ offset }),
+    );
   }
 
   /** List authorized governed Catalog discovery connection references (FE07-T01). */

@@ -71,7 +71,7 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
 
     // 5. Planned M3 route & unknown route never render fake working pages
     await page.evaluate(() => {
-      window.history.pushState(null, "", "/studio/training/recipes");
+      window.history.pushState(null, "", "/studio/models");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     await expect(page.getByTestId("planned-feature-state")).toBeVisible();

@@ -189,7 +189,7 @@ describe("FE04-T02 / T04 / T07: Application Shell SSR rendering, capability rout
     const plannedHtml = renderToStaticMarkup(
       <App
         runtime={runtime}
-        initialPath="/studio/training/recipes"
+        initialPath="/studio/models"
         capabilitiesOverride={{
           management: { status: "empty", items: [], requestId: "r-m" },
           prediction: { status: "empty", items: [], requestId: "r-g" },
@@ -197,7 +197,7 @@ describe("FE04-T02 / T04 / T07: Application Shell SSR rendering, capability rout
       />,
     );
     expect(plannedHtml).toContain('data-testid="planned-feature-state"');
-    expect(plannedHtml).toContain("FE-PR09");
+    expect(plannedHtml).toContain("FE-PR10");
 
     // Unknown route renders meaningful 404 not-found state
     const notFoundHtml = renderToStaticMarkup(

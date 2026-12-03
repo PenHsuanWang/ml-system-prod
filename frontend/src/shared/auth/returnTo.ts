@@ -23,6 +23,8 @@ export const ALLOWED_UI_ROUTES = Object.freeze([
   "/studio/datasets",
   "/studio/builders",
   "/studio/dataset-builds",
+  "/studio/training/recipes",
+  "/studio/training/jobs",
   "/portal",
   "/operations",
   "/diagnostics",
@@ -38,6 +40,8 @@ const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
   /^\/studio\/datasets\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/versions(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$/,
   /^\/studio\/builders\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/versions\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
   /^\/studio\/dataset-builds\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  /^\/studio\/training\/recipes\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/versions\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  /^\/studio\/training\/jobs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
 ]);
 
 function isAllowedUiPathname(pathname: string): boolean {

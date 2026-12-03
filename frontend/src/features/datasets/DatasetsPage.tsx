@@ -526,8 +526,10 @@ export function DatasetVersionPanel(
         <RoleHandoffCard
           title="Training Workspace handoff"
           targetRoleLabel="Training Workspace"
-          nextStepDescription="Copy this exact dataset version for future recipe selection. Training compatibility and admission require independent validation."
+          nextStepDescription="Copy this exact dataset version and paste it into the selected training recipe for compatibility and admission checks."
           resources={[datasetRef(metadata)]}
+          destinationUrl="/studio/training/recipes"
+          destinationLabel="Open Training Recipes"
           testId="training-dataset-handoff"
         />
       )}

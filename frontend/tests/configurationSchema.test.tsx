@@ -3,7 +3,8 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { DatasetBuilderDetail } from "../src/api/management/client";
+import type { DatasetBuilderDetail, TrainingRecipeDetail } from "../src/api/management/client";
+import { prepareTrainingSchema, validateTrainingDraft } from "../src/features/training/trainingDomain";
 import { prepareBuilderSchema } from "../src/features/datasets/datasetBuildDomain";
 import {
   createConfigDraftFromExample,
@@ -867,6 +868,31 @@ print(json.dumps({
           }),
         );
         expect(evaluateConfigDraft(extraSpecProp, ebmPrepared).canSubmit).toBe(false);
+      }
+      for (const detail of [mlpDetail, ebmDetail]) {
+        const recipe = detail as unknown as TrainingRecipeDetail;
+        const prepared = prepareTrainingSchema(recipe);
+        expect(prepared.supported && prepared.structuredForm.supported).toBe(recipe.architecture === "mlp_v1");
+        const { spec } = recipe.submit_example;
+        const pinned = { kind: "dataset_version", dataset_id: "synthetic", version: "v1", content_digest: "a".repeat(64) } as const;
+        const request = { spec: { ...spec, dataset: { id: pinned.dataset_id, version: pinned.version } } };
+        const draft = createConfigDraftFromExample(request, prepared.schemaIdentity);
+        const check = (candidate: typeof draft) => validateTrainingDraft(candidate, prepared, recipe, pinned, recipe.resource_profile_id, undefined);
+        expect(check(draft).request).toEqual(request);
+        const tamperedDataset = updateConfigDraftRawText(draft, JSON.stringify({
+          spec: { ...request.spec, dataset: { id: "alternate", version: "v1" } },
+        }));
+        expect(check(tamperedDataset).request).toBeUndefined();
+        if (request.spec.model?.architecture === "ebm_cnn_v1") {
+          const invalidLayers = updateConfigDraftRawText(draft, JSON.stringify({
+            spec: { ...request.spec, model: { ...request.spec.model, config: { ...request.spec.model.config, strides: [[1, 1]] } } },
+          }));
+          expect(check(invalidLayers).error).toContain("one two-dimensional kernel and stride");
+          const overrides = updateConfigDraftRawText(draft, JSON.stringify({
+            spec: { ...request.spec, evaluation_policy: "unapproved" },
+          }));
+          expect(check(overrides).request).toBeUndefined();
+        }
       }
     },
   );
