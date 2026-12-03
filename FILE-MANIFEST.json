@@ -829,8 +829,8 @@
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
-      "bytes": 10357,
-      "sha256": "a08ed3b7700cc91fa6581831fe1ff5d76132c5612f3e015ff6223296cc37e05e"
+      "bytes": 10751,
+      "sha256": "3946b46c94dfc01bd222741bf8868fd18614ae271ae5d26f982218b76b45dd72"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -964,8 +964,8 @@
     },
     {
       "path": "frontend/e2e/dataset-build-qualification.spec.ts",
-      "bytes": 7381,
-      "sha256": "15d70b0bae4faa3eca7ad4d1fd5a491f6a2bef0a2b3e459a241c9b6f32c71074"
+      "bytes": 7850,
+      "sha256": "beb6b5c0d95b05af33d4a3fd43c8539e73beab233ae8585375b4dc526cbb53a7"
     },
     {
       "path": "frontend/e2e/ebm-portal-qualification.spec.ts",
@@ -1104,8 +1104,8 @@
     },
     {
       "path": "frontend/src/features/datasets/DatasetsPage.tsx",
-      "bytes": 15813,
-      "sha256": "c4156c1ab911c56f15b7e1c6be7d9fe9376bedb0e7e662033b0da86d258e7c87"
+      "bytes": 15798,
+      "sha256": "43655a6437f24a18223c59906df274f94c1558e3b439a81f4d48b8188c023661"
     },
     {
       "path": "frontend/src/features/datasets/buildAdmission.tsx",
@@ -1114,8 +1114,8 @@
     },
     {
       "path": "frontend/src/features/datasets/datasetBuildDomain.ts",
-      "bytes": 8037,
-      "sha256": "e8a6cc5317ab027c90a3e9293be377cbb5bb7d21a15edb47a563372a504304d7"
+      "bytes": 8117,
+      "sha256": "84aa8f9897989b6052558a26ea470695bc9b2ab14f05867cb7c6449b63e623bd"
     },
     {
       "path": "frontend/src/features/datasets/datasets.css",
@@ -1454,8 +1454,8 @@
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
-      "bytes": 26672,
-      "sha256": "688e9facef2c8caa5f0e721fdeff6d1aad2b93078f945a179faff723a1051798"
+      "bytes": 28761,
+      "sha256": "b74a75c4459c4669bfb818b396fb4167da4beeb68b6adcad7d87c0941a98a383"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",

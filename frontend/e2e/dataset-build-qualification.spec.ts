@@ -131,10 +131,24 @@ test("B3-E2E-DATASET: build from exact published snapshots and inspect the immut
     { timeout: 190_000 },
   );
   await page.getByRole("button", { name: "Start observing" }).click();
-  await expect(page.getByTestId("dataset-build-job-state")).toContainText(
-    "SUCCEEDED",
-    { timeout: 180_000 },
+  const jobState = page.getByTestId("dataset-build-job-state");
+  const elapsed = page.getByText(
+    "Observation budget elapsed. Resume to read the current state.",
+    { exact: true },
   );
+  let resumed = false;
+  await expect
+    .poll(
+      async () => {
+        if (!resumed && (await elapsed.isVisible())) {
+          await page.getByRole("button", { name: "Resume observation" }).click();
+          resumed = true;
+        }
+        return (await jobState.allTextContents()).join("");
+      },
+      { timeout: 180_000, intervals: [500, 1_000] },
+    )
+    .toContain("SUCCEEDED");
   const [resultHttp, metadataHttp, lineageHttp] = await Promise.all([
     resultResponse,
     metadataResponse,

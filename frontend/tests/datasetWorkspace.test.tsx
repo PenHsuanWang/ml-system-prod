@@ -21,7 +21,12 @@ import {
   parseSnapshotReference,
   prepareBuilderSchema,
 } from "../src/features/datasets/datasetBuildDomain";
-import { createConfigDraftFromExample } from "../src/shared/schema/configurationSchema";
+import {
+  createConfigDraftFromExample,
+  evaluateConfigDraft,
+  updateConfigDraftField,
+  updateConfigDraftRawText,
+} from "../src/shared/schema/configurationSchema";
 import {
   installReactStrictModeDom,
   TestElement,
@@ -623,6 +628,40 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
   }
 });
 
+it("suppresses a direct dataset handoff until the lineage matches the exact dataset version", async () => {
+  let response: DatasetLineage = { ...lineage, content_digest: sha("a") };
+  const ui = await mount(
+    "/studio/datasets/synthetic-ds/versions/v1",
+    ["ml:dataset:read"],
+    ["dataset-read"],
+    (url) => {
+      if (url.pathname === datasetPath) return json(metadata);
+      if (url.pathname === `${datasetPath}/lineage`) return json(response);
+      return json({}, 404);
+    },
+  );
+  try {
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain(
+        "Inconsistent lineage evidence",
+      ),
+    );
+    expect(ui.id("dataset-content-digest")?.textContent).toBe(
+      metadata.content_digest,
+    );
+    expect(ui.id("dataset-receipt-digest")).toBeUndefined();
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+
+    response = lineage;
+    await ui.click(ui.control("Refresh lineage"));
+    await ui.until(() =>
+      expect(ui.id("training-dataset-handoff-copy")).toBeDefined(),
+    );
+  } finally {
+    await ui.close();
+  }
+});
+
 it("uses backend pagination for a dataset reader and protects invisible version readback", async () => {
   const requests: URL[] = [];
   const ui = await mount(
@@ -782,6 +821,31 @@ it("bounds builder inputs and keeps exact version and receipt identities distinc
     ),
   ).toBe(true);
 });
+
+it.each([
+  ["dataset_id", "dataset-demo"],
+  ["dataset_id", "latest"],
+  ["version", "latest"],
+] as const)(
+  "rejects reserved %s %s in structured and raw JSON drafts",
+  (field, value) => {
+    const detail = builder("1.0.0");
+    const prepared = prepareBuilderSchema(detail);
+    if (!prepared.supported) throw new Error("Expected a supported builder schema");
+    const draft = createConfigDraftFromExample(payload, prepared.schemaIdentity);
+    expect(checkedBuildDraft(draft, prepared, detail)).toEqual(payload);
+
+    const structured = updateConfigDraftField(draft, prepared, [field], value);
+    const raw = updateConfigDraftRawText(
+      draft,
+      JSON.stringify({ ...payload, [field]: value }),
+    );
+    for (const edited of [structured, raw]) {
+      expect(evaluateConfigDraft(edited, prepared).canSubmit).toBe(true);
+      expect(checkedBuildDraft(edited, prepared, detail)).toBeNull();
+    }
+  },
+);
 
 it("rejects premature result reads and does not follow a mismatched publication target", async () => {
   const observedPaths: string[] = [];

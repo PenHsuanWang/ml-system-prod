@@ -522,7 +522,7 @@ export function DatasetVersionPanel(
             message="The lineage receipt does not match the dataset or published build result."
           />
         ))}
-      {(!result || (lineage && lineageMatches)) && (
+      {lineage && lineageMatches && (
         <RoleHandoffCard
           title="Training Workspace handoff"
           targetRoleLabel="Training Workspace"

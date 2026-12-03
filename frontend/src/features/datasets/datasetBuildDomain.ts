@@ -196,6 +196,8 @@ export function checkedBuildDraft(
   if (
     value.builder_id !== builder.builder_id ||
     value.builder_version !== builder.builder_version ||
+    value.dataset_id === "dataset-demo" ||
+    value.dataset_id === "latest" ||
     value.version === "latest"
   )
     return null;
