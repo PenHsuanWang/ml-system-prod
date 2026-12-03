@@ -1,0 +1,808 @@
+import { act, StrictMode } from "react";
+import { expect, it, vi } from "vitest";
+
+import type {
+  DatasetBuilderDetail,
+  DatasetBuildJob,
+  DatasetBuildRequest,
+  DatasetLineage,
+  DatasetMetadata,
+  RawSnapshotMetadataResponse,
+} from "../src/api/management/client";
+import { App } from "../src/app/App";
+import { createFrontendRuntime } from "../src/app/sessionRuntime";
+import type { DualCapabilityState } from "../src/app/routeGuard";
+import {
+  checkedBuildDraft,
+  checkInputRefs,
+  checkLineage,
+  checkSnapshotReadback,
+  inputTotals,
+  parseSnapshotReference,
+  prepareBuilderSchema,
+} from "../src/features/datasets/datasetBuildDomain";
+import { createConfigDraftFromExample } from "../src/shared/schema/configurationSchema";
+import {
+  installReactStrictModeDom,
+  TestElement,
+  TestEvent,
+  type TestNode,
+} from "./helpers/reactStrictModeDom";
+
+const origin = "http://127.0.0.1:8080";
+const datasetPath = "/mgmt/api/v1/datasets/synthetic-ds/versions/v1";
+const jobsPath = "/mgmt/api/v1/datasets/build-jobs";
+const sha = (char: string) => char.repeat(64);
+const identityLinks = {
+  login_url: "/mgmt/api/v1/identity/login",
+  logout_url: "/mgmt/api/v1/identity/logout",
+  me_url: "/mgmt/api/v1/identity/me",
+};
+const mgmtInfo = {
+  service: "management" as const,
+  swagger_url: "/mgmt/docs",
+  redoc_url: "/mgmt/redoc",
+  openapi_url: "/mgmt/openapi.json",
+  capabilities_url: "/mgmt/api/v1/platform/capabilities",
+  identity: identityLinks,
+  sign_in: "POST /mgmt/api/v1/identity/login",
+};
+const inputRoles = ["fdc", "wafer"] as const;
+const publishedSnapshot = (role: string): RawSnapshotMetadataResponse => ({
+  snapshot_id: `snap-${role}`,
+  job_id: `ingest-${role}`,
+  source_id: `source-${role}`,
+  source_version: "v1",
+  source_configuration_digest: sha("a"),
+  manifest_digest: sha("b"),
+  content_digest: sha("c"),
+  schema_version: "raw-json-object-v1",
+  data_format: "jsonl",
+  size_bytes: 500,
+  record_count: 10,
+  created_at: 1_700_000_000,
+  source_revision: "synthetic",
+});
+const published = inputRoles.map(publishedSnapshot);
+const exactInputs = published.map((snapshot, index) => ({
+  role: inputRoles[index]!,
+  snapshot_id: snapshot.snapshot_id,
+  manifest_digest: snapshot.manifest_digest,
+}));
+const payload: DatasetBuildRequest = {
+  builder_id: "ebm-dataset-builder",
+  builder_version: "1.0.0",
+  dataset_id: "synthetic-ds",
+  version: "v1",
+  configuration: {
+    recipe_id: "synthetic-recipe",
+    segment_id: 1,
+    split_seed: 43,
+    log1p: true,
+  },
+  inputs: exactInputs,
+};
+const keySchema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 64,
+  pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+};
+function builder(
+  version: DatasetBuildRequest["builder_version"],
+): DatasetBuilderDetail {
+  return {
+    builder_id: payload.builder_id,
+    builder_version: version,
+    input_schema_version:
+      version === "1.0.0" ? "ebm-raw-input-v1" : "ebm-native-row-v1",
+    output_schema_version: "ebm-feature-snapshot-v1",
+    input_roles: [...inputRoles],
+    feature_shape: [7, 4, 9, 31],
+    max_input_snapshots: 32,
+    max_input_bytes: 16_000_000,
+    max_input_records: version === "1.0.0" ? 8192 : 50000,
+    ...(version === "2.0.0" ? { native_limits: { row_bytes: 4096 } } : {}),
+    submit_example: {
+      ...payload,
+      builder_version: version,
+      dataset_id: "example-ebm",
+      configuration: { ...payload.configuration, recipe_id: "example-recipe" },
+      inputs: exactInputs.map((input) => ({
+        ...input,
+        snapshot_id: `example-${input.role}`,
+      })),
+    },
+    request_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "builder_id",
+        "builder_version",
+        "dataset_id",
+        "version",
+        "configuration",
+        "inputs",
+      ],
+      properties: {
+        builder_id: { type: "string", const: payload.builder_id },
+        builder_version: { type: "string", const: version },
+        dataset_id: keySchema,
+        version: keySchema,
+        configuration: {
+          type: "object",
+          additionalProperties: false,
+          required: ["recipe_id", "segment_id"],
+          properties: {
+            recipe_id: keySchema,
+            segment_id: { type: "integer", minimum: 1, maximum: 2147483647 },
+            split_seed: { type: "integer", minimum: 0 },
+            log1p: { type: "boolean" },
+          },
+        },
+        inputs: {
+          type: "array",
+          minItems: 2,
+          maxItems: 32,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["role", "snapshot_id", "manifest_digest"],
+            properties: {
+              role: { type: "string", enum: inputRoles },
+              snapshot_id: keySchema,
+              manifest_digest: { type: "string", pattern: "^[a-f0-9]{64}$" },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+const metadata: DatasetMetadata = {
+  dataset_id: payload.dataset_id,
+  version: payload.version,
+  visibility: "tenant",
+  content_digest: sha("d"),
+  created_at: 1_700_000_000,
+  dataset_schema_version: "ebm-feature-snapshot-v1",
+  feature_schema_version: null,
+  feature_shape: [7, 4, 9, 31],
+  features: null,
+  signal_order: null,
+  pad_order: null,
+  feature_config: null,
+  samples: null,
+  lineage_status: "recorded",
+  builder: { id: payload.builder_id, version: "2.0.0" },
+};
+const lineage: DatasetLineage = {
+  dataset_id: metadata.dataset_id,
+  version: metadata.version,
+  content_digest: metadata.content_digest,
+  status: "complete",
+  reason: null,
+  receipt_digest: sha("e"),
+  receipt: {
+    receipt_version: "ebm-dataset-build-receipt-v2",
+    tenant_id: "tenant-b3",
+    builder: { id: payload.builder_id, version: "2.0.0" },
+    dataset: {
+      id: metadata.dataset_id,
+      version: metadata.version,
+      content_digest: metadata.content_digest,
+    },
+    configuration: {
+      ...payload.configuration,
+      raw_input_schema: "ebm-raw-input-v1",
+      alignment_policy: "common_interval_utc_1hz_linear_no_extrapolation_v1",
+      split_policy: "sha256_lot_approximately_60_20_20_v1",
+      feature_version: "fdc_spectrogram_v1",
+    },
+    inputs: published.map(
+      ({ job_id: _job, created_at: _time, ...row }, index) => ({
+        ...row,
+        role: inputRoles[index]!,
+      }),
+    ),
+    transformation: {
+      id: "ebm-canonical-transform",
+      version: "1.0.0",
+      input_contract: "ebm-native-row-v1",
+      canonical_contract: "ebm-raw-input-v1",
+      quality_policy: "ebm-native-strict-v1",
+      canonical_content_digest: sha("f"),
+      native_fdc_rows: 20,
+      native_wafer_rows: 4,
+      selected_observations: 20,
+      canonical_traces: 4,
+      selected_lots: 2,
+      selected_wafers: 4,
+    },
+  },
+};
+
+const job = (state: DatasetBuildJob["state"]): DatasetBuildJob => ({
+  job_id: "build-job1",
+  dataset_id: payload.dataset_id,
+  version: payload.version,
+  state,
+  spec_digest: sha("a"),
+  created_at: 1_700_000_001,
+  updated_at: 1_700_000_002,
+  deadline: 1_700_001_001,
+  attempt_count: 1,
+  error_code: null,
+  status_url: `${jobsPath}/build-job1`,
+  result_url: `${jobsPath}/build-job1/result`,
+});
+const successResult = {
+  job_id: "build-job1",
+  dataset_id: metadata.dataset_id,
+  version: metadata.version,
+  content_digest: metadata.content_digest,
+  receipt_digest: lineage.receipt_digest,
+  dataset_url: datasetPath,
+};
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", "X-Request-ID": "req-b3" },
+  });
+const page = (
+  items: unknown[],
+  offset = 0,
+  next_offset: number | null = null,
+) => json({ items, limit: 25, offset, next_offset });
+
+function find(
+  node: TestNode,
+  test: (element: TestElement) => boolean,
+): TestElement | undefined {
+  if (node instanceof TestElement && test(node)) return node;
+  for (const child of node.childNodes) {
+    const hit = find(child, test);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+async function mount(
+  initialPath: string,
+  permissions: string[],
+  capabilityIds: string[],
+  handler: (url: URL, init?: RequestInit) => Response | Promise<Response>,
+) {
+  const dom = installReactStrictModeDom();
+  vi.stubGlobal("location", new URL(initialPath, origin));
+  const runtime = createFrontendRuntime({
+    origin,
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input), origin);
+      if (url.pathname === "/mgmt/api/v1/platform/info") return json(mgmtInfo);
+      if (url.pathname.endsWith("/identity/login"))
+        return json({
+          access_token: "synthetic-b3",
+          token_type: "bearer",
+          expires_in: 3600,
+        });
+      if (url.pathname.endsWith("/identity/me"))
+        return json({
+          user_id: "user-b3",
+          tenant_id: "tenant-b3",
+          username: "user-b3",
+          permissions,
+        });
+      if (url.pathname.endsWith("/identity/logout"))
+        return new Response(null, { status: 204 });
+      return handler(url, init);
+    },
+  });
+  runtime.sessionManager.applyIdentityDiscovery(mgmtInfo, null);
+  await runtime.sessionManager.login({
+    tenant_id: "tenant-b3",
+    username: "user-b3",
+    password: "fixture-password",
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(dom.container as unknown as HTMLElement);
+  const capabilitiesOverride: DualCapabilityState = {
+    management: capabilityIds.length
+      ? {
+          status: "available",
+          requestId: null,
+          items: capabilityIds.map((id) => ({
+            id,
+            method: "GET",
+            url: datasetPath,
+            description: id,
+            known: true,
+            exposedInProxy: true,
+          })),
+        }
+      : { status: "empty", items: [], requestId: null },
+    prediction: { status: "empty", items: [], requestId: null },
+  };
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <App
+          runtime={runtime}
+          initialPath={initialPath}
+          capabilitiesOverride={capabilitiesOverride}
+        />
+      </StrictMode>,
+    ),
+  );
+  const id = (value: string) =>
+    find(dom.container, (e) => e.getAttribute("data-testid") === value);
+  const control = (label: string, tag = "BUTTON") =>
+    find(
+      dom.container,
+      (element) =>
+        element.tagName === tag && element.textContent.trim() === label,
+    );
+  async function until(assert: () => void) {
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      });
+      assert();
+    });
+  }
+  async function click(element: TestElement | undefined, count = 1) {
+    expect(element).toBeDefined();
+    await act(async () => {
+      for (let i = 0; i < count; i++)
+        element!.dispatchEvent(
+          Object.assign(new TestEvent("click", { bubbles: true }), {
+            button: 0,
+          }),
+        );
+    });
+  }
+  return {
+    ...dom,
+    runtime,
+    id,
+    control,
+    until,
+    click,
+    close: async () => {
+      await act(async () => root.unmount());
+      runtime.dispose();
+      vi.unstubAllGlobals();
+      dom.teardown();
+    },
+  };
+}
+
+it("retains exact admission under navigation, recovery denial, and an invalid 202, then resolves by identical replay", async () => {
+  const posts: { body: string; key: string | null }[] = [];
+  let resolveFirst: (response: Response) => void = () => undefined;
+  const postFirst = new Promise<Response>((resolve) => {
+    resolveFirst = resolve;
+  });
+  let snapshotDenied = false;
+  const snapshotReads = new Set<string>();
+  const ui = await mount(
+    "/studio/builders/ebm-dataset-builder/versions/1.0.0",
+    ["ml:dataset:manage", "ml:ingestion:read"],
+    ["dataset-build", "snapshot-read"],
+    (url, init) => {
+      if (url.pathname === "/mgmt/api/v1/datasets/builders")
+        return json([builder("1.0.0"), builder("2.0.0")]);
+      if (url.pathname.includes("/builders/"))
+        return json(
+          builder(url.pathname.endsWith("2.0.0") ? "2.0.0" : "1.0.0"),
+        );
+      if (url.pathname === "/mgmt/api/v1/ingestion/snapshots")
+        return page(published);
+      if (url.pathname.startsWith("/mgmt/api/v1/ingestion/snapshots/")) {
+        const snapshot = published.find((row) =>
+          url.pathname.endsWith(row.snapshot_id),
+        );
+        snapshotReads.add(url.pathname);
+        return snapshotDenied
+          ? json({ code: "FORBIDDEN" }, 403)
+          : json(snapshot);
+      }
+      if (url.pathname === jobsPath && init?.method === "POST") {
+        posts.push({
+          body: String(init.body),
+          key: new Headers(init.headers).get("Idempotency-Key"),
+        });
+        if (posts.length === 1) return postFirst;
+        if (posts.length === 2)
+          return json(
+            { ...job("QUEUED"), result_url: `${jobsPath}/another/result` },
+            202,
+          );
+        return json(job("QUEUED"), 202);
+      }
+      return json({}, 404);
+    },
+  );
+  try {
+    await ui.until(() => expect(ui.id("field-dataset_id")).toBeDefined());
+    await ui.click(ui.id("dataset-build-config-mode-json"));
+    await act(async () =>
+      ui.setInputValue(
+        ui.id("dataset-build-config-raw-json-input")!,
+        JSON.stringify(payload),
+      ),
+    );
+    expect(ui.id("dataset-build-preview")).toBeUndefined();
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
+    expect(snapshotReads.size).toBe(2);
+    await act(async () =>
+      ui.setInputValue(
+        ui.id("dataset-build-config-raw-json-input")!,
+        JSON.stringify({
+          ...payload,
+          inputs: [
+            { ...exactInputs[0], manifest_digest: sha("0") },
+            exactInputs[1],
+          ],
+        }),
+      ),
+    );
+    expect(ui.id("dataset-build-preview")).toBeUndefined();
+    await act(async () =>
+      ui.setInputValue(
+        ui.id("dataset-build-config-raw-json-input")!,
+        JSON.stringify(payload),
+      ),
+    );
+    expect(ui.id("dataset-build-preview")).toBeUndefined();
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("dataset-build-preview")).toBeDefined());
+    await ui.click(ui.control("Review and submit build"));
+    await ui.click(ui.id("confirm-dialog-confirm"), 2);
+    expect(posts).toHaveLength(1);
+    await ui.click(ui.control("All builders", "A"));
+    await ui.until(() => expect(ui.control("2.0.0", "A")).toBeDefined());
+    await ui.click(ui.control("2.0.0", "A"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain("ebm-native-row-v1"),
+    );
+    await act(async () =>
+      resolveFirst(json({ code: "UPSTREAM_UNAVAILABLE" }, 503)),
+    );
+    await ui.until(() =>
+      expect(ui.control("Recover original admission")).toBeDefined(),
+    );
+    expect(ui.id("dataset-build-preview")).toBeUndefined();
+    expect(posts).toHaveLength(1);
+
+    snapshotDenied = true;
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain(
+        "Build inputs need reauthorization",
+      ),
+    );
+    expect(posts).toHaveLength(1);
+    expect(ui.container.textContent).not.toContain(
+      payload.configuration.recipe_id,
+    );
+
+    snapshotDenied = false;
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(posts).toHaveLength(2));
+    await ui.until(() =>
+      expect(ui.control("Recover original admission")).toBeDefined(),
+    );
+    expect(ui.id("dataset-build-admitted")).toBeUndefined();
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(ui.id("dataset-build-admitted")).toBeDefined());
+    expect(posts).toHaveLength(3);
+    expect(posts[0]?.key).toMatch(/^[\x21-\x7e]{1,128}$/);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(posts[2]).toEqual(posts[0]);
+    expect(JSON.parse(posts[0]!.body)).toEqual(payload);
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    await act(async () => {
+      await ui.runtime.sessionManager.logout();
+    });
+    expect(ui.id("dataset-build-admitted")).toBeUndefined();
+  } finally {
+    await ui.close();
+  }
+});
+
+it("requires current job status, gates result on SUCCEEDED, and removes complete receipt content after 200 restricted", async () => {
+  let state: DatasetBuildJob["state"] = "RUNNING";
+  let denied = false;
+  let resultReads = 0;
+  let mutations = 0;
+  const ui = await mount(
+    "/studio/dataset-builds/build-job1",
+    ["ml:dataset:read"],
+    ["dataset-read"],
+    (url, init) => {
+      if (init?.method === "POST") mutations++;
+      if (url.pathname === `${jobsPath}/build-job1`) return json(job(state));
+      if (url.pathname === `${jobsPath}/build-job1/result`) {
+        resultReads++;
+        return json(successResult);
+      }
+      if (url.pathname === datasetPath) return json(metadata);
+      if (url.pathname === `${datasetPath}/lineage`)
+        return json(
+          denied
+            ? {
+                ...lineage,
+                status: "restricted",
+                reason: "input_access_required",
+              }
+            : lineage,
+        );
+      return json({}, 404);
+    },
+  );
+  try {
+    expect(resultReads).toBe(0);
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() =>
+      expect(ui.id("dataset-build-job-state")?.textContent).toContain(
+        "RUNNING",
+      ),
+    );
+    expect(resultReads).toBe(0);
+    await ui.click(ui.control("Stop observing"));
+    expect(mutations).toBe(0);
+    state = "UNRECOGNIZED" as DatasetBuildJob["state"];
+    await ui.click(ui.control("Resume observation"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain(
+        "Invalid build status response",
+      ),
+    );
+    expect(ui.id("dataset-build-job-state")).toBeUndefined();
+    expect(ui.control("Resume observation")).toBeDefined();
+    expect(resultReads).toBe(0);
+    state = "SUCCEEDED";
+    await ui.click(ui.control("Resume observation"));
+    await ui.until(() =>
+      expect(ui.id("dataset-complete-lineage")).toBeDefined(),
+    );
+    expect(ui.id("dataset-content-digest")?.textContent).toBe(
+      metadata.content_digest,
+    );
+    expect(ui.id("dataset-receipt-digest")?.textContent).toBe(
+      lineage.receipt_digest,
+    );
+    expect(ui.id("dataset-native-transformation")?.textContent).toContain(
+      "selected_observations",
+    );
+    expect(ui.id("training-dataset-handoff-copy")).toBeDefined();
+
+    denied = true;
+    await ui.click(ui.control("Refresh lineage"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain("Restricted lineage"),
+    );
+    expect(ui.container.textContent).toContain("input_access_required");
+    expect(ui.container.textContent).not.toContain(sha("e"));
+    expect(ui.container.textContent).not.toContain("source-fdc");
+    expect(ui.id("training-dataset-handoff")).toBeDefined();
+    const entries = ui.runtime.queryCache
+      .getSnapshot()
+      .client.getQueryCache()
+      .getAll()
+      .filter((query) => query.queryKey.includes("dataset-lineage"));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.state.data).toMatchObject({
+      receipt: null,
+      receipt_digest: null,
+    });
+  } finally {
+    await ui.close();
+  }
+});
+
+it("uses backend pagination for a dataset reader and protects invisible version readback", async () => {
+  const requests: URL[] = [];
+  const ui = await mount(
+    "/studio/datasets",
+    ["ml:dataset:read"],
+    ["dataset-read"],
+    (url) => {
+      requests.push(url);
+      if (url.pathname === "/mgmt/api/v1/datasets") {
+        return url.searchParams.get("offset") === "25"
+          ? page(
+              [
+                {
+                  dataset_id: metadata.dataset_id,
+                  version_count: 1,
+                  last_published_at: 1_700_000_001,
+                },
+              ],
+              25,
+            )
+          : page([], 0, 25);
+      }
+      if (url.pathname === datasetPath) return json({}, 404);
+      if (url.pathname === "/mgmt/api/v1/datasets/synthetic-ds/versions")
+        return page([metadata]);
+      return json({}, 404);
+    },
+  );
+  try {
+    await ui.until(() =>
+      expect(ui.control("Next page")?.getAttribute("disabled")).toBeNull(),
+    );
+    await ui.click(ui.control("Next page"));
+    await ui.until(() => expect(ui.control("synthetic-ds", "A")).toBeDefined());
+    expect(
+      requests.some((url) => url.searchParams.get("offset") === "25"),
+    ).toBe(true);
+    await ui.click(ui.control("synthetic-ds", "A"));
+    await ui.until(() => expect(ui.control("v1", "A")).toBeDefined());
+    await ui.click(ui.control("v1", "A"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain("Not found or not visible"),
+    );
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    expect(requests.some((url) => url.pathname.includes("/builders"))).toBe(
+      false,
+    );
+  } finally {
+    await ui.close();
+  }
+});
+
+it.each([
+  {
+    permissions: ["ml:dataset:manage"],
+    message: "Dataset Build is unavailable",
+  },
+  { permissions: ["ml:predict"], message: "Route Restricted" },
+])(
+  "distinguishes an unavailable build profile from denied access",
+  async ({ permissions, message }) => {
+    const ui = await mount("/studio/builders", permissions, [], () =>
+      json({}, 404),
+    );
+    try {
+      expect(ui.container.textContent).toContain(message);
+    } finally {
+      await ui.close();
+    }
+  },
+);
+
+it("bounds builder inputs and keeps exact version and receipt identities distinct", () => {
+  const detail = builder("2.0.0");
+  const prepared = prepareBuilderSchema(detail);
+  expect(prepared.supported && prepared.structuredForm.supported).toBe(true);
+  const makeDraft = (request: Record<string, unknown>) =>
+    createConfigDraftFromExample(request, prepared.schemaIdentity);
+  expect(checkedBuildDraft(makeDraft(payload), prepared, detail)).toBeNull();
+  expect(
+    checkedBuildDraft(
+      makeDraft({ ...payload, builder_version: "2.0.0" }),
+      prepared,
+      detail,
+    )?.inputs,
+  ).toEqual(exactInputs);
+  expect(
+    checkedBuildDraft(
+      makeDraft({
+        ...payload,
+        builder_version: "2.0.0",
+        configuration: { ...payload.configuration, segment_id: 0 },
+      }),
+      prepared,
+      detail,
+    ),
+  ).toBeNull();
+  expect(checkInputRefs(detail, exactInputs.slice(0, 1))).toMatch(/role/i);
+  expect(checkInputRefs(detail, [...exactInputs, exactInputs[0]!])).toMatch(
+    /once/i,
+  );
+  expect(
+    checkInputRefs(detail, [
+      ...exactInputs,
+      { ...exactInputs[0]!, snapshot_id: "snap-fdc-2" },
+    ]),
+  ).toBeNull();
+  expect(
+    checkInputRefs({ ...detail, max_input_snapshots: 1 }, exactInputs),
+  ).toMatch(/limit/i);
+  expect(
+    inputTotals({ ...detail, max_input_bytes: 900 }, published).exceedsLimit,
+  ).toBe(true);
+  expect(
+    parseSnapshotReference(JSON.stringify(exactInputs[0]))?.manifest_digest,
+  ).toBe(sha("b"));
+  expect(
+    checkSnapshotReadback(exactInputs[0]!, {
+      ...published[0]!,
+      manifest_digest: sha("a"),
+    }).status,
+  ).toBe("identity_mismatch");
+  expect(
+    checkSnapshotReadback(exactInputs[0]!, {
+      ...published[0]!,
+      schema_version: "ebm-raw-input-v1",
+    }).status,
+  ).toBe("incompatible");
+  expect(checkLineage(lineage, metadata, sha("a"))).toBe(false);
+  expect(checkLineage(lineage, { ...metadata, content_digest: sha("a") })).toBe(
+    false,
+  );
+  expect(checkLineage(lineage, metadata, sha("e"))).toBe(true);
+  const receipt = lineage.receipt!;
+  expect(
+    checkLineage(
+      {
+        ...lineage,
+        receipt: {
+          ...receipt,
+          receipt_version: "ebm-dataset-build-receipt-v1",
+        },
+      },
+      metadata,
+    ),
+  ).toBe(true);
+  expect(
+    checkLineage(
+      {
+        ...lineage,
+        status: "incomplete",
+        reason: "legacy_metadata_missing",
+        receipt: null,
+        receipt_digest: null,
+      },
+      metadata,
+    ),
+  ).toBe(true);
+});
+
+it("rejects premature result reads and does not follow a mismatched publication target", async () => {
+  const observedPaths: string[] = [];
+  let responseBody = {
+    ...successResult,
+    dataset_url: "/mgmt/api/v1/datasets/another/versions/v1",
+  };
+  const ui = await mount(
+    "/studio/dataset-builds/build-job1",
+    ["ml:dataset:read"],
+    ["dataset-read"],
+    (url) => {
+      observedPaths.push(url.pathname);
+      if (url.pathname === `${jobsPath}/build-job1`)
+        return json(job("SUCCEEDED"));
+      if (url.pathname === `${jobsPath}/build-job1/result`)
+        return json(responseBody);
+      return json({}, 404);
+    },
+  );
+  try {
+    await expect(
+      ui.runtime.managementClient.getDatasetBuildResult(job("QUEUED")),
+    ).rejects.toMatchObject({
+      code: "BUILD_NOT_PUBLISHED",
+    });
+    expect(observedPaths).not.toContain(`${jobsPath}/build-job1/result`);
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() =>
+      expect(ui.container.textContent).toContain("Invalid response"),
+    );
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    expect(observedPaths).not.toContain(datasetPath);
+    responseBody = { ...successResult, job_id: "build-job2" };
+    await expect(
+      ui.runtime.managementClient.getDatasetBuildResult(job("SUCCEEDED")),
+    ).rejects.toMatchObject({
+      kind: "invalid_response",
+    });
+  } finally {
+    await ui.close();
+  }
+});

@@ -514,13 +514,13 @@ describe("A3 Consumer Integration Support (B1 Portal, B2 Ingestion, B3 Dataset H
     });
     expect(verifiedReadback).toEqual({ status: "verified", detail: snapshotDetail });
 
-    // 5. Unimplemented B3 destinations remain blocked; B1 Portal detail tabs & playground succeed
+    // 5. Implemented B3 destinations and B1 Portal links use the same allowlist; B1 Portal detail tabs & playground succeed
     expect(
       buildValidatedHandoffUrl({ destinationPath: "/studio/datasets", origin: ORIGIN }),
-    ).toBeNull();
+    ).toBe("/studio/datasets");
     expect(
       buildValidatedHandoffUrl({ destinationPath: "/studio/builders", origin: ORIGIN }),
-    ).toBeNull();
+    ).toBe("/studio/builders");
     expect(
       buildValidatedHandoffUrl({
         destinationPath: "/portal/endpoints/synthetic-mlp",

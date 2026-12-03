@@ -200,6 +200,14 @@ export function assertValidResourceIdentifier(value: string, label = "Resource i
   return value;
 }
 
+/** Dataset IDs, versions, and generated dataset-build job identifiers. */
+export function assertValidDatasetKey(value: string): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value)) {
+    throw new UrlResolutionError("INVALID_DATASET_KEY", "Expected a safe dataset identifier of at most 64 characters");
+  }
+  return value;
+}
+
 /**
  * Validate a Governed Catalog identifier (catalog, schema, or table name) matching backend
  * SchemaQuery / TableQuery / ColumnQuery rules (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`).

@@ -57,6 +57,7 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(output).not.toContain("ebm-portal-qualification.spec.ts");
     expect(output).not.toContain("B2-E2E-INGESTION:");
     expect(output).not.toContain("data-ingestion-qualification.spec.ts");
+    expect(output).not.toContain("dataset-build-qualification.spec.ts");
   }, 15_000);
 
   it("selects ONLY B1-E2E-EBM under ebm-mvp, ONLY B2-E2E-INGESTION under ingestion-mvp, and preserves all profile", () => {
@@ -80,6 +81,12 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(combined).toContain("B1-E2E-MLP:");
     expect(combined).toContain("B1-E2E-EBM:");
     expect(combined).not.toContain("B2-E2E-INGESTION:");
+    expect(combined).not.toContain("B3-E2E-DATASET:");
+    const datasetOnly = listPlaywrightTests("dataset-build-mvp");
+    expect(datasetOnly).toContain("B3-E2E-DATASET:");
+    expect(datasetOnly).not.toContain("B1-E2E-EBM:");
+    expect(datasetOnly).not.toContain("B2-E2E-INGESTION:");
+    expect(datasetOnly).not.toContain("S02:");
   }, 20_000);
 
   it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {

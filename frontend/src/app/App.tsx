@@ -21,6 +21,10 @@ import { TransportError } from "../api/transport/httpClient";
 import { UrlResolutionError } from "../api/transport/urlResolver";
 import { ApprovedSourcesPage } from "../features/data-discovery/ApprovedSourcesPage";
 import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerPage";
+import { BuildAdmissionStatus, useDatasetBuildAdmission } from "../features/datasets/buildAdmission";
+import { DatasetBuildJobPage, DatasetBuildJobsPage } from "../features/datasets/DatasetBuildJobsPage";
+import { DatasetBuilderPage, DatasetBuildersPage } from "../features/datasets/DatasetBuildersPage";
+import { DatasetsPage, DatasetVersionPage, DatasetVersionsPage } from "../features/datasets/DatasetsPage";
 import { IngestionJobDetail } from "../features/ingestion/IngestionJobDetail";
 import { IngestionJobsPage } from "../features/ingestion/IngestionJobsPage";
 import { IntegrationSpikeWorkspace } from "../features/integration-spike/IntegrationSpikeWorkspace";
@@ -133,6 +137,10 @@ function AuthenticatedShellView(props: {
 
   const location = useLocation();
   const capabilities = useCapabilities();
+  const buildAdmission = useDatasetBuildAdmission({
+    runtime, session, canBuild: capabilities.hasCapability("management", "dataset-build") &&
+      capabilities.hasCapability("management", "snapshot-read"),
+  });
   const match = matchApplicationRoute(location.pathname);
   const breadcrumbs = buildBreadcrumbs(match);
   const activeWorkspace: WorkspaceId =
@@ -178,6 +186,13 @@ function AuthenticatedShellView(props: {
             capabilityAdvertised={false}
           />
         );
+      }
+      if ((match.route.id === "studio-builders" || match.route.id === "studio-builder-version") &&
+          (capabilities.management.status === "available" || capabilities.management.status === "empty") &&
+          session.principal?.permissions.includes("ml:dataset:manage")) {
+        return <UnavailableState title="Dataset Build is unavailable"
+          message="Management did not advertise Dataset Build for this deployment."
+          onRetry={capabilities.refetchAll} />;
       }
       const fallbackTo = capabilities.hasCapability("prediction", "prediction-discovery")
         ? "/portal"
@@ -245,6 +260,34 @@ function AuthenticatedShellView(props: {
           return <NotFoundState pathname={location.pathname} />;
         }
         return <RawSnapshotDetail runtime={runtime} session={session} snapshotId={snapshotId} />;
+      }
+      case "studio-datasets":
+        return <DatasetsPage runtime={runtime} session={session} />;
+      case "studio-dataset-versions": {
+        const { datasetId } = match.params;
+        return datasetId ? <DatasetVersionsPage key={datasetId} runtime={runtime} session={session} datasetId={datasetId} /> :
+          <NotFoundState pathname={location.pathname} />;
+      }
+      case "studio-dataset-version": {
+        const { datasetId, datasetVersion } = match.params;
+        return datasetId && datasetVersion ?
+          <DatasetVersionPage key={`${datasetId}@${datasetVersion}`} runtime={runtime} session={session} datasetId={datasetId} version={datasetVersion} /> :
+          <NotFoundState pathname={location.pathname} />;
+      }
+      case "studio-builders":
+        return <DatasetBuildersPage runtime={runtime} session={session} />;
+      case "studio-builder-version": {
+        const { builderId, builderVersion } = match.params;
+        return builderId && builderVersion ?
+          <DatasetBuilderPage key={`${builderId}@${builderVersion}`} runtime={runtime} session={session} builderId={builderId} version={builderVersion} admission={buildAdmission} /> :
+          <NotFoundState pathname={location.pathname} />;
+      }
+      case "studio-dataset-builds":
+        return <DatasetBuildJobsPage runtime={runtime} session={session} />;
+      case "studio-dataset-build": {
+        const { buildJobId } = match.params;
+        return buildJobId ? <DatasetBuildJobPage key={buildJobId} runtime={runtime} session={session} jobId={buildJobId} /> :
+          <NotFoundState pathname={location.pathname} />;
       }
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
@@ -328,6 +371,7 @@ function AuthenticatedShellView(props: {
       onRefreshSession={onRefreshSession}
       onSignOut={onSignOut}
     >
+      <BuildAdmissionStatus admission={buildAdmission} />
       {renderContent()}
     </AppShell>
   );

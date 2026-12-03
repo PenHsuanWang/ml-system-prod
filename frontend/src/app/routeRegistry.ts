@@ -12,6 +12,7 @@
 
 import type { ServiceKey } from "../api/config";
 import {
+  assertValidDatasetKey,
   assertValidEndpointId,
   assertValidResourceIdentifier,
 } from "../api/transport/urlResolver";
@@ -75,6 +76,13 @@ export type ImplementedRouteId =
   | "studio-ingestion-job-detail"
   | "studio-snapshots"
   | "studio-snapshot-detail"
+  | "studio-datasets"
+  | "studio-dataset-versions"
+  | "studio-dataset-version"
+  | "studio-builders"
+  | "studio-builder-version"
+  | "studio-dataset-builds"
+  | "studio-dataset-build"
   | "portal-catalog"
   | "portal-endpoint-detail"
   | "portal-endpoint-playground"
@@ -209,6 +217,81 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     ],
   },
   {
+    id: "studio-datasets",
+    pathPattern: "/studio/datasets",
+    workspace: "studio",
+    label: "Datasets",
+    navGroup: "Dataset Engineering",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Discover immutable dataset families.",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-read"] }],
+  },
+  {
+    id: "studio-dataset-versions",
+    pathPattern: "/studio/datasets/:datasetId/versions",
+    workspace: "studio",
+    label: "Dataset versions",
+    navGroup: "Dataset Engineering",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Browse accessible immutable versions.",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-read"] }],
+  },
+  {
+    id: "studio-dataset-version",
+    pathPattern: "/studio/datasets/:datasetId/versions/:datasetVersion",
+    workspace: "studio",
+    label: "Dataset version",
+    navGroup: "Dataset Engineering",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Inspect exact dataset metadata and lineage.",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-read"] }],
+  },
+  {
+    id: "studio-builders",
+    pathPattern: "/studio/builders",
+    workspace: "studio",
+    label: "Dataset Builders",
+    navGroup: "Dataset Engineering",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Choose an approved builder version.",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-build"], optionalProfile: true }],
+  },
+  {
+    id: "studio-builder-version",
+    pathPattern: "/studio/builders/:builderId/versions/:builderVersion",
+    workspace: "studio",
+    label: "Builder version",
+    navGroup: "Dataset Engineering",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Configure an explicit dataset build.",
+    requiredCapabilities: [{ service: "management", anyOf: ["dataset-build"], optionalProfile: true }],
+  },
+  {
+    id: "studio-dataset-builds",
+    pathPattern: "/studio/dataset-builds",
+    workspace: "studio",
+    label: "Dataset Build Jobs",
+    navGroup: "Dataset Engineering",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Discover owner-visible and authorized operator builds.",
+  },
+  {
+    id: "studio-dataset-build",
+    pathPattern: "/studio/dataset-builds/:buildJobId",
+    workspace: "studio",
+    label: "Dataset Build Job",
+    navGroup: "Dataset Engineering",
+    showInSidebar: false,
+    allowReturnTo: true,
+    summary: "Observe durable state and read a successful publication.",
+  },
+  {
     id: "portal-catalog",
     pathPattern: "/portal",
     workspace: "portal",
@@ -282,43 +365,6 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
  * presented as working pages during FE-PR04.
  */
 export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
-  {
-    id: "studio-datasets",
-    pathPattern: "/studio/datasets",
-    workspace: "studio",
-    label: "Datasets",
-    navGroup: "Dataset Engineering",
-    targetWorkPackage: "FE-PR08",
-    owner: "Agent B",
-    requiredCapabilities: [{ service: "management", anyOf: ["dataset-read"] }],
-    summary: "Immutable dataset versions and verified lineage receipts.",
-  },
-  {
-    id: "studio-builders",
-    pathPattern: "/studio/builders",
-    workspace: "studio",
-    label: "Dataset Builders",
-    navGroup: "Dataset Engineering",
-    targetWorkPackage: "FE-PR08",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["dataset-build"], optionalProfile: true },
-    ],
-    summary: "Approved dataset builders and parameter contracts.",
-  },
-  {
-    id: "studio-dataset-builds",
-    pathPattern: "/studio/dataset-builds",
-    workspace: "studio",
-    label: "Dataset Build Jobs",
-    navGroup: "Dataset Engineering",
-    targetWorkPackage: "FE-PR08",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["dataset-build"], optionalProfile: true },
-    ],
-    summary: "Explicit durable dataset build job execution and results.",
-  },
   {
     id: "studio-training-recipes",
     pathPattern: "/studio/training/recipes",
@@ -440,6 +486,25 @@ export const ROUTE_PARAM_VALIDATORS: ReadonlyMap<string, (segment: string) => bo
   string,
   (segment: string) => boolean
 >([
+  ...["datasetId", "datasetVersion", "builderVersion", "buildJobId"].map((name) => [
+    name,
+    (segment: string): boolean => {
+      try {
+        assertValidDatasetKey(segment);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  ] as const),
+  ["builderId", (segment: string): boolean => {
+    try {
+      assertValidResourceIdentifier(segment, "Builder ID");
+      return true;
+    } catch {
+      return false;
+    }
+  }],
   [
     "endpointId",
     (segment: string): boolean => {

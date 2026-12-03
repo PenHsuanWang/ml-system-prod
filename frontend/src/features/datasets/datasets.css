@@ -1,0 +1,20 @@
+.ml-dataset-actions {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ml-dataset-actions label {
+  display: grid;
+  gap: 4px;
+}
+
+.ml-dataset-evidence {
+  max-width: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--ml-font-mono, monospace);
+  font-size: 0.875rem;
+}

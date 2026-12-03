@@ -16,6 +16,7 @@ import {
 } from "../transport/httpClient";
 import {
   assertValidCatalogIdentifier,
+  assertValidDatasetKey,
   assertValidJobId,
   assertValidResourceIdentifier,
   resolveAdvertisedUrl,
@@ -66,6 +67,48 @@ export type DatasetFamilyPageResponse =
   ManagementPaths["/api/v1/datasets"]["get"]["responses"][200]["content"]["application/json"];
 
 export type DatasetFamilySummary = DatasetFamilyPageResponse["items"][number];
+
+type DatasetSchemas = ManagementComponents["schemas"];
+export type DatasetMetadata = DatasetSchemas["DatasetMetadata"];
+export type DatasetLineage = DatasetSchemas["DatasetLineage"];
+export type DatasetBuilderSummary = DatasetSchemas["BuilderSummary"];
+export type DatasetBuilderDetail = DatasetSchemas["BuilderDetail"];
+export type DatasetBuildRequest = DatasetSchemas["BuildRequest"];
+export type DatasetBuildJob = DatasetSchemas["BuildJobView"];
+export type DatasetBuildResult = DatasetSchemas["BuildResult"];
+export type DatasetBuildState = DatasetBuildJob["state"];
+export const DATASET_BUILD_STATES = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"] as const;
+
+export interface DatasetPageParams {
+  readonly limit?: number | undefined;
+  readonly offset?: number | undefined;
+  readonly created_after?: number | undefined;
+  readonly created_before?: number | undefined;
+}
+
+function datasetPageSearch(params: DatasetPageParams): URLSearchParams {
+  const search = new URLSearchParams();
+  for (const key of ["limit", "offset", "created_after", "created_before"] as const) {
+    const value = params[key];
+    if (value === undefined) continue;
+    if (!Number.isFinite(value) || value < 0) {
+      throw new UrlResolutionError("INVALID_COLLECTION_FILTER", "Expected finite nonnegative collection bounds");
+    }
+    search.set(key, String(value));
+  }
+  return search;
+}
+
+function invalidDatasetResponse(response: JsonResponse<unknown>): never {
+  throw new TransportError({
+    kind: "invalid_response",
+    message: "Dataset operation returned an invalid identity or response",
+    status: response.status,
+    requestId: response.requestId,
+    contentType: response.contentType,
+    errorCode: "INVALID_RESPONSE",
+  });
+}
 
 export type TrainingJobPageResponse =
   ManagementPaths["/api/v1/training/jobs"]["get"]["responses"][200]["content"]["application/json"];
@@ -260,22 +303,170 @@ export class ManagementApiClient {
     return { ...response, data: validated };
   }
 
-  /** Representative authenticated nullable-offset MetadataPage read (datasets). */
   async listDatasets(
-    params: { readonly limit?: number; readonly offset?: number } = {},
+    params: DatasetPageParams & { readonly dataset_id?: string | undefined } = {},
     options: RequestOptions = {},
   ): Promise<JsonResponse<DatasetFamilyPageResponse>> {
-    const search = new URLSearchParams();
-    if (params.limit !== undefined) search.set("limit", String(params.limit));
-    if (params.offset !== undefined) search.set("offset", String(params.offset));
-    const suffix = search.toString() ? `?${search.toString()}` : "";
-    const url = resolveOperationUrl(
-      "management",
-      `/api/v1/datasets${suffix}`,
-      this.config,
-      this.origin,
+    const search = datasetPageSearch(params);
+    if (params.dataset_id !== undefined) search.set("dataset_id", assertValidDatasetKey(params.dataset_id));
+    return this.datasetGet<DatasetFamilyPageResponse>("/api/v1/datasets", options, search);
+  }
+
+  listDatasetVersions(datasetId: string, params: DatasetPageParams = {}, options: RequestOptions = {}) {
+    return this.datasetGet<DatasetSchemas["MetadataPage_DatasetMetadata_"]>(
+      `/api/v1/datasets/${assertValidDatasetKey(datasetId)}/versions`, options, datasetPageSearch(params),
     );
-    return this.authorizedGet<DatasetFamilyPageResponse>(url, options);
+  }
+
+  async getDatasetVersion(datasetId: string, version: string, options: RequestOptions = {}) {
+    const response = await this.datasetGet<DatasetMetadata>(this.datasetVersionPath(datasetId, version), options);
+    if (response.data?.dataset_id !== datasetId || response.data?.version !== version ||
+        !SHA256_HEX_DIGEST.test(response.data?.content_digest ?? "") ||
+        !["public", "tenant"].includes(response.data.visibility) ||
+        !["recorded", "incomplete"].includes(response.data.lineage_status)) {
+      invalidDatasetResponse(response);
+    }
+    return response;
+  }
+
+  async getDatasetLineage(datasetId: string, version: string, options: RequestOptions = {}) {
+    const response = await this.datasetGet<DatasetLineage>(`${this.datasetVersionPath(datasetId, version)}/lineage`, options);
+    const data = response.data;
+    if (data?.dataset_id !== datasetId || data?.version !== version ||
+        !SHA256_HEX_DIGEST.test(data?.content_digest ?? "") ||
+        !["complete", "incomplete", "restricted"].includes(data.status)) {
+      invalidDatasetResponse(response);
+    }
+    // Never retain receipt details for a redacted result, even if an inconsistent server included them.
+    return data.status === "complete" ? response : {
+      ...response, data: { ...data, receipt: null, receipt_digest: null },
+    };
+  }
+
+  async listDatasetBuilders(options: RequestOptions = {}) {
+    const response = await this.datasetGet<DatasetBuilderSummary[]>("/api/v1/datasets/builders", options);
+    try {
+      if (!Array.isArray(response.data)) invalidDatasetResponse(response);
+      for (const row of response.data) {
+        assertValidResourceIdentifier(row.builder_id, "Builder ID");
+        assertValidDatasetKey(row.builder_version);
+      }
+    } catch {
+      invalidDatasetResponse(response);
+    }
+    return response;
+  }
+
+  async getDatasetBuilderVersion(builderId: string, version: string, options: RequestOptions = {}) {
+    const response = await this.datasetGet<DatasetBuilderDetail>(
+      `/api/v1/datasets/builders/${assertValidResourceIdentifier(builderId)}/versions/${assertValidDatasetKey(version)}`, options,
+    );
+    const data = response.data;
+    if (data?.builder_id !== builderId || data?.builder_version !== version ||
+        !Array.isArray(data.feature_shape) || !data.feature_shape.every((size) => Number.isSafeInteger(size) && size > 0) ||
+        !data.submit_example || typeof data.submit_example.configuration !== "object" ||
+        !Array.isArray(data.input_roles) || data.input_roles.length === 0 ||
+        data.input_roles.some((role) => typeof role !== "string" || !role) ||
+        new Set(data.input_roles).size !== data.input_roles.length ||
+        ![data.max_input_snapshots, data.max_input_records, data.max_input_bytes]
+          .every((value) => Number.isSafeInteger(value) && value > 0)) {
+      invalidDatasetResponse(response);
+    }
+    return response;
+  }
+
+  async submitDatasetBuild(body: DatasetBuildRequest, key: string, options: RequestOptions = {}) {
+    assertValidDatasetKey(body.dataset_id);
+    assertValidDatasetKey(body.version);
+    const response = await this.authorizedRequest<DatasetBuildJob>(
+      resolveOperationUrl("management", "/api/v1/datasets/build-jobs", this.config, this.origin),
+      { method: "POST", body: JSON.stringify(body), extraHeaders: { "Idempotency-Key": validateIdempotencyKeyHeader(key) }, ...options },
+    );
+    if (response.status !== 202) invalidDatasetResponse(response);
+    return this.validateDatasetBuildJob(response, { dataset_id: body.dataset_id, version: body.version });
+  }
+
+  async listDatasetBuildJobs(
+    params: DatasetPageParams & { readonly state?: DatasetBuildState | undefined } = {},
+    options: RequestOptions = {},
+  ) {
+    const search = datasetPageSearch(params);
+    if (params.state !== undefined) {
+      if (!DATASET_BUILD_STATES.includes(params.state)) {
+        throw new UrlResolutionError("INVALID_BUILD_STATE", "Expected a durable dataset build state");
+      }
+      search.set("state", params.state);
+    }
+    const response = await this.datasetGet<DatasetSchemas["MetadataPage_BuildJobView_"]>(
+      "/api/v1/datasets/build-jobs", options, search,
+    );
+    if (!Array.isArray(response.data?.items)) invalidDatasetResponse(response);
+    for (const item of response.data.items) this.validateDatasetBuildJob({ ...response, data: item });
+    return response;
+  }
+
+  async getDatasetBuildJob(jobId: string, options: RequestOptions = {}) {
+    const response = await this.datasetGet<DatasetBuildJob>(
+      `/api/v1/datasets/build-jobs/${assertValidDatasetKey(jobId)}`, options,
+    );
+    return this.validateDatasetBuildJob(response, { job_id: jobId });
+  }
+
+  async getDatasetBuildResult(job: Pick<DatasetBuildJob, "job_id" | "dataset_id" | "version" | "state">, options: RequestOptions = {}) {
+    if (job.state !== "SUCCEEDED") {
+      throw new UrlResolutionError("BUILD_NOT_PUBLISHED", "Only a successful build can expose a dataset result");
+    }
+    const response = await this.datasetGet<DatasetBuildResult>(
+      `/api/v1/datasets/build-jobs/${assertValidDatasetKey(job.job_id)}/result`, options,
+    );
+    const data = response.data;
+    if (data?.job_id !== job.job_id || data?.dataset_id !== job.dataset_id || data?.version !== job.version ||
+        !SHA256_HEX_DIGEST.test(data.content_digest) || !SHA256_HEX_DIGEST.test(data.receipt_digest)) {
+      invalidDatasetResponse(response);
+    }
+    this.checkDatasetOperationLink(response, data.dataset_url, this.datasetVersionPath(job.dataset_id, job.version));
+    return response;
+  }
+
+  private datasetGet<T>(path: string, options: RequestOptions, search?: URLSearchParams) {
+    return this.authorizedGet<T>(resolveOperationUrl(
+      "management", search?.size ? `${path}?${search}` : path, this.config, this.origin,
+    ), options);
+  }
+
+  private datasetVersionPath(datasetId: string, version: string) {
+    return `/api/v1/datasets/${assertValidDatasetKey(datasetId)}/versions/${assertValidDatasetKey(version)}`;
+  }
+
+  private checkDatasetOperationLink(response: JsonResponse<unknown>, candidate: string, operation: string) {
+    const exactPath = `${this.config.management.prefix}${operation}`;
+    if (candidate !== exactPath) invalidDatasetResponse(response);
+    return resolveAdvertisedUrl("management", candidate, this.config, this.origin);
+  }
+
+  private validateDatasetBuildJob(
+    response: JsonResponse<DatasetBuildJob>,
+    expected: Partial<Pick<DatasetBuildJob, "job_id" | "dataset_id" | "version">> = {},
+  ) {
+    const data = response.data;
+    try {
+      assertValidDatasetKey(data.job_id);
+      assertValidDatasetKey(data.dataset_id);
+      assertValidDatasetKey(data.version);
+      const path = `/api/v1/datasets/build-jobs/${data.job_id}`;
+      this.checkDatasetOperationLink(response, data.status_url, path);
+      this.checkDatasetOperationLink(response, data.result_url, `${path}/result`);
+    } catch {
+      invalidDatasetResponse(response);
+    }
+    if (!DATASET_BUILD_STATES.includes(data.state) || !SHA256_HEX_DIGEST.test(data.spec_digest) ||
+        (data.error_code !== null && (typeof data.error_code !== "string" || !/^[A-Z][A-Z0-9_]{0,127}$/.test(data.error_code))) ||
+        !Number.isSafeInteger(data.attempt_count) || data.attempt_count < 0 ||
+        ![data.created_at, data.updated_at, data.deadline].every(Number.isFinite) ||
+        Object.entries(expected).some(([key, value]) => data[key as keyof typeof expected] !== value)) {
+      invalidDatasetResponse(response);
+    }
+    return response;
   }
 
   /** Representative authenticated nullable-offset MetadataPage read (training jobs). */
