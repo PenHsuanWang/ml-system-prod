@@ -122,6 +122,16 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
     });
   }, [jobId, observed.suppressProtectedState, props.canReadModel, runtime.queryCache, session]);
 
+  async function refreshObservation() {
+    // A cached terminal result can otherwise stop the observer before its explicit read.
+    setFresh(false);
+    await queryClient.resetQueries({
+      queryKey: buildScopedProtectedQueryKey(session, { ...scopes.trainingJobDetail, qualifiers: [jobId] }),
+      exact: true,
+    });
+    if (runtime.sessionManager.getSnapshot().epoch === session.epoch) observed.resume();
+  }
+
   async function requestCancel() {
     if (!canCancel || cancel.busy || cancel.requiresRecovery || postInProgress.current) return;
     setConfirming(false);
@@ -133,7 +143,7 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
     } finally {
       postInProgress.current = false;
       // All POST outcomes, including ambiguous acknowledgement, require an authorized GET.
-      observed.resume();
+      await refreshObservation();
     }
   }
 
@@ -144,7 +154,7 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
       <h2>Status observation</h2>
       <p>Stopping observation leaves the training job running.</p>
       {observed.observing ? <Button variant="secondary" onClick={observed.stop}>Stop observing</Button> :
-        <Button disabled={cancel.busy} onClick={observed.resume}>{observed.stopReason ? "Resume observation" : "Start observing"}</Button>}
+        <Button disabled={cancel.busy} onClick={() => void refreshObservation()}>{observed.stopReason ? "Resume observation" : "Start observing"}</Button>}
       {observed.isFetching && <p role="status">Reading current job status…</p>}
       {observed.stopReason === "observation_budget_elapsed" && <p role="status">Observation budget elapsed. Resume to read the current state.</p>}
       {observed.stopReason === "unknown_state" && <ErrorState title="Unknown training state" message="Observation stopped. Resume to request current status." />}

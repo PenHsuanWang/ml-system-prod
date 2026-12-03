@@ -849,8 +849,8 @@
     },
     {
       "path": "docs/frontend/training-experiment-studio.md",
-      "bytes": 10159,
-      "sha256": "05766d83e33e76ec7bf6133354cf1e1fba91c3f9657c37d7362c126f00ffb144"
+      "bytes": 10272,
+      "sha256": "7ad1a3b0e1c7c201b081836b8796b3dcdc6d95c7bb25ece202db9e3f02c20303"
     },
     {
       "path": "docs/glossary.md",
@@ -1249,8 +1249,8 @@
     },
     {
       "path": "frontend/src/features/training/TrainingJobsPage.tsx",
-      "bytes": 13744,
-      "sha256": "12809cc69a012ae0a6d2ef5ea50284bb63b542864a195f0b6cc958baf75e957e"
+      "bytes": 14187,
+      "sha256": "fdc4f8932aadeefefaad15d8f097d06141ec419a7b63aef1cc0620aa72dee5d6"
     },
     {
       "path": "frontend/src/features/training/TrainingRecipesPage.tsx",
