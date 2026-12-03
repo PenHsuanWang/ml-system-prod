@@ -134,10 +134,28 @@ export interface TrainingIntentEvidence {
   readonly datasetDigest: string;
 }
 
+function sameTrainingParameter(submitted: unknown, recorded: unknown): boolean {
+  if (!Array.isArray(submitted)) return submitted === recorded;
+  return Array.isArray(recorded) && submitted.length === recorded.length &&
+    submitted.every((value, index) => sameTrainingParameter(value, recorded[index]));
+}
+
+function matchesSubmittedFields(submitted: object | undefined, recorded: unknown): boolean {
+  if (submitted === undefined) return true;
+  if (!recorded || typeof recorded !== "object" || Array.isArray(recorded)) return false;
+  const fields = recorded as Record<string, unknown>;
+  return Object.entries(submitted).every(([key, value]) =>
+    Object.hasOwn(fields, key) && sameTrainingParameter(value, fields[key]));
+}
+
 export function matchesTrainingSpec(spec: TrainingJobSpec, evidence: TrainingIntentEvidence) {
   const expected = evidence.request.spec;
-  return spec.recipe?.id === expected.recipe.id && spec.recipe.version === expected.recipe.version &&
+  // Admission fills omitted fields. Compare explicit JSON values, preserving layer order.
+  return spec.schema_version === expected.schema_version &&
+    spec.recipe?.id === expected.recipe.id && spec.recipe.version === expected.recipe.version &&
     spec.resource_profile_id === expected.resource_profile_id && spec.model?.architecture === expected.model?.architecture &&
+    matchesSubmittedFields(expected.model?.config, spec.model?.config) &&
+    matchesSubmittedFields(expected.training, spec.training) &&
     spec.retry_of_job_id === (evidence.request.retry_of_job_id ?? null) &&
     verifyDatasetVersionIdentity({
       kind: "dataset_version", dataset_id: expected.dataset.id, version: expected.dataset.version,

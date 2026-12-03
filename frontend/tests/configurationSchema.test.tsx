@@ -3,8 +3,8 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { DatasetBuilderDetail, TrainingRecipeDetail } from "../src/api/management/client";
-import { prepareTrainingSchema, validateTrainingDraft } from "../src/features/training/trainingDomain";
+import type { DatasetBuilderDetail, TrainingJobSpec, TrainingRecipeDetail } from "../src/api/management/client";
+import { matchesTrainingSpec, prepareTrainingSchema, validateTrainingDraft } from "../src/features/training/trainingDomain";
 import { prepareBuilderSchema } from "../src/features/datasets/datasetBuildDomain";
 import {
   createConfigDraftFromExample,
@@ -879,6 +879,40 @@ print(json.dumps({
         const draft = createConfigDraftFromExample(request, prepared.schemaIdentity);
         const check = (candidate: typeof draft) => validateTrainingDraft(candidate, prepared, recipe, pinned, recipe.resource_profile_id, undefined);
         expect(check(draft).request).toEqual(request);
+        const { model, training } = request.spec;
+        if (!model?.config || !training) throw new Error("Expected materialized recipe defaults");
+        const admittedSpec: TrainingJobSpec = {
+          ...request.spec, model, training, job_id: "job-review", spec_digest: "b".repeat(64),
+          dataset: { ...request.spec.dataset, content_digest: pinned.content_digest },
+          evaluation_policy: recipe.evaluation_policy, feature_schema_version: recipe.input_schema_version,
+          output_contract_version: recipe.output_schema_version, retry_of_job_id: null,
+        };
+        const evidence = { request, datasetDigest: pinned.content_digest };
+        expect(matchesTrainingSpec(admittedSpec, evidence)).toBe(true);
+        const partialModel = model.architecture === "ebm_cnn_v1" ?
+          {
+            architecture: model.architecture,
+            config: {
+              kernel_sizes: model.config.kernel_sizes, dropout: model.config.dropout,
+              features_per_pad: model.config.features_per_pad,
+            },
+          } :
+          { architecture: model.architecture, config: {} };
+        const partial = updateConfigDraftRawText(draft, JSON.stringify({
+          spec: { ...request.spec, model: partialModel, training: { learning_rate: training.learning_rate } },
+        }));
+        const partialRequest = check(partial).request;
+        if (!partialRequest) throw new Error("Expected a valid request with omitted defaults");
+        expect(matchesTrainingSpec(admittedSpec, { ...evidence, request: partialRequest })).toBe(true);
+        expect(matchesTrainingSpec({ ...admittedSpec, training: { ...training, epochs: training.epochs! + 1 } }, evidence)).toBe(false);
+        expect(matchesTrainingSpec({ ...admittedSpec, training: { ...training, learning_rate: 0.025 } }, evidence)).toBe(false);
+        const changedModel = model.architecture === "ebm_cnn_v1" ?
+          { ...model, config: { ...model.config, kernel_sizes: [[1, 3], [3, 3]] } } :
+          { ...model, config: { ...model.config, hidden_units: [...model.config.hidden_units!].reverse() } };
+        expect(matchesTrainingSpec({ ...admittedSpec, model: changedModel }, evidence)).toBe(false);
+        expect(matchesTrainingSpec({ ...admittedSpec, schema_version: "2" }, evidence)).toBe(false);
+        expect(matchesTrainingSpec({ ...admittedSpec, recipe: { ...admittedSpec.recipe, version: "2.0.0" } }, evidence)).toBe(false);
+        expect(matchesTrainingSpec({ ...admittedSpec, dataset: { ...admittedSpec.dataset, content_digest: "c".repeat(64) } }, evidence)).toBe(false);
         const tamperedDataset = updateConfigDraftRawText(draft, JSON.stringify({
           spec: { ...request.spec, dataset: { id: "alternate", version: "v1" } },
         }));

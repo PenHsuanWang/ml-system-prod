@@ -64,20 +64,29 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
   const [fresh, setFresh] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [awaitingCancel, setAwaitingCancel] = useState(false);
+  const [reviewedRecovery, setReviewedRecovery] = useState<TrainingJobDetailResponse | null>(null);
   const [retry, setRetry] = useState(false);
   const postInProgress = useRef(false);
   const observed = useBoundedJobObservation<TrainingJobDetailResponse>({
     session, resourceId: jobId, resourceKey: scopes.trainingJobDetail.resource, service: "management",
     autoStart: false, policy: TRAINING_JOB_OBSERVATION_POLICY,
     readStatus: async ({ resourceId, advertisedStatusUrl, signal, timeoutMs }) => {
-      const response = await runtime.managementClient.getTrainingJob(resourceId, {
-        signal, timeoutMs, ...(advertisedStatusUrl ? { advertisedUrl: advertisedStatusUrl } : {}),
-      });
-      if (!signal.aborted && !postInProgress.current) {
-        setFresh(true);
-        setAwaitingCancel(false);
+      try {
+        const response = await runtime.managementClient.getTrainingJob(resourceId, {
+          signal, timeoutMs, ...(advertisedStatusUrl ? { advertisedUrl: advertisedStatusUrl } : {}),
+        });
+        if (!signal.aborted && !postInProgress.current) {
+          setFresh(true);
+          setAwaitingCancel(false);
+        }
+        return response;
+      } catch (error) {
+        if (!signal.aborted) {
+          setFresh(false);
+          setReviewedRecovery(null);
+        }
+        throw error;
       }
-      return response;
     },
   });
   const job = fresh && !awaitingCancel && !observed.suppressProtectedState && !observed.failure &&
@@ -103,12 +112,13 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
     invalidationTargets: [scopes.trainingJobs],
   });
   const { requiresRecovery, resolveAmbiguousOutcome } = cancel;
-  const restoredState = job?.state;
+  const cancellationConfirmed = job?.state === "CANCEL_REQUESTED" || job?.state === "CANCELLED";
+  const recoveryJob = requiresRecovery && !cancellationConfirmed ? job : null;
   useEffect(() => {
-    if (requiresRecovery && job && (job.state === "CANCEL_REQUESTED" || job.state === "CANCELLED")) {
+    if (requiresRecovery && job && cancellationConfirmed) {
       resolveAmbiguousOutcome({ kind: "confirmed_accepted_async", jobId, statusUrl: job.status_url, data: job });
     }
-  }, [job, jobId, requiresRecovery, resolveAmbiguousOutcome]);
+  }, [job, jobId, requiresRecovery, cancellationConfirmed, resolveAmbiguousOutcome]);
 
   useEffect(() => {
     const scopesToEvict = observed.suppressProtectedState ?
@@ -125,6 +135,7 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
   async function refreshObservation() {
     // A cached terminal result can otherwise stop the observer before its explicit read.
     setFresh(false);
+    setReviewedRecovery(null);
     await queryClient.resetQueries({
       queryKey: buildScopedProtectedQueryKey(session, { ...scopes.trainingJobDetail, qualifiers: [jobId] }),
       exact: true,
@@ -160,7 +171,23 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
       {observed.stopReason === "unknown_state" && <ErrorState title="Unknown training state" message="Observation stopped. Resume to request current status." />}
       {observed.failure && <ErrorState title="Training status unavailable" message="Resume observation for a fresh authorized job status." failure={observed.failure} />}
       {awaitingCancel && <p role="status">Awaiting authoritative cancellation status. Resume observation if the read did not complete.</p>}
-      {!observed.suppressProtectedState && cancel.requiresRecovery && <p role="status">Cancellation acknowledgement is uncertain. Read current job status before making another decision.</p>}
+      {!observed.suppressProtectedState && requiresRecovery &&
+        <p role="status">Cancellation acknowledgement is uncertain. Review the latest authorized job status before closing recovery.</p>}
+      {recoveryJob && <>
+        <Button variant="secondary" disabled={observed.isFetching} onClick={() => setReviewedRecovery(recoveryJob)}>
+          Review cancellation recovery
+        </Button>
+        <ConfirmDialog open={reviewedRecovery === recoveryJob} busy={observed.isFetching}
+          title="Close cancellation recovery?"
+          description={isTerminalTraining(recoveryJob.state)
+            ? `The job reached ${recoveryJob.state}. Closing recovery acknowledges this job outcome. The cancellation acknowledgement remains unknown.`
+            : `The job is currently ${recoveryJob.state}. The original cancellation request may still take effect. Closing recovery sends no request. Any later cancellation requires a new confirmation.`}
+          confirmLabel="Close recovery" onCancel={() => setReviewedRecovery(null)} onConfirm={() => {
+            if (reviewedRecovery !== recoveryJob || observed.isFetching) return;
+            resolveAmbiguousOutcome({ kind: "abandoned_after_review", note: `Reviewed current job state: ${recoveryJob.state}.` });
+            setReviewedRecovery(null);
+          }} />
+      </>}
       {!observed.suppressProtectedState && cancel.outcome.kind === "rejected" &&
         <DiagnosticReference requestId={cancel.outcome.failure.requestId} code={cancel.outcome.failure.code} status={cancel.outcome.failure.status} />}
       {job && <DiagnosticReference service="management" operation="training.status" requestId={observed.requestId} observedAtIso={observed.lastObservedIso} />}
@@ -175,14 +202,14 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
         { label: "Created (UTC)", value: utc(job.created_at) },
         { label: "Error code", value: job.error_code ?? "Unavailable" },
       ]} />
-      {restoredState === "CANCEL_REQUESTED" && <p>Cancellation is requested. Physical termination is pending confirmation.</p>}
+      {job.state === "CANCEL_REQUESTED" && <p>Cancellation is requested. Physical termination is pending confirmation.</p>}
       {canCancel && !cancel.requiresRecovery && <Button variant="secondary" disabled={cancel.busy} onClick={() => setConfirming(true)}>Request cancellation</Button>}
       <ConfirmDialog open={confirming && canCancel && !cancel.busy} title="Request training cancellation?"
         description="Management records the request. Wait for authoritative status to confirm cancellation."
         confirmLabel="Confirm cancellation" onCancel={() => setConfirming(false)} onConfirm={() => void requestCancel()} />
       <DatasetReadState {...read} />
-      {inconsistent && <ErrorState title="Inconsistent durable training specification" message="The recorded specification does not match the expected job or immutable inputs." />}
-      {spec && !inconsistent && <ExperimentSpec spec={spec} />}
+      {inconsistent && <ErrorState title="Inconsistent durable training specification" message="The recorded specification does not match the expected job or reviewed configuration. Use the recorded evidence for diagnosis." />}
+      {spec && <ExperimentSpec spec={spec} diagnosticOnly={inconsistent} />}
       <TrainingAttempts {...props} job={job} />
       <TrainingMetricsPanel key={job.attempt_id} {...props} job={job} />
       {job.state === "SUCCEEDED" && !modelReported && <p>No verified model binding is available for this job.</p>}
@@ -199,16 +226,16 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
   </>;
 }
 
-function ExperimentSpec({ spec }: { spec: TrainingJobSpec }) {
+function ExperimentSpec({ spec, diagnosticOnly }: { spec: TrainingJobSpec; diagnosticOnly: boolean }) {
   const { job_id, spec_digest, dataset, recipe, model, training, schema_version, resource_profile_id, evaluation_policy,
     feature_schema_version, output_contract_version, retry_of_job_id } = spec;
   const experimentRef = JSON.stringify({ job_id, spec_digest, dataset, recipe }, null, 2);
   return <section className="ml-card" data-testid="training-spec">
-    <h2>Immutable execution specification</h2>
+    <h2>{diagnosticOnly ? "Recorded execution specification for diagnosis" : "Immutable execution specification"}</h2>
     <pre className="ml-dataset-evidence">{JSON.stringify({
       job_id, spec_digest, schema_version, recipe, dataset, model, training, resource_profile_id,
       evaluation_policy, feature_schema_version, output_contract_version, retry_of_job_id,
     }, null, 2)}</pre>
-    <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(experimentRef)}>Copy experiment reference</Button>
+    {!diagnosticOnly && <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(experimentRef)}>Copy experiment reference</Button>}
   </section>;
 }

@@ -252,6 +252,40 @@ it("keeps one captured training admission across navigation, auth rejection, and
   } finally { await ui.close(); }
 });
 
+it("blocks progression and model handoff when admitted hyperparameters differ, while showing diagnostic job evidence", async () => {
+  const completed = { ...job, state: "SUCCEEDED", model_binding_id: "binding-one" };
+  let bindingReads = 0;
+  const ui = await mount(recipePath, ["ml:train", "ml:model:read"], ["training", "model-registry"], (path, request) => {
+    if (path === `${trainingApi}/jobs`) {
+      return request?.method === "POST" ? json(job, 202) : json({ ...empty, items: [{
+        ...completed, spec_digest: stored.spec_digest, deadline: job.created_at + 1,
+      }] });
+    }
+    if (path === jobApi) return json(completed);
+    if (path.endsWith("/spec")) return json({ ...stored, training: { ...stored.training, epochs: 6 } });
+    if (path.endsWith("/attempts")) return json([]);
+    if (path.endsWith("/metrics")) return json({ job_id: job.job_id, attempt_id: job.attempt_id, status: "unknown", samples: [] });
+    if (path.includes("/model_registry/bindings/")) bindingReads += 1;
+    return recipeRead(path) ?? json(empty);
+  });
+  try {
+    await review(ui);
+    await ui.click(ui.control("Submit training job"));
+    await ui.until(() => expect(ui.container.textContent).toContain("Inconsistent admitted training specification"));
+    expect(ui.control("Open admitted training job", "A")).toBeUndefined();
+    await ui.click(ui.byId("nav-link-studio-training-jobs"));
+    await ui.until(() => expect(ui.control(job.job_id, "A")).toBeDefined());
+    await ui.click(ui.control(job.job_id, "A"));
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() => expect(ui.byId("training-spec")?.textContent).toContain("Recorded execution specification for diagnosis"));
+    expect(ui.byId("training-job-state")?.textContent).toContain("SUCCEEDED");
+    expect(ui.byId("training-spec")?.textContent).toContain('"epochs": 6');
+    expect(ui.control("Copy experiment reference")).toBeUndefined();
+    expect(ui.byId("training-model-handoff")).toBeUndefined();
+    expect(bindingReads).toBe(0);
+  } finally { await ui.close(); }
+});
+
 it("holds an expired admission until confirmed abandonment without sending a replacement", async () => {
   let count = 0;
   const ui = await mount(recipePath, ["ml:train"], ["training"], (path, request) => {
@@ -343,9 +377,12 @@ it.each([202, 503])("requests cancellation once and requires fresh status after 
     await ui.until(() => expect(ui.container.textContent).toContain("Training status unavailable"));
     expect(cancellationPosts).toBe(1);
     expect(ui.byId("training-job-state")).toBeUndefined();
+    expect(ui.control("Review cancellation recovery")).toBeUndefined();
     canRead = true;
     await ui.click(ui.control("Resume observation"));
     await ui.until(() => expect(ui.byId("training-job-state")?.textContent).toContain("CANCEL_REQUESTED"));
+    expect(ui.container.textContent).not.toContain("Cancellation acknowledgement is uncertain");
+    expect(ui.control("Review cancellation recovery")).toBeUndefined();
     expect(ui.container.textContent).toContain("Physical termination is pending confirmation");
     expect(ui.control("Request cancellation")).toBeUndefined();
     expect(ui.control("Configure a new job from this run")).toBeUndefined();
@@ -356,6 +393,73 @@ it.each([202, 503])("requests cancellation once and requires fresh status after 
     expect(cancellationPosts).toBe(1);
   } finally { await ui.close(); }
 });
+
+it.each(["RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"] as const)(
+  "uses a fresh %s readback to distinguish reviewed closure from cancellation evidence",
+  async state => {
+    let cancellations = 0;
+    let readsHealthy = true;
+    let currentState: TrainingJobDetailResponse["state"] = "RUNNING";
+    const ui = await mount(jobPath, ["ml:cancel"], [], (path, request) => {
+      if (path === `${jobApi}/cancel`) {
+        expect(new Headers(request?.headers).has("Idempotency-Key")).toBe(false);
+        cancellations += 1;
+        readsHealthy = false;
+        return json({ code: "UNAVAILABLE" }, 503);
+      }
+      if (path === jobApi) return readsHealthy ? json({ ...job, state: currentState }) : json({ code: "BAD_REQUEST" }, 400);
+      if (path.endsWith("/spec")) return json(stored);
+      if (path.endsWith("/attempts")) return json([]);
+      if (path.endsWith("/metrics")) return json({ job_id: job.job_id, attempt_id: job.attempt_id, status: "unknown", samples: [] });
+      return json(empty);
+    });
+    try {
+      await ui.click(ui.control("Start observing"));
+      await ui.until(() => expect(ui.control("Request cancellation")).toBeDefined());
+      await ui.click(ui.control("Request cancellation"));
+      await ui.click(ui.control("Confirm cancellation"));
+      await ui.until(() => expect(ui.container.textContent).toContain("Training status unavailable"));
+      expect(ui.container.textContent).toContain("Cancellation acknowledgement is uncertain");
+      expect(ui.control("Review cancellation recovery")).toBeUndefined();
+      expect(ui.control("Request cancellation")).toBeUndefined();
+      expect(cancellations).toBe(1);
+
+      readsHealthy = true;
+      currentState = state;
+      await ui.click(ui.control("Stop observing"));
+      await ui.click(ui.control("Resume observation"));
+      await ui.until(() => expect(ui.byId("training-job-state")?.textContent).toContain(state));
+      if (state === "CANCELLED") {
+        expect(ui.container.textContent).not.toContain("Cancellation acknowledgement is uncertain");
+        expect(ui.control("Review cancellation recovery")).toBeUndefined();
+      } else {
+        expect(ui.container.textContent).toContain("Cancellation acknowledgement is uncertain");
+        expect(ui.control("Request cancellation")).toBeUndefined();
+        await ui.click(ui.control("Review cancellation recovery"));
+        expect(ui.byId("confirm-dialog")?.textContent).toContain(state);
+        if (state === "RUNNING") {
+          expect(ui.byId("confirm-dialog")?.textContent).toContain("may still take effect");
+          await ui.click(ui.control("Cancel"));
+          expect(ui.container.textContent).toContain("Cancellation acknowledgement is uncertain");
+          await ui.click(ui.control("Review cancellation recovery"));
+        }
+        await ui.click(ui.control("Close recovery"));
+        expect(ui.container.textContent).not.toContain("Cancellation acknowledgement is uncertain");
+        expect(ui.container.textContent).not.toContain("Cancellation is requested");
+        expect(ui.byId("training-job-state")?.textContent).toContain(state);
+      }
+      expect(cancellations).toBe(1);
+      if (state === "RUNNING") {
+        await ui.click(ui.control("Request cancellation"));
+        expect(cancellations).toBe(1);
+        await ui.click(ui.control("Confirm cancellation"));
+        await ui.until(() => expect(cancellations).toBe(2));
+      } else {
+        expect(ui.control("Request cancellation")).toBeUndefined();
+      }
+    } finally { await ui.close(); }
+  },
+);
 
 it("creates a separate reviewed retry only after authoritatively reading a terminal origin", async () => {
   let originReads = 0;

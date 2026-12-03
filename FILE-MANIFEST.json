@@ -849,8 +849,8 @@
     },
     {
       "path": "docs/frontend/training-experiment-studio.md",
-      "bytes": 10272,
-      "sha256": "7ad1a3b0e1c7c201b081836b8796b3dcdc6d95c7bb25ece202db9e3f02c20303"
+      "bytes": 10893,
+      "sha256": "7fdcf76e51e69958a01dfb122ba7f9f81a2c5c2bb34c8d224e3d643598884642"
     },
     {
       "path": "docs/glossary.md",
@@ -1249,8 +1249,8 @@
     },
     {
       "path": "frontend/src/features/training/TrainingJobsPage.tsx",
-      "bytes": 14187,
-      "sha256": "fdc4f8932aadeefefaad15d8f097d06141ec419a7b63aef1cc0620aa72dee5d6"
+      "bytes": 15959,
+      "sha256": "25959c7240854ef81ac2443fbc1b52c0de9734bf66d188ec106bfe65c314d7fe"
     },
     {
       "path": "frontend/src/features/training/TrainingRecipesPage.tsx",
@@ -1264,8 +1264,8 @@
     },
     {
       "path": "frontend/src/features/training/trainingDomain.ts",
-      "bytes": 11261,
-      "sha256": "9551bb2a0a855da29be71e51e73ad58d96071b73f96e812e277f97040082331d"
+      "bytes": 12276,
+      "sha256": "afe00ea9e162c0e9cff1ce5884453fe75e80081288eb534814fffddfc9300553"
     },
     {
       "path": "frontend/src/main.tsx",
@@ -1469,8 +1469,8 @@
     },
     {
       "path": "frontend/tests/configurationSchema.test.tsx",
-      "bytes": 33489,
-      "sha256": "54b546000e31f34b6ffae2eb6992f459e0cf39efd040459b48ee394e098bf853"
+      "bytes": 36113,
+      "sha256": "59b1230ef65d28cf1402cf30b6c57c47bfc321fd3e004e24f6f57f01406e2ac7"
     },
     {
       "path": "frontend/tests/consumerIntegration.test.tsx",
@@ -1579,8 +1579,8 @@
     },
     {
       "path": "frontend/tests/trainingStudio.test.tsx",
-      "bytes": 28338,
-      "sha256": "fbad0c796d080b51e5d4f6dab19553ff9b85d709671da6be006b26e4167f6649"
+      "bytes": 34204,
+      "sha256": "fd39f72ba940659cac85700a7511f72d4936fc2e68f5e8e56c5dbe5ad266659b"
     },
     {
       "path": "frontend/tests/transport.test.ts",
