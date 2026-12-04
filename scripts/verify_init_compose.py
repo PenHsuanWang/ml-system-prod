@@ -141,9 +141,26 @@ def verify() -> None:
             if mode in {"file", "oauth", "token", "external-oauth", "external-token"}:
                 assert "ingestion-worker" in model["services"]
             if external:
-                assert not {"mlflow", "minio", "postgres", "rabbitmq", "redis"} & set(
-                    model["services"]
+                bundled = {
+                    "mlflow",
+                    "mlflow-db",
+                    "minio",
+                    "minio-init",
+                    "postgres",
+                    "rabbitmq",
+                    "redis",
+                    "mongo",
+                }
+                assert bundled.isdisjoint(model["services"]), (
+                    "External Compose started owning a dependency"
                 )
+                tracking = spec.environment["ML_EXTERNAL_MLFLOW_URI"]
+                for role in ("supervisor", "control"):
+                    resolved = model["services"][role]["environment"]
+                    assert (
+                        resolved["ML_TRACKING_URI"] == resolved["MLFLOW_TRACKING_URI"] == tracking
+                    )
+                    assert resolved["MLFLOW_TRACKING_INSECURE_TLS"] == "false"
                 assert model["services"]["control"]["secrets"]
             print("Generated Compose profile verified:", mode)
         literal = root / "literal"

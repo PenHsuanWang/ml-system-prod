@@ -1556,8 +1556,9 @@ def main() -> int:
             except (Failure, OSError, KeyboardInterrupt) as error:
                 report.update(status="FAIL", cleanup="FAIL", cleanup_error=failure_code(error))
                 # Retain the owned project and paths for exact cleanup.
-                report["cleanup_project"] = project
-                report["cleanup_compose_arguments"] = stack.compose
+                if stack is not None:
+                    report["cleanup_project"] = project
+                    report["cleanup_compose_arguments"] = stack.compose
             report.pop("active_scenario", None)
             report["completed_at"] = datetime.now(UTC).isoformat()
             report["scenarios"] = scenario_results(report)

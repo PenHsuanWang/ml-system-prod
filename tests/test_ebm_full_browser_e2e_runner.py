@@ -400,3 +400,38 @@ def test_negative_probes_reuse_real_chain_and_require_expected_denials(stack):
     negatives = runner.scenario_results(stack.report)
     assert negatives["C3-V62"]["status"] == "NOT_RUN"  # UI proof is independently required.
     assert negatives["C3-V60"]["status"] == "NOT_RUN"
+
+
+def test_cleanup_after_stack_initialization_failure_preserves_original_report(
+    tmp_path, monkeypatch
+):
+    report = tmp_path / "blocked.json"
+
+    def fail_init(*_args):
+        raise Failure("STACK_INITIALIZATION_FAILED")
+
+    def fail_cleanup(path):
+        assert path.parent == tmp_path
+        raise OSError(errno.EACCES, "private-owned-path")
+
+    monkeypatch.setattr(runner, "Stack", fail_init)
+    monkeypatch.setattr(runner.shutil, "rmtree", fail_cleanup)
+    monkeypatch.setattr("sys.argv", ["runner", "--check-config", "--report", str(report)])
+    before = os.umask(0o077)
+    try:
+        assert runner.main() == 1
+    finally:
+        os.umask(before)
+
+    result = json.loads(report.read_text())
+    assert result["failure"] == {
+        "phase": "preflight",
+        "status": "BLOCKED",
+        "scenario": 3,
+        "code": "STACK_INITIALIZATION_FAILED",
+    }
+    assert result["cleanup"] == "FAIL"
+    assert result["cleanup_error"] == "PermissionError"
+    assert "cleanup_project" not in result
+    assert "cleanup_compose_arguments" not in result
+    assert "private-owned-path" not in report.read_text()
