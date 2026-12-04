@@ -33,9 +33,11 @@ LINEAGE_ASSERTIONS = {
     "lineage.tracking_dataset_digest": "TRACKER_DATASET_MISMATCH",
     "lineage.terminal_sync": "TRACKER_TERMINAL_STATE_CONFLICT",
     "lineage.bundle_dataset_digest": "BUNDLE_DATASET_MISMATCH",
+    "lineage.finish_obligation": "TRACKER_FINISH_OBLIGATION_MISMATCH",
 }
 TERMINAL_OBSERVATION_SECONDS = 75
 RUN_STATUSES = {"RUNNING", "FINISHED", "FAILED", "KILLED", "SCHEDULED"}
+FINISH_STATES = ("PENDING", "DONE", "BLOCKED")
 LINEAGE_PHASES = (
     "operator.initialize",
     "registry.binding_lookup",
@@ -49,6 +51,7 @@ LINEAGE_PHASES = (
     "artifact.materialize",
     "artifact.verify",
     "lineage.bundle_dataset_digest",
+    "lineage.finish_obligation",
     "operator.result",
     "operator.cleanup",
 )
@@ -82,6 +85,7 @@ LINEAGE_CODES = {
     *LINEAGE_ASSERTIONS.values(),
     "TRACKER_LINEAGE_MISMATCH",  # Legacy receipt
     "TRACKER_TERMINAL_SYNC_TIMEOUT",
+    "TRACKER_TERMINAL_SYNC_BLOCKED",
     "ARTIFACT_VERIFICATION_FAILURE",
     "AUTHENTICATION_FAILURE",
     "AUTHORIZATION_FAILURE",
@@ -135,6 +139,8 @@ def parse_lineage_failure(stderr):
             status = value.get(name)
             if isinstance(status, str) and status in RUN_STATUSES:
                 safe[name] = status
+        if value.get("finish_state") in FINISH_STATES:
+            safe["finish_state"] = value["finish_state"]
         elapsed = value.get("terminal_elapsed_ms")
         if type(elapsed) is int and 0 <= elapsed <= TERMINAL_OBSERVATION_SECONDS * 1000:
             safe["terminal_elapsed_ms"] = elapsed
@@ -174,6 +180,7 @@ def validate_ebm_lineage(lineage, job):
         )
         or lineage.get("initial_run_status") not in ("RUNNING", "FINISHED")
         or lineage.get("run_status") != "FINISHED"
+        or lineage.get("finish_state") not in ("PENDING", "DONE")
         or type(elapsed := lineage.get("terminal_elapsed_ms")) is not int
         or not 0 <= elapsed <= TERMINAL_OBSERVATION_SECONDS * 1000
     ):

@@ -16,6 +16,7 @@ import httpx
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_wiring import build_components
 from scripts.k8s_acceptance_contract import (
+    FINISH_STATES,
     LINEAGE_ASSERTIONS,
     LINEAGE_CODES,
     LINEAGE_DIAGNOSTIC,
@@ -24,12 +25,17 @@ from scripts.k8s_acceptance_contract import (
 )
 from src.domain.ml import Actor, MLError, canonical_json
 from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+from src.infrastructure.persistence.tracking_operations import row as tracking_operation
 
 NAMESPACE = "ml-k8s-acceptance"
 TERMINAL_POLL_SECONDS = 1.0
 
 
 class TerminalSyncTimeout(TimeoutError):
+    pass
+
+
+class TerminalSyncBlocked(ValueError):
     pass
 
 
@@ -138,6 +144,10 @@ def lineage_failure(phase, error, progress=None):
         diagnostic.update(exception_category="mlflow_transport", error_code=error_code(error))
     elif isinstance(error, TerminalSyncTimeout):
         diagnostic.update(exception_category="timeout", error_code="TRACKER_TERMINAL_SYNC_TIMEOUT")
+    elif isinstance(error, TerminalSyncBlocked):
+        diagnostic.update(
+            exception_category="validation", error_code="TRACKER_TERMINAL_SYNC_BLOCKED"
+        )
     elif isinstance(error, TimeoutError):
         diagnostic.update(exception_category="timeout", error_code="DEPENDENCY_TIMEOUT")
     elif phase == "artifact.verify" and isinstance(error, (MLError, ValueError, OSError)):
@@ -160,7 +170,7 @@ def lineage_failure(phase, error, progress=None):
         diagnostic["error_code"] = "UNEXPECTED_ERROR"
 
     if progress is not None:
-        for key in ("initial_run_status", "run_status", "terminal_elapsed_ms"):
+        for key in ("initial_run_status", "run_status", "terminal_elapsed_ms", "finish_state"):
             if key in progress:
                 diagnostic[key] = progress[key]
     current = error
@@ -241,7 +251,7 @@ def verify_tracker_lineage(transport, binding, dataset_digest, progress):
     raise TerminalSyncTimeout("TRACKER_TERMINAL_SYNC_TIMEOUT")
 
 
-def verify_ebm_lineage(binding, value, settings, progress):
+def verify_ebm_lineage(binding, value, settings, database, progress):
     from src.infrastructure.serving.materializer import BundleMaterializer, verify_bundle
 
     dataset_digest = value["ebm_reference"]["content_digest"]
@@ -256,17 +266,35 @@ def verify_ebm_lineage(binding, value, settings, progress):
     manifest = verify_bundle(bundle, binding.manifest_digest)
     progress["phase"] = "lineage.bundle_dataset_digest"
     require(manifest["lineage"]["dataset_digest"] == dataset_digest, "BUNDLE_DATASET_MISMATCH")
+    producer_job_id = manifest["producer"]["job_id"]
+    progress["phase"] = "lineage.finish_obligation"
+    with database.transaction() as connection:
+        obligation = tracking_operation(connection, binding.attempt_id, "FINISH")
+    code = "TRACKER_FINISH_OBLIGATION_MISMATCH"
+    require(obligation is not None and obligation["remote_id"] == binding.run_id, code)
+    evidence = json.loads(obligation["evidence"])
+    require(
+        evidence["binding_id"] == binding.binding_id
+        and evidence["binding_digest"] == binding.binding_digest
+        and evidence["manifest_digest"] == binding.manifest_digest
+        and evidence["job_id"] == producer_job_id
+        and obligation["state"] in FINISH_STATES,
+        code,
+    )
+    progress["finish_state"] = obligation["state"]
+    if obligation["state"] == "BLOCKED":
+        raise TerminalSyncBlocked("TRACKER_TERMINAL_SYNC_BLOCKED")
     progress["phase"] = "operator.result"
     return {
         "binding_id": binding.binding_id,
         "run_id": binding.run_id,
         "version": binding.version,
         "manifest_digest": binding.manifest_digest,
-        "producer_job_id": manifest["producer"]["job_id"],
+        "producer_job_id": producer_job_id,
         "dataset": value["dataset_evidence"],
         **{
             key: progress[key]
-            for key in ("initial_run_status", "run_status", "terminal_elapsed_ms")
+            for key in ("initial_run_status", "run_status", "terminal_elapsed_ms", "finish_state")
         },
     }
 
@@ -396,7 +424,11 @@ def operate(mode, arguments, progress):
         if mode == "lineage":
             progress["phase"] = "registry.binding_lookup"
             binding = components.registry.get_model(actor, arguments[0])
-            print(json.dumps(verify_ebm_lineage(binding, value, settings, progress)))
+            print(
+                json.dumps(
+                    verify_ebm_lineage(binding, value, settings, components.database, progress)
+                )
+            )
             progress["phase"] = "operator.cleanup"
             return
 

@@ -669,8 +669,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 9117,
-      "sha256": "c02f3a05f4252561f5efa3668057389ff97996aed7aab0f7e22d82922435a577"
+      "bytes": 9413,
+      "sha256": "e5a57493b0dcfa996ccdcab432f17b7e84d47c231f3315f6288784dcea8b043c"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
@@ -1944,13 +1944,13 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 10925,
-      "sha256": "3a943db5be86b3a8ee44a8d9ff2dcbf97998f2a6be0b8749ff09194ca010b5d2"
+      "bytes": 11291,
+      "sha256": "82c5c4f0c2c288c431cf57e03117861fb0bd4550079aa8901da327b38d18a0c2"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
-      "bytes": 22193,
-      "sha256": "90f92842373fb9d954af7e3541e1e101227f4b5bd601e5f55119eeaf1a2b4497"
+      "bytes": 23538,
+      "sha256": "a75777399e88a6ce04e786357c240756fc64692f8afbe24f5e53d043a8116b73"
     },
     {
       "path": "scripts/k8s_foundation.py",
@@ -3864,8 +3864,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 16206,
-      "sha256": "3171156031819b203113f3346c42e0b521ec2296bb7c374f9768d2123397b443"
+      "bytes": 17220,
+      "sha256": "b1d5d822bad332bff8bc3bd914bc94ae2ece605691d03a633e3e36745a5e1309"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
@@ -3889,8 +3889,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 28573,
-      "sha256": "b5dfd56cca5c12f9c63072a3ee6f95037868bb5559945e3ecbd6f96709bad164"
+      "bytes": 30172,
+      "sha256": "02a5ab1ac4c06b4d817ccc682300f481dfc0e8d2d9ab05d9f8e9834f13154667"
     },
     {
       "path": "tests/ml/test_api.py",

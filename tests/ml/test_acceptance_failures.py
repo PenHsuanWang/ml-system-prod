@@ -445,6 +445,7 @@ def lineage_probe(monkeypatch):
         version="2",
         run_id="f" * 32,
         manifest_digest="a" * 64,
+        binding_digest="d" * 64,
         artifact_ref="runs:/fixture/bundle",
     )
     dataset = "b" * 64
@@ -604,9 +605,18 @@ def test_tracking_read_retries_are_bounded_by_dependency_class(
     assert remote.calls == ["model_version.lookup"] + ["run.get"] * count
 
 
-@pytest.mark.parametrize("bundle_matches", [True, False])
+@pytest.mark.parametrize(
+    ("bundle_matches", "obligation_state", "code"),
+    [
+        (True, "PENDING", None),
+        (True, "DONE", None),
+        (True, "BLOCKED", "TRACKER_TERMINAL_SYNC_BLOCKED"),
+        (True, None, "TRACKER_FINISH_OBLIGATION_MISMATCH"),
+        (False, "DONE", "BUNDLE_DATASET_MISMATCH"),
+    ],
+)
 def test_verified_terminal_run_still_requires_independent_bundle_lineage(
-    lineage_probe, monkeypatch, bundle_matches
+    lineage_probe, monkeypatch, bundle_matches, obligation_state, code
 ):
     from src.infrastructure.serving import materializer
 
@@ -639,12 +649,43 @@ def test_verified_terminal_run_still_requires_independent_bundle_lineage(
         "dataset_evidence": {"state": "SUCCEEDED"},
     }
     settings = SimpleNamespace(tracking_uri="http://tracker", artifact_root="store")
-    if bundle_matches:
-        result = probe.fixture.verify_ebm_lineage(probe.binding, value, settings, {})
+    connection = object()
+    database = SimpleNamespace(transaction=lambda: nullcontext(connection))
+
+    def obligation(db, attempt, kind):
+        assert (db, attempt, kind) == (connection, probe.binding.attempt_id, "FINISH")
+        verification.append("finish evidence")
+        if obligation_state is None:
+            return None
+        return {
+            "state": obligation_state,
+            "remote_id": probe.binding.run_id,
+            "evidence": json.dumps(
+                {
+                    "binding_id": probe.binding.binding_id,
+                    "binding_digest": probe.binding.binding_digest,
+                    "manifest_digest": probe.binding.manifest_digest,
+                    "job_id": "producer-1",
+                }
+            ),
+        }
+
+    monkeypatch.setattr(probe.fixture, "tracking_operation", obligation)
+    progress = {}
+    if code is None:
+        result = probe.fixture.verify_ebm_lineage(probe.binding, value, settings, database, progress)
         assert result["producer_job_id"] == "producer-1"
         assert result["run_status"] == "FINISHED"
+        assert result["finish_state"] == obligation_state
         assert result["manifest_digest"] == probe.binding.manifest_digest
     else:
-        with pytest.raises(ValueError, match="BUNDLE_DATASET_MISMATCH"):
-            probe.fixture.verify_ebm_lineage(probe.binding, value, settings, {})
-    assert verification == ["materialized", "verified"]
+        with pytest.raises(ValueError, match=code) as caught:
+            probe.fixture.verify_ebm_lineage(probe.binding, value, settings, database, progress)
+        receipt = probe.fixture.lineage_failure(progress["phase"], caught.value, progress)
+        assert receipt["error_code"] == code
+        if obligation_state == "BLOCKED":
+            assert receipt["finish_state"] == "BLOCKED"
+    expected = ["materialized", "verified"]
+    if bundle_matches:
+        expected.append("finish evidence")
+    assert verification == expected

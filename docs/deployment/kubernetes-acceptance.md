@@ -116,10 +116,14 @@ The fixture permits one retry after a transient read, without restarting the obs
 A contradictory identity, missing lineage, conflicting terminal state or authorization rejection
 ends verification immediately. The verifier performs only reads and still materializes and verifies
 the exact artifact and dataset lineage before proceeding.
+The final read also verifies the exact attempt's SQL FINISH obligation. A `BLOCKED`
+obligation stops acceptance even if MLflow reports `FINISHED`. A verified `PENDING`
+obligation can briefly overlap remote `FINISHED` before Control records `DONE`.
 
 New receipts distinguish `TRACKER_TERMINAL_SYNC_TIMEOUT`, `TRACKER_TERMINAL_STATE_CONFLICT`,
-`TRACKER_RUN_IDENTITY_MISMATCH` and `TRACKER_VERSION_RUN_MISMATCH`. They include allowlisted
-run states and bounded elapsed time where available. A terminal timeout means the fixture did
+`TRACKER_TERMINAL_SYNC_BLOCKED`, `TRACKER_RUN_IDENTITY_MISMATCH` and
+`TRACKER_VERSION_RUN_MISMATCH`. They include allowlisted run and obligation states and
+bounded elapsed time where available. A terminal timeout means the fixture did
 not confirm `FINISHED` within the window. Inspect Control's durable synchronization evidence and
 tracking dependency health to establish why. The historical `TRACKER_LINEAGE_MISMATCH` receipt
 remains readable and does not identify which old predicate failed.
