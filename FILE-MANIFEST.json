@@ -1994,8 +1994,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 48664,
-      "sha256": "5cd27dfbd4ca8abf913e2250e31a6dda1d4599503eb6e01f3e691e6615db3684"
+      "bytes": 48831,
+      "sha256": "627fc2b85249afd7ea4de556adbcf3357d3917eb9bbe138fc1300ba5e7b5f6ad"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4069,8 +4069,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 5793,
-      "sha256": "a4e9cf639e7cd3a6bc564b603614641530b9d1ffd2338d193018c98b59ea5bd3"
+      "bytes": 6560,
+      "sha256": "1f8321c56f1d7fac09b01ac7b2c692c1f4c5ef2a6ffddfcd21e59d6bdd67a793"
     },
     {
       "path": "tests/test_execution.py",

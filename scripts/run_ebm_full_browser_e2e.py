@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -1236,7 +1237,10 @@ def main() -> int:
                 exercise(stack, args.port, args.mlflow_port)
                 report["status"] = "PASS"
         except (Exception, KeyboardInterrupt) as error:
-            code = str(error) if isinstance(error, Failure) else type(error).__name__
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                code = "OWNED_RUNTIME_STORAGE_EXHAUSTED"
+            else:
+                code = str(error) if isinstance(error, Failure) else type(error).__name__
             report["status"] = (
                 "BLOCKED" if phase == "preflight" or code.endswith("_STORAGE_EXHAUSTED") else "FAIL"
             )

@@ -1,5 +1,6 @@
 """Focused C3 harness safety and evidence tests. Runtime acceptance uses the Compose CLI."""
 
+import errno
 import json
 import os
 import shutil
@@ -151,3 +152,23 @@ def test_failed_cleanup_preserves_owned_bind_source(stack, monkeypatch):
     assert stack.runtime.is_dir()
     assert stack.inbox.is_dir()
     assert Path(stack.compose[stack.compose.index("--env-file") + 1]).parent == stack.work
+
+
+def test_exhausted_runtime_storage_is_a_sanitized_blocker(tmp_path, monkeypatch):
+    report = tmp_path / "blocked.json"
+
+    def exhausted(**_kwargs):
+        raise OSError(errno.ENOSPC, "do-not-persist-private-path")
+
+    monkeypatch.setattr(runner.tempfile, "mkdtemp", exhausted)
+    monkeypatch.setattr("sys.argv", ["runner", "--check-config", "--report", str(report)])
+    before = os.umask(0o077)
+    try:
+        assert runner.main() == 2
+    finally:
+        os.umask(before)
+    contents = report.read_text()
+    assert "do-not-persist-private-path" not in contents
+    result = json.loads(contents)
+    assert result["failure"] == {"phase": "preflight", "code": "OWNED_RUNTIME_STORAGE_EXHAUSTED"}
+    assert result["cleanup"] == "NOT_NEEDED"
