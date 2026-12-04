@@ -1,0 +1,311 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { DeploymentDetail, DeploymentRecord, ManagementEndpoint } from "../../api/management/client";
+import { AppLink } from "../../app/router";
+import { DEPLOYMENT_OBSERVATION_POLICY } from "../../shared/observation/jobObservation";
+import { useBoundedJobObservation } from "../../shared/observation/useBoundedJobObservation";
+import { buildScopedProtectedQueryKey, invalidateProtectedScopes, PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
+import { Button, DiagnosticReference, ErrorState, ForbiddenState, PageHeader, ResourceDetailLayout, ResourceTable, RoleHandoffCard } from "../../shared/ui";
+import { DatasetPageControls, DatasetReadState, utc, workspacePage, type DatasetWorkspaceProps } from "../datasets/workspaceReads";
+import { APPROVAL_ENVIRONMENTS } from "../model-registry/modelGovernanceDomain";
+import {
+  deploymentStates, gatewayMatches, rejectDeploymentEvidence, routeMatch, sameGeneration,
+  validDeploymentPage, validEndpoint, validEventPage, validManagementEndpoint,
+} from "./deploymentDomain";
+import { DeploymentRecovery, type DeploymentMutation } from "./deploymentMutation";
+import { readDeployment, readHistory, readRoute, useDeploymentDetail, useDeploymentRead, useHistory, useRoute } from "./deploymentReads";
+import { DeploymentActionReview, nextPage, RouteSummary } from "./DeploymentReview";
+
+type DeploymentPageProps = DatasetWorkspaceProps & {
+  mutation: DeploymentMutation;
+  canDiscoverPrediction: boolean;
+};
+
+export function DeploymentsPage(props: DatasetWorkspaceProps & { canDeploy: boolean }) {
+  const [filters, setFilters] = useState<Parameters<typeof props.runtime.managementClient.listDeployments>[0]>({});
+  const [offset, setOffset] = useState(0);
+  const [invalid, setInvalid] = useState(false);
+  const read = useDeploymentRead(props, { ...scopes.deployments, qualifiers: [filters?.endpoint_id ?? null, filters?.state ?? null, filters?.environment ?? null, offset] },
+    async options => {
+      const response = await props.runtime.managementClient.listDeployments({ ...filters, offset }, options);
+      const page = workspacePage(response.data, offset);
+      if (!validDeploymentPage(page.items, filters?.endpoint_id) ||
+          page.items.some(row => (filters?.state && row.state !== filters.state) ||
+            (filters?.environment && row.environment !== filters.environment))) rejectDeploymentEvidence(response);
+      return page;
+    });
+  function filter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = new FormData(event.currentTarget);
+    const id = input.get("endpoint");
+    if (id && !validEndpoint(id)) {
+      setInvalid(true);
+      return;
+    }
+    const state = deploymentStates.find(value => value === input.get("state"));
+    const environment = APPROVAL_ENVIRONMENTS.find(value => value === input.get("environment"));
+    setInvalid(false);
+    setFilters({ ...(id && validEndpoint(id) ? { endpoint_id: id } : {}), ...(state ? { state } : {}), ...(environment ? { environment } : {}) });
+    setOffset(0);
+  }
+  const page = read.view.data;
+  return <>
+    <PageHeader title="Deployments" subtitle="Fixed model generations and persisted SQL state."
+      actions={<><AppLink to="/studio/deployments/endpoints">Logical endpoints</AppLink>
+        {props.canDeploy && <AppLink to="/studio/deployments/new">New rollout</AppLink>}</>} />
+    <form className="ml-card ml-dataset-actions" onSubmit={filter}>
+      <label>Endpoint <input className="ml-input" name="endpoint" maxLength={64} /></label>
+      <label>State <select className="ml-input" name="state"><option value="">All states</option>
+        {deploymentStates.map(state => <option key={state}>{state}</option>)}</select></label>
+      <label>Approval environment <select className="ml-input" name="environment"><option value="">All environments</option>
+        {APPROVAL_ENVIRONMENTS.map(env => <option key={env}>{env}</option>)}</select></label>
+      <Button type="submit" variant="secondary">Apply filters</Button>
+      {invalid && <p role="alert">Enter a valid logical endpoint ID.</p>}
+    </form>
+    <DatasetReadState {...read} />
+    {page && <GenerationTable rows={page.items} offset={offset} next={nextPage(page)} onPage={setOffset} />}
+  </>;
+}
+
+function GenerationTable({ rows, offset, next, onPage }: {
+  rows: readonly DeploymentRecord[]; offset: number; next: number | null; onPage: (offset: number) => void;
+}) {
+  return <ResourceTable caption="Recorded deployment generations" rows={rows} getRowKey={row => row.deployment_id}
+    columns={[
+      { key: "endpoint", header: "Endpoint", render: row => <AppLink to={`/studio/deployments/endpoints/${row.endpoint_id}`}>{row.endpoint_id}</AppLink> },
+      { key: "id", header: "Generation", render: row => <AppLink to={`/studio/deployments/${row.deployment_id}`}>{row.generation} · {row.deployment_id}</AppLink> },
+      { key: "model", header: "Fixed model", render: row => `${row.registered_name}@${row.model_version}` },
+      { key: "state", header: "SQL state", render: row => row.state },
+      { key: "routed", header: "Routed at read time", render: row => row.routed ? "Yes" : "No" },
+      { key: "env", header: "Approval environment", render: row => row.environment },
+      { key: "released", header: "Recorded resource release", render: row => row.resources_released ? "Released" : "Not recorded" },
+      { key: "revision", header: "Observed route revision", render: row => row.route_revision },
+      { key: "expected", header: "Expected revision at admission", render: row => row.expected_route_revision },
+      { key: "spec", header: "Spec digest", render: row => <code className="ml-dataset-evidence">{row.spec_digest}</code> },
+    ]}
+    footer={<DatasetPageControls offset={offset} next={next} onPage={onPage} />} />;
+}
+
+export function DeploymentEndpointsPage(props: DatasetWorkspaceProps) {
+  const [offset, setOffset] = useState(0);
+  const read = useDeploymentRead(props, { ...scopes.managementEndpoints, qualifiers: ["list", offset] }, async options => {
+    const response = await props.runtime.managementClient.listDeploymentEndpoints(offset, options);
+    const page = workspacePage(response.data, offset);
+    if (page.items.some((row, index) => !validManagementEndpoint(row) ||
+        (index > 0 && page.items[index - 1]!.endpoint_id >= row.endpoint_id))) rejectDeploymentEvidence(response);
+    return page;
+  });
+  const page = read.view.data;
+  return <>
+    <PageHeader title="Logical endpoints" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
+    <DatasetReadState {...read} />
+    {page && <ResourceTable caption="Current SQL assignments" rows={page.items} getRowKey={row => row.endpoint_id}
+      columns={[
+        { key: "id", header: "Endpoint", render: row => <AppLink to={`/studio/deployments/endpoints/${row.endpoint_id}`}>{row.endpoint_id}</AppLink> },
+        { key: "state", header: "Assignment state", render: row => row.route_state },
+        { key: "rev", header: "Route revision", render: row => row.route_revision },
+        { key: "gen", header: "Active generation", render: row => row.generation ?? "Unavailable" },
+        { key: "model", header: "Routed model", render: row => row.route_state === "active" ? `${row.registered_name}@${row.model_version}` : "Unavailable" },
+        { key: "readiness", header: "Runtime readiness", render: row => row.readiness },
+      ]} footer={<DatasetPageControls offset={offset} next={nextPage(page)} onPage={setOffset} />} />}
+  </>;
+}
+
+export function DeploymentEndpointPage(props: DeploymentPageProps & { endpointId: string }) {
+  const { endpointId, mutation } = props;
+  const [offset, setOffset] = useState(0);
+  const assignment = useRoute(props, endpointId);
+  const history = useHistory(props, endpointId, offset);
+  const page = history.view.data?.record;
+  const route = assignment.view.data?.record;
+  const recovery = mutation.recovery?.intent.endpointId === endpointId ? mutation.recovery : null;
+  return <>
+    <PageHeader title={`Endpoint ${endpointId}`} actions={<AppLink to="/studio/deployments/endpoints">All endpoints</AppLink>} />
+    <section className="ml-card">
+      <h2>Current route assignment</h2>
+      <Button variant="secondary" onClick={() => { assignment.refresh(); history.refresh(); }}>Refresh assignment and history</Button>
+      <DatasetReadState {...assignment} />
+      {route && <RouteSummary route={route} />}
+    </section>
+    {recovery && <DeploymentRecovery key={JSON.stringify(recovery.intent)} {...props} pending={recovery} mutation={mutation} />}
+    <h2>Generation history</h2>
+    <p>Select a generation to inspect it or review a rollback to its historical binding and approval.</p>
+    <DatasetReadState {...history} />
+    {page && <GenerationTable rows={page.items} offset={offset} next={nextPage(page)} onPage={setOffset} />}
+  </>;
+}
+
+interface DeploymentObservation extends DeploymentDetail {
+  readonly route: ManagementEndpoint | null;
+}
+
+const observationPolicy = {
+  ...DEPLOYMENT_OBSERVATION_POLICY,
+  getResourceId: (detail: DeploymentObservation) => detail.deployment_id,
+  getState: (detail: DeploymentObservation) => detail.state,
+  getPhase: () => null,
+  getStatusUrl: () => undefined,
+  getRevision: (detail: DeploymentObservation) => detail.route?.route_revision ?? null,
+  getAttemptId: (detail: DeploymentObservation) => String(detail.generation),
+  isResultAvailable: (detail: DeploymentObservation) => routeMatch(detail, detail.route) === "matched",
+};
+
+export function DeploymentGenerationPage(props: DeploymentPageProps & { deploymentId: string }) {
+  const { deploymentId, runtime, session, mutation } = props;
+  const exact = useDeploymentDetail(props, deploymentId, mutation.canRead);
+  const queryClient = useQueryClient();
+  const [started, setStarted] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const [rollback, setRollback] = useState(false);
+  const pinned = useRef<DeploymentDetail | null>(null);
+  const observed = useBoundedJobObservation<DeploymentObservation>({
+    session, resourceId: deploymentId, service: "management", resourceKey: scopes.deploymentStatus.resource,
+    policy: observationPolicy, autoStart: false,
+    readStatus: async ({ signal, timeoutMs }) => {
+      const options = { signal, timeoutMs };
+      try {
+        const response = await readDeployment(props, deploymentId, options);
+        if (pinned.current && !sameGeneration(response.data, pinned.current)) rejectDeploymentEvidence(response);
+        const route = await readRoute(props, response.data.endpoint_id, options).then(result => result.data, () => null);
+        if (!signal.aborted) setFresh(true);
+        return { ...response, data: { ...response.data, route } };
+      } catch (error) {
+        if (!signal.aborted) setFresh(false);
+        throw error;
+      }
+    },
+  });
+  const display = started ? fresh && mutation.canRead && !observed.failure && !observed.suppressProtectedState ? observed.detail : null : exact.view.data;
+  useEffect(() => { if (!mutation.canRead) observed.stop(); }, [mutation.canRead, observed.stop]);
+  // Re-open a settled observation with fresh data, rather than letting cached ACTIVE stop it.
+  async function start() {
+    if (!pinned.current) pinned.current = exact.view.data;
+    if (!pinned.current) return;
+    setStarted(true);
+    setFresh(false);
+    setRollback(false);
+    await queryClient.resetQueries({
+      queryKey: buildScopedProtectedQueryKey(session, { ...scopes.deploymentStatus, qualifiers: [deploymentId] }), exact: true,
+    });
+    if (runtime.sessionManager.getSnapshot().epoch === session.epoch) observed.resume();
+  }
+
+  return <>
+    <PageHeader title="Deployment generation" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
+    {!mutation.canRead ? <ForbiddenState title="Access restricted" message="Current deployment read authority is required." /> : !started && <DatasetReadState {...exact} />}
+    <section className="ml-card">
+      <h2>Bounded SQL observation</h2>
+      <p>Stopping observation leaves the rollout running.</p>
+      {observed.observing ? <Button variant="secondary" onClick={observed.stop}>Stop observing</Button> :
+        <Button disabled={!mutation.canRead || (!pinned.current && !exact.view.data)} onClick={() => void start()}>{started ? "Resume observation" : "Start observing"}</Button>}
+      {observed.isFetching && <p role="status">Reading deployment status…</p>}
+      {observed.stopReason === "observation_budget_elapsed" && <p>Observation budget elapsed. Resume to check current SQL state.</p>}
+      {observed.failure && <ErrorState title="Deployment status unavailable" message="Resume for current authorized status." failure={observed.failure} />}
+      {display && <DiagnosticReference service="management" operation="deployment.status" requestId={observed.requestId} observedAtIso={observed.lastObservedIso} />}
+    </section>
+    {display && <>
+      <ResourceDetailLayout title="Fixed generation" metadata={[
+        { label: "Deployment", value: display.deployment_id },
+        { label: "Generation", value: display.generation, testId: "deployment-generation" },
+        { label: "Endpoint", value: <AppLink to={`/studio/deployments/endpoints/${display.endpoint_id}`}>{display.endpoint_id}</AppLink> },
+        { label: "SQL state", value: display.state, testId: "deployment-state" },
+        { label: "Desired state", value: display.desired_state },
+        { label: "Persisted observed state", value: display.observed_state },
+        { label: "Binding", value: display.model_binding_id },
+        { label: "Approval", value: display.approval_id },
+      ]} />
+      <DeploymentProof {...props} key={display.endpoint_id} detail={display}
+        observationRevision={started ? observed.detail?.route?.route_revision ?? null : null} />
+      <DeploymentAudit {...props} id={display.deployment_id} />
+      {mutation.canDeploy && <>
+        <Button variant="secondary" disabled={mutation.blocked} onClick={() => setRollback(value => !value)}>
+          {rollback ? "Close rollback review" : "Use this generation as rollback target"}
+        </Button>
+        {rollback && <DeploymentActionReview {...props} endpoint={display.endpoint_id}
+          source={{ kind: "rollback", target: display, readCurrent: () => exact.current() &&
+            !!exact.view.data && sameGeneration(display, exact.view.data) && !observed.isFetching }} />}
+      </>}
+    </>}
+  </>;
+}
+
+function DeploymentAudit(props: DatasetWorkspaceProps & { id: string }) {
+  const [offset, setOffset] = useState(0);
+  const read = useDeploymentRead(props, { ...scopes.deploymentEvents, qualifiers: [props.id, offset] }, async options => {
+    const response = await props.runtime.managementClient.listDeploymentEvents(props.id, offset, options);
+    const page = workspacePage(response.data, offset);
+    if (!validEventPage(page.items, props.id)) rejectDeploymentEvidence(response);
+    return page;
+  });
+  const page = read.view.data;
+  return <section className="ml-card">
+    <h2>Persisted audit evidence</h2>
+    <p>Management publishes recorded creation events. Controller transitions have no public audit records.</p>
+    <DatasetReadState {...read} />
+    {page && <ResourceTable caption="Deployment creation events" rows={page.items} getRowKey={row => row.event_id}
+      columns={[
+        { key: "id", header: "Event ID", render: row => row.event_id },
+        { key: "action", header: "Action", render: row => row.action },
+        { key: "at", header: "Recorded UTC", render: row => utc(row.created_at) },
+      ]} footer={<DatasetPageControls offset={offset} next={nextPage(page)} onPage={setOffset} />} />}
+  </section>;
+}
+
+function DeploymentProof(props: DeploymentPageProps & { detail: DeploymentDetail; observationRevision: number | null }) {
+  const { detail, runtime, session, observationRevision } = props;
+  const endpoint = detail.endpoint_id;
+  // Independent authorized read, keyed by observed lifecycle evidence so ACTIVE triggers a fresh SQL check.
+  const routeRead = useDeploymentRead(props, {
+    ...scopes.managementEndpoints, qualifiers: [endpoint, "proof", detail.deployment_id, detail.state, observationRevision],
+  }, async options => (await readRoute(props, endpoint, options)).data);
+  const history = useDeploymentRead(props, {
+    ...scopes.deploymentHistory, qualifiers: [endpoint, "proof", detail.deployment_id, detail.state, observationRevision],
+  }, options => readHistory(props, endpoint, 0, options));
+  const route = routeRead.view.data;
+  const page = history.view.data;
+  const recorded = page?.items.find(row => row.deployment_id === detail.deployment_id);
+  const governance = props.mutation.lastAccepted?.accepted?.deployment_id === detail.deployment_id
+    ? props.mutation.lastAccepted.intent.governance : undefined;
+  const governanceConflicts = !!(route?.route_state === "active" && governance &&
+    (governance.binding.manifest_digest !== route.manifest_digest ||
+      governance.binding.registered_name !== route.registered_name || governance.binding.model_version !== route.model_version ||
+      governance.approval.environment !== route.environment));
+  const match = governanceConflicts ? "SQL route conflicts with reviewed model identity" : routeMatch(detail, route, recorded);
+  const verified = match === "matched" && !!route && routeRead.current() && history.current();
+  const gateway = useDeploymentRead(props, {
+    ...scopes.endpointDetail, qualifiers: [endpoint, "requalification", detail.deployment_id, verified ? route.route_revision : null],
+  }, options => runtime.predictionClient.getEndpointDetail(endpoint, options).then(response => response.data),
+  props.canDiscoverPrediction && verified);
+  const crossService = verified && !!gateway.view.data && gateway.current() && gatewayMatches(route, gateway.view.data);
+  const invalidated = useRef<number | null>(null);
+  useEffect(() => {
+    if (!verified || !session.principal || invalidated.current === route.route_revision || !props.canDiscoverPrediction) return;
+    invalidated.current = route.route_revision;
+    void invalidateProtectedScopes({
+      queryCache: runtime.queryCache, initiatingEpoch: session.epoch, principal: session.principal,
+      targets: [scopes.portalEndpoints, { ...scopes.endpointDetail, qualifiers: [endpoint] }],
+    });
+  }, [verified, route, runtime.queryCache, session, endpoint, props.canDiscoverPrediction]);
+  const portal = `/portal/endpoints/${endpoint}?deployment=${detail.deployment_id}&generation=${detail.generation}`;
+  return <section className="ml-card">
+    <h2>Route and prediction evidence</h2>
+    <Button variant="secondary" onClick={() => { routeRead.refresh(); history.refresh(); }}>Refresh SQL route evidence</Button>
+    <DatasetReadState {...routeRead} />
+    <DatasetReadState {...history} />
+    {route && <RouteSummary route={route} />}
+    <p data-testid="deployment-route-verification">{verified ? "Matching active SQL route" : match === "matched" ? "Waiting for current SQL readback" : match}</p>
+    {!props.canDiscoverPrediction && <p>Prediction Gateway discovery requires separate authorization.</p>}
+    {verified && props.canDiscoverPrediction && <>
+      <Button variant="secondary" onClick={gateway.refresh}>Refresh Gateway discovery</Button>
+      <DatasetReadState {...gateway} />
+      {gateway.view.data && <p data-testid="deployment-gateway-verification">{crossService
+        ? "Matching Gateway discovery · runtime readiness unknown"
+        : "Gateway and Management observations disagree. Refresh both before requalification."} Gateway reports deployment {gateway.view.data.deployment_id},
+        generation {gateway.view.data.generation}, revision {gateway.view.data.route_revision}.</p>}
+    </>}
+    {crossService && <RoleHandoffCard title="Prediction Portal handoff" targetRoleLabel="Prediction Portal"
+      nextStepDescription="The Portal re-reads the endpoint and shows the provenance of any explicit prediction. Discovery alone leaves runtime readiness unknown."
+      resources={[{ kind: "prediction_endpoint", endpoint_id: endpoint, generation: detail.generation }]}
+      destinationUrl={portal} destinationLabel="Inspect current endpoint in Prediction Portal" testId="deployment-portal-handoff" />}
+  </section>;
+}

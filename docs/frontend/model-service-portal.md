@@ -14,6 +14,9 @@ This document describes the implemented **FE-PR06 Model Service Portal** within 
 
 Deep-link post-login restoration in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) allowlists `/portal`, `/portal/endpoints/:endpointId` (with optional `tab=overview|contract|integration`), and `/portal/endpoints/:endpointId/playground`, while preserving unconditional post-login validation (`resolvePostLoginDestination`) and post-logout resource path sanitization (`resolvePostLogoutDestination`). Route dispatch in [App.tsx](../../frontend/src/app/App.tsx) validates extracted `endpointId` parameters at runtime without unsafe non-null assertions.
 
+
+The [Deployment Workspace](deployment-requalification.md) can link to an endpoint with an advisory deployment ID and generation. The Portal still reauthorizes and reads the current Gateway endpoint. It compares the advisory identity with current discovery and separately with actual prediction provenance after explicit submission. A changed generation is shown using the observed identity.
+
 ## 2. Public API Operations & Capabilities
 
 All Portal operations execute through the existing same-origin Prediction Gateway proxy (`/gateway`) via [PredictionApiClient](../../frontend/src/api/prediction/client.ts) under the shared volatile memory-only `SessionManager`:

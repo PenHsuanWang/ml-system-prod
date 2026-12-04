@@ -16,7 +16,8 @@ flowchart TB
   AuthGate -- "Yes (Epoch-keyed QueryClientProvider)" --> Caps["CapabilitiesProvider (Management + Gateway independent)"]
   Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
   Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
-  Guard -- "Allow: Management Studio" --> Studio["Overview, Data Discovery & Ingestion, Dataset Workspace, Training & Experiment Studio"]
+  Guard -- "Allow: Management Studio" --> Studio["Overview, Data Discovery & Ingestion, Dataset Workspace, Training, Registry, Deployments"]
+  Studio -- "Verified deployment handoff" --> Portal
   Guard -- "Allow: Model Service Portal" --> Portal["PortalCatalogPage (/portal), PortalEndpointDetailPage (/portal/endpoints/:endpointId) & PortalEndpointPlaygroundPage (/portal/endpoints/:endpointId/playground)"]
   Guard -- "Allow: Platform Operations" --> Ops["PlatformOperationsPage (/operations, /diagnostics) & Spike Harness (/spike)"]
   Guard -- "Planned M3 Route" --> Planned["PlannedFeatureNotice (Never Fake UI)"]
@@ -47,6 +48,9 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 | `/studio/training/recipes`, `/studio/training/recipes/:recipeId/versions/:recipeVersion` | Management Studio | Recipe list and version | `management`: `training` | [Training & Experiment Studio](training-experiment-studio.md) |
 | `/studio/training/jobs`, `/studio/training/jobs/:trainingJobId` | Management Studio | Training Jobs and detail | Authenticated owner or same-tenant operator per API | [Training & Experiment Studio](training-experiment-studio.md) |
 | `/studio/models`, `/studio/models/:bindingId` | Management Studio | `studio-models`, `studio-model-binding` | `management`: `model-registry` (`ml:model:read`; approval additionally checks `ml:model:approve`) | [Model Registry & Governance](model-registry-governance.md) |
+| `/studio/deployments`, `/studio/deployments/:deploymentId` | Management Studio | `studio-deployments`, `studio-deployment` | Management `deployment-read` or `deployment-submit` | [Deployment & Requalification](deployment-requalification.md) |
+| `/studio/deployments/endpoints`, `/studio/deployments/endpoints/:endpointId` | Management Studio | `studio-deployment-endpoints`, `studio-deployment-endpoint` | Management `deployment-read` or `deployment-submit` | [Deployment & Requalification](deployment-requalification.md) |
+| `/studio/deployments/new` | Management Studio | `studio-deployment-new` | Management `deployment-submit`; review also requires `model-registry` | [Deployment & Requalification](deployment-requalification.md) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
 | `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
@@ -122,6 +126,7 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 - **Implemented in FE-PR06 (PR #48):** Complete Model Service Portal, Technical Contract Inspector, Integration Guide, and Dedicated Prediction Playground (`/portal/endpoints/:endpointId/playground`) — see [model-service-portal.md](model-service-portal.md).
 - **Implemented in FE-PR07 (PR #51):** Governed Data Catalog, Approved Sources, Durable Ingestion Jobs, and Published Raw Snapshots (`/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`) — see [data-discovery-ingestion.md](data-discovery-ingestion.md).
 - **Implemented in FE-PR09:** [Training & Experiment Studio](training-experiment-studio.md) with explicit admission and persisted experiment evidence.
+- **Implemented in FE-PR11:** [Deployment & Requalification](deployment-requalification.md) provides fixed-generation discovery, explicit reviewed rollout and rollback, SQL and Gateway assignment verification, and non-mutating Prediction Portal handoff.
 - **Implemented in FE-PR10:** [Model Registry & Governance](model-registry-governance.md) with immutable binding discovery, contract/lineage/evaluation inspection, explicit non-idempotent approval & recovery, and immutable Deployment Workspace handoff.
 - **Implemented in FE-PR08:** [Dataset Workspace](dataset-workspace.md) with explicit build admission and immutable training handoff.
 - **Deferred to M3 (Agent B):** Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).

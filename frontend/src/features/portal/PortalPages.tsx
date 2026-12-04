@@ -11,7 +11,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
-import type { EndpointDetail, EndpointSummary } from "../../api/prediction/client";
+import type { EndpointDetail, EndpointSummary, PredictionProvenance } from "../../api/prediction/client";
 import { assertValidEndpointId } from "../../api/transport/urlResolver";
 import { useCapabilities } from "../../app/CapabilitiesContext";
 import { AppLink, useLocation, useNavigate } from "../../app/router";
@@ -147,6 +147,30 @@ function EndpointDetailFailureView(props: {
   );
 }
 
+function readReviewedGeneration(search: string) {
+  const params = new URLSearchParams(search);
+  const [deployment] = params.getAll("deployment");
+  const [generation] = params.getAll("generation");
+  if (params.getAll("deployment").length !== 1 || params.getAll("generation").length !== 1 ||
+      !deployment || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(deployment) ||
+      !generation || !/^[1-9][0-9]{0,15}$/.test(generation) || !Number.isSafeInteger(Number(generation))) return null;
+  return { deployment, generation: Number(generation), search: `deployment=${deployment}&generation=${generation}` };
+}
+
+function ReviewedGenerationNotice({ reviewed, actual, matchesDiscovery }: {
+  reviewed: NonNullable<ReturnType<typeof readReviewedGeneration>>;
+  actual: Pick<PredictionProvenance, "deployment_id" | "generation">;
+  matchesDiscovery?: boolean;
+}) {
+  const prediction = matchesDiscovery !== undefined;
+  const sameGeneration = reviewed.deployment === actual.deployment_id && reviewed.generation === actual.generation;
+  return <p role={sameGeneration && matchesDiscovery !== false ? "status" : "alert"} data-testid={prediction ? "deployment-prediction-comparison" : "deployment-discovery-comparison"}>
+    {prediction ? "Prediction provenance" : "Current Gateway discovery"} · {actual.deployment_id}, generation {actual.generation}.
+    {matchesDiscovery === false ? " Prediction provenance and the submit-time discovery differ. Review the recorded identities." :
+      sameGeneration ? " Matches the reviewed deployment." : ` The handoff identified ${reviewed.deployment}, generation ${reviewed.generation}. Review the current assignment.`}
+  </p>;
+}
+
 function EndpointNavigationBar(props: {
   readonly endpointId: string;
   readonly active: EndpointDetailTab | "playground";
@@ -154,6 +178,7 @@ function EndpointNavigationBar(props: {
 }) {
   const { endpointId, active, onSelectDetailTab } = props;
   const detailBase = `/portal/endpoints/${endpointId}`;
+  const reviewed = readReviewedGeneration(useLocation().search);
 
   const renderDetailTab = (tab: EndpointDetailTab, label: string, testId: string) => {
     const isActive = active === tab;
@@ -171,7 +196,9 @@ function EndpointNavigationBar(props: {
         </button>
       );
     }
-    const target = tab === "overview" ? detailBase : `${detailBase}?tab=${tab}`;
+    const query = new URLSearchParams(reviewed?.search ?? "");
+    if (tab !== "overview") query.set("tab", tab);
+    const target = query.size ? `${detailBase}?${query}` : detailBase;
     return (
       <AppLink
         to={target}
@@ -194,7 +221,7 @@ function EndpointNavigationBar(props: {
       {renderDetailTab("overview", "Overview", "portal-tab-overview")}
       {renderDetailTab("contract", "Technical Contract", "portal-tab-contract")}
       <AppLink
-        to={`${detailBase}/playground`}
+        to={`${detailBase}/playground${reviewed ? `?${reviewed.search}` : ""}`}
         className="ml-portal-tab"
         aria-current={active === "playground" ? "page" : undefined}
         data-testid="portal-tab-playground"
@@ -211,6 +238,7 @@ function EndpointOverviewTab(props: {
   readonly canPredict: boolean;
   readonly onOpenContractTab: () => void;
 }) {
+  const reviewed = readReviewedGeneration(useLocation().search);
   const { detail, canPredict, onOpenContractTab } = props;
   const contractComplete = Boolean(
     detail.contract_status === "complete" && detail.contract && detail.request_example,
@@ -325,7 +353,7 @@ function EndpointOverviewTab(props: {
         >
           {contractComplete && canPredict ? (
             <AppLink
-              to={`/portal/endpoints/${detail.endpoint_id}/playground`}
+              to={`/portal/endpoints/${detail.endpoint_id}/playground${reviewed ? `?${reviewed.search}` : ""}`}
               className="ml-btn ml-btn-primary ml-btn-sm"
               data-testid="portal-open-playground-cta"
             >
@@ -950,6 +978,7 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
   const capabilities = useCapabilities();
   const location = useLocation();
   const navigate = useNavigate();
+  const reviewed = readReviewedGeneration(location.search);
   const activeTab = parseDetailTabFromSearch(location.search);
   const discoveryAuthorized = deriveDiscoveryAuthorizedFlag(capabilities);
 
@@ -962,10 +991,9 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
   });
 
   const handleSelectTab = (tab: EndpointDetailTab) => {
-    const target =
-      tab === "overview"
-        ? `/portal/endpoints/${endpointId}`
-        : `/portal/endpoints/${endpointId}?tab=${tab}`;
+    const query = new URLSearchParams(reviewed?.search ?? "");
+    if (tab !== "overview") query.set("tab", tab);
+    const target = `/portal/endpoints/${endpointId}${query.size ? `?${query}` : ""}`;
     navigate(target, { replace: false });
   };
 
@@ -1034,6 +1062,7 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
 
           {engine.detail && !engine.detailFailure && (
             <>
+              {reviewed && <ReviewedGenerationNotice reviewed={reviewed} actual={engine.detail} />}
               {activeTab === "overview" && (
                 <EndpointOverviewTab
                   detail={engine.detail}
@@ -1059,6 +1088,7 @@ export interface PortalEndpointPlaygroundPageProps {
 
 export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPageProps) {
   const { runtime, session, endpointId } = props;
+  const reviewed = readReviewedGeneration(useLocation().search);
   const capabilities = useCapabilities();
   const discoveryAuthorized = deriveDiscoveryAuthorizedFlag(capabilities);
 
@@ -1092,7 +1122,7 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
             >
               {engine.detailFetching ? "Refreshing..." : "Refresh Contract"}
             </Button>
-            <AppLink to={`/portal/endpoints/${endpointId}`} className="ml-btn ml-btn-sm">
+            <AppLink to={`/portal/endpoints/${endpointId}${reviewed ? `?${reviewed.search}` : ""}`} className="ml-btn ml-btn-sm">
               Endpoint Detail
             </AppLink>
             <AppLink to="/portal" className="ml-btn ml-btn-sm">
@@ -1224,6 +1254,10 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
                 </dl>
               </section>
 
+              {reviewed && <ReviewedGenerationNotice reviewed={reviewed} actual={detail} />}
+              {reviewed && engine.state.execution?.endpointId === endpointId &&
+                <ReviewedGenerationNotice reviewed={reviewed} actual={engine.state.execution.result.provenance}
+                  matchesDiscovery={engine.state.execution.provenanceComparison.matched} />}
               <PredictionPlaygroundPanel
                 session={session}
                 detail={detail}

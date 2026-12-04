@@ -24,6 +24,9 @@ import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerP
 import { TrainingAdmissionStatus, useTrainingAdmission } from "../features/training/trainingAdmission";
 import { TrainingJobPage, TrainingJobsPage } from "../features/training/TrainingJobsPage";
 import { TrainingRecipePage, TrainingRecipesPage } from "../features/training/TrainingRecipesPage";
+import { DeploymentEndpointPage, DeploymentEndpointsPage, DeploymentGenerationPage, DeploymentsPage } from "../features/deployments/DeploymentPages";
+import { DeploymentConfiguration } from "../features/deployments/DeploymentReview";
+import { DeploymentNotice, useDeploymentMutation } from "../features/deployments/deploymentMutation";
 import { ModelApprovalStatusBanner, useModelApprovalMutation } from "../features/model-registry/approvalMutation";
 import { ModelBindingDetail } from "../features/model-registry/ModelBindingDetail";
 import { ModelRegistryPage } from "../features/model-registry/ModelRegistryPage";
@@ -153,6 +156,12 @@ function AuthenticatedShellView(props: {
   const modelApproval = useModelApprovalMutation({
     runtime, session, canReadModel: capabilities.hasCapability("management", "model-registry"),
   });
+  const canDeploy = capabilities.hasCapability("management", "deployment-submit");
+  const deployment = useDeploymentMutation({
+    runtime, session, canDeploy, canRead: canDeploy || capabilities.hasCapability("management", "deployment-read"),
+  });
+  const canDiscoverPrediction = capabilities.hasCapability("prediction", "prediction-discovery") &&
+    !!session.principal?.permissions.some(permission => permission === "ml:predict" || permission === "ml.predict");
   const match = matchApplicationRoute(location.pathname);
   const breadcrumbs = buildBreadcrumbs(match);
   const activeWorkspace: WorkspaceId =
@@ -341,6 +350,22 @@ function AuthenticatedShellView(props: {
           <NotFoundState pathname={location.pathname} />
         );
       }
+      case "studio-deployments":
+        return <DeploymentsPage runtime={runtime} session={session} canDeploy={deployment.canDeploy} />;
+      case "studio-deployment-new":
+        return <DeploymentConfiguration runtime={runtime} session={session} mutation={deployment} canReadModel={modelApproval.canReadModel} />;
+      case "studio-deployment-endpoints":
+        return <DeploymentEndpointsPage runtime={runtime} session={session} />;
+      case "studio-deployment-endpoint": {
+        const endpointId = match.params["endpointId"];
+        return endpointId ? <DeploymentEndpointPage key={endpointId} endpointId={endpointId} runtime={runtime} session={session}
+          mutation={deployment} canDiscoverPrediction={canDiscoverPrediction} /> : <NotFoundState pathname={location.pathname} />;
+      }
+      case "studio-deployment": {
+        const deploymentId = match.params["deploymentId"];
+        return deploymentId ? <DeploymentGenerationPage key={deploymentId} deploymentId={deploymentId} runtime={runtime} session={session}
+          mutation={deployment} canDiscoverPrediction={canDiscoverPrediction} /> : <NotFoundState pathname={location.pathname} />;
+      }
       case "portal-catalog":
         return <PortalCatalogPage runtime={runtime} session={session} />;
       case "portal-endpoint-detail": {
@@ -426,6 +451,7 @@ function AuthenticatedShellView(props: {
       <BuildAdmissionStatus admission={buildAdmission} />
       <TrainingAdmissionStatus runtime={runtime} session={session} admission={trainingAdmission} />
       <ModelApprovalStatusBanner approval={modelApproval} activePathname={location.pathname} />
+      <DeploymentNotice mutation={deployment} />
       {renderContent()}
     </AppShell>
   );

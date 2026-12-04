@@ -71,6 +71,10 @@ export const PROTECTED_RESOURCE_SCOPES = Object.freeze({
   modelApprovals: { service: "management", resource: "model-approvals" } as const,
   // Deployments & Prediction Portal (FE-PR11 / FE-PR06)
   deployments: { service: "management", resource: "deployments" } as const,
+  deploymentDetail: { service: "management", resource: "deployment-detail" } as const,
+  deploymentStatus: { service: "management", resource: "deployment-status" } as const,
+  deploymentHistory: { service: "management", resource: "deployment-history" } as const,
+  deploymentEvents: { service: "management", resource: "deployment-events" } as const,
   managementEndpoints: { service: "management", resource: "management-endpoints" } as const,
   portalEndpoints: { service: "prediction", resource: "portal-endpoints" } as const,
   endpointDetail: { service: "prediction", resource: "endpoint-detail" } as const,

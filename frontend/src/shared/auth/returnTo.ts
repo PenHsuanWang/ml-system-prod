@@ -26,6 +26,9 @@ export const ALLOWED_UI_ROUTES = Object.freeze([
   "/studio/training/recipes",
   "/studio/training/jobs",
   "/studio/models",
+  "/studio/deployments",
+  "/studio/deployments/new",
+  "/studio/deployments/endpoints",
   "/portal",
   "/operations",
   "/diagnostics",
@@ -44,6 +47,8 @@ const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
   /^\/studio\/training\/recipes\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/versions\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
   /^\/studio\/training\/jobs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
   /^\/studio\/models\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  /^\/studio\/deployments\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+  /^\/studio\/deployments\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
 ]);
 
 function isAllowedUiPathname(pathname: string): boolean {
@@ -55,6 +60,8 @@ function isAllowedUiPathname(pathname: string): boolean {
 
 /** Allowlisted non-sensitive query parameters permitted on restored UI routes (Map avoids prototype lookups). */
 const ALLOWED_QUERY_PARAMS: ReadonlyMap<string, RegExp> = new Map<string, RegExp>([
+  ["deployment", /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/],
+  ["generation", /^[1-9][0-9]{0,15}$/],
   ["section", /^(?:overview|session|capabilities|resources|prediction|training)$/],
   ["tab", /^(?:management|prediction|overview|contract|integration)$/],
   ["endpoint", /^[a-z][a-z0-9-]{0,63}$/],
@@ -160,6 +167,12 @@ export function validateReturnTo(
 
   if (!rawQuery) {
     return parsed.pathname;
+  }
+
+  if (parsed.searchParams.has("deployment") || parsed.searchParams.has("generation")) {
+    if (!/^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}(?:\/playground)?$/.test(parsed.pathname) ||
+        parsed.searchParams.getAll("deployment").length !== 1 || parsed.searchParams.getAll("generation").length !== 1 ||
+        !Number.isSafeInteger(Number(parsed.searchParams.get("generation")))) return null;
   }
 
   // Validate every query parameter strictly against the non-sensitive allowlist (own entries only).

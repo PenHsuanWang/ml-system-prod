@@ -12,6 +12,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Dataset Workspace](frontend/dataset-workspace.md) covers immutable dataset discovery, builder configuration, durable build jobs and lineage handoff.
 - [Training & Experiment Studio](frontend/training-experiment-studio.md) covers approved recipes, durable training, persisted metrics and the model binding handoff.
 - [Model Registry & Governance](frontend/model-registry-governance.md) covers immutable model binding discovery, published inference contracts, authorization-sensitive lineage, persisted evaluations, explicit environment-specific approval, non-idempotent recovery, and Deployment Workspace handoff.
+- [Deployment & Requalification](frontend/deployment-requalification.md) covers fixed generations, reviewed rollout and rollback, SQL and Gateway route verification, and Prediction Portal handoff.
 | Data ingress and source governance | [Ingress](data-ingress-implementation.md), [Databricks](databricks-ingestion-runbook.md), [source management](runtime-source-management.md) |
 | Workload extension | [Extension contract](workload-extension-contract.md), [validation boundaries](workload-validation.md) |
 | Runtime and configuration | [Compatibility](ml-runtime-compatibility.md), [configuration](configuration-reference.md) |

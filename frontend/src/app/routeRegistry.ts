@@ -89,6 +89,11 @@ export type ImplementedRouteId =
   | "studio-training-job"
   | "studio-models"
   | "studio-model-binding"
+  | "studio-deployments"
+  | "studio-deployment"
+  | "studio-deployment-new"
+  | "studio-deployment-endpoints"
+  | "studio-deployment-endpoint"
   | "portal-catalog"
   | "portal-endpoint-detail"
   | "portal-endpoint-playground"
@@ -362,6 +367,36 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     requiredCapabilities: [{ service: "management", anyOf: ["model-registry"] }],
   },
   {
+    id: "studio-deployments", pathPattern: "/studio/deployments", workspace: "studio",
+    label: "Deployments", navGroup: "Model Delivery", showInSidebar: true, allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["deployment-read", "deployment-submit"] }],
+    summary: "Fixed-generation deployments, SQL routes, and historical rollback.",
+  },
+  {
+    id: "studio-deployment-new", pathPattern: "/studio/deployments/new", workspace: "studio",
+    label: "New rollout", navGroup: "Model Delivery", showInSidebar: false, allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["deployment-submit"] }],
+    summary: "Verify approved model evidence and review deployment admission.",
+  },
+  {
+    id: "studio-deployment-endpoints", pathPattern: "/studio/deployments/endpoints", workspace: "studio",
+    label: "Logical endpoints", navGroup: "Model Delivery", showInSidebar: false, allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["deployment-read", "deployment-submit"] }],
+    summary: "Current SQL route assignments.",
+  },
+  {
+    id: "studio-deployment-endpoint", pathPattern: "/studio/deployments/endpoints/:endpointId", workspace: "studio",
+    label: "Logical endpoint", navGroup: "Model Delivery", showInSidebar: false, allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["deployment-read", "deployment-submit"] }],
+    summary: "Read a current assignment and its recorded generation history.",
+  },
+  {
+    id: "studio-deployment", pathPattern: "/studio/deployments/:deploymentId", workspace: "studio",
+    label: "Deployment generation", navGroup: "Model Delivery", showInSidebar: false, allowReturnTo: true,
+    requiredCapabilities: [{ service: "management", anyOf: ["deployment-read", "deployment-submit"] }],
+    summary: "Observe SQL state, audit records and prediction provenance.",
+  },
+  {
     id: "portal-catalog",
     pathPattern: "/portal",
     workspace: "portal",
@@ -435,19 +470,6 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
  * presented as working pages during FE-PR04.
  */
 export const PLANNED_FEATURE_ROUTES: readonly PlannedFeatureRouteDef[] = Object.freeze([
-  {
-    id: "studio-deployments",
-    pathPattern: "/studio/deployments",
-    workspace: "studio",
-    label: "Deployments",
-    navGroup: "Model Delivery",
-    targetWorkPackage: "FE-PR11",
-    owner: "Agent B",
-    requiredCapabilities: [
-      { service: "management", anyOf: ["deployment-read", "deployment-submit"] },
-    ],
-    summary: "Fixed-generation model deployments, routes, and rollbacks.",
-  },
   {
     id: "operations-audit",
     pathPattern: "/operations/audit",
@@ -534,6 +556,15 @@ export const ROUTE_PARAM_VALIDATORS: ReadonlyMap<string, (segment: string) => bo
       }
     },
   ] as const),
+  ["deploymentId", (segment: string) => {
+    if (segment === "endpoints" || segment === "new") return false;
+    try {
+      assertValidDatasetKey(segment);
+      return true;
+    } catch {
+      return false;
+    }
+  }],
   ["builderId", (segment: string): boolean => {
     try {
       assertValidResourceIdentifier(segment, "Builder ID");
