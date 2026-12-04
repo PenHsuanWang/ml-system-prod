@@ -77,7 +77,8 @@ Legacy unbounded `/models`, `/models/{name}/versions`, and `/evaluations` endpoi
 ## 8. Approval History & Deployment Workspace Handoff (FE10-T08)
 
 - Approval history displays each environment separately (`dev`, `staging`, `prod`) without collapsing into one global `Approved` badge, and provides no edit, delete, revoke, or automatic stage-promotion controls.
-- Selecting an approval verifies `model_binding_id`, `binding_digest`, `evaluation_id`, `report_digest`, and the matching `APPROVED_BY_POLICY` evaluation. A confirmed dataset lineage mismatch blocks handoff. Incomplete upstream lineage remains visible as unavailable comparison. Loss of evaluation or approval-history visibility clears the affected handoff selection. Fresh authorized evidence and an explicit selection can restore handoff.
+- Selecting an approval verifies `model_binding_id`, `binding_digest`, `evaluation_id`, `report_digest`, and the matching `APPROVED_BY_POLICY` evaluation. Handoff requires a current authorized lineage response. An authorized incomplete response can support handoff when there is no confirmed dataset digest mismatch. A pending, forbidden, invalid or failed lineage read withholds handoff until fresh authorized lineage is available.
+- Loss of evaluation or approval-history visibility clears the affected selection. A history row with contradictory immutable evidence also clears the selection, even when later pages omit the row. Fresh matching evidence and an explicit selection can restore handoff.
 - Verified approvals emit an immutable 3-reference [RoleHandoffCard](../../frontend/src/shared/ui/RoleHandoffCard.tsx) bundle (`ModelBindingRef`, `EvaluationResultRef`, `ApprovalRecordRef`) with full untruncated identifiers and digests for the future Deployment Workspace (FE-PR11 / B6), without an enabled link to unimplemented B6 or any deployment mutation.
 
 ## 9. Runtime Qualification Prerequisites (Agent C Handoff)

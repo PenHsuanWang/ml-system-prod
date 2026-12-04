@@ -377,7 +377,6 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
             verifiedBindingDigest={verifiedBindingDigest}
             bindingDigestError={bindingDigestError}
             lineage={lineage}
-            lineagePending={lineageRead.view.kind === "loading"}
             evaluationsUnavailable={evaluationsUnavailable}
             reviewReadsCurrent={reviewReadsCurrent}
             selectedEvaluation={selectedEvaluation}

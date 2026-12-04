@@ -60,7 +60,6 @@ export interface ModelApprovalsPanelProps extends DatasetWorkspaceProps {
   readonly verifiedBindingDigest: string | null;
   readonly bindingDigestError: string | null;
   readonly lineage: ModelLineageResponse | null;
-  readonly lineagePending: boolean;
   readonly evaluationsUnavailable: boolean;
   readonly reviewReadsCurrent: () => boolean;
   readonly selectedEvaluation: TrainingEvaluation | null;
@@ -83,7 +82,6 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
     verifiedBindingDigest,
     bindingDigestError,
     lineage,
-    lineagePending,
     evaluationsUnavailable,
     reviewReadsCurrent,
     selectedEvaluation,
@@ -260,12 +258,21 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
     historyPage || approvalsRead.view.kind === "loading" ? "History Readback Pending / Off Loaded Page" :
     "Approval History Readback Unavailable";
 
-  // A failed or pending history read cannot authorize a handoff from retained selection.
   const selectedOnPage = historyPage?.items.find((item) => item.approval_id === selectedApproval?.approval_id);
-  const handoffVerification = selectedApproval && historyPage && !lineagePending
-    ? (selectedOnPage && !matchesApprovalReadback(selectedOnPage, selectedApproval)) ||
-      (selectedApproval.approval_id === createdForThisBinding?.response.approval_id &&
-        !matchesApprovalReadback(selectedApproval, createdForThisBinding.response))
+  const selectionConflicts = selectedApproval !== null && (
+    (selectedOnPage !== undefined && !matchesApprovalReadback(selectedOnPage, selectedApproval)) ||
+    (selectedApproval.approval_id === createdForThisBinding?.response.approval_id &&
+      !matchesApprovalReadback(selectedApproval, createdForThisBinding.response))
+  );
+  useEffect(() => {
+    if (!selectionConflicts) return;
+    // Invalidate the selection even when later pages do not contain the conflicting row.
+    setSelectedApproval((current) => current === selectedApproval ? null : current);
+  }, [selectedApproval, selectionConflicts]);
+
+  // Use only current authorized history and lineage, including incomplete lineage projections.
+  const handoffVerification = selectedApproval && historyPage && lineage
+    ? selectionConflicts
       ? { ok: false as const, reason: "Approval history conflicts with the reviewed immutable approval." }
       : verifyDeploymentHandoffBundle({
         binding,

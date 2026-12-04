@@ -818,13 +818,16 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     expect(findByTestId(activeDom!.container, "approval-review-button")!.disabled).toBe(true);
   });
 
-  it("B5-F01 and F03: invalidates an open approval and handoff when authoritative reads change", async () => {
+  it("B5-F01, F03 and F04-R1: invalidates confirmation and handoff when authoritative reads change", async () => {
     activeDom = installDomWithLocation();
     let posts = 0;
     let lineage: ModelLineageResponse = COMPLETE_LINEAGE;
+    let lineageReadFailed = false;
     let evaluation = EVAL_APPROVED;
     let evaluationStatus = 200;
     let historyStatus = 200;
+    let historyApproval = EXISTING_APPROVAL_STAGING;
+    let historyHasNextPage = false;
     let deniedEvaluationReads = 0;
     let invisibleHistoryReads = 0;
     activeRuntime = await createAuthedRuntime(async (input, init) => {
@@ -834,7 +837,11 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
       if (path.endsWith("/models/ebm-demo")) return jsonRes({ registered_name: "ebm-demo", version_count: 1 });
       if (path.endsWith("/bindings")) return jsonRes({ items: [BINDING_1], limit: 25, offset: 0, next_offset: null });
       if (path.endsWith("/contract")) return jsonRes(EBM_CONTRACT);
-      if (path.endsWith("/lineage")) return jsonRes(lineage);
+      if (path.endsWith("/lineage")) {
+        return lineageReadFailed
+          ? jsonRes({ code: "BAD_REQUEST", message: "Lineage refresh failed", request_id: "r-lineage", retryable: false }, 400)
+          : jsonRes(lineage);
+      }
       if (path.endsWith("/evaluation-results")) {
         if (evaluationStatus !== 200) {
           deniedEvaluationReads += 1;
@@ -855,7 +862,11 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
           invisibleHistoryReads += 1;
           return jsonRes({ code: "NOT_FOUND", message: "Approval history unavailable", request_id: "r-history", retryable: false }, historyStatus);
         }
-        return jsonRes({ items: [EXISTING_APPROVAL_STAGING], limit: 25, offset: 0, next_offset: null });
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return jsonRes({
+          items: offset === 0 ? [historyApproval] : [],
+          limit: 25, offset, next_offset: offset === 0 && historyHasNextPage ? 25 : null,
+        });
       }
       return jsonRes({});
     }, ["ml.model.read", "ml.model.approve"]);
@@ -892,6 +903,9 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     await waitForCondition(() => element("select-evaluation-eval-pass-1") !== null);
     await click("select-evaluation-eval-pass-1");
     await act(async () => activeDom!.setInputValue(element("approval-environment-select")!, "staging"));
+    await waitForCondition(() => element("select-approval-appr-existing-1") !== null);
+    await click("select-approval-appr-existing-1");
+    await waitForCondition(handoff);
     await openReview();
 
     lineage = { ...COMPLETE_LINEAGE, dataset: { ...COMPLETE_LINEAGE.dataset!, content_digest: D_DS_BAD } };
@@ -904,10 +918,15 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     await waitForCondition(() => element("evaluation-dataset-cmp-eval-pass-1")?.textContent.includes("MISMATCH") === true);
     expect(element("confirm-dialog-confirm")).toBeNull();
     expect(posts).toBe(0);
-    await click("select-approval-appr-existing-1");
     await waitForCondition(() => element("deployment-handoff-blocked")?.textContent.includes("conflicts with the authorized model lineage") === true);
     expect(handoff()).toBe(false);
 
+    lineageReadFailed = true;
+    await click("model-lineage-refresh");
+    await waitForCondition(() => element("model-lineage-panel")?.textContent.includes("Read failed") === true);
+    expect(handoff()).toBe(false);
+
+    lineageReadFailed = false;
     lineage = { ...COMPLETE_LINEAGE, status: "incomplete", dataset: null };
     await click("model-lineage-refresh");
     await waitForCondition(handoff);
@@ -939,12 +958,12 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
       }
       return null;
     }
-    const changeEvaluationPage = async (label: string) => {
-      const button = findPageButton(element("model-evaluations-panel")!, label);
+    const changePage = async (section: string, label: string) => {
+      const button = findPageButton(element(section)!, label);
       expect(button).not.toBeNull();
       await act(async () => activeDom!.clickElement(button!));
     };
-    await changeEvaluationPage("Next page");
+    await changePage("model-evaluations-panel", "Next page");
     await waitForCondition(() => element("select-evaluation-eval-fail-2") !== null);
     expect(handoff()).toBe(true);
 
@@ -962,7 +981,7 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     expect(handoff()).toBe(false);
     expect(element("deployment-handoff-blocked")).not.toBeNull();
     await click("select-approval-appr-existing-1");
-    await changeEvaluationPage("First page");
+    await changePage("model-evaluations-panel", "First page");
     await waitForCondition(() => element("select-evaluation-eval-pass-1") !== null);
     expect(handoff()).toBe(false);
     await click("select-approval-appr-existing-1");
@@ -977,6 +996,22 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
 
     historyStatus = 200;
     await click("model-approvals-refresh");
+    await waitForCondition(() => element("select-approval-appr-existing-1") !== null);
+    expect(handoff()).toBe(false);
+    await click("select-approval-appr-existing-1");
+    await waitForCondition(handoff);
+
+    historyHasNextPage = true;
+    historyApproval = { ...EXISTING_APPROVAL_STAGING, environment: "dev" };
+    await click("model-approvals-refresh");
+    await waitForCondition(() => element("model-approvals-table")?.textContent.includes("dev") === true);
+    expect(handoff()).toBe(false);
+    await changePage("model-approval-history-card", "Next page");
+    await waitForCondition(() => element("model-approvals-table")?.textContent.includes("Offset 25") === true);
+    expect(handoff()).toBe(false);
+
+    historyApproval = EXISTING_APPROVAL_STAGING;
+    await changePage("model-approval-history-card", "First page");
     await waitForCondition(() => element("select-approval-appr-existing-1") !== null);
     expect(handoff()).toBe(false);
     await click("select-approval-appr-existing-1");

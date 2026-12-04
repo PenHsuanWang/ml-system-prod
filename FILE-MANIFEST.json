@@ -839,8 +839,8 @@
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
-      "bytes": 16235,
-      "sha256": "2685bd60cfe1b7ca5885080ab2a60047f1577cbfc2736d29a374405d17bd5d6d"
+      "bytes": 16496,
+      "sha256": "575de2cfce2f3753c174f48b8c3a81ca07a4f04bea03b0043d9750db8a6fd98d"
     },
     {
       "path": "docs/frontend/model-service-portal.md",
@@ -1194,13 +1194,13 @@
     },
     {
       "path": "frontend/src/features/model-registry/ModelApprovalsPanel.tsx",
-      "bytes": 26346,
-      "sha256": "34addbc2e10e7651f7f05b65dc61f416441c7f23d71b8f511bb8e9fb81970261"
+      "bytes": 26665,
+      "sha256": "e15b241c1baabb1fb2fc39eca5ddd022833419d6f8d47113f3d5779f2e2f8d49"
     },
     {
       "path": "frontend/src/features/model-registry/ModelBindingDetail.tsx",
-      "bytes": 15871,
-      "sha256": "4eed9e011324ffa7048bc4850dde9fd42cdbb6e9083bde57a3fac6f1f0edd5e8"
+      "bytes": 15806,
+      "sha256": "9b192cb917254e7e47d956534d8d8a0d1f19ef30c187efeffa7cd504b6e635a0"
     },
     {
       "path": "frontend/src/features/model-registry/ModelContractPanel.tsx",
@@ -1564,8 +1564,8 @@
     },
     {
       "path": "frontend/tests/modelGovernanceUI.test.tsx",
-      "bytes": 62369,
-      "sha256": "61f5ab6bf68d2018fea0087f3693fea6130db572784f05e39392ab1e1c9cb4ad"
+      "bytes": 64051,
+      "sha256": "76ba2477b12a3724e5b71719482c6815fc08b65085800adcff16357e9b88e2ee"
     },
     {
       "path": "frontend/tests/mutationAndHandoff.test.tsx",
