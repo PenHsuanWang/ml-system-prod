@@ -814,8 +814,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 21016,
-      "sha256": "c1fbf1e36fad04e7f3f769ae05cacf0f340ac289b21b8b599e5cc3f057d9a6a3"
+      "bytes": 22216,
+      "sha256": "c79dbb09a1435197d3f125423022c09adf2f5a2e6f43c40d74cd3b1c746cc3c4"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -1084,13 +1084,13 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 33478,
-      "sha256": "47186ca41a32c7d9f723915a9691d9da3419e5b5d6febb882cb3f193a2023406"
+      "bytes": 33631,
+      "sha256": "b4c780fc2a88b202a4ecb0f5b6d840649eb2abf8552c45031d0a896e048c46d8"
     },
     {
       "path": "frontend/src/app/CapabilitiesContext.tsx",
-      "bytes": 5609,
-      "sha256": "fdeda9c0f274a5c311d7664e8f9ed39100b997e4ceada3405f83c1ce2017d522"
+      "bytes": 5730,
+      "sha256": "b56154571dc904629164843f8b45f248e0609a0c6256aea7186f5890f2faa550"
     },
     {
       "path": "frontend/src/app/routeGuard.ts",
@@ -1379,8 +1379,8 @@
     },
     {
       "path": "frontend/src/shared/capabilities/capabilities.ts",
-      "bytes": 4310,
-      "sha256": "a01829303893c4501ea51bf611b07e6b807608e0295dd6404464e016998fd934"
+      "bytes": 5110,
+      "sha256": "240de43c981bb10d0517429b93c64097f3045684d148f60f459f7b948d92c1f9"
     },
     {
       "path": "frontend/src/shared/diagnostics/diagnostics.ts",
@@ -1611,6 +1611,11 @@
       "path": "frontend/tests/mutationAndHandoff.test.tsx",
       "bytes": 42555,
       "sha256": "8732a204a3935c3bec533353f79dcc9f9de83da24f1bd34c9175ec2038cab80e"
+    },
+    {
+      "path": "frontend/tests/mvpWorkflowIntegration.test.tsx",
+      "bytes": 32621,
+      "sha256": "d4c6e48d3ac9bc11d243927589b4907d8db98a101505b95078aa432b50ab2228"
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",

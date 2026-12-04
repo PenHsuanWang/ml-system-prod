@@ -56,6 +56,7 @@ import {
   type AuthNavigationSnapshot,
 } from "../shared/auth/authNavigation";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
+import { hasCapabilityGrant } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
 import {
   AppShell,
@@ -198,7 +199,8 @@ function AuthenticatedShellView(props: {
       // backend check so unmounted optional profile (404/503) stays distinct from 403.
       if (
         match.route.id === "studio-catalog" &&
-        capabilities.management.status === "available"
+        capabilities.management.status === "available" &&
+        hasCapabilityGrant("catalog", session.principal?.permissions ?? [])
       ) {
         return (
           <CatalogExplorerPage

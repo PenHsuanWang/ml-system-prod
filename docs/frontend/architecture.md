@@ -13,7 +13,7 @@ flowchart TB
   Browser["Browser (Single SPA)"] --> Router["History Router (router.tsx)"]
   Router --> AuthGate{"Authenticated Session?"}
   AuthGate -- "No" --> LoginShell["Unauthenticated Sign-In Shell + Service Discovery"]
-  AuthGate -- "Yes (Epoch-keyed QueryClientProvider)" --> Caps["CapabilitiesProvider (Management + Gateway independent)"]
+  AuthGate -- "Yes (Epoch-keyed QueryClientProvider)" --> Caps["CapabilitiesProvider (independent services and current principal grants)"]
   Caps --> Shell["AppShell (Header, WorkspaceSwitcher, Sidebar, Breadcrumb)"]
   Shell --> Guard{"matchApplicationRoute + evaluateRouteAccess"}
   Guard -- "Allow: Management Studio" --> Studio["Overview, Data Discovery & Ingestion, Dataset Workspace, Training, Registry, Deployments"]
@@ -61,7 +61,6 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
-- **Management Studio (FE-PR11):** `/studio/deployments`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
@@ -70,6 +69,7 @@ Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fak
 Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesContext.tsx) and [routeGuard.ts](../../frontend/src/app/routeGuard.ts):
 
 - Management (`GET /mgmt/api/v1/platform/capabilities`) and Prediction Gateway (`GET /gateway/api/v1/platform/capabilities`) are queried independently under the single active session epoch.
+- Known capability advertisements are intersected with the current principal’s grants. A principal refresh can withhold an action while the corresponding service advertisement is still cached. The Management API and Prediction Gateway continue to authorize their own operations.
 - All 8 capability states (`idle`, `loading`, `available`, `empty`, `forbidden`, `unavailable`, `unsupported`, `invalid`) are preserved without collapsing `unavailable` into `empty` or `forbidden`.
 - Workspace switcher availability honors `evaluateWorkspaceAvailability()`: inaccessible workspaces (`accessible: false`, e.g., Portal for Management-only accounts or an unavailable/forbidden service) render as non-navigable `aria-disabled="true"` status indicators while direct URL navigation remains guarded by `evaluateRouteAccess`.
 - Prediction-only users (`ml.predict`) with `management.status === "empty"` remain able to navigate directly to `/portal` and `/portal/endpoints/:endpointId`; on Management Studio Overview, dataset reads are gated by the `dataset-read` capability while owner-based Training Job reads remain available without requiring `training` submission capability.
@@ -130,3 +130,10 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 - **Implemented in FE-PR10:** [Model Registry & Governance](model-registry-governance.md) with immutable binding discovery, contract/lineage/evaluation inspection, explicit non-idempotent approval & recovery, and immutable Deployment Workspace handoff.
 - **Implemented in FE-PR08:** [Dataset Workspace](dataset-workspace.md) with explicit build admission and immutable training handoff.
 - **Deferred to M3 (Agent B):** Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+
+
+### Integrated frontend acceptance (A4)
+
+The [mounted MVP regression](../../frontend/tests/mvpWorkflowIntegration.test.tsx) exercises one synthetic identity chain from published snapshots through dataset build, training, model approval, deployment, and explicit Portal prediction. It checks fresh readback across workspace boundaries, current permissions, and request counts at each explicit confirmation.
+
+Agent C can use the [public HTTP lifecycle runner](../ebm-public-api-acceptance.md) for separate C2 evidence, then drive the same chain through the browser against disposable services for C3. Keep the exact snapshot manifests, dataset version and digest, training job and binding, evaluation and approval, deployment generation, and prediction provenance in the acceptance record. C4 qualifies those contracts on the enrolled enterprise Kubernetes deployment. The controlled development bundle and mounted responses are frontend engineering evidence.
