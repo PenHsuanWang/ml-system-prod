@@ -65,6 +65,12 @@ python -m scripts.run_ebm_full_browser_e2e --report "$PRIVATE_EVIDENCE/c3.json" 
 
 Retain each exit status and report. C1 verifies browser foundation, C2 uses the public HTTP lifecycle, and C3 performs one browser-driven File Batch lifecycle with independent readbacks. Run C3 again using a fresh project and report to demonstrate repeatability. The repository Minikube governed lifecycle applies to L1 reference Kubernetes. [C1](../frontend/browser-integration-spike.md) · [C2](../ebm-public-api-acceptance.md) · [C3](../frontend/full-browser-lifecycle-acceptance.md) · [Reference Kubernetes](kubernetes-acceptance.md)
 
+The C4b follow-up corrects a one-time MLflow terminal read in the reference Kubernetes fixture.
+The historical combined mismatch receipt did not distinguish pending remote terminal
+synchronization from a wrong registered-version origin. Use the bounded read-only terminal
+check and its separate codes when rerunning the gate. [MLflow terminal synchronization](kubernetes-acceptance.md#mlflow-terminal-synchronization)
+
+
 ## Enroll and qualify L2 or L3
 
 Before connecting to an enrolled site, get approval for the exact Kubernetes context, cluster and disposable namespace UIDs, dedicated claim UID, release, images, principals, dependency scope, test duration and cleanup or retention plan. Record verified observed identities in the private site record. Only the authorized administrator labels the dedicated namespace `ml-system/production-qualification=disposable`. Keep `qualification.json`, the site files and prepared outputs under the documented private `var/` paths.

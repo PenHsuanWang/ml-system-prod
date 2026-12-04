@@ -13,6 +13,7 @@ from scripts import verify_k8s_acceptance as runner
 from scripts.k8s_acceptance_contract import (
     CHECKS,
     LINEAGE_DIAGNOSTIC,
+    LINEAGE_PHASES,
     TRAINING_CHECKS,
     validate,
     validate_checkpoint,
@@ -161,9 +162,22 @@ def complete_report():
                 for i in range(7)
             ],
         },
+        "ebm_lineage": {
+            "binding_id": "binding-3",
+            "producer_job_id": "3",
+            "run_id": "f" * 32,
+            "version": "1",
+            "manifest_digest": "d" * 64,
+            "initial_run_status": "RUNNING",
+            "run_status": "FINISHED",
+            "terminal_elapsed_ms": 1250,
+            "finish_state": "DONE",
+        },
+        "ebm_lineage_completed_phases": [*LINEAGE_PHASES, "lineage.producer_job"],
         "jobs": [
             {
                 "job_id": str(i),
+                "binding_id": f"binding-{i}",
                 "state": "SUCCEEDED",
                 "attempt_count": 1,
                 "stop_confirmed": True,
@@ -215,6 +229,70 @@ def test_partial_mixed_or_unconfirmed_evidence_cannot_pass(fault):
         report["jobs"][1]["job_id"] = report["jobs"][0]["job_id"]
     with pytest.raises(ValueError):
         validate(report)
+
+
+@pytest.mark.parametrize("fault", ["terminal", "missing_evidence", "binding", "phase", "blocked"])
+def test_ebm_terminal_evidence_is_required_for_success(fault):
+    report = complete_report()
+    if fault == "terminal":
+        report["ebm_lineage"]["run_status"] = "RUNNING"
+    elif fault == "missing_evidence":
+        del report["ebm_lineage"]["terminal_elapsed_ms"]
+    elif fault == "binding":
+        report["ebm_lineage"]["binding_id"] = "unrelated"
+    elif fault == "blocked":
+        report["ebm_lineage"]["finish_state"] = "BLOCKED"
+    else:
+        report["ebm_lineage_completed_phases"].remove("lineage.terminal_sync")
+    with pytest.raises(ValueError, match="EBM lineage"):
+        validate(report)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_terminal_failure_receipt_preserves_bounded_metadata_and_legacy_identity(tmp_path, legacy):
+    progress = {"scenario": CHECKS[9], "operation": "lineage", "phase": "operator.invoke"}
+    phase = "lineage.run_identity" if legacy else "lineage.terminal_sync"
+    code = "TRACKER_LINEAGE_MISMATCH" if legacy else "TRACKER_TERMINAL_SYNC_TIMEOUT"
+    marker = {
+        "phase": phase,
+        "error_code": code,
+        "exception_category": "validation" if legacy else "timeout",
+        "initial_run_status": "RUNNING",
+        "run_status": "https://private.example/secret",
+        "finish_state": "https://private.example/secret",
+        "terminal_elapsed_ms": 75000,
+    }
+    failure = subprocess.CalledProcessError(
+        1, ["exec"], stderr=LINEAGE_DIAGNOSTIC + json.dumps(marker)
+    )
+    runner.write_failure(tmp_path, progress, failure)
+    data = json.loads((tmp_path / "failure.json").read_text())
+    assert data["phase"] == phase
+    assert data["error_code"] == code
+    assert data["initial_run_status"] == "RUNNING"
+    assert data["terminal_elapsed_ms"] == 75000
+    assert "run_status" not in data
+    assert "finish_state" not in data
+    phases = data["completed_phases"]
+    assert ("tracking.run_lookup" if legacy else "lineage.run_identity") in phases
+
+
+def test_blocked_finish_obligation_receipt_keeps_safe_state(tmp_path):
+    progress = {"scenario": CHECKS[9], "operation": "lineage", "phase": "operator.invoke"}
+    marker = {
+        "phase": "lineage.finish_obligation",
+        "error_code": "TRACKER_TERMINAL_SYNC_BLOCKED",
+        "exception_category": "validation",
+        "run_status": "FINISHED",
+        "finish_state": "BLOCKED",
+    }
+    failure = subprocess.CalledProcessError(
+        1, ["exec"], stderr=LINEAGE_DIAGNOSTIC + json.dumps(marker)
+    )
+    runner.write_failure(tmp_path, progress, failure)
+    result = json.loads((tmp_path / "failure.json").read_text())
+    assert all(result[key] == value for key, value in marker.items())
+    assert result["completed_phases"][-1] == "lineage.bundle_dataset_digest"
 
 
 @pytest.mark.parametrize("failure", ["premature_ack", "wrong_command", "no_durable_deferral"])

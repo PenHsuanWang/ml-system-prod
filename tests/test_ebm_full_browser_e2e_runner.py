@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -414,6 +415,13 @@ def test_cleanup_after_stack_initialization_failure_preserves_original_report(
         assert path.parent == tmp_path
         raise OSError(errno.EACCES, "private-owned-path")
 
+    # Exercise the cleanup branch independently of the host and checkout.
+    monkeypatch.setattr(runner, "ROOT", tmp_path / "checkout")
+    monkeypatch.setattr(runner.os, "getuid", lambda: 1000)
+    monkeypatch.setattr(runner, "source_revision", lambda: "a" * 40)
+    monkeypatch.setattr(
+        runner.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0)
+    )
     monkeypatch.setattr(runner, "Stack", fail_init)
     monkeypatch.setattr(runner.shutil, "rmtree", fail_cleanup)
     monkeypatch.setattr("sys.argv", ["runner", "--check-config", "--report", str(report)])

@@ -100,6 +100,35 @@ HTTP status or explicit retry classification when available. An
 `operator.invoke` failure without a lineage marker means the runner could
 not establish that the fixture entered the lineage operation.
 
+## MLflow terminal synchronization
+
+The EBM lineage check verifies the binding's exact registered version and run before approval.
+SQL commits `SUCCEEDED`, immutable binding and evaluation, and a durable FINISH obligation
+together. Control's tracking lane owns reconciliation after that commit. A healthy run can still
+be `RUNNING` when the verifier starts.
+
+The Kubernetes fixture reads the exact registered version using the attempt-scoped
+MLflow lookup, then independently observes the same active run. It requires `FINISHED`
+within 75 seconds, an observation window that covers the existing 60-second synchronization
+lease and a bounded read with scheduling margin. The existing transport caps each read to the
+remaining window or its 12-second process limit, whichever is shorter, and disables SDK retries.
+The fixture permits one retry after a transient read, without restarting the observation window.
+A contradictory identity, missing lineage, conflicting terminal state or authorization rejection
+ends verification immediately. The verifier performs only reads and still materializes and verifies
+the exact artifact and dataset lineage before proceeding.
+The final read also verifies the exact attempt's SQL FINISH obligation. A `BLOCKED`
+obligation stops acceptance even if MLflow reports `FINISHED`. A verified `PENDING`
+obligation can briefly overlap remote `FINISHED` before Control records `DONE`.
+
+New receipts distinguish `TRACKER_TERMINAL_SYNC_TIMEOUT`, `TRACKER_TERMINAL_STATE_CONFLICT`,
+`TRACKER_TERMINAL_SYNC_BLOCKED`, `TRACKER_RUN_IDENTITY_MISMATCH` and
+`TRACKER_VERSION_RUN_MISMATCH`. They include allowlisted run and obligation states and
+bounded elapsed time where available. A terminal timeout means the fixture did
+not confirm `FINISHED` within the window. Inspect Control's durable synchronization evidence and
+tracking dependency health to establish why. The historical `TRACKER_LINEAGE_MISMATCH` receipt
+remains readable and does not identify which old predicate failed.
+
+
 ## Independent Compose regression and CI
 
 The `Kubernetes governed acceptance` workflow builds pinned runtime/tools and
