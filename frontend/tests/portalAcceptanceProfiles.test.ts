@@ -11,7 +11,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -128,6 +129,34 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(spec).not.toMatch(/\btest\.skip\s*\(/);
     expect(spec).toContain('fixture("DEPLOYMENT_MVP_SECONDARY_HANDOFF")');
   }, 15_000);
+
+  it("selects only the full lifecycle spec and keeps it out of every existing profile", () => {
+    const c3 = listPlaywrightTests("full-lifecycle-mvp");
+    expect(c3).toContain("C3 full EBM lifecycle");
+    expect(c3).toContain("Total: 1 test in 1 file");
+    for (const profile of ["m1", "ebm-mvp", "all", "ingestion-mvp", "dataset-build-mvp",
+      "training-mvp", "model-governance-mvp", "deployment-mvp"]) {
+      expect(listPlaywrightTests(profile)).not.toContain("full-lifecycle-qualification.spec.ts");
+    }
+  }, 30_000);
+
+  it("rejects missing C3 fixture enrollment before launching Chromium", () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, PLAYWRIGHT_E2E_PROFILE: "full-lifecycle-mvp" };
+    const output = mkdtempSync(resolve(tmpdir(), "c3-missing-fixture."));
+    delete env["C3_BROWSER_FIXTURE"];
+    delete env["PLAYWRIGHT_JSON_OUTPUT"];
+    try {
+      execFileSync(PLAYWRIGHT_BIN, ["test", "--reporter=line", "--output", output], {
+        cwd: FRONTEND_DIR, env, encoding: "utf-8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      throw new Error("Missing enrollment passed");
+    } catch (error) {
+      expect(error).toMatchObject({ status: 1, stdout: expect.stringContaining("C3_BROWSER_FIXTURE is required") });
+      expect((error as { stdout: string }).stdout).not.toContain("skipped");
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {
     expect(() => listPlaywrightTests("unsupported-profile")).toThrow();

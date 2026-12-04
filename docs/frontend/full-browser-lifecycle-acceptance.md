@@ -1,0 +1,88 @@
+# C3 integrated browser lifecycle acceptance
+
+C3 runs the shipped SPA in Chromium through the read-only Nginx container. Management and Prediction Gateway use their separate same-origin proxies. The test generates one EBM resource chain in a disposable Compose project. It uses real bundled PostgreSQL, RabbitMQ, Redis, MongoDB, MinIO, MLflow, ingestion and dataset workers, the training supervisor, Control and Serving.
+
+The existing A4 mounted suite checks the browser application's behavior with controlled responses. C1 exercises the Compose browser foundation. C2 exercises the public HTTP lifecycle directly. C3 drives lifecycle mutations through the rendered application and adds independent HTTP and artifact readback. Each result has its own scope.
+
+## Prepare the host
+
+Use a clean Linux checkout at the candidate SHA, as an unprivileged user. Use an authorized local Docker daemon with Compose support for `!reset` and `!override`, Node.js 22.12 or newer, the repository Python environment with MLflow, and Chromium. Reserve loopback ports for Web and MLflow. Inspect host and Docker CPU, memory, swap, free storage and other workloads. Each full run uses one Playwright worker and trains the two models sequentially.
+
+Install the frontend dependencies using the committed lockfile and install Chromium if the host has no approved executable.
+
+```sh
+cd frontend
+npm ci --no-audit --no-fund
+npx playwright install chromium
+cd ..
+umask 077
+evidence_dir="$(mktemp -d /tmp/ebm-acceptance.XXXXXXXX)"
+```
+
+Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` if using an installed host Chromium. Keep the evidence directory private and outside the checkout. Commands create new report files exclusively. Use a fresh output name for each attempt.
+
+## C1 and C2 prerequisites
+
+Execute sequentially. Retain the exact candidate revision and runtime result for each.
+
+```sh
+python scripts/run_frontend_compose_e2e.py \
+  --port 18080 --report-json "$evidence_dir/c1-report.json"
+python -m scripts.run_ebm_public_api_e2e \
+  --check-config --report "$evidence_dir/c2-config.json"
+python -m scripts.run_ebm_public_api_e2e \
+  --report "$evidence_dir/c2-report.json" \
+  --management-port 18010 --gateway-port 18011 --mlflow-port 18012
+```
+
+A C2 configuration result leaves runtime scenarios at `NOT_RUN`. A C2 runtime prerequisite needs all S01–S20 on the candidate.
+
+## Run C3
+
+```sh
+python -m scripts.run_ebm_full_browser_e2e \
+  --check-config --report "$evidence_dir/c3-config.json"
+python -m scripts.run_ebm_full_browser_e2e \
+  --port 18080 --mlflow-port 18012 --report "$evidence_dir/c3-run.json"
+```
+
+For repeatability, run the same command again with a fresh report path and compare the independently allocated resource identities. The runner creates a unique Compose project, env file, readonly source inbox mount and shared runtime. The rendered model check pins both published loopback ports, writable dataset and execution mounts, the dataset worker's read-only snapshot mount, Nginx upstreams and runtime OpenAPI prefixes. C3 uses the standard frontend overlay and a test-only one-hour Identity lifetime for its bounded multi-role session.
+
+`--check-config` renders without starting containers. A valid configuration exits 0 with runtime `NOT_RUN`. A full run exits 0 only after the browser case, independent verification, negative probes and cleanup. Exit 1 records a failed execution and exit 2 records a blocked prerequisite. The browser case has a 32-minute deadline and no automatic retry. It uses the application's bounded observation controls, including explicit Resume.
+
+The test profile is intentionally isolated.
+
+```sh
+cd frontend
+PLAYWRIGHT_E2E_PROFILE=full-lifecycle-mvp npm run test:e2e -- --list
+```
+
+Listing only verifies selection. Execution requires the runner's private `C3_BROWSER_FIXTURE` enrollment. It fails before launching Chromium when enrollment is missing. Existing `all` selects M1 plus EBM Portal. Traces, screenshots and videos are disabled by default.
+
+## Fixture ownership and scenario sequence
+
+The runner reuses the C2 ten-Lot synthetic fixture, with 280 FDC traces and 20 wafer targets. It enrolls the approved File Batch versions and a dedicated dataset-worker Mongo read identity. A producer with ingestion, dataset, training and model-read permissions creates both snapshots and builds `ebm-dataset-builder@1.0.0` with the fixture split seed. The dataset uses per-sample shape `[7,4,9,31]`. Independent artifact verification confirms the leading sample dimension, receipt bytes and distinct train, validation and test Lot splits.
+
+The producer trains with `ebm_poc_replay_v1@1.0.0` and `cpu-ebm-v1` using the same C2 model parameters and evaluation policy. A separate reviewer reads the binding, lineage and actual recorded evaluation. A private file rendezvous requests independent read-only verification of the exact dataset, admitted job, MLflow model version, immutable model bundle and evaluation report digest before browser approval. The browser stops at the actual policy decision unless it is `APPROVED_BY_POLICY`.
+
+The reviewer explicitly approves for `dev`. The runner independently reads the approval and uses the C2 operator command for technical Prediction Contract publication on that exact binding. This is the only mid-lifecycle operator write. It uses a separate rendezvous and records the contract digest, usage revision and binding identity. The runner prepares sources and principals only before the browser starts. It does not seed published snapshots, a dataset, a model, an approval or a deployment.
+
+The deployment operator holds model-read and deployment permissions. The operator verifies the exact governance handoff and explicitly creates the initial rollout. The prediction-only principal independently discovers the assigned endpoint and uses the published EBM spectrogram example through the Prediction Playground. The test compares actual response provenance to the browser's SQL route readback and Gateway discovery. It verifies finite EBM outputs within the published contract.
+
+A second training and approval produces a distinct registered version of the same model. A reviewed replacement, retirement/release check and historical rollback create two more generations. The same endpoint receives a real prediction on each active generation. Independent readback verifies exact assignments, creation audits and unchanged fixed identities after retirement.
+
+The browser also tests invalid snapshot evidence, invalid prediction input, Stop and Resume without backend cancellation, explicit write counts, and logout. Separately labeled direct HTTP probes test the predictor's Management denial, cross-tenant endpoint visibility, role-specific write denial, missing snapshot visibility, invalid tensor and pad order, and Nginx's oversized prediction request boundary.
+
+## Evidence and cleanup
+
+The private JSON report contains stage status, exact Git revision, fixture and profile, effective Compose checks, runtime image IDs, contract provenance and digests, resource limits, sampled memory peaks and container exits, selected HTTP status and correlation IDs, and the allowlisted immutable resource chain. It separates browser responses, independent public API readback, read-only artifact verification and operator publication. Sampled peaks describe observed measurements. An offline integrity check and the bundle's stated provenance remain separate from verified release provenance.
+
+The failure report includes a sanitized error code and the last recorded browser stage when available. Browser acknowledgement, persisted lifecycle state, SQL assignment, Gateway discovery and actual inference have separate evidence. A successful inference establishes the provenance of that request.
+
+On failure or interrupt the runner closes its owned browser process and stops only the uniquely named Compose project. It verifies that project-labeled containers, networks and volumes are gone before removing its private runtime. If cleanup fails, keep the mounted files and run the argument array in `cleanup_compose_arguments` with `down --volumes --remove-orphans` appended, on the same host and project. Retain sanitized reports only. Keep raw Playwright output, credentials and tokens out of issue trackers and Git.
+
+## Enterprise handoff
+
+C4 needs the target Kubernetes environment, actual external Databricks and MLflow, self-managed RabbitMQ, deployment-site storage and persistence, network and identity enrollment, measured resource limits, and an enterprise lifecycle with recovery evidence. The bundled File Batch fixture establishes no connectivity to those services.
+
+See [C1 browser foundation](browser-integration-spike.md), [C2 public HTTP acceptance](../ebm-public-api-acceptance.md), and [Deployment & Requalification](deployment-requalification.md).
