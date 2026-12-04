@@ -21,6 +21,7 @@ const executablePath =
  * - `dataset-build-mvp`: FE-PR08 real HTTP build using separately enrolled published snapshots.
  * - `training-mvp`: FE-PR09 real EBM training with an enrolled immutable dataset.
  * - `model-governance-mvp`: FE-PR10 real EBM model registry inspection, approval, and handoff.
+ * - `deployment-mvp`: FE-PR11 real EBM rollout, replacement, rollback, and prediction.
  */
 const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
 const INGESTION_SPEC_PATTERN = /data-ingestion-qualification\.spec\.ts$/;
@@ -31,6 +32,8 @@ const TRAINING_SPEC_PATTERN = /training-qualification\.spec\.ts$/;
 
 const MODEL_GOVERNANCE_SPEC_PATTERN = /model-governance-qualification\.spec\.ts$/;
 
+const DEPLOYMENT_SPEC_PATTERN = /deployment-qualification\.spec\.ts$/;
+
 type AcceptanceProfile =
   | "m1"
   | "ebm-mvp"
@@ -38,7 +41,8 @@ type AcceptanceProfile =
   | "ingestion-mvp"
   | "dataset-build-mvp"
   | "training-mvp"
-  | "model-governance-mvp";
+  | "model-governance-mvp"
+  | "deployment-mvp";
 
 function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
   const normalized = (raw ?? "m1").trim().toLowerCase();
@@ -49,12 +53,13 @@ function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
     normalized === "ingestion-mvp" ||
     normalized === "dataset-build-mvp" ||
     normalized === "training-mvp" ||
-    normalized === "model-governance-mvp"
+    normalized === "model-governance-mvp" ||
+    normalized === "deployment-mvp"
   ) {
     return normalized;
   }
   throw new Error(
-    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', or 'model-governance-mvp'.`,
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', 'model-governance-mvp', or 'deployment-mvp'.`,
   );
 }
 
@@ -68,6 +73,7 @@ const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
     DATASET_SPEC_PATTERN,
     TRAINING_SPEC_PATTERN,
     MODEL_GOVERNANCE_SPEC_PATTERN,
+    DEPLOYMENT_SPEC_PATTERN,
   ],
   use: { browserName: "chromium" },
 };
@@ -102,6 +108,12 @@ const MODEL_GOVERNANCE_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[nu
   use: { browserName: "chromium" },
 };
 
+const DEPLOYMENT_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
+  name: "deployment-mvp",
+  testMatch: [DEPLOYMENT_SPEC_PATTERN],
+  use: { browserName: "chromium" },
+};
+
 const profiles = {
   m1: [M1_PROJECT],
   "ebm-mvp": [EBM_PROJECT],
@@ -109,6 +121,7 @@ const profiles = {
   "dataset-build-mvp": [DATASET_PROJECT],
   "training-mvp": [TRAINING_PROJECT],
   "model-governance-mvp": [MODEL_GOVERNANCE_PROJECT],
+  "deployment-mvp": [DEPLOYMENT_PROJECT],
   all: [M1_PROJECT, EBM_PROJECT],
 };
 

@@ -17,6 +17,7 @@ import {
 import {
   assertValidCatalogIdentifier,
   assertValidDatasetKey,
+  assertValidEndpointId,
   assertValidJobId,
   assertValidModelName,
   assertValidResourceIdentifier,
@@ -125,6 +126,13 @@ export type ModelLineageResponse = ManagementComponents["schemas"]["ModelLineage
 export type ModelTrainingOrigin = ManagementComponents["schemas"]["TrainingOrigin"];
 export type ModelDatasetOrigin = ManagementComponents["schemas"]["DatasetOrigin"];
 export type ModelEvaluationPageResponse = ManagementComponents["schemas"]["MetadataPage_EvaluationRecord_"];
+export type DeploymentRecord = ManagementComponents["schemas"]["DeploymentRecord"];
+export type DeploymentDetail = ManagementComponents["schemas"]["DeploymentDetailResponse"];
+export type ManagementEndpoint = ManagementComponents["schemas"]["EndpointRecord"];
+export type DeploymentEvent = ManagementComponents["schemas"]["DeploymentEvent"];
+export type DeploymentAccepted = ManagementComponents["schemas"]["DeploymentAcceptedResponse"];
+export type DeploymentRequest = ManagementComponents["schemas"]["DeploymentRequest"];
+
 export type ModelApprovalRecord = ManagementComponents["schemas"]["ApprovalRecord"];
 export type ModelApprovalPageResponse = ManagementComponents["schemas"]["MetadataPage_ApprovalRecord_"];
 export type ModelApprovalRequest = ManagementComponents["schemas"]["ApprovalRequest"];
@@ -665,6 +673,65 @@ export class ManagementApiClient {
     return this.getManagementResource<TrainingSchemas["MetadataPage_EvaluationRecord_"]>(
       `/api/v1/model_registry/bindings/${assertValidDatasetKey(bindingId)}/evaluation-results`,
       options, datasetPageSearch({ offset }),
+    );
+  }
+
+  listDeployments(
+    params: Pick<DatasetPageParams, "limit" | "offset"> & {
+      endpoint_id?: string; state?: DeploymentRecord["state"]; environment?: DeploymentRecord["environment"];
+    } = {},
+    options: RequestOptions = {},
+  ) {
+    const search = governancePageSearch(params);
+    if (params.endpoint_id) search.set("endpoint_id", assertValidEndpointId(params.endpoint_id));
+    if (params.state) search.set("state", params.state);
+    if (params.environment) search.set("environment", params.environment);
+    return this.getManagementResource<ManagementComponents["schemas"]["MetadataPage_DeploymentRecord_"]>(
+      "/api/v1/deployments", options, search,
+    );
+  }
+
+  getDeployment(id: string, options: RequestOptions = {}) {
+    return this.getManagementResource<DeploymentDetail>(
+      `/api/v1/deployments/${assertValidDatasetKey(id)}`, options,
+    );
+  }
+
+  listDeploymentEndpoints(offset: number, options: RequestOptions = {}) {
+    return this.getManagementResource<ManagementComponents["schemas"]["MetadataPage_EndpointRecord_"]>(
+      "/api/v1/deployments/endpoints", options, governancePageSearch({ offset }),
+    );
+  }
+
+  getDeploymentEndpoint(id: string, options: RequestOptions = {}) {
+    return this.getManagementResource<ManagementEndpoint>(
+      `/api/v1/deployments/endpoints/${assertValidEndpointId(id)}`, options,
+    );
+  }
+
+  listDeploymentHistory(id: string, offset: number, options: RequestOptions = {}) {
+    return this.getManagementResource<ManagementComponents["schemas"]["MetadataPage_DeploymentRecord_"]>(
+      `/api/v1/deployments/endpoints/${assertValidEndpointId(id)}/history`, options, governancePageSearch({ offset }),
+    );
+  }
+
+  listDeploymentEvents(id: string, offset: number, options: RequestOptions = {}) {
+    return this.getManagementResource<ManagementComponents["schemas"]["MetadataPage_DeploymentEvent_"]>(
+      `/api/v1/deployments/${assertValidDatasetKey(id)}/events`, options, governancePageSearch({ offset }),
+    );
+  }
+
+  deploy(body: DeploymentRequest, options: RequestOptions = {}) {
+    return this.authorizedRequest<DeploymentAccepted>(
+      resolveOperationUrl("management", "/api/v1/deployments", this.config, this.origin),
+      { method: "POST", body: JSON.stringify(body), ...options },
+    );
+  }
+
+  rollbackDeployment(id: string, options: RequestOptions = {}) {
+    return this.authorizedRequest<DeploymentAccepted>(
+      resolveOperationUrl("management", `/api/v1/deployments/${assertValidDatasetKey(id)}/rollback`, this.config, this.origin),
+      { method: "POST", ...options },
     );
   }
 

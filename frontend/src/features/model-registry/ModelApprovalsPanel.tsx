@@ -630,8 +630,11 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
             <RoleHandoffCard
               title="Deployment Workspace Handoff (FE-PR11 / B6)"
               targetRoleLabel="Deployment & Requalification Workspace (FE-PR11 / B6)"
-              nextStepDescription="Copy these verified immutable references (model binding, persisted evaluation, and environment-specific approval) for future Deployment Workspace (B6). B6 owns explicit logical endpoint selection, deployment qualification, and route activation. An approval does not guarantee runtime readiness or automatically submit deployment."
+              nextStepDescription="Copy these verified immutable references, then paste them in the Deployment Workspace to review the rollout. Management verifies eligibility and controls route activation."
               resources={handoffVerification.resources}
+              {...(session.principal?.permissions.some(permission => permission === "ml:deploy" || permission === "ml.deploy") ? {
+                destinationUrl: "/studio/deployments/new", destinationLabel: "Open Deployment Workspace",
+              } : {})}
               testId="model-deployment-handoff"
             />
           ) : (

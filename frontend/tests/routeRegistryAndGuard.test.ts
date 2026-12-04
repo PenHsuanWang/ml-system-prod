@@ -103,10 +103,10 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     expect(matchApplicationRoute("/portal/endpoints/..").kind).toBe("not_found");
 
     // Planned M3 routes are explicitly classified as planned (never fake implemented pages)
-    const plannedDeployments = matchApplicationRoute("/studio/deployments");
+    const plannedDeployments = matchApplicationRoute("/operations/audit");
     expect(plannedDeployments.kind).toBe("planned");
     if (plannedDeployments.kind === "planned") {
-      expect(plannedDeployments.route.targetWorkPackage).toBe("FE-PR11");
+      expect(plannedDeployments.route.targetWorkPackage).toBe("FE-PR12");
       expect(plannedDeployments.route.owner).toBe("Agent B");
     }
 
@@ -242,7 +242,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     }
 
     for (const rejected of [
-      "/studio/deployments", // planned, not yet implemented
+      "/operations/audit", // planned, not yet implemented
       "/studio/models/bad%2Fbinding",
       "/studio/training/jobs/job%2Fone",
       "/studio/training/recipes/recipe/versions/..",
@@ -272,7 +272,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     });
 
     // Unimplemented/planned route on active URL -> login replaces with '/'
-    expect(resolvePostLoginDestination(null, "/studio/deployments", undefined, ORIGIN)).toEqual({
+    expect(resolvePostLoginDestination(null, "/operations/audit", undefined, ORIGIN)).toEqual({
       target: DEFAULT_UI_FALLBACK_ROUTE,
       shouldNavigate: true,
       restoredRoute: null,
@@ -517,6 +517,7 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
         if (paramName === "buildJobId") return "build-123";
         if (paramName === "recipeId") return "ebm_poc_replay_v1";
         if (paramName === "recipeVersion") return "1.0.0";
+        if (paramName === "deploymentId") return "deploy-123";
         if (paramName === "trainingJobId") return "train-123";
         if (paramName === "bindingId") return "bind-123";
         throw new Error(

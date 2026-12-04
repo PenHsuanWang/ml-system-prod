@@ -60,6 +60,7 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(output).not.toContain("dataset-build-qualification.spec.ts");
     expect(output).not.toContain("training-qualification.spec.ts");
     expect(output).not.toContain("model-governance-qualification.spec.ts");
+    expect(output).not.toContain("deployment-qualification.spec.ts");
   }, 15_000);
 
   it("selects ONLY B1-E2E-EBM under ebm-mvp, ONLY B2-E2E-INGESTION under ingestion-mvp, and preserves all profile", () => {
@@ -115,6 +116,17 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(spec).not.toMatch(/\btest\.skip\s*\(/);
     expect(spec).toContain('fixture("GOVERNANCE_BINDING_ID")');
     expect(spec).toContain('fixture("GOVERNANCE_BINDING_DIGEST")');
+  }, 15_000);
+
+  it("isolates real B6 qualification from existing acceptance profiles", () => {
+    const b6 = listPlaywrightTests("deployment-mvp");
+    expect(b6).toContain("B6-E2E-DEPLOYMENT:");
+    expect(b6).toContain("Total: 1 test in 1 file");
+    expect(listPlaywrightTests("all")).not.toContain("B6-E2E-DEPLOYMENT:");
+    expect(listPlaywrightTests("model-governance-mvp")).not.toContain("B6-E2E-DEPLOYMENT:");
+    const spec = readFileSync(resolve(FRONTEND_DIR, "e2e/deployment-qualification.spec.ts"), "utf-8");
+    expect(spec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(spec).toContain('fixture("DEPLOYMENT_MVP_SECONDARY_HANDOFF")');
   }, 15_000);
 
   it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {

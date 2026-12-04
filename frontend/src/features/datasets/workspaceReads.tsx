@@ -53,7 +53,7 @@ export function useDatasetRead<T>(
             signal: attempt.signal,
             timeoutMs: Math.min(10000, attempt.remainingMs),
           }),
-        { service: "management", signal },
+        { service: scope.service, signal },
       ),
     retry: false,
     refetchOnMount: "always",
@@ -62,7 +62,7 @@ export function useDatasetRead<T>(
   });
   const failure = query.isError
     ? normalizeApiFailure(query.error, {
-        service: "management",
+        service: scope.service,
         operationKind: "read",
       })
     : null;
