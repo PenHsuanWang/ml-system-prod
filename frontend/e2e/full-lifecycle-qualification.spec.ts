@@ -138,16 +138,16 @@ async function ingest(page: Page, source: Source, capture: Capture) {
   expect(job.job_id).toMatch(identity);
   await capture(`ingestion-${source.role}`, { job_id: job.job_id, ...request }, accepted);
   await capture(`snapshot-${source.role}`);
-  await page.getByTestId("admitted-inspect-job-link").click();
-  const result = await Promise.all([
+  const [result] = await Promise.all([
     observe(page, "GET", `${jobs}/${job.job_id}/result`, 95_000),
     (async () => {
+      await page.getByTestId("admitted-inspect-job-link").click();
       await expect(page.getByTestId("job-detail-terminality-badge")).toBeVisible();
       const start = page.getByTestId("ingestion-start-observing");
       if (await start.isVisible()) await start.click();
       await expect(page.getByTestId("job-detail-state-badge")).toContainText("PUBLISHED", { timeout: 90_000 });
     })(),
-  ]).then(([response]) => response);
+  ]);
   expect(result.status()).toBe(200);
   const published: RawSnapshotMetadataResponse = await result.json();
   expect(published).toMatchObject({
@@ -695,7 +695,10 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     await predict(predictor, settings, primary, rollback, 3, capture);
 
     const foreign = await enter("foreign", "/portal");
-    await expect(foreign.getByTestId("portal-catalog-page")).toBeVisible();
+    const foreignCatalog = await actOn(foreign, "GET", gateway + "/prediction/endpoints",
+      () => foreign.getByTestId("portal-catalog-refresh").click());
+    expect(await foreignCatalog.json()).toMatchObject({ items: [], next_cursor: null });
+    await expect(foreign.getByText("No active prediction endpoints on this page", { exact: true })).toBeVisible();
     await expect(foreign.getByTestId(`portal-open-${settings.endpoint}`)).toHaveCount(0);
     await capture("foreign-catalog", {});
     await capture("logout");
