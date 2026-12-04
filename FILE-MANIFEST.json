@@ -839,8 +839,8 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 8835,
-      "sha256": "e055ea7850a8ad12faf4a3a683f5104364bb8a145b5fcb3d34065985c1118725"
+      "bytes": 9673,
+      "sha256": "a3e83ffa5cb9ab6b5a8562aa2202d1ac9b7366edd3903cc707c6244cb234bc4f"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -999,8 +999,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 38140,
-      "sha256": "b375bfd781d9e9ab9cbb789da2a4baedc378c2f64fd98ea240d8289166f1fdf3"
+      "bytes": 41483,
+      "sha256": "56559d2a30cf49497f5c3137dce683180af581c57efbc59db1809e090267f263"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -1624,8 +1624,8 @@
     },
     {
       "path": "frontend/tests/mvpWorkflowIntegration.test.tsx",
-      "bytes": 32621,
-      "sha256": "d4c6e48d3ac9bc11d243927589b4907d8db98a101505b95078aa432b50ab2228"
+      "bytes": 32806,
+      "sha256": "ded2c3baeea67477a4c43564fdb1dacea59a5923a14af04758b596d97eb3cd05"
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
@@ -1994,8 +1994,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 48831,
-      "sha256": "627fc2b85249afd7ea4de556adbcf3357d3917eb9bbe138fc1300ba5e7b5f6ad"
+      "bytes": 59953,
+      "sha256": "abe360af42da18903194453128b04e4d9d75192e57f1c2140e9d395ce4ce7e7e"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4069,8 +4069,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 6560,
-      "sha256": "1f8321c56f1d7fac09b01ac7b2c692c1f4c5ef2a6ffddfcd21e59d6bdd67a793"
+      "bytes": 15997,
+      "sha256": "35c7c7ad15774e6eab924daedce03e7a3a9360c300f0831f130fd2419e9a53aa"
     },
     {
       "path": "tests/test_execution.py",

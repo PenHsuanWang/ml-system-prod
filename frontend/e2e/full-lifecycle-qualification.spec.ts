@@ -101,13 +101,12 @@ async function copy(page: Page, id: string) {
 }
 
 async function observeState(
-  page: Page, testId: string, success: string, budget: number, afterStart?: () => Promise<void>,
+  page: Page, testId: string, success: string, budget: number,
 ) {
   const start = button(page, "Start observing");
   const resume = button(page, "Resume observation");
   if (await start.isVisible()) {
     await start.click();
-    await afterStart?.();
   }
   let resumes = 0;
   let last: string | undefined;
@@ -123,12 +122,14 @@ async function observeState(
   expect(last, "Authoritative terminal state").toBe(success);
 }
 
-async function ingest(page: Page, source: Source, capture: Capture, stopOnce: boolean) {
+async function ingest(page: Page, source: Source, capture: Capture) {
   const jobs = mgmt + "/ingestion/jobs";
-  await capture(`ingestion-${source.role}`);
+  await capture("sources");
   await page.getByTestId(`select-source-${source.id}-${source.version}`).click();
   await expect(page.getByTestId("inspect-source-id")).toHaveText(source.id);
   await expect(page.getByTestId("inspect-source-version")).toHaveText(source.version);
+  if (source.role === "wafer") await capture("sources", {});
+  await capture(`ingestion-${source.role}`);
   const accepted = await actOn(page, "POST", jobs, () => page.getByTestId("ingestion-submit-button").click(), 202);
   const request = { source_id: source.id, source_version: source.version };
   expect(accepted.request().postDataJSON()).toMatchObject(request);
@@ -136,21 +137,14 @@ async function ingest(page: Page, source: Source, capture: Capture, stopOnce: bo
   const job: IngestionJobMetadataResponse = await accepted.json();
   expect(job.job_id).toMatch(identity);
   await capture(`ingestion-${source.role}`, { job_id: job.job_id, ...request }, accepted);
+  await capture(`snapshot-${source.role}`);
   await page.getByTestId("admitted-inspect-job-link").click();
   const result = await Promise.all([
     observe(page, "GET", `${jobs}/${job.job_id}/result`, 95_000),
     (async () => {
       await expect(page.getByTestId("job-detail-terminality-badge")).toBeVisible();
       const start = page.getByTestId("ingestion-start-observing");
-      if (await start.isVisible()) {
-        await start.click();
-        const stop = page.getByTestId("ingestion-stop-observing");
-        if (stopOnce && await stop.isVisible()) {
-          await stop.click();
-          await start.click();
-          await capture("stop-observation", { job_id: job.job_id });
-        }
-      }
+      if (await start.isVisible()) await start.click();
       await expect(page.getByTestId("job-detail-state-badge")).toContainText("PUBLISHED", { timeout: 90_000 });
     })(),
   ]).then(([response]) => response);
@@ -181,9 +175,12 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   const inputs = sources.map(({ published }, i) => ({
     role: settings.sources[i]!.role, snapshot_id: published.snapshot_id, manifest_digest: published.manifest_digest,
   }));
-  await capture("build");
+  await capture("builder");
   await page.getByRole("link", { name: "Open dataset builders", exact: true }).click();
   await link(page, builder.version).click();
+  await expect(page.getByLabel("Input role")).toBeVisible();
+  await capture("builder", {});
+  await capture("invalid-snapshot");
   async function assign(role: string, reference: string) {
     await page.getByLabel("Input role").selectOption(role);
     await page.getByLabel("Paste snapshot reference").fill(reference);
@@ -196,6 +193,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   await expect(page.getByText("Snapshot identity or manifest digest did not match the pinned reference.")).toBeVisible();
   await expect(button(page, "Review and submit build")).toBeDisabled();
   await capture("invalid-snapshot", { ui_blocked: true });
+  await capture("build-inputs");
   for (const input of inputs) await button(page, `Remove ${input.snapshot_id}`).click();
   await assign("fdc", source.reference);
   await assign("wafer", sources[1]!.reference);
@@ -211,6 +209,8 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
     builder_id: builder.id, builder_version: builder.version, dataset_id: settings.dataset, version: "v1",
     configuration, inputs,
   });
+  await capture("build-inputs", {});
+  await capture("build");
   await button(page, "Review and submit build").click();
   const accepted = await actOn(page, "POST", path, () => button(page, "Submit build job").click(), 202);
   expect(accepted.request().postDataJSON()).toEqual(preview);
@@ -218,6 +218,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   const job: DatasetBuildJob = await accepted.json();
   expect(job.job_id).toMatch(identity);
   await capture("build", { job_id: job.job_id, dataset_id: settings.dataset, builder_id: builder.id, version: "v1" }, accepted);
+  await capture("build-complete");
   const [resultHttp, dataHttp, lineageHttp] = await Promise.all([
     observe(page, "GET", `${path}/${job.job_id}/result`, 210_000),
     observe(page, "GET", datasetPath, 210_000),
@@ -226,6 +227,8 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
       await link(page, "Open admitted build job").click();
       await expect(button(page, "Start observing")).toBeVisible();
       await observeState(page, "dataset-build-job-state", "SUCCEEDED", 185_000);
+      await capture("build-complete", { state: "SUCCEEDED" });
+      await capture("dataset");
     })(),
   ]);
   for (const response of [resultHttp, dataHttp, lineageHttp]) expect(response.status()).toBe(200);
@@ -239,20 +242,22 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   expect(lineage).toMatchObject({ status: "complete", receipt_digest: result.receipt_digest, receipt: {
     builder, configuration, dataset: { id: settings.dataset, version: "v1", content_digest: result.content_digest }, inputs,
   } });
-  const handoff = await copy(page, "training-dataset-handoff-copy");
-  expect(handoff).toContain(`dataset_id=${settings.dataset} version=v1 content_digest=${result.content_digest}`);
   await capture("dataset", {
     dataset_id: settings.dataset, version: "v1", job_id: job.job_id,
     content_digest: result.content_digest, receipt_digest: result.receipt_digest,
   }, lineageHttp);
+  await capture("dataset-handoff");
+  const handoff = await copy(page, "training-dataset-handoff-copy");
+  expect(handoff).toContain(`dataset_id=${settings.dataset} version=v1 content_digest=${result.content_digest}`);
+  await capture("dataset-handoff", {});
   return { dataset, handoff };
 }
 
-async function train(page: Page, input: Awaited<ReturnType<typeof build>>, n: number, capture: Capture) {
+async function train(page: Page, directory: string, input: Awaited<ReturnType<typeof build>>, n: number, capture: Capture) {
   const { dataset, handoff } = input;
   const jobs = mgmt + "/training/jobs";
   const stage = `training-${n}`;
-  await capture(stage);
+  await capture(`recipe-${n}`);
   if (n === 1) await page.getByTestId("training-dataset-handoff-link").click();
   else await page.getByTestId("nav-link-studio-training-recipes").click();
   await link(page, `${recipe.id} @ ${recipe.version}`).click();
@@ -274,16 +279,28 @@ async function train(page: Page, input: Awaited<ReturnType<typeof build>>, n: nu
   await editor.fill(JSON.stringify({ spec: draft }));
   const preview = page.getByTestId("training-preview");
   await expect(preview).toContainText('"pair_sample_size": 16');
+  await capture(`recipe-${n}`, {});
+  if (n === 1) {
+    await capture("stop-observation");
+    await operatorEvidence(directory, "hold-supervisor", "supervisor-held", {}, "state", "stopped", 45_000);
+  }
+  await capture(stage);
   await button(page, "Review and submit training").click();
-  const [admission, specResponse] = await Promise.all([
-    actOn(page, "POST", jobs, () => button(page, "Submit training job").click(), 202),
-    observe(page, "GET", /^\/mgmt\/api\/v1\/training\/jobs\/[^/]+\/spec$/),
-  ]);
+  const specRead = observe(page, "GET", /^\/mgmt\/api\/v1\/training\/jobs\/[^/]+\/spec$/)
+    .catch(() => null);
+  const admission = await actOn(page, "POST", jobs, () => button(page, "Submit training job").click(), 202);
   expect(admission.request().postDataJSON()).toEqual({ spec: draft });
   expect(admission.request().headers()["idempotency-key"]).toBeTruthy();
   const job: TrainingJobDetailResponse = await admission.json();
   expect(job.job_id).toMatch(identity);
   const jobPath = `${jobs}/${job.job_id}`;
+  await capture(stage, {
+    job_id: job.job_id, dataset_id: dataset.dataset_id, content_digest: dataset.content_digest,
+    recipe_id: recipe.id, recipe_version: recipe.version, resource_profile_id: profile,
+  }, admission);
+  await capture(`training-record-${n}`);
+  const specResponse = await specRead;
+  if (!specResponse) throw new Error("Admitted training specification was not observed");
   expect(new URL(specResponse.url()).pathname).toBe(jobPath + "/spec");
   expect(specResponse.status()).toBe(200);
   const spec: TrainingJobSpec = await specResponse.json();
@@ -291,23 +308,31 @@ async function train(page: Page, input: Awaited<ReturnType<typeof build>>, n: nu
     ...draft, job_id: job.job_id, dataset: { ...draft.dataset, content_digest: dataset.content_digest },
   });
   expect(spec.spec_digest).toMatch(digest);
-  await capture(stage, {
-    job_id: job.job_id, spec_digest: spec.spec_digest, dataset_id: dataset.dataset_id, content_digest: dataset.content_digest,
-    recipe_id: recipe.id, recipe_version: recipe.version, resource_profile_id: profile,
-  }, admission);
+  await capture(`trained-${n}`);
   await link(page, "Open admitted training job").click();
   await expect(button(page, "Start observing")).toBeVisible();
-  await observeState(page, "training-job-state", "SUCCEEDED", 360_000, async () => {
-    const stop = button(page, "Stop observing");
-    if (n === 1 && await stop.isVisible()) {
-      await stop.click();
-      await button(page, "Resume observation").click();
-      await capture("stop-observation", { job_id: job.job_id });
+  if (n === 1) {
+    await capture("stop-observation");
+    async function observeNonterminal(action: string) {
+      const response = await actOn(page, "GET", jobPath, () => button(page, action).click());
+      const observed: TrainingJobDetailResponse = await response.json();
+      expect(observed.job_id).toBe(job.job_id);
+      expect(["ACCEPTED", "QUEUED"]).toContain(observed.state);
     }
-  });
+    await observeNonterminal("Start observing");
+    await button(page, "Stop observing").click();
+    await expect(button(page, "Resume observation")).toBeVisible();
+    await observeNonterminal("Resume observation");
+    await operatorEvidence(directory, "resume-supervisor", "supervisor-resumed", { job_id: job.job_id }, "job_id", job.job_id, 45_000);
+  }
+  await capture(`trained-${n}`);
+  await observeState(page, "training-job-state", "SUCCEEDED", 360_000);
   const finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
   const final: TrainingJobDetailResponse = await finalResponse.json();
   expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
+  await capture(`trained-${n}`, { job_id: job.job_id, state: final.state }, finalResponse);
+  if (n === 1) await capture("stop-observation", { job_id: job.job_id, state: final.state });
+  await capture(`training-record-${n}`);
   expect(final.attempt_id).toMatch(identity);
   expect(final.model_binding_id).toMatch(identity);
   await expect(page.getByRole("table", { name: "Recorded execution attempts" })).toContainText(final.attempt_id);
@@ -316,17 +341,19 @@ async function train(page: Page, input: Awaited<ReturnType<typeof build>>, n: nu
   expect(metrics).toMatchObject({ job_id: job.job_id, attempt_id: final.attempt_id, status: "recorded" });
   expect(metrics.samples.map(sample => sample.step)).toEqual([0]);
   expect(Object.values(metrics.samples[0]!.values).every(Number.isFinite)).toBe(true);
-  const bindingHandoff = await copy(page, "training-model-handoff-copy");
-  expect(bindingHandoff).toContain(`binding_id=${final.model_binding_id}`);
-  await capture(`trained-${n}`, {
+  await capture(`training-record-${n}`, {
     job_id: job.job_id, attempt_id: final.attempt_id, binding_id: final.model_binding_id!, state: final.state,
     metrics_samples: metrics.samples.length, spec_digest: spec.spec_digest,
-  }, finalResponse);
+  }, metricsResponse);
+  await capture(`binding-handoff-${n}`);
+  const bindingHandoff = await copy(page, "training-model-handoff-copy");
+  expect(bindingHandoff).toContain(`binding_id=${final.model_binding_id}`);
   return { job: final, bindingHandoff };
 }
 
 async function operatorEvidence(
   directory: string, requestName: string, replyName: string, request: Record<string, string>,
+  field = "binding_id", expected = request[field], timeout = 180_000,
 ) {
   const path = join(directory, requestName + ".json");
   await writeFile(path + ".tmp", JSON.stringify(request), { mode: 0o600, flag: "wx" });
@@ -335,17 +362,17 @@ async function operatorEvidence(
   await expect.poll(async () => {
     try {
       reply = JSON.parse(await readFile(join(directory, replyName + ".json"), "utf8"));
-      return reply["binding_id"];
+      return reply[field];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return null;
     }
-  }, { timeout: 180_000, intervals: [500, 1000, 2000] }).toBe(request["binding_id"]);
+  }, { timeout, intervals: [500, 1000, 2000] }).toBe(expected);
   return reply;
 }
 
 async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, settings: Setup, dataset: DatasetMetadata, n: number, capture: Capture) {
-  await capture(`approval-${n}`);
+  await capture(`binding-handoff-${n}`);
   if (n === 2) await page.getByTestId("nav-link-studio-models").click();
   const bindingId = trained.job.model_binding_id!;
   const path = `${registry}/${bindingId}`;
@@ -357,16 +384,22 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
     observe(page, "GET", path + "/evaluation-results"),
     page.getByTestId("model-handoff-open-link").click(),
   ]);
-  for (const response of [bindingResponse, lineageResponse, evaluationsResponse]) expect(response.status()).toBe(200);
+  expect(bindingResponse.status()).toBe(200);
   const binding: TrainingBinding = await bindingResponse.json();
   expect(binding.binding_id).toBe(bindingId);
   expect(binding.manifest_digest).toMatch(digest);
+  await capture(`binding-handoff-${n}`, {}, bindingResponse);
+  await capture(`binding-lineage-${n}`);
+  expect(lineageResponse.status()).toBe(200);
   const lineage = await lineageResponse.json();
   expect(lineage).toMatchObject({
     binding_id: bindingId, manifest_digest: binding.manifest_digest, status: "complete",
     training: { job_id: trained.job.job_id, attempt_id: trained.job.attempt_id },
     dataset: { id: dataset.dataset_id, version: dataset.version, content_digest: dataset.content_digest },
   });
+  await capture(`binding-lineage-${n}`, {}, lineageResponse);
+  await capture(`evaluation-${n}`);
+  expect(evaluationsResponse.status()).toBe(200);
   const { items }: { items: TrainingEvaluation[] } = await evaluationsResponse.json();
   expect(items).toHaveLength(1);
   const evaluation = items[0]!;
@@ -374,6 +407,8 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
     model_binding_id: bindingId, manifest_digest: binding.manifest_digest,
     dataset_digest: dataset.content_digest, policy_version: settings.policy,
   });
+  expect(evaluation.evaluation_id).toMatch(identity);
+  expect(evaluation.evaluator_version).toBe("ebm-neural-v1");
   expect(evaluation.report_digest).toMatch(digest);
   await capture(`evaluation-${n}`, {
     binding_id: bindingId, registered_name: binding.registered_name, model_version: binding.model_version,
@@ -381,18 +416,21 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
     evaluation_id: evaluation.evaluation_id, report_digest: evaluation.report_digest, policy_version: evaluation.policy_version,
     evaluator_version: evaluation.evaluator_version, decision: evaluation.decision,
   }, evaluationsResponse);
+  await capture(`policy-${n}`);
   expect(evaluation.decision, "Persisted evaluation is the approval stop gate").toBe("APPROVED_BY_POLICY");
+  await capture(`policy-${n}`, { decision: evaluation.decision });
   const modelReference = { job_id: trained.job.job_id, binding_id: bindingId, evaluation_id: evaluation.evaluation_id };
+  await capture(`verify-model-${n}`);
   const verified = await operatorEvidence(settings.directory, `verify-${n}`, `verified-${n}`, modelReference);
   expect(verified).toMatchObject({ ...modelReference, report_digest: evaluation.report_digest, manifest_digest: binding.manifest_digest });
   expect(verified["binding_digest"]).toMatch(digest);
+  await capture(`approval-${n}`);
   await page.getByTestId(`select-evaluation-${evaluation.evaluation_id}`).click();
   await page.getByTestId("approval-environment-select").selectOption("dev");
   await page.getByTestId("approval-review-button").click();
-  const [createdResponse, historyResponse] = await Promise.all([
-    actOn(page, "POST", path + "/approvals", () => page.getByTestId("confirm-dialog-confirm").click(), 201),
-    observe(page, "GET", path + "/approvals"),
-  ]);
+  const historyRead = observe(page, "GET", path + "/approvals").catch(() => null);
+  const createdResponse = await actOn(page, "POST", path + "/approvals",
+    () => page.getByTestId("confirm-dialog-confirm").click(), 201);
   expect(createdResponse.request().headers()["idempotency-key"]).toBeUndefined();
   expect(createdResponse.request().postDataJSON()).toEqual({ evaluation_id: evaluation.evaluation_id, environment: "dev" });
   const approval: ModelApprovalResponse = await createdResponse.json();
@@ -401,12 +439,18 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
     environment: "dev", approver_id: settings.accounts.reviewer.actor,
   });
   expect(approval.binding_digest).toBe(verified["binding_digest"]);
+  await capture(`approval-admitted-${n}`, {}, createdResponse);
+  await capture(`approval-history-${n}`);
+  const historyResponse = await historyRead;
+  if (!historyResponse) throw new Error("Approval history was not observed");
   expect(historyResponse.status()).toBe(200);
   const history = await historyResponse.json();
   expect(history.items).toContainEqual(expect.objectContaining({
     approval_id: approval.approval_id, model_binding_id: bindingId, evaluation_id: evaluation.evaluation_id,
     report_digest: evaluation.report_digest, binding_digest: approval.binding_digest, environment: "dev",
   }));
+  await capture(`approval-history-${n}`, {}, historyResponse);
+  await capture(`governance-${n}`);
   await page.getByTestId(`select-approval-${approval.approval_id}`).click();
   const handoff = await copy(page, "model-deployment-handoff-copy");
   for (const value of [bindingId, binding.manifest_digest, approval.binding_digest,
@@ -416,6 +460,7 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
     binding_digest: approval.binding_digest, binding_id: bindingId, evaluation_id: approval.evaluation_id,
     environment: "dev", approver_id: settings.accounts.reviewer.actor,
   }, createdResponse);
+  await capture(`publish-contract-${n}`);
   // The operator can publish only after independent verification and exact persisted reviewer approval.
   const contract = await operatorEvidence(settings.directory, `publish-${n}`, `published-${n}`, {
     ...modelReference, approval_id: approval.approval_id,
@@ -427,10 +472,10 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
 
 async function deploy(
   page: Page, settings: Setup, model: Awaited<ReturnType<typeof approve>>, n: number, capture: Capture,
-  historical?: DeploymentAccepted,
+  historical?: DeploymentAccepted, previous?: ManagementEndpoint,
 ) {
   const stage = `deployment-${n}`;
-  await capture(stage);
+  await capture(historical ? "primary-retired" : `governance-${n}`);
   await page.getByTestId("nav-link-studio-deployments").click();
   const routePath = `${deployments}/endpoints/${settings.endpoint}`;
   if (historical) {
@@ -449,6 +494,7 @@ async function deploy(
       model_binding_id: model.binding.binding_id, approval_id: model.approval.approval_id, state: "RETIRED",
     });
     await capture("primary-retired", { deployment_id: historical.deployment_id, generation: historical.generation, resources_released: true }, detail);
+    await capture(stage);
     await button(page, "Use this generation as rollback target").click();
     await button(page, "Review rollback").click();
   } else {
@@ -456,10 +502,15 @@ async function deploy(
     await page.getByLabel("Paste the Model Registry deployment handoff").fill(model.handoff);
     await button(page, "Read governance evidence").click();
     await expect(page.getByTestId("rollout-governance-verified")).toBeVisible();
+    await capture(`governance-${n}`, {});
+    await capture(`rollout-review-${n}`);
     await page.getByLabel("Logical endpoint").fill(settings.endpoint);
     await button(page, "Inspect endpoint for rollout").click();
     await button(page, "Review rollout").click();
   }
+  await expect(page.getByTestId("confirm-dialog-confirm")).toBeVisible();
+  if (!historical) await capture(`rollout-review-${n}`, {});
+  await capture(stage);
   const accepted = await actOn(page, "POST", historical ? `${deployments}/${historical.deployment_id}/rollback` : deployments,
     () => page.getByTestId("confirm-dialog-confirm").click(), 202);
   expect(accepted.request().headers()["idempotency-key"]).toBeUndefined();
@@ -471,14 +522,22 @@ async function deploy(
   expect(admitted.deployment_id).toMatch(identity);
   expect(admitted.generation).toBeGreaterThan(0);
   expect(admitted.state).toBe("REQUESTED");
+  if (previous) {
+    expect(admitted.deployment_id).not.toBe(previous.deployment_id);
+    expect(admitted.generation).toBeGreaterThan(previous.generation!);
+  }
+  if (historical) expect(admitted.deployment_id).not.toBe(historical.deployment_id);
+  await expect(page.getByTestId("deployment-admitted")).toContainText("Exact identity readback matched.");
   await capture(stage, {
     deployment_id: admitted.deployment_id, generation: admitted.generation, state: admitted.state,
     binding_id: model.binding.binding_id, approval_id: model.approval.approval_id, endpoint_id: settings.endpoint,
   }, accepted);
-  await expect(page.getByTestId("deployment-admitted")).toContainText("Exact identity readback matched.");
+  await capture(`active-${n}`);
   await link(page, "Observe admitted generation").click();
   await expect(button(page, "Start observing")).toBeVisible();
   await observeState(page, "deployment-state", "ACTIVE", 270_000);
+  await capture(`active-${n}`, { state: "ACTIVE" });
+  await capture(`route-${n}`);
   await expect(page.getByTestId("deployment-route-verification")).toHaveText("Matching active SQL route");
   const [routeResponse, historyResponse] = await Promise.all([
     observe(page, "GET", routePath),
@@ -501,7 +560,7 @@ async function deploy(
   const row = history.items.find(item => item.deployment_id === admitted.deployment_id);
   expect(row).toMatchObject({ ...assignment, state: "ACTIVE", routed: true, route_revision: route.route_revision });
   expect(row?.spec_digest).toMatch(digest);
-  expect(route.route_revision).toBeGreaterThan(0);
+  expect(route.route_revision).toBeGreaterThan(previous?.route_revision ?? 0);
   await capture(`route-${n}`, {
     deployment_id: admitted.deployment_id, generation: admitted.generation, endpoint_id: settings.endpoint,
     binding_id: model.binding.binding_id, approval_id: model.approval.approval_id, route_revision: route.route_revision,
@@ -511,7 +570,7 @@ async function deploy(
 }
 
 async function predict(page: Page, settings: Setup, model: Awaited<ReturnType<typeof approve>>, rollout: Awaited<ReturnType<typeof deploy>>, n: number, capture: Capture) {
-  await capture(`prediction-${n}`);
+  await capture(`gateway-${n}`);
   const { route, specDigest } = rollout;
   // The prediction-only role independently discovers the endpoint. It cannot open the Management proof page.
   if (n > 1) await page.getByTestId("nav-link-portal-catalog").click();
@@ -533,23 +592,25 @@ async function predict(page: Page, settings: Setup, model: Awaited<ReturnType<ty
     contract_digest: model.contractDigest, route_revision: route.route_revision, manifest_digest: model.binding.manifest_digest,
     readiness: "unknown",
   }, observed);
+  await capture(`portal-contract-${n}`);
   await page.getByTestId("portal-tab-contract").click();
   await expect(page.getByTestId("contract-raw-input-schema")).toBeVisible();
-  await page.getByTestId("portal-open-playground-cta").click();
+  await capture(`portal-contract-${n}`, {});
+  await capture(`prediction-http-${n}`);
+  await page.getByTestId("portal-tab-playground").click();
   const submit = page.getByTestId("submit-prediction-button");
   if (n === 1) {
+    await capture("invalid-prediction-ui");
     await page.getByTestId("mode-json-button").click();
     await page.getByTestId("raw-json-editor").fill(JSON.stringify({ ...discovery.request_example, instances: [] }));
     await expect(submit).toBeDisabled();
     await page.getByTestId("reset-example-button").click();
     await capture("invalid-prediction-ui", { ui_blocked: true });
   }
+  await capture(`prediction-http-${n}`);
   const response = await actOn(page, "POST", gateway + "/prediction/predict", () => submit.click());
   expect(response.request().postDataJSON()).toEqual(discovery.request_example);
   const result: GatewayPredictionResult = await response.json();
-  expect(result.provenance).toMatchObject({ ...provenance, spec_digest: specDigest });
-  expect(result.request_id).toMatch(identity);
-  expect(response.headers()["x-request-id"]).toBe(result.request_id);
   expect(result.predictions).toHaveLength(discovery.request_example?.instances instanceof Array ? discovery.request_example.instances.length : -1);
   for (const output of result.predictions) {
     if (!("latent" in output)) throw new Error("Prediction did not return the EBM output shape");
@@ -558,6 +619,11 @@ async function predict(page: Page, settings: Setup, model: Awaited<ReturnType<ty
     expect(Number(output.sigma)).toBeGreaterThanOrEqual(0);
     expect([output.mu, output.sigma, output.raw_nn_score, ...output.latent].every(Number.isFinite)).toBe(true);
   }
+  await capture(`prediction-http-${n}`, { instances: result.predictions.length }, response);
+  await capture(`prediction-${n}`);
+  expect(result.provenance).toMatchObject({ ...provenance, spec_digest: specDigest });
+  expect(result.request_id).toMatch(identity);
+  expect(response.headers()["x-request-id"]).toBe(result.request_id);
   await expect(page.getByTestId("provenance-deployment")).toContainText(rollout.admitted.deployment_id);
   await capture(`prediction-${n}`, {
     endpoint_id: settings.endpoint, deployment_id: rollout.admitted.deployment_id, generation: rollout.admitted.generation,
@@ -577,7 +643,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
   const started = performance.now();
   const capture: Capture = async (stage, details, response) => {
     const correlation = response?.headers()["x-request-id"];
-    evidence[stage] = {
+    if (details !== undefined) evidence[stage] = {
       ...details, elapsed_ms: Math.round(performance.now() - started),
       ...(response ? { http_status: response.status() } : {}),
       ...(correlation && identity.test(correlation) ? { correlation_id: correlation } : {}),
@@ -588,6 +654,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
   const writes: string[] = [];
   const contexts: Awaited<ReturnType<typeof signIn>>[] = [];
   async function enter(role: keyof Setup["accounts"], path: string) {
+    await capture(`login-${role}`);
     const session = await signIn(browser, settings.accounts[role], path);
     contexts.push(session);
     session.page.on("request", request => {
@@ -599,12 +666,14 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
   }
   try {
     const producer = await enter("producer", "/studio/sources");
-    const first = await ingest(producer, settings.sources[0], capture, true);
+    const first = await ingest(producer, settings.sources[0], capture);
     await producer.getByTestId("nav-link-studio-sources").click();
-    const second = await ingest(producer, settings.sources[1], capture, false);
+    const second = await ingest(producer, settings.sources[1], capture);
+    await capture("snapshot-handoff");
     expect(first.published.snapshot_id).not.toBe(second.published.snapshot_id);
+    await capture("snapshot-handoff", {});
     const input = await build(producer, settings, [first, second], capture);
-    const firstTraining = await train(producer, input, 1, capture);
+    const firstTraining = await train(producer, settings.directory, input, 1, capture);
     const reviewer = await enter("reviewer", "/studio/models");
     const primary = await approve(reviewer, firstTraining, settings, input.dataset, 1, capture);
     const deployer = await enter("deployer", "/studio/deployments");
@@ -613,28 +682,28 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     await expect(predictor.getByTestId("nav-link-studio-deployments")).toHaveCount(0);
     await predict(predictor, settings, primary, initial, 1, capture);
 
-    const secondTraining = await train(producer, input, 2, capture);
+    const secondTraining = await train(producer, settings.directory, input, 2, capture);
     const secondary = await approve(reviewer, secondTraining, settings, input.dataset, 2, capture);
+    await capture("secondary-binding");
     expect(secondary.binding.binding_id).not.toBe(primary.binding.binding_id);
     expect(secondary.binding.registered_name).toBe(primary.binding.registered_name);
     expect(secondary.binding.model_version).not.toBe(primary.binding.model_version);
-    const replacement = await deploy(deployer, settings, secondary, 2, capture);
-    expect(replacement.admitted.generation).toBeGreaterThan(initial.admitted.generation);
-    expect(replacement.route.route_revision).toBeGreaterThan(initial.route.route_revision);
+    await capture("secondary-binding", {});
+    const replacement = await deploy(deployer, settings, secondary, 2, capture, undefined, initial.route);
     await predict(predictor, settings, secondary, replacement, 2, capture);
-    const rollback = await deploy(deployer, settings, primary, 3, capture, initial.admitted);
-    expect(new Set([initial.admitted.deployment_id, replacement.admitted.deployment_id, rollback.admitted.deployment_id]).size).toBe(3);
-    expect(rollback.admitted.generation).toBeGreaterThan(replacement.admitted.generation);
-    expect(rollback.route.route_revision).toBeGreaterThan(replacement.route.route_revision);
+    const rollback = await deploy(deployer, settings, primary, 3, capture, initial.admitted, replacement.route);
     await predict(predictor, settings, primary, rollback, 3, capture);
 
     const foreign = await enter("foreign", "/portal");
     await expect(foreign.getByTestId("portal-catalog-page")).toBeVisible();
     await expect(foreign.getByTestId(`portal-open-${settings.endpoint}`)).toHaveCount(0);
+    await capture("foreign-catalog", {});
+    await capture("logout");
     await predictor.getByTestId("sign-out-button").click();
     await expect(predictor.getByTestId("login-form")).toBeVisible();
     await expect(predictor.getByTestId("provenance-deployment")).toHaveCount(0);
     await capture("logout", { ui_blocked: true });
+    await capture("browser-complete");
     expect(writes).toEqual([
       mgmt + "/ingestion/jobs", mgmt + "/ingestion/jobs", mgmt + "/datasets/build-jobs",
       mgmt + "/training/jobs", `${registry}/${primary.binding.binding_id}/approvals`, deployments, gateway + "/prediction/predict",

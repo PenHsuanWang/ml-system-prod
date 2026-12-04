@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+import httpx
 import pytest
 
 from scripts import run_ebm_full_browser_e2e as runner
@@ -170,5 +171,232 @@ def test_exhausted_runtime_storage_is_a_sanitized_blocker(tmp_path, monkeypatch)
     contents = report.read_text()
     assert "do-not-persist-private-path" not in contents
     result = json.loads(contents)
-    assert result["failure"] == {"phase": "preflight", "code": "OWNED_RUNTIME_STORAGE_EXHAUSTED"}
+    assert result["failure"] == {
+        "phase": "preflight",
+        "status": "BLOCKED",
+        "scenario": 3,
+        "code": "OWNED_RUNTIME_STORAGE_EXHAUSTED",
+    }
+    assert result["scenarios"]["C3-V03"]["status"] == "BLOCKED"
+    assert result["scenarios"]["C3-V04"]["status"] == "NOT_RUN"
     assert result["cleanup"] == "NOT_NEEDED"
+
+
+@pytest.mark.parametrize(
+    ("stage", "successful", "failed", "pending"),
+    [
+        ("trained-1", ["build-complete", "dataset", "training-1"], 30, (31, 33, 43)),
+        ("route-1", ["approval-history-1", "deployment-1", "active-1"], 45, (46, 48, 49)),
+        ("prediction-1", ["gateway-1", "portal-contract-1", "prediction-http-1"], 49, (50, 51, 58)),
+    ],
+)
+def test_partial_browser_failure_keeps_completed_checkpoints(stage, successful, failed, pending):
+    progress = runner.browser_evidence(
+        {
+            "stage": stage,
+            "evidence": {event: {"elapsed_ms": 1} for event in successful},
+        }
+    )
+    report = {
+        "backend_ready": True,
+        "browser": progress,
+        "cleanup": "FAIL",
+        "cleanup_error": "DOWN_FAILED",
+    }
+    runner.record_failure(report, "runtime", Failure("C3_BROWSER_FAILED"))
+    matrix = runner.scenario_results(report)
+    assert len(matrix) == 70
+    assert matrix[f"C3-V{failed:02}"] == {"status": "FAIL", "evidence": "C3_BROWSER_FAILED"}
+    assert matrix["C3-V05"]["status"] == "PASS"
+    for stage in successful:
+        assert matrix[f"C3-V{runner.BROWSER_SCENARIOS[stage]:02}"]["status"] == "PASS"
+    for scenario in (*pending, 9, 10, 67, 70):
+        assert matrix[f"C3-V{scenario:02}"]["status"] == "NOT_RUN"
+    assert matrix["C3-V69"] == {"status": "FAIL", "evidence": "DOWN_FAILED"}
+
+
+def test_partial_backend_startup_is_a_failure_even_with_reported_services():
+    report = {
+        "active_scenario": 5,
+        "services": {"management": {"state": "running"}},
+        "preflight_verified": True,
+        "compose": {"publications": {}},
+    }
+    runner.record_failure(report, "runtime", Failure("INGESTION_WORKER_HEALTH_EXIT_1"))
+    matrix = runner.scenario_results(report)
+    assert matrix["C3-V02"]["status"] == "PASS"
+    assert matrix["C3-V05"] == {"status": "FAIL", "evidence": "INGESTION_WORKER_HEALTH_EXIT_1"}
+    assert matrix["C3-V06"]["status"] == "NOT_RUN"
+
+
+@pytest.mark.parametrize("state", ["QUEUED", "CANCEL_REQUESTED"])
+def test_resume_requires_exact_nonterminal_job(state):
+    def respond(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/training/jobs/held-job"
+        return httpx.Response(200, json={"job_id": "held-job", "state": state})
+
+    with httpx.Client(
+        base_url="http://localhost", transport=httpx.MockTransport(respond)
+    ) as client:
+        with pytest.raises(Failure, match="C3_SUPERVISOR_JOB_MISMATCH"):
+            runner.verify_held_job(client, {"job_id": "another-job"}, {"job_id": "held-job"})
+        if state == "QUEUED":
+            assert (
+                runner.verify_held_job(client, {"job_id": "held-job"}, {"job_id": "held-job"})
+                == "held-job"
+            )
+        else:
+            with pytest.raises(Failure, match="C3_HELD_JOB_NOT_NONTERMINAL"):
+                runner.verify_held_job(client, {"job_id": "held-job"}, {"job_id": "held-job"})
+
+
+@pytest.mark.parametrize("reason", ["interrupt", "stop_timeout", "hold_deadline"])
+def test_supervisor_is_restored_after_incomplete_observation(stack, monkeypatch, reason):
+    (stack.work / "hold-supervisor.json").write_text("{}")
+    commands = []
+
+    def command(_label, *arguments, **_kwargs):
+        commands.append(arguments)
+        if arguments[0] == "stop" and reason == "stop_timeout":
+            raise Failure("C3_SUPERVISOR_STOP_DEADLINE")
+
+    class Browser:
+        def poll(self):
+            return None
+
+        returncode = None
+
+    now = 0.0
+
+    def expire_or_interrupt(_seconds):
+        nonlocal now
+        if reason == "interrupt":
+            raise KeyboardInterrupt
+        now = runner.SUPERVISOR_HOLD_SECONDS
+
+    monkeypatch.setattr(stack, "command", command)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *_args, **_kwargs: Browser())
+    monkeypatch.setattr(runner, "stop_browser", lambda _process: None)
+    monkeypatch.setattr(runner.time, "monotonic", lambda: now)
+    monkeypatch.setattr(runner.time, "sleep", expire_or_interrupt)
+    failure = KeyboardInterrupt if reason == "interrupt" else Failure
+    with pytest.raises(failure) as caught:
+        runner.run_browser(stack, {}, {}, "http://localhost", "http://localhost", "unused")
+    if reason == "hold_deadline":
+        assert str(caught.value) == "C3_SUPERVISOR_HOLD_DEADLINE"
+    assert commands == [("stop", "--timeout", "8", "supervisor"), ("start", "supervisor")]
+    assert stack.report["supervisor_restoration"] == "PASS"
+
+
+def test_diagnostics_keep_only_owned_state_and_preserve_first_failure(stack, monkeypatch):
+    original = {"phase": "runtime", "scenario": 30, "status": "FAIL", "code": "C3_BROWSER_FAILED"}
+    stack.report["failure"] = original.copy()
+
+    def command(label, *args, **_kwargs):
+        if label == "FAILED_SERVICE_STATUS":
+            return '{"Service":"management","State":"running","Internal":"private-data"}'
+        if label == "FAILED_CONTAINER_IDS":
+            return "a" * 64
+        assert label == "FAILED_SERVICE_LOG_CHECK"
+        return "private-credential: no space left on device"
+
+    def inspect(_label, command, **_kwargs):
+        assert command[-1] == "a" * 64
+        return f"/{stack.project}-supervisor-1|exited|137|true\n/unowned-worker|exited|137|true"
+
+    monkeypatch.setattr(stack, "command", command)
+    monkeypatch.setattr(stack, "run", inspect)
+    runner.diagnose_runtime(stack)
+    assert stack.report["failure"] == original
+    assert stack.report["diagnostics"]["services"]["management"]["state"] == "running"
+    assert stack.report["diagnostics"]["containers"] == {
+        "supervisor-1": {"state": "exited", "exit_code": 137, "oom_killed": True},
+    }
+    assert stack.report["diagnostics"]["storage_exhausted"] is True
+    assert "private" not in json.dumps(stack.report)
+
+    def unavailable(*_args, **_kwargs):
+        raise Failure("OWNED_INSPECT_UNAVAILABLE")
+
+    monkeypatch.setattr(stack, "run", unavailable)
+    runner.diagnose_runtime(stack)
+    assert stack.report["failure"] == original
+    assert stack.report["diagnostic_errors"] == ["oom:OWNED_INSPECT_UNAVAILABLE"]
+
+
+def test_negative_probes_reuse_real_chain_and_require_expected_denials(stack):
+    settings = {"endpoint": "owned-endpoint", "dataset": "owned-dataset"}
+    observed = {
+        "approval-1": {
+            "binding_id": "binding-1",
+            "approval_id": "approval-1",
+            "evaluation_id": "eval-1",
+        },
+        "snapshot-fdc": {"snapshot_id": "fdc-1", "manifest_digest": "a" * 64},
+        "snapshot-wafer": {"snapshot_id": "wafer-1", "manifest_digest": "b" * 64},
+    }
+    example = {
+        "endpoint_id": "owned-endpoint",
+        "pad_order": ["a", "b"],
+        "instances": [{"features": [1]}],
+    }
+    completed = set()
+
+    def respond(request):
+        role = request.headers["x-test-role"]
+        path = request.url.path
+        if path == "/api/v1/deployments":
+            assert role == "reviewer"
+            assert json.loads(request.content) == {
+                "endpoint_id": "owned-endpoint",
+                "model_binding_id": "binding-1",
+                "approval_id": "approval-1",
+            }
+        if path == "/api/v1/datasets/build-jobs":
+            assert role == "producer"
+            assert request.headers["Idempotency-Key"] == "c3-bad-build-input"
+            assert json.loads(request.content)["inputs"] == [
+                {"role": "fdc", "snapshot_id": "fdc-1", "manifest_digest": "0" * 64},
+                {"role": "wafer", "snapshot_id": "wafer-1", "manifest_digest": "b" * 64},
+            ]
+            completed.add("manifest")
+            return httpx.Response(409)
+        if path == "/api/v1/prediction/predict":
+            if role == "foreign_gateway":
+                assert json.loads(request.content) == example
+                completed.add("foreign")
+                return httpx.Response(404)
+            return httpx.Response(413 if len(request.content) > 8 * 1024 * 1024 else 422)
+        if path.startswith(("/api/v1/prediction/endpoints/", "/api/v1/ingestion/snapshots/")):
+            return httpx.Response(404)
+        return httpx.Response(403)
+
+    from contextlib import ExitStack
+
+    with ExitStack() as clients:
+        roles = {
+            role: clients.enter_context(
+                httpx.Client(
+                    base_url="http://localhost",
+                    headers={"x-test-role": role},
+                    transport=httpx.MockTransport(respond),
+                )
+            )
+            for role in (
+                "producer",
+                "reviewer",
+                "predictor",
+                "predictor_gateway",
+                "foreign",
+                "foreign_gateway",
+            )
+        }
+        runner.verify_negative_probes(
+            stack, settings, roles, {"request_example": example}, observed
+        )
+    assert completed == {"manifest", "foreign"}
+    assert stack.report["negative_http"]["reviewer_deployment"]["status"] == 403
+    negatives = runner.scenario_results(stack.report)
+    assert negatives["C3-V62"]["status"] == "NOT_RUN"  # UI proof is independently required.
+    assert negatives["C3-V60"]["status"] == "NOT_RUN"

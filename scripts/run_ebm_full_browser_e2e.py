@@ -22,9 +22,11 @@ import httpx
 
 from scripts.export_openapi import verify_bundle
 from scripts.fixtures.ebm_public_api import (
+    BUILDER,
     GRANTS,
     REVIEW,
     SHA,
+    SPLIT_SEED,
     WEB,
     Failure,
     digest,
@@ -41,7 +43,14 @@ from scripts.fixtures.ebm_public_api import (
     verify_tracking,
     wait_ready,
 )
-from scripts.run_ebm_public_api_e2e import ROOT, Stack, check_ports, client, interrupted
+from scripts.prepare_backend_acceptance import StartupError, service_states
+from scripts.run_ebm_public_api_e2e import (
+    ROOT,
+    Stack,
+    check_ports,
+    client,
+    interrupted,
+)
 from scripts.run_frontend_compose_e2e import ALLOWED_PLAYWRIGHT_HOST_ENV, _collect_playwright_tests
 
 BASELINE = "0eac5339f5c4d5a511b5875e00b1f0a415c86d95"
@@ -51,30 +60,105 @@ BROWSER_LIMIT = 34 * 60
 CONFIGURED_ROLES = {**GRANTS, "deployer": GRANTS["deployer"] | {"ml.model.read"}}
 MODEL_REQUEST_KEYS = ("job_id", "binding_id", "evaluation_id")
 PUBLICATION_REQUEST_KEYS = (*MODEL_REQUEST_KEYS, "approval_id")
-BROWSER_STAGES = {
-    "ingestion-fdc",
-    "ingestion-wafer",
-    "snapshot-fdc",
-    "snapshot-wafer",
-    "build",
-    "dataset",
-    "stop-observation",
-    "invalid-snapshot",
-    "invalid-prediction-ui",
-    "primary-retired",
-    "logout",
-    "browser-complete",
-    *(f"login-{role}" for role in (*CONFIGURED_ROLES, "foreign")),
-    *(
-        f"{stage}-{n}"
-        for n in (1, 2)
-        for stage in ("training", "trained", "evaluation", "approval")
-    ),
-    *(
-        f"{stage}-{n}"
-        for n in (1, 2, 3)
-        for stage in ("deployment", "route", "gateway", "prediction")
-    ),
+SUPERVISOR_HOLD_SECONDS = 120
+
+# Each completed checkpoint is written only after its assertions. The active checkpoint
+# is also saved without a completed row so a browser exit can identify the failed check.
+BROWSER_SCENARIOS = {
+    "login-producer": 11,
+    "login-reviewer": 12,
+    "login-deployer": 13,
+    "login-predictor": 14,
+    "sources": 15,
+    "ingestion-fdc": 16,
+    "snapshot-fdc": 17,
+    "ingestion-wafer": 18,
+    "snapshot-wafer": 19,
+    "snapshot-handoff": 20,
+    "builder": 21,
+    "build-inputs": 22,
+    "build": 23,
+    "build-complete": 24,
+    "dataset": 25,
+    "dataset-handoff": 27,
+    "recipe-1": 28,
+    "training-1": 29,
+    "trained-1": 30,
+    "training-record-1": 31,
+    "verify-model-1": 32,
+    "binding-handoff-1": 33,
+    "binding-lineage-1": 34,
+    "evaluation-1": 35,
+    "policy-1": 36,
+    "approval-1": 37,
+    "approval-admitted-1": 37,
+    "approval-history-1": 38,
+    "publish-contract-1": 39,
+    "governance-1": 41,
+    "rollout-review-1": 42,
+    "deployment-1": 43,
+    "active-1": 44,
+    "route-1": 45,
+    "gateway-1": 46,
+    "portal-contract-1": 47,
+    "prediction-http-1": 48,
+    "prediction-1": 49,
+    **{
+        f"{stage}-2": 51
+        for stage in (
+            "recipe",
+            "training",
+            "trained",
+            "training-record",
+            "binding-handoff",
+            "binding-lineage",
+            "evaluation",
+            "policy",
+            "verify-model",
+            "approval",
+            "approval-admitted",
+            "approval-history",
+            "publish-contract",
+        )
+    },
+    "secondary-binding": 51,
+    "governance-2": 52,
+    "rollout-review-2": 52,
+    "deployment-2": 52,
+    "active-2": 53,
+    "route-2": 53,
+    "gateway-2": 53,
+    "portal-contract-2": 54,
+    "prediction-http-2": 54,
+    "prediction-2": 54,
+    "primary-retired": 55,
+    "deployment-3": 56,
+    "active-3": 57,
+    "route-3": 57,
+    "gateway-3": 57,
+    "portal-contract-3": 58,
+    "prediction-http-3": 58,
+    "prediction-3": 58,
+    "login-foreign": 60,
+    "foreign-catalog": 60,
+    "invalid-snapshot": 62,
+    "invalid-prediction-ui": 63,
+    "logout": 65,
+    "stop-observation": 66,
+    "browser-complete": 66,
+}
+BROWSER_PROBES = {
+    "predictor_dataset": 59,
+    "foreign_model": 60,
+    "foreign_endpoint": 60,
+    "foreign_prediction": 60,
+    "producer_approval": 61,
+    "reviewer_deployment": 61,
+    "missing_snapshot": 62,
+    "mismatched_snapshot_manifest": 62,
+    "invalid_tensor": 63,
+    "invalid_pad_order": 63,
+    "oversized_prediction": 64,
 }
 BROWSER_FIELDS = set(
     """
@@ -218,9 +302,12 @@ def read_capped(path: Path, limit: int = 128_000) -> Any:
 
 
 def browser_evidence(value: dict[str, Any]) -> dict[str, Any]:
-    require(value.get("stage") in BROWSER_STAGES, "UNKNOWN_BROWSER_STAGE")
+    require(value.get("stage") in BROWSER_SCENARIOS, "UNKNOWN_BROWSER_STAGE")
     table = value["evidence"]
-    require(table.keys() <= BROWSER_STAGES and value["stage"] in table, "UNKNOWN_BROWSER_EVIDENCE")
+    require(
+        isinstance(table, dict) and table.keys() <= BROWSER_SCENARIOS.keys(),
+        "UNKNOWN_BROWSER_EVIDENCE",
+    )
     for row in table.values():
         require(isinstance(row, dict) and row.keys() <= BROWSER_FIELDS, "UNKNOWN_BROWSER_FIELD")
         for name, item in row.items():
@@ -421,7 +508,9 @@ def verify_model_for_browser(
     path = f"{WEB}/model_registry/bindings/{request['binding_id']}"
     job_path = f"{WEB}/training/jobs/{request['job_id']}"
     match(
-        observed[f"trained-{n}"], fields(request, ("job_id", "binding_id")), "BROWSER_OPERATOR_JOB"
+        observed[f"training-record-{n}"],
+        fields(request, ("job_id", "binding_id")),
+        "BROWSER_OPERATOR_JOB",
     )
     match(
         observed[f"evaluation-{n}"],
@@ -445,7 +534,7 @@ def verify_model_for_browser(
         {
             "job_id": request["job_id"],
             "dataset": dataset,
-            "spec_digest": observed[f"trained-{n}"]["spec_digest"],
+            "spec_digest": observed[f"training-record-{n}"]["spec_digest"],
         },
         "OPERATOR_SPEC_READBACK",
     )
@@ -478,6 +567,7 @@ def verify_model_for_browser(
         tracking, binding, spec, metrics, stack.work / f"bundle-cache-{n}", independent, independent
     )
 
+    stack.report["active_scenario"] = 35 if n == 1 else 51
     evaluation = one(
         public(reviewer, "GET", path + "/evaluation-results"),
         evaluation_id=request["evaluation_id"],
@@ -578,6 +668,9 @@ def publish_for_browser(
         "OPERATOR_APPROVAL_READBACK",
     )
     published = stack.publish_contract(request["binding_id"], reviewer_token)
+    if n == 1:
+        stack.report["operator_publication"] = True
+        stack.report["active_scenario"] = 40
     contract = public(reviewer, "GET", path + "/contract")
     contract_digest = digest(
         ["prediction-contract-v1", request["binding_id"], manifest, contract["contract"]]
@@ -642,6 +735,7 @@ def verify_deployments(
         },
         "ROLLBACK_GATEWAY_READBACK",
     )
+    stack.report["active_scenario"] = 55
     deadline = time.monotonic() + 120
     while True:
         history = public(roles["deployer"], "GET", route_path + "/history")
@@ -652,6 +746,8 @@ def verify_deployments(
             break
         require(time.monotonic() < deadline, "HISTORICAL_RESOURCES_NOT_RELEASED")
         time.sleep(2)
+    stack.report["retirement_readback"] = True
+    stack.report["active_scenario"] = 50
     report = []
     for n in (1, 2, 3):
         browser = observed[f"route-{n}"]
@@ -707,6 +803,7 @@ def verify_negative_probes(
     def probe(
         name: str, client_role: str, method: str, path: str, expected: int, **kwargs: Any
     ) -> None:
+        stack.report["active_scenario"] = BROWSER_PROBES[name]
         response = url_request(roles[client_role], method, path, expected, **kwargs)
         record = {"status": response.status_code}
         correlation = response.headers.get("x-request-id")
@@ -746,16 +843,43 @@ def verify_negative_probes(
         WEB + "/deployments",
         403,
         json={
-            "endpoint_id": "denied-" + settings["endpoint"],
+            "endpoint_id": settings["endpoint"],
             "model_binding_id": binding["binding_id"],
-            "approval_id": "c3-absent-approval",
+            "approval_id": binding["approval_id"],
         },
     )
     probe(
         "missing_snapshot", "producer", "GET", WEB + "/ingestion/snapshots/c3-missing-snapshot", 404
     )
+    inputs = [
+        {"role": role, **fields(observed[f"snapshot-{role}"], ("snapshot_id", "manifest_digest"))}
+        for role in ("fdc", "wafer")
+    ]
+    inputs[0]["manifest_digest"] = "0" * 64
+    probe(
+        "mismatched_snapshot_manifest",
+        "producer",
+        "POST",
+        WEB + "/datasets/build-jobs",
+        409,
+        json={
+            "builder_id": BUILDER["id"],
+            "builder_version": BUILDER["version"],
+            "dataset_id": settings["dataset"],
+            "version": "v2",
+            "inputs": inputs,
+            "configuration": {
+                "recipe_id": "recipe-a",
+                "segment_id": 1,
+                "split_seed": SPLIT_SEED,
+                "log1p": True,
+            },
+        },
+        headers={"Idempotency-Key": "c3-bad-build-input"},
+    )
     predict = WEB + "/prediction/predict"
     example = gateway["request_example"]
+    probe("foreign_prediction", "foreign_gateway", "POST", predict, 404, json=example)
     probe(
         "invalid_tensor",
         "predictor_gateway",
@@ -812,6 +936,31 @@ def stop_browser(process: subprocess.Popen) -> None:
         process.wait(timeout=10)
 
 
+def restore_supervisor(stack: Stack) -> None:
+    stack.command("C3_SUPERVISOR_START", "start", "supervisor", seconds=25)
+
+
+def verify_held_job(producer: httpx.Client, request: Any, admitted: dict[str, Any]) -> str:
+    job_id = validate_operator_request(request, ("job_id",))["job_id"]
+    match(admitted, {"job_id": job_id}, "C3_SUPERVISOR_JOB_MISMATCH")
+    job = public(producer, "GET", f"{WEB}/training/jobs/{job_id}")
+    match(job, {"job_id": job_id}, "C3_SUPERVISOR_JOB_READBACK")
+    require(job["state"] in {"ACCEPTED", "QUEUED"}, "C3_HELD_JOB_NOT_NONTERMINAL")
+    return job_id
+
+
+def collect_browser_evidence(stack: Stack, evidence: Path, raw: Path) -> None:
+    for path, limit, key, validator in (
+        (evidence, 128_000, "browser", browser_evidence),
+        (raw, 3_000_000, "browser_counts", browser_result),
+    ):
+        if path.is_file():
+            try:
+                stack.report[key] = validator(read_capped(path, limit))
+            except (Failure, OSError, ValueError, TypeError, KeyError, AttributeError):
+                stack.report.setdefault("diagnostic_errors", []).append(key + "_unavailable")
+
+
 def run_browser(
     stack: Stack,
     settings: dict[str, Any],
@@ -820,6 +969,7 @@ def run_browser(
     tracking: str,
     reviewer_token: str,
 ) -> dict[str, Any]:
+    stack.report["active_scenario"] = 11
     fixture = stack.work / "fixture.json"
     with fixture.open("x", encoding="utf-8") as stream:
         json.dump(settings, stream)
@@ -841,6 +991,11 @@ def run_browser(
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    stack.report.pop("active_scenario", None)
+    hold_request = stack.work / "hold-supervisor.json"
+    resume_request = stack.work / "resume-supervisor.json"
+    hold_deadline = None
+    restored = False
     deadline = time.monotonic() + BROWSER_LIMIT
     completed: set[int] = set()
     verified_models: dict[int, dict[str, Any]] = {}
@@ -850,23 +1005,55 @@ def run_browser(
     try:
         while process.poll() is None:
             require(time.monotonic() < deadline, "C3_BROWSER_DEADLINE")
+            if hold_deadline is None and not restored and hold_request.is_file():
+                stack.report["active_scenario"] = 66
+                require(read_capped(hold_request, 4096) == {}, "C3_INVALID_SUPERVISOR_HOLD")
+                # Mark ownership before stop. Even a timed-out stop must be followed by start.
+                hold_deadline = time.monotonic() + SUPERVISOR_HOLD_SECONDS
+                stack.command(
+                    "C3_SUPERVISOR_STOP", "stop", "--timeout", "8", "supervisor", seconds=20
+                )
+                respond_to_browser(stack.work / "supervisor-held.json", {"state": "stopped"})
+                stack.report.pop("active_scenario", None)
+            if hold_deadline is not None:
+                if time.monotonic() >= hold_deadline or resume_request.is_file():
+                    stack.report["active_scenario"] = 66
+                    require(time.monotonic() < hold_deadline, "C3_SUPERVISOR_HOLD_DEADLINE")
+                    progress = browser_evidence(read_capped(evidence))["evidence"]
+                    job_id = verify_held_job(
+                        roles["producer"], read_capped(resume_request, 4096), progress["training-1"]
+                    )
+                    restore_supervisor(stack)
+                    hold_deadline = None
+                    restored = True
+                    respond_to_browser(stack.work / "supervisor-resumed.json", {"job_id": job_id})
+                    stack.report.pop("active_scenario", None)
+            if hold_deadline is not None:
+                # Do not spend the held-job budget on unrelated diagnostics or rendezvous.
+                time.sleep(0.5)
+                continue
             for n in (1, 2):
                 verification = stack.work / f"verify-{n}.json"
                 publication = stack.work / f"publish-{n}.json"
                 if n not in verified_models and verification.is_file():
+                    stack.report["active_scenario"] = 32 if n == 1 else 51
                     require(n == len(completed) + 1, "OUT_OF_SEQUENCE_VERIFICATION_REQUEST")
                     request = validate_operator_request(
                         read_capped(verification, 4096), MODEL_REQUEST_KEYS
                     )
                     observed = browser_evidence(read_capped(evidence))["evidence"]
                     if dataset is None:
+                        stack.report["active_scenario"] = 26
                         dataset, held_out = read_primary_data(
                             stack, roles["producer"], observed, settings
                         )
+                    stack.report["active_scenario"] = 32 if n == 1 else 51
                     verified_models[n] = verify_model_for_browser(
                         stack, n, request, observed, roles, tracking, dataset, held_out
                     )
+                    stack.report.pop("active_scenario", None)
                 if n not in completed and publication.is_file():
+                    stack.report["active_scenario"] = 39 if n == 1 else 51
                     require(
                         n in verified_models and n == len(completed) + 1,
                         "OUT_OF_SEQUENCE_PUBLICATION_REQUEST",
@@ -886,27 +1073,38 @@ def run_browser(
                         reviewer_token,
                     )
                     completed.add(n)
+                    stack.report.pop("active_scenario", None)
             if time.monotonic() >= next_sample:
                 sample_resources(stack)
                 next_sample = time.monotonic() + 20
             time.sleep(0.5)
     finally:
-        stop_browser(process)
-        if evidence.is_file():
-            stack.report["browser"] = browser_evidence(read_capped(evidence))
-        if raw.is_file():
-            stack.report["browser_counts"] = browser_result(read_capped(raw, 3_000_000))
+        if hold_deadline is not None:
+            try:
+                restore_supervisor(stack)
+                stack.report["supervisor_restoration"] = "PASS"
+            except (Failure, OSError, KeyboardInterrupt) as error:
+                stack.report["supervisor_restoration"] = failure_code(error)
+        try:
+            stop_browser(process)
+        except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            stack.report.setdefault("diagnostic_errors", []).append(failure_code(error))
+        collect_browser_evidence(stack, evidence, raw)
         stack.report["browser_exit_code"] = process.returncode
     require(process.returncode == 0, "C3_BROWSER_FAILED")
+    stack.report["active_scenario"] = 68
     require(
-        stack.report["browser_counts"]
+        stack.report.get("browser_counts")
         == {"expected": 1, "unexpected": 0, "flaky": 0, "skipped": 0},
         "MANDATORY_BROWSER_CASE_NOT_PASSED",
     )
     require(
-        completed == {1, 2} and stack.report["browser"]["stage"] == "browser-complete",
+        restored
+        and completed == {1, 2}
+        and "browser-complete" in stack.report["browser"]["evidence"],
         "INCOMPLETE_LIFECYCLE_EVIDENCE",
     )
+    stack.report.pop("active_scenario", None)
     return stack.report["browser"]["evidence"]
 
 
@@ -959,7 +1157,10 @@ def sample_resources(stack: Stack) -> None:
 def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     origin = f"http://127.0.0.1:{port}"
     tracking = f"http://127.0.0.1:{tracking_port}"
+    stack.report["active_scenario"] = 5
     stack.startup()
+    stack.report["backend_ready"] = True
+    stack.report["active_scenario"] = 6
     stack.command(
         "C3_CONTRACT_EXPORT", "run", "--build", "--rm", "--no-deps", "contract-export", seconds=600
     )
@@ -970,15 +1171,25 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
         "provenance": bundle["provenance_status"],
         "sha256": {key: safe(value["sha256"], SHA) for key, value in bundle["contracts"].items()},
     }
+    stack.report["active_scenario"] = 7
     stack.command("C3_FRONTEND", "up", "--build", "-d", "frontend", seconds=480)
     cid = safe(stack.command("C3_FRONTEND_ID", "ps", "-q", "frontend").strip())
-    image, read_only = stack.run(
+    image, read_only, running = stack.run(
         "C3_FRONTEND_IMAGE",
-        ["docker", "inspect", "--format", "{{.Image}} {{.HostConfig.ReadonlyRootfs}}", cid],
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.Image}} {{.HostConfig.ReadonlyRootfs}} {{.State.Running}}",
+            cid,
+        ],
         seconds=10,
     ).split()
     require(read_only == "true", "WEB_ROOT_NOT_READ_ONLY")
+    require(running == "true", "WEB_CONTAINER_NOT_RUNNING")
+    stack.report["frontend_ready"] = True
     stack.report["runtime_image_ids"]["frontend"] = safe(image, re.compile(r"sha256:[a-f0-9]{64}"))
+    stack.report["active_scenario"] = 8
     with ExitStack() as clients:
         local = client(clients, origin)
         wait_ready(local, "/mgmt/health/ready")
@@ -999,9 +1210,11 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
                 "API_PATH_BECAME_SPA_HTML",
             )
         stack.report["same_origin_routing"] = "PASS"
+        stack.report["active_scenario"] = 11
         manager = client(clients, origin + "/mgmt")
         accounts, roles, reviewer_token = prepare_roles(stack, manager, clients, origin)
         policy = json.loads(stack.env["ML_EBM_QUALITY_POLICY_JSON"])
+        stack.report["active_scenario"] = 15
         settings = {
             "directory": str(stack.work),
             "endpoint": "endpoint-" + stack.project,
@@ -1014,7 +1227,9 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
             "version": safe(policy["policy_version"]),
             "digest": digest(policy),
         }
+        stack.report.pop("active_scenario", None)
         observed = run_browser(stack, settings, roles, origin, tracking, reviewer_token)
+        stack.report["active_scenario"] = 50
         gateway = verify_deployments(stack, settings, roles, observed)
         verify_negative_probes(stack, settings, roles, gateway, observed)
         sample_resources(stack)
@@ -1058,106 +1273,191 @@ def environment(stack: Stack) -> None:
 
 
 def scenario_results(report: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """Tie partial evidence to the milestones actually reached before the first stop gate."""
+    """Project completed checkpoints and the one actual stop gate into the C3 matrix."""
     result = {f"C3-V{number:02}": {"status": "NOT_RUN"} for number in range(1, 71)}
 
-    def passed(scenarios: tuple[int, ...], evidence: str) -> None:
-        for number in scenarios:
-            result[f"C3-V{number:02}"] = {"status": "PASS", "evidence": evidence}
+    def passed(number: int, evidence: str) -> None:
+        result[f"C3-V{number:02}"] = {"status": "PASS", "evidence": evidence}
 
-    if report.get("baseline_verified"):
-        passed((1,), "git ancestry")
-    if report.get("preflight_verified"):
-        passed((2,), "Docker, Compose, Python and Chromium prerequisite checks")
-    if report.get("compose"):
-        passed((3, 4), "owned project and effective Compose model")
-    if report.get("services"):
-        passed((5,), "Compose dependency and worker readiness")
-    if report.get("contracts"):
-        passed((6,), "real prefixed export and offline bundle integrity")
-    if "frontend" in report.get("runtime_image_ids", {}):
-        passed((7,), "read-only Nginx image and container")
-    if report.get("same_origin_routing") == "PASS":
-        passed((8,), "independent proxy service and 404 readback")
+    for key, (number, evidence) in {
+        "baseline_verified": (1, "git ancestry"),
+        "preflight_verified": (2, "Docker, Compose, Python and Chromium checks"),
+        "owned_project": (3, "owned project and private runtime"),
+        "compose": (4, "effective Compose model"),
+        "backend_ready": (5, "dependencies, worker checks, compute runtime and validated images"),
+        "contracts": (6, "real prefixed export and offline bundle integrity"),
+        "frontend_ready": (7, "read-only Nginx container"),
+        "same_origin_routing": (8, "independent proxy service and 404 readback"),
+        "dataset_artifact": (26, "independent receipt, artifact shape and splits"),
+        "operator_publication": (39, "verified binding's operator publication"),
+        "deployment_readback": (50, "exact assignments, immutable history and creation events"),
+        "retirement_readback": (55, "both historical generations retired and released"),
+    }.items():
+        if report.get(key):
+            passed(number, evidence)
 
     evidence = report.get("browser", {}).get("evidence", {})
-    for stage, scenarios in {
-        "login-producer": (11,),
-        "login-reviewer": (12,),
-        "login-deployer": (13,),
-        "login-predictor": (14,),
-        "ingestion-fdc": (15, 16),
-        "snapshot-fdc": (17,),
-        "ingestion-wafer": (18,),
-        "snapshot-wafer": (19, 20),
-        "build": (21, 22, 23),
-        "dataset": (24, 25, 27),
-        "training-1": (28, 29),
-        "trained-1": (30, 31, 33),
-        "evaluation-1": (34, 35),
-        "approval-1": (37, 38),
-        "deployment-1": (41, 42, 43),
-        "route-1": (44, 45),
-        "gateway-1": (46,),
-        "prediction-1": (47, 48, 49),
-        "deployment-2": (52,),
-        "route-2": (53,),
-        "prediction-2": (54,),
-        "deployment-3": (56,),
-        "route-3": (57,),
-        "prediction-3": (58,),
-        "invalid-snapshot": (62,),
-        "logout": (65,),
-        "browser-complete": (66,),
-    }.items():
-        if (
-            evidence.get(stage, {}).get("http_status") in (200, 201, 202)
-            or evidence.get(stage, {}).get("ui_blocked") is True
-            or stage == "browser-complete"
-            and stage in evidence
-        ):
-            passed(scenarios, f"browser progress {stage}")
-    if report.get("dataset_artifact"):
-        passed((26,), "independent receipt, artifact shape and split verification")
+    browser_proofs = (
+        "login-producer",
+        "login-reviewer",
+        "login-deployer",
+        "login-predictor",
+        "sources",
+        "ingestion-fdc",
+        "snapshot-fdc",
+        "ingestion-wafer",
+        "snapshot-wafer",
+        "snapshot-handoff",
+        "builder",
+        "build-inputs",
+        "build",
+        "build-complete",
+        "dataset",
+        "dataset-handoff",
+        "recipe-1",
+        "training-1",
+        "trained-1",
+        "training-record-1",
+        "binding-handoff-1",
+        "binding-lineage-1",
+        "evaluation-1",
+        "policy-1",
+        "approval-admitted-1",
+        "approval-history-1",
+        "governance-1",
+        "rollout-review-1",
+        "deployment-1",
+        "active-1",
+        "route-1",
+        "gateway-1",
+        "portal-contract-1",
+        "prediction-http-1",
+        "prediction-1",
+        "secondary-binding",
+        "deployment-2",
+        "gateway-2",
+        "prediction-2",
+        "deployment-3",
+        "gateway-3",
+        "prediction-3",
+        "logout",
+    )
+    for stage in browser_proofs:
+        if stage in evidence:
+            passed(BROWSER_SCENARIOS[stage], f"completed browser checkpoint {stage}")
+    if "browser-complete" in evidence and "stop-observation" in evidence:
+        passed(66, "same job after explicit Stop/Resume and exact browser write sequence")
     primary = report.get("independent_models", {}).get("1", {})
     if primary.get("tracking", {}).get("verified_bundle_digest"):
-        passed((32,), "read-only MLflow version and artifact verification")
-    if primary.get("verified"):
-        passed((36,), "actual policy decision and recomputed report digest")
+        passed(32, "read-only MLflow version and artifact verification")
     if primary.get("operator_contract"):
-        passed((39, 40), "operator publication and independent contract readback")
-    if (
-        report.get("independent_models", {}).get("2", {}).get("operator_contract")
-        and evidence.get("route-2", {}).get("http_status") == 200
-    ):
-        passed((51,), "distinct second trained and approved binding used for replacement")
-    if report.get("deployment_readback"):
-        passed((50, 55), "independent exact assignment, immutable history and release readback")
+        passed(40, "independent contract readback")
     probes = report.get("negative_http", {})
-    for scenarios, required in (
-        ((59,), {"predictor_dataset"}),
-        ((60,), {"foreign_model", "foreign_endpoint"}),
-        ((61,), {"producer_approval", "reviewer_deployment"}),
-        ((63,), {"invalid_tensor", "invalid_pad_order"}),
-        ((64,), {"oversized_prediction"}),
+    for number, required, ui_stage in (
+        (59, {"predictor_dataset"}, None),
+        (60, {"foreign_model", "foreign_endpoint", "foreign_prediction"}, "foreign-catalog"),
+        (61, {"producer_approval", "reviewer_deployment"}, None),
+        (62, {"missing_snapshot", "mismatched_snapshot_manifest"}, "invalid-snapshot"),
+        (63, {"invalid_tensor", "invalid_pad_order"}, "invalid-prediction-ui"),
+        (64, {"oversized_prediction"}, None),
     ):
-        if required <= probes.keys():
-            passed(scenarios, "separate real HTTP negative probes")
-    if report.get("status") == "PASS":
-        passed((68,), "allowlisted complete lifecycle evidence")
+        if required <= probes.keys() and (ui_stage is None or ui_stage in evidence):
+            passed(number, "completed real HTTP probes and applicable browser checks")
+    if report.get("deployment_readback") and "browser-complete" in evidence:
+        passed(68, "allowlisted complete lifecycle evidence")
     if report.get("cleanup") == "PASS":
-        result["C3-V69"] = {
-            "status": "NOT_RUN",
-            "evidence": "exact-project cleanup passed; second run is independent",
-        }
-    failure = report.get("failure")
-    if failure:
-        result["C3-V02" if failure["phase"] == "preflight" else "C3-V05"] = (
-            {"status": report["status"], "evidence": failure["code"]}
-            if not report.get("services")
-            else result["C3-V05"]
+        result["C3-V69"]["evidence"] = (
+            "exact-project cleanup passed; repeat-run evidence is separate"
         )
+    if report.get("cleanup") == "FAIL":
+        result["C3-V69"] = {"status": "FAIL", "evidence": report["cleanup_error"]}
+    failure = report.get("failure")
+    if failure and failure.get("scenario") is not None:
+        result[f"C3-V{failure['scenario']:02}"] = {
+            "status": failure["status"],
+            "evidence": failure["code"],
+        }
+    # C1, C2, profile selection, documentation and repeatability are independent evidence.
     return result
+
+
+def failure_code(error: BaseException) -> str:
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "OWNED_RUNTIME_STORAGE_EXHAUSTED"
+    code = str(error) if isinstance(error, Failure) else type(error).__name__
+    return code if re.fullmatch(r"[-_A-Za-z0-9]{1,128}", code) else "UNCLASSIFIED"
+
+
+def record_failure(report: dict[str, Any], phase: str, error: BaseException) -> None:
+    code = failure_code(error)
+    result = "BLOCKED" if phase == "preflight" or code.endswith("_STORAGE_EXHAUSTED") else "FAIL"
+    scenario = report.get("active_scenario")
+    if scenario is None:
+        scenario = BROWSER_SCENARIOS.get(report.get("browser", {}).get("stage"))
+        if scenario is None and "browser_exit_code" in report:
+            scenario = 11
+    report["status"] = result
+    report["failure"] = {
+        "phase": phase,
+        "status": result,
+        "scenario": scenario,
+        "code": code,
+    }
+
+
+def diagnose_runtime(stack: Stack) -> None:
+    """Inspect only the owned project, retaining a few known fields and no service logs."""
+    diagnostics = stack.report.setdefault("diagnostics", {})
+    errors = stack.report.setdefault("diagnostic_errors", [])
+    try:
+        rows = stack.command("FAILED_SERVICE_STATUS", "ps", "-a", "--format", "json", seconds=10)
+        diagnostics["services"] = service_states(rows)
+    except (
+        Failure,
+        OSError,
+        StartupError,
+        TypeError,
+        ValueError,
+        KeyError,
+        KeyboardInterrupt,
+    ) as error:
+        errors.append("services:" + failure_code(error))
+    try:
+        rows = stack.command("FAILED_CONTAINER_IDS", "ps", "-aq", seconds=8).splitlines()
+        if rows:
+            ids = [safe(row, re.compile(r"[a-f0-9]{12,64}")) for row in rows]
+            containers = stack.run(
+                "FAILED_CONTAINER_OOM",
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "{{.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}",
+                    *ids,
+                ],
+                seconds=10,
+            )
+            prefix = "/" + stack.project + "-"
+            diagnostics["containers"] = {
+                safe(name.removeprefix(prefix)): {
+                    "state": safe(state),
+                    "exit_code": int(exit_code),
+                    "oom_killed": oom == "true",
+                }
+                for name, state, exit_code, oom in (
+                    line.split("|") for line in containers.splitlines()
+                )
+                if name.startswith(prefix)
+            }
+    except (Failure, OSError, ValueError, KeyboardInterrupt) as error:
+        errors.append("oom:" + failure_code(error))
+    try:
+        logs = stack.command(
+            "FAILED_SERVICE_LOG_CHECK", "logs", "--no-color", "--tail", "30", seconds=15
+        )
+        diagnostics["storage_exhausted"] = "no space left on device" in logs.lower()
+    except (Failure, OSError, ValueError, KeyboardInterrupt) as error:
+        errors.append("storage:" + failure_code(error))
 
 
 def source_revision() -> str:
@@ -1206,6 +1506,7 @@ def main() -> int:
     phase = "preflight"
     with report_path.open("x", encoding="utf-8") as output:
         try:
+            report["active_scenario"] = 1
             require(os.getuid() > 0, "RUN_AS_NON_ROOT")
             report["source_revision"] = source_revision()
             require(
@@ -1219,6 +1520,7 @@ def main() -> int:
                 "C3_BASELINE_NOT_ANCESTOR",
             )
             report["baseline_verified"] = True
+            report["active_scenario"] = 2
             if not args.check_config:
                 require(
                     not subprocess.check_output(
@@ -1227,27 +1529,23 @@ def main() -> int:
                     "QUALIFICATION_REQUIRES_CLEAN_CHECKOUT",
                 )
                 check_ports([args.port, args.mlflow_port])
+            report["active_scenario"] = 3
             work = Path(tempfile.mkdtemp(prefix=f".{project}-", dir=report_path.parent))
+            report["owned_project"] = True
             stack = Stack(work, project, [18010, 18011, args.mlflow_port], report)
+            report["active_scenario"] = 4
             configure(stack, args.port, args.mlflow_port)
             if not args.check_config:
+                report["active_scenario"] = 2
                 environment(stack)
                 report["preflight_verified"] = True
                 phase = "runtime"
                 exercise(stack, args.port, args.mlflow_port)
                 report["status"] = "PASS"
         except (Exception, KeyboardInterrupt) as error:
-            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-                code = "OWNED_RUNTIME_STORAGE_EXHAUSTED"
-            else:
-                code = str(error) if isinstance(error, Failure) else type(error).__name__
-            report["status"] = (
-                "BLOCKED" if phase == "preflight" or code.endswith("_STORAGE_EXHAUSTED") else "FAIL"
-            )
-            report["failure"] = {
-                "phase": phase,
-                "code": code if re.fullmatch(r"[-_A-Za-z0-9]{1,128}", code) else "UNCLASSIFIED",
-            }
+            record_failure(report, phase, error)
+            if stack and stack.started:
+                diagnose_runtime(stack)
         finally:
             try:
                 if stack:
@@ -1255,11 +1553,12 @@ def main() -> int:
                 elif work:
                     shutil.rmtree(work)
                 report["cleanup"] = "PASS" if stack and stack.started else "NOT_NEEDED"
-            except (Failure, OSError) as error:
-                report.update(status="FAIL", cleanup="FAIL", cleanup_error=type(error).__name__)
+            except (Failure, OSError, KeyboardInterrupt) as error:
+                report.update(status="FAIL", cleanup="FAIL", cleanup_error=failure_code(error))
                 # Retain the owned project and paths for exact cleanup.
                 report["cleanup_project"] = project
                 report["cleanup_compose_arguments"] = stack.compose
+            report.pop("active_scenario", None)
             report["completed_at"] = datetime.now(UTC).isoformat()
             report["scenarios"] = scenario_results(report)
             json.dump(report, output, indent=2, allow_nan=False)
