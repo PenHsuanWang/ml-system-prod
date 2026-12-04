@@ -3864,8 +3864,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 25106,
-      "sha256": "96c1bd3ffefe7c59e2e2975177cc7fdba0b73c007971ab197c438fcd46dd174a"
+      "bytes": 16206,
+      "sha256": "3171156031819b203113f3346c42e0b521ec2296bb7c374f9768d2123397b443"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
@@ -3889,8 +3889,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 19707,
-      "sha256": "59af96b9197490d1e0044d6634e738b5a5bafca1c4536e6510f107e4e1db9278"
+      "bytes": 28573,
+      "sha256": "b5dfd56cca5c12f9c63072a3ee6f95037868bb5559945e3ecbd6f96709bad164"
     },
     {
       "path": "tests/ml/test_api.py",
