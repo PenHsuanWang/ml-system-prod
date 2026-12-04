@@ -818,6 +818,172 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     expect(findByTestId(activeDom!.container, "approval-review-button")!.disabled).toBe(true);
   });
 
+  it("B5-F01 and F03: invalidates an open approval and handoff when authoritative reads change", async () => {
+    activeDom = installDomWithLocation();
+    let posts = 0;
+    let lineage: ModelLineageResponse = COMPLETE_LINEAGE;
+    let evaluation = EVAL_APPROVED;
+    let evaluationStatus = 200;
+    let historyStatus = 200;
+    let deniedEvaluationReads = 0;
+    let invisibleHistoryReads = 0;
+    activeRuntime = await createAuthedRuntime(async (input, init) => {
+      const url = new URL(String(input), ORIGIN);
+      const path = url.pathname;
+      if (path.endsWith("/bindings/bind-ebm-1")) return jsonRes(BINDING_1);
+      if (path.endsWith("/models/ebm-demo")) return jsonRes({ registered_name: "ebm-demo", version_count: 1 });
+      if (path.endsWith("/bindings")) return jsonRes({ items: [BINDING_1], limit: 25, offset: 0, next_offset: null });
+      if (path.endsWith("/contract")) return jsonRes(EBM_CONTRACT);
+      if (path.endsWith("/lineage")) return jsonRes(lineage);
+      if (path.endsWith("/evaluation-results")) {
+        if (evaluationStatus !== 200) {
+          deniedEvaluationReads += 1;
+          return jsonRes({ code: "FORBIDDEN", message: "Evaluation read revoked", request_id: "r-eval", retryable: false }, evaluationStatus);
+        }
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return jsonRes({
+          items: offset === 0 ? [evaluation] : [EVAL_REJECTED], limit: 25, offset,
+          next_offset: offset === 0 ? 25 : null,
+        });
+      }
+      if (path.endsWith("/approvals")) {
+        if (init?.method === "POST") {
+          posts += 1;
+          return jsonRes({}, 500);
+        }
+        if (historyStatus !== 200) {
+          invisibleHistoryReads += 1;
+          return jsonRes({ code: "NOT_FOUND", message: "Approval history unavailable", request_id: "r-history", retryable: false }, historyStatus);
+        }
+        return jsonRes({ items: [EXISTING_APPROVAL_STAGING], limit: 25, offset: 0, next_offset: null });
+      }
+      return jsonRes({});
+    }, ["ml.model.read", "ml.model.approve"]);
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    function Harness({ authority }: { authority: typeof session }) {
+      const approval = useModelApprovalMutation({ runtime: activeRuntime!, session: authority, canReadModel: true });
+      return <ModelBindingDetail runtime={activeRuntime!} session={authority} bindingId={BINDING_1.binding_id} approval={approval} />;
+    }
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+    const render = async (authority = session) => {
+      await act(async () => activeRoot!.render(
+        <StrictMode><RouterProvider initialPath="/studio/models/bind-ebm-1">
+          <QueryClientProvider client={queryClient}>
+            <Harness authority={authority} />
+          </QueryClientProvider>
+        </RouterProvider></StrictMode>,
+      ));
+    };
+    const element = (id: string) => findByTestId(activeDom!.container, id);
+    const click = async (id: string) => {
+      expect(element(id)).not.toBeNull();
+      await act(async () => activeDom!.clickElement(element(id)!));
+    };
+    const handoff = () => element("model-deployment-handoff") !== null;
+    const openReview = async () => {
+      await waitForCondition(() => element("approval-review-button")?.disabled === false);
+      await click("approval-review-button");
+      expect(element("confirm-dialog-confirm")).not.toBeNull();
+    };
+
+    await render();
+    await waitForCondition(() => element("select-evaluation-eval-pass-1") !== null);
+    await click("select-evaluation-eval-pass-1");
+    await act(async () => activeDom!.setInputValue(element("approval-environment-select")!, "staging"));
+    await openReview();
+
+    lineage = { ...COMPLETE_LINEAGE, dataset: { ...COMPLETE_LINEAGE.dataset!, content_digest: D_DS_BAD } };
+    const reviewedConfirm = element("confirm-dialog-confirm")!;
+    // Exercise the handler even before React paints the pending lineage read.
+    await act(async () => {
+      activeDom!.clickElement(element("model-lineage-refresh")!);
+      activeDom!.clickElement(reviewedConfirm);
+    });
+    await waitForCondition(() => element("evaluation-dataset-cmp-eval-pass-1")?.textContent.includes("MISMATCH") === true);
+    expect(element("confirm-dialog-confirm")).toBeNull();
+    expect(posts).toBe(0);
+    await click("select-approval-appr-existing-1");
+    await waitForCondition(() => element("deployment-handoff-blocked")?.textContent.includes("conflicts with the authorized model lineage") === true);
+    expect(handoff()).toBe(false);
+
+    lineage = { ...COMPLETE_LINEAGE, status: "incomplete", dataset: null };
+    await click("model-lineage-refresh");
+    await waitForCondition(handoff);
+    await openReview();
+    evaluation = { ...EVAL_APPROVED, report_digest: D_REP_2 };
+    await click("model-evaluations-refresh");
+    await waitForCondition(() => element("selected-evaluation-summary")?.textContent.includes(D_REP_2) === true);
+    expect(element("confirm-dialog-confirm")).toBeNull();
+    expect(handoff()).toBe(false);
+    expect(posts).toBe(0);
+
+    evaluation = EVAL_APPROVED;
+    await click("model-evaluations-refresh");
+    await waitForCondition(handoff);
+    await openReview();
+    await render({ ...session, principal: { ...session.principal!, permissions: ["ml.model.read"] } });
+    expect(element("confirm-dialog-confirm")).toBeNull();
+    expect(element("approval-review-button")?.disabled).toBe(true);
+    expect(posts).toBe(0);
+
+    // Authorized pagination can retain previously observed evaluation evidence.
+    function findPageButton(root: TestElement, label: string): TestElement | null {
+      if (root.tagName === "BUTTON" && root.textContent === label) return root;
+      for (const child of root.childNodes) {
+        if (child instanceof TestElement) {
+          const found = findPageButton(child, label);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+    const changeEvaluationPage = async (label: string) => {
+      const button = findPageButton(element("model-evaluations-panel")!, label);
+      expect(button).not.toBeNull();
+      await act(async () => activeDom!.clickElement(button!));
+    };
+    await changeEvaluationPage("Next page");
+    await waitForCondition(() => element("select-evaluation-eval-fail-2") !== null);
+    expect(handoff()).toBe(true);
+
+    evaluationStatus = 403;
+    await click("model-evaluations-refresh");
+    await waitForCondition(() => deniedEvaluationReads > 0 && element("model-evaluations-table") === null);
+    expect(handoff()).toBe(false);
+    expect(element("selected-evaluation-summary")).toBeNull();
+    expect(element("select-approval-appr-existing-1")).not.toBeNull();
+
+    evaluationStatus = 200;
+    await click("model-evaluations-refresh");
+    await waitForCondition(() => element("select-evaluation-eval-fail-2") !== null);
+    await click("select-approval-appr-existing-1");
+    expect(handoff()).toBe(false);
+    expect(element("deployment-handoff-blocked")).not.toBeNull();
+    await click("select-approval-appr-existing-1");
+    await changeEvaluationPage("First page");
+    await waitForCondition(() => element("select-evaluation-eval-pass-1") !== null);
+    expect(handoff()).toBe(false);
+    await click("select-approval-appr-existing-1");
+    await waitForCondition(handoff);
+
+    historyStatus = 404;
+    await click("model-approvals-refresh");
+    await waitForCondition(() => invisibleHistoryReads > 0 && element("model-approvals-table") === null);
+    expect(handoff()).toBe(false);
+    expect(element("deployment-handoff-section")).toBeNull();
+    expect(element("select-evaluation-eval-pass-1")).not.toBeNull();
+
+    historyStatus = 200;
+    await click("model-approvals-refresh");
+    await waitForCondition(() => element("select-approval-appr-existing-1") !== null);
+    expect(handoff()).toBe(false);
+    await click("select-approval-appr-existing-1");
+    await waitForCondition(handoff);
+    expect(posts).toBe(0);
+  });
+
   it("B5-V02/V29..V35/V46..V50: enforces read-only gating, review invalidation, single non-idempotent POST (no Idempotency-Key), HTTP 201, scoped cache invalidation, and B6 handoff", async () => {
     activeDom = installDomWithLocation();
     const postCalls: Array<{ headers: Headers; body: unknown }> = [];
@@ -1044,6 +1210,36 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     // Environment badges stay separate (dev and staging)
     expect(findByTestId(activeDom!.container, "model-approval-history-card")!.textContent).toContain("observed on page: dev");
     expect(findByTestId(activeDom!.container, "model-approval-history-card")!.textContent).toContain("observed on page: staging");
+
+    const noticeText = () => findByTestId(activeDom!.container, "approval-created-notice")?.textContent;
+    await waitForCondition(() => noticeText()?.includes("Verified in Approval History Readback") === true);
+    const rereadHistory = async () => {
+      await act(async () => {
+        activeDom!.clickElement(findByTestId(activeDom!.container, "model-approvals-refresh")!);
+      });
+    };
+    for (const difference of [
+      { report_digest: D_REP_2 }, { evaluation_id: EVAL_REJECTED.evaluation_id }, { environment: "prod" as const },
+    ]) {
+      approvalsList = [{ ...newApprovalRecord, ...difference }];
+      await rereadHistory();
+      const changedField = Object.values(difference)[0]!;
+      await waitForCondition(() =>
+        noticeText()?.includes("Approval History Evidence Mismatch") === true &&
+        findByTestId(activeDom!.container, "model-approvals-table")?.textContent.includes(changedField) === true,
+      );
+      expect(noticeText()).not.toContain("Verified in Approval History Readback");
+      expect(noticeText()).toContain("HTTP 201 Created");
+    }
+    approvalsList = [EXISTING_APPROVAL_STAGING];
+    await rereadHistory();
+    await waitForCondition(() => noticeText()?.includes("History Readback Pending / Off Loaded Page") === true &&
+      findByTestId(activeDom!.container, "select-approval-appr-existing-1") !== null);
+    expect(noticeText()).toContain("HTTP 201 Created");
+    approvalsList = [newApprovalRecord, EXISTING_APPROVAL_STAGING];
+    await rereadHistory();
+    await waitForCondition(() => noticeText()?.includes("Verified in Approval History Readback") === true);
+
   });
 
   it("B5-V36..V45 & V51: retains unresolved outcome on mismatched 201 / timeout, blocks competing approvals across navigation, reconciles history without false attribution, suppresses on 403, closes without POST, and clears on logout", async () => {
@@ -1266,6 +1462,30 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     const recoveryText = findByTestId(activeDom!.container, "approval-recovery-panel")!.textContent;
     expect(recoveryText).toContain("New candidate match (attribution unverified)");
     expect(recoveryText).toContain("does not return approver_id");
+
+    // B5-F02: Refresh while closure is open. A forbidden read keeps the same intent unresolved.
+    await act(async () => {
+      activeDom!.clickElement(findByTestId(activeDom!.container, "approval-recovery-close-button")!);
+    });
+    const staleClose = findByTestId(activeDom!.container, "confirm-dialog-confirm")!;
+    expect(staleClose).not.toBeNull();
+    historyMode = "forbidden_403";
+    await act(async () => {
+      activeDom!.clickElement(findByTestId(activeDom!.container, "approval-recovery-refresh-button")!);
+      activeDom!.clickElement(staleClose);
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "approval-recovery-panel")?.textContent.includes("Access restricted") === true);
+    expect(findByTestId(activeDom!.container, "confirm-dialog-confirm")).toBeNull();
+    expect(findByTestId(activeDom!.container, "approval-unresolved-banner")).not.toBeNull();
+    expect(findByTestId(activeDom!.container, "approval-review-button")!.disabled).toBe(true);
+    expect(postCount).toBe(1);
+
+    historyMode = "candidates";
+    await act(async () => {
+      activeDom!.clickElement(findByTestId(activeDom!.container, "approval-recovery-refresh-button")!);
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "approval-recovery-table") !== null);
+    expect(findByTestId(activeDom!.container, "confirm-dialog-confirm")).toBeNull();
 
     // 5. Explicit reviewed closure sends NO new POST (B5-V44)
     await act(async () => {

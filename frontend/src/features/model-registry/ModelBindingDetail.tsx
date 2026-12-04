@@ -13,14 +13,12 @@
  *   (Approvals & Recovery), and FE10-T08 (Deployment Handoff).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 
-import type {
-  ModelLineageResponse,
-  TrainingEvaluation,
-} from "../../api/management/client";
+import type { TrainingEvaluation } from "../../api/management/client";
 import { AppLink } from "../../app/router";
-import { PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
+import { buildScopedProtectedQueryKey, PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
 import {
   Button,
   PageHeader,
@@ -36,7 +34,7 @@ import {
 import type { ModelApprovalMutation } from "./approvalMutation";
 import { ModelApprovalsPanel } from "./ModelApprovalsPanel";
 import { ModelContractPanel } from "./ModelContractPanel";
-import { ModelEvaluationsPanel } from "./ModelEvaluationsPanel";
+import { ModelEvaluationsPanel, useModelEvaluations } from "./ModelEvaluationsPanel";
 import {
   DEFAULT_GOVERNANCE_PAGE_LIMIT,
   invalidGovernanceEvidence,
@@ -45,7 +43,9 @@ import {
   isValidModelFamily,
   resolveVerifiedBindingDigestFromPage,
 } from "./modelGovernanceDomain";
-import { ModelLineagePanel } from "./ModelLineagePanel";
+import { ModelLineagePanel, useModelLineage } from "./ModelLineagePanel";
+
+const NO_EVALUATIONS: ReadonlyMap<string, TrainingEvaluation> = new Map();
 
 export interface ModelBindingDetailProps extends DatasetWorkspaceProps {
   readonly bindingId: string;
@@ -55,24 +55,25 @@ export interface ModelBindingDetailProps extends DatasetWorkspaceProps {
 export function ModelBindingDetail(props: ModelBindingDetailProps) {
   const { runtime, session, bindingId, approval } = props;
 
+  const queryClient = useQueryClient();
   const [summaryOffset, setSummaryOffset] = useState(0);
-  const [lineage, setLineage] = useState<ModelLineageResponse | null>(null);
-  const [selectedEvaluation, setSelectedEvaluation] = useState<TrainingEvaluation | null>(null);
-  const [verifiedEvaluationsById, setVerifiedEvaluationsById] = useState<
-    ReadonlyMap<string, TrainingEvaluation>
-  >(() => new Map());
+  const [selection, setSelection] = useState<{ id: string; scope: string } | null>(null);
+  const [observedEvaluations, setObservedEvaluations] = useState<{
+    scope: string;
+    byId: ReadonlyMap<string, TrainingEvaluation>;
+  } | null>(null);
 
   useEffect(() => {
     setSummaryOffset(0);
-    setLineage(null);
-    setSelectedEvaluation(null);
-    setVerifiedEvaluationsById(new Map());
+    setSelection(null);
+    setObservedEvaluations(null);
   }, [bindingId, session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
 
   // 1. Exact binding detail (`GET /bindings/{binding_id}` — 4 public fields, no binding_digest)
+  const detailScope = { ...scopes.modelBindingDetail, qualifiers: [bindingId] };
   const detailRead = useDatasetRead(
     { runtime, session },
-    { ...scopes.modelBindingDetail, qualifiers: [bindingId] },
+    detailScope,
     async (options) => {
       const response = await runtime.managementClient.getModelBinding(bindingId, options);
       if (!isValidBindingDetail(response.data, bindingId)) {
@@ -106,19 +107,16 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
   );
 
   // 3. Authoritative binding_digest lookup from filtered bounded `GET /bindings`
+  const summaryScope = {
+    ...scopes.modelBindings,
+    qualifiers: [
+      "digest-lookup", binding?.binding_id ?? "none", binding?.registered_name ?? "",
+      binding?.model_version ?? "", DEFAULT_GOVERNANCE_PAGE_LIMIT, summaryOffset,
+    ],
+  };
   const summaryRead = useDatasetRead(
     { runtime, session },
-    {
-      ...scopes.modelBindings,
-      qualifiers: [
-        "digest-lookup",
-        binding?.binding_id ?? "none",
-        binding?.registered_name ?? "",
-        binding?.model_version ?? "",
-        DEFAULT_GOVERNANCE_PAGE_LIMIT,
-        summaryOffset,
-      ],
-    },
+    summaryScope,
     async (options) => {
       if (!binding) throw new Error("Binding not loaded");
       const response = await runtime.managementClient.listModelBindings(
@@ -158,18 +156,49 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
   const bindingDigestError =
     digestResolution?.kind === "inconsistent" ? digestResolution.reason : null;
 
-  const handleVerifiedEvaluationsObserved = useCallback(
-    (items: readonly TrainingEvaluation[]) => {
-      setVerifiedEvaluationsById((prev) => {
-        const next = new Map(prev);
-        for (const item of items) {
-          next.set(item.evaluation_id, item);
-        }
-        return next;
+  const lineageRead = useModelLineage(props, binding, approval.canReadModel);
+  const lineage = lineageRead.view.kind === "authorized" ? lineageRead.view.data : null;
+  const evaluations = useModelEvaluations(props, binding, approval.canReadModel);
+  const evaluationView = evaluations.evalRead.view;
+  const evaluationPage = evaluationView.kind === "authorized" ? evaluationView.data : null;
+  const evaluationsUnavailable = !evaluationPage && evaluationView.kind !== "loading";
+  const evaluationScope = JSON.stringify([
+    session.epoch, session.principal?.tenant_id, session.principal?.user_id, bindingId, binding?.manifest_digest,
+  ]);
+
+  useEffect(() => {
+    if (evaluationPage) {
+      setObservedEvaluations((previous) => {
+        const byId = new Map(previous?.scope === evaluationScope ? previous.byId : NO_EVALUATIONS);
+        for (const item of evaluationPage.items) byId.set(item.evaluation_id, item);
+        return { scope: evaluationScope, byId };
       });
-    },
-    [],
-  );
+    } else if (evaluationsUnavailable) {
+      setObservedEvaluations(null);
+      setSelection(null);
+    }
+  }, [evaluationPage, evaluationScope, evaluationsUnavailable]);
+
+  // Valid pagination retains earlier pages. Pending or failed authority hides those records
+  // from consumers immediately. A fresh page supersedes any prior observation of the same ID.
+  const verifiedEvaluationsById = useMemo(() => {
+    if (!evaluationPage) return NO_EVALUATIONS;
+    const byId = new Map(observedEvaluations?.scope === evaluationScope ? observedEvaluations.byId : NO_EVALUATIONS);
+    for (const item of evaluationPage.items) byId.set(item.evaluation_id, item);
+    return byId;
+  }, [evaluationPage, evaluationScope, observedEvaluations]);
+  const selectedEvaluation = selection?.scope === evaluationScope
+    ? verifiedEvaluationsById.get(selection.id) ?? null
+    : null;
+
+  // A query can start refreshing before React renders its pending state.
+  const reviewReadsCurrent = () => ([
+    [detailScope, binding], [summaryScope, summaryPage],
+    [lineageRead.scope, lineage], [evaluations.scope, evaluationPage],
+  ] as const).every(([scope, data]) => {
+    const query = queryClient.getQueryState(buildScopedProtectedQueryKey(session, scope));
+    return data !== null && query?.status === "success" && query.fetchStatus === "idle" && query.data === data;
+  });
 
   return (
     <div data-testid="model-binding-detail-page">
@@ -330,22 +359,14 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
           <ModelContractPanel runtime={runtime} session={session} binding={binding} />
 
           {/* FE10-T04: Authorization-Sensitive Model Lineage */}
-          <ModelLineagePanel
-            runtime={runtime}
-            session={session}
-            binding={binding}
-            onLineageChanged={setLineage}
-          />
+          <ModelLineagePanel lineageRead={lineageRead} />
 
           {/* FE10-T05: Persisted Evaluation Evidence */}
           <ModelEvaluationsPanel
-            runtime={runtime}
-            session={session}
-            binding={binding}
+            evaluations={evaluations}
             lineage={lineage}
             selectedEvaluation={selectedEvaluation}
-            onSelectEvaluation={setSelectedEvaluation}
-            onVerifiedEvaluationsObserved={handleVerifiedEvaluationsObserved}
+            onSelectEvaluation={(id) => setSelection(id === null ? null : { id, scope: evaluationScope })}
           />
 
           {/* FE10-T06, FE10-T07 & FE10-T08: Explicit Approval, Recovery, History & Deployment Handoff */}
@@ -356,6 +377,9 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
             verifiedBindingDigest={verifiedBindingDigest}
             bindingDigestError={bindingDigestError}
             lineage={lineage}
+            lineagePending={lineageRead.view.kind === "loading"}
+            evaluationsUnavailable={evaluationsUnavailable}
+            reviewReadsCurrent={reviewReadsCurrent}
             selectedEvaluation={selectedEvaluation}
             verifiedEvaluationsById={verifiedEvaluationsById}
             approval={approval}

@@ -11,28 +11,24 @@
  *   Detail only when returned and authorized; each destination independently authorizes.
  */
 
-import { useEffect } from "react";
-
-import type { ModelLineageResponse, TrainingBinding } from "../../api/management/client";
+import type { TrainingBinding } from "../../api/management/client";
 import { AppLink } from "../../app/router";
 import { PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
 import { Button, StatusIndicator } from "../../shared/ui";
 import { DatasetReadState, useDatasetRead, type DatasetWorkspaceProps } from "../datasets/workspaceReads";
 import { invalidGovernanceEvidence, isValidModelLineage } from "./modelGovernanceDomain";
 
-export interface ModelLineagePanelProps extends DatasetWorkspaceProps {
-  readonly binding: TrainingBinding;
-  /** Emits the latest authoritative lineage (or `null` when unavailable/reloading) for evaluation dataset comparison. */
-  readonly onLineageChanged?: (lineage: ModelLineageResponse | null) => void;
-}
-
-export function ModelLineagePanel(props: ModelLineagePanelProps) {
-  const { runtime, session, binding, onLineageChanged } = props;
-
-  const lineageRead = useDatasetRead(
+export function useModelLineage(
+  { runtime, session }: DatasetWorkspaceProps,
+  binding: TrainingBinding | null,
+  enabled: boolean,
+) {
+  const scope = { ...scopes.modelLineage, qualifiers: [binding?.binding_id ?? null, binding?.manifest_digest ?? null] };
+  const read = useDatasetRead(
     { runtime, session },
-    { ...scopes.modelLineage, qualifiers: [binding.binding_id, binding.manifest_digest] },
+    scope,
     async (options) => {
+      if (!binding) throw new Error("Binding not loaded");
       const response = await runtime.managementClient.getModelLineage(binding.binding_id, options);
       if (!isValidModelLineage(response.data, binding.binding_id, binding.manifest_digest)) {
         invalidGovernanceEvidence(
@@ -42,14 +38,13 @@ export function ModelLineagePanel(props: ModelLineagePanelProps) {
       }
       return response.data;
     },
+    enabled && binding !== null,
   );
+  return { ...read, scope };
+}
 
-  // Derived purely from the latest authoritative query state; never retains obsolete training/dataset details!
+export function ModelLineagePanel({ lineageRead }: { lineageRead: ReturnType<typeof useModelLineage> }) {
   const lineage = lineageRead.view.kind === "authorized" ? lineageRead.view.data : null;
-
-  useEffect(() => {
-    onLineageChanged?.(lineage);
-  }, [lineage, onLineageChanged]);
 
   return (
     <section className="ml-card" style={{ marginTop: 16 }} data-testid="model-lineage-panel">

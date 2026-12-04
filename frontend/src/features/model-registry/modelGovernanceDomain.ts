@@ -465,6 +465,15 @@ export function isValidApprovalCreateResponse(
   );
 }
 
+export function matchesApprovalReadback(record: ModelApprovalRecord, expected: ModelApprovalRecord | ModelApprovalResponse): boolean {
+  return record.approval_id === expected.approval_id &&
+    record.model_binding_id === expected.model_binding_id &&
+    record.evaluation_id === expected.evaluation_id &&
+    record.report_digest === expected.report_digest &&
+    record.binding_digest === expected.binding_digest &&
+    record.environment === expected.environment;
+}
+
 export function isValidApprovalRecord(
   record: ModelApprovalRecord,
   expectedBindingId: string,
@@ -549,6 +558,7 @@ export interface DeploymentHandoffInput {
   readonly bindingDigest: string | null;
   readonly evaluation: TrainingEvaluation | null;
   readonly approval: ModelApprovalRecord;
+  readonly lineage?: ModelLineageResponse | null;
 }
 
 export type DeploymentHandoffVerification =
@@ -568,7 +578,7 @@ export type DeploymentHandoffVerification =
 export function verifyDeploymentHandoffBundle(
   input: DeploymentHandoffInput,
 ): DeploymentHandoffVerification {
-  const { binding, bindingDigest, evaluation, approval } = input;
+  const { binding, bindingDigest, evaluation, approval, lineage } = input;
   if (!bindingDigest || !SAFE_SHA256_DIGEST_PATTERN.test(bindingDigest)) {
     return {
       ok: false,
@@ -608,6 +618,13 @@ export function verifyDeploymentHandoffBundle(
     return {
       ok: false,
       reason: `Approval '${approval.approval_id}' references evaluation '${approval.evaluation_id}' (report_digest ${approval.report_digest}), which does not match loaded evaluation '${evaluation.evaluation_id}' (report_digest ${evaluation.report_digest}).`,
+    };
+  }
+
+  if (compareEvaluationDatasetWithLineage(evaluation, lineage ?? null) === "mismatch") {
+    return {
+      ok: false,
+      reason: "The evaluation dataset_digest conflicts with the authorized model lineage.",
     };
   }
 

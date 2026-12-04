@@ -10,6 +10,7 @@
  * authorized approval-history readback before explicit reviewed closure.
  */
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
@@ -22,7 +23,7 @@ import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
 import { useSafeMutation } from "../../shared/mutation/useSafeMutation";
-import { PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
+import { buildScopedProtectedQueryKey, PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
 import {
   Button,
   ConfirmDialog,
@@ -69,6 +70,12 @@ export interface CreatedApprovalRecord {
   readonly response: ModelApprovalResponse;
   readonly requestId: string | null;
   readonly observedAtIso: string;
+}
+
+function hasModelReadPermission(session: SessionSnapshot): boolean {
+  return session.principal?.permissions.some((permission) =>
+    permission === "ml.model.read" || permission === "ml:model:read",
+  ) ?? false;
 }
 
 function preDispatchRejected(status: number, code: string, message: string): TransportError {
@@ -129,6 +136,7 @@ export function useModelApprovalMutation(
       if (
         signal.aborted ||
         !canReadModelRef.current ||
+        !hasModelReadPermission(authority) ||
         !canApproveRef.current ||
         !liveCanApprove ||
         authority.status !== "authenticated" ||
@@ -208,8 +216,12 @@ export function useModelApprovalMutation(
   );
 
   const closeRecoveryAfterReview = useCallback(
-    (note: string): boolean => {
-      if (!mutation.requiresRecovery || !pendingIntent) {
+    (reviewedIntent: ApprovalMutationIntent, note: string): boolean => {
+      const authority = runtime.sessionManager.getSnapshot();
+      if (!mutation.requiresRecovery || pendingIntent !== reviewedIntent || !canReadModelRef.current || !hasModelReadPermission(authority) ||
+          authority.status !== "authenticated" || authority.epoch !== session.epoch ||
+          authority.principal?.tenant_id !== reviewedIntent.tenantId ||
+          authority.principal?.user_id !== reviewedIntent.actorId) {
         return false;
       }
       const trimmed = note.trim();
@@ -226,7 +238,7 @@ export function useModelApprovalMutation(
       }
       return closed;
     },
-    [mutation, pendingIntent],
+    [mutation, pendingIntent, runtime.sessionManager, session.epoch],
   );
 
   const dismissNotice = useCallback(() => {
@@ -360,30 +372,36 @@ export function ApprovalRecoveryPanel(props: {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly approval: ModelApprovalMutation;
-  readonly onSelectExistingApproval?: (record: ModelApprovalRecord) => void;
+  readonly onSelectExistingApproval?: (record: ModelApprovalRecord | null) => void;
 }) {
   const { runtime, session, approval, onSelectExistingApproval } = props;
   const intent = approval.pendingIntent;
   const [offset, setOffset] = useState(0);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [reviewed, setReviewed] = useState<{
+    readonly intent: ApprovalMutationIntent;
+    readonly scope: string;
+    readonly readToken: symbol;
+  } | null>(null);
 
   useEffect(() => {
     setOffset(0);
-    setConfirmOpen(false);
-  }, [intent?.bindingId, intent?.evaluationId, intent?.environment]);
+    setReviewed(null);
+  }, [intent]);
 
+  const queryClient = useQueryClient();
+  const historyScope = {
+    ...scopes.modelApprovals,
+    qualifiers: [
+      "recovery",
+      intent?.bindingId ?? "none",
+      DEFAULT_GOVERNANCE_PAGE_LIMIT,
+      offset,
+      approval.outcome.kind === "ambiguous" ? approval.outcome.observedAtIso : "idle",
+    ],
+  };
   const history = useDatasetRead(
     { runtime, session },
-    {
-      ...scopes.modelApprovals,
-      qualifiers: [
-        "recovery",
-        intent?.bindingId ?? "none",
-        DEFAULT_GOVERNANCE_PAGE_LIMIT,
-        offset,
-        approval.outcome.kind === "ambiguous" ? approval.outcome.observedAtIso : "idle",
-      ],
-    },
+    historyScope,
     async (options) => {
       if (!intent) {
         throw new Error("No pending approval intent");
@@ -400,21 +418,34 @@ export function ApprovalRecoveryPanel(props: {
           "Approval history response failed binding or digest verification.",
         );
       }
-      return { page, requestId: response.requestId };
+      // Identical response bodies still represent separate readbacks.
+      return { page, requestId: response.requestId, readToken: Symbol() };
     },
     Boolean(intent && approval.requiresRecovery && approval.canReadModel),
   );
 
-  if (!approval.requiresRecovery || !intent) {
-    return null;
-  }
+  const authorizedHistory =
+    approval.canReadModel && history.view.kind === "authorized" ? history.view.data : null;
+  const historyStillCurrent = () => {
+    const query = queryClient.getQueryState(buildScopedProtectedQueryKey(session, historyScope));
+    return authorizedHistory !== null && query?.status === "success" &&
+      query.fetchStatus === "idle" && query.data === authorizedHistory;
+  };
+  const scope = JSON.stringify([
+    session.epoch, session.principal?.tenant_id, session.principal?.user_id, offset,
+  ]);
+  const reviewIsCurrent = reviewed !== null && reviewed.intent === intent &&
+    reviewed.scope === scope && reviewed.readToken === authorizedHistory?.readToken && historyStillCurrent() &&
+    approval.requiresRecovery && !approval.busy;
+  useEffect(() => {
+    if (!reviewIsCurrent) setReviewed(null);
+  }, [reviewIsCurrent]);
+  useEffect(() => {
+    if (!authorizedHistory && history.view.kind !== "loading") onSelectExistingApproval?.(null);
+  }, [authorizedHistory, history.view.kind, onSelectExistingApproval]);
 
-  const page =
-    approval.canReadModel &&
-    history.view.kind === "authorized" &&
-    history.view.data !== null
-      ? history.view.data.page
-      : null;
+  if (!approval.requiresRecovery || !intent) return null;
+  const page = authorizedHistory?.page ?? null;
   const freshAuthorizedRead = page !== null;
   const classifiedRows = page
     ? page.items.map((record) => ({
@@ -448,7 +479,10 @@ export function ApprovalRecoveryPanel(props: {
         <Button
           size="sm"
           variant="secondary"
-          onClick={history.refresh}
+          onClick={() => {
+            setReviewed(null);
+            history.refresh();
+          }}
           disabled={!approval.canReadModel}
           data-testid="approval-recovery-refresh-button"
         >
@@ -569,7 +603,10 @@ export function ApprovalRecoveryPanel(props: {
               },
             ]}
             footer={
-              <DatasetPageControls offset={offset} next={nextOffset} onPage={setOffset} />
+              <DatasetPageControls offset={offset} next={nextOffset} onPage={(next) => {
+                setReviewed(null);
+                setOffset(next);
+              }} />
             }
           />
         </>
@@ -579,7 +616,10 @@ export function ApprovalRecoveryPanel(props: {
         <Button
           variant="secondary"
           disabled={!freshAuthorizedRead || approval.busy}
-          onClick={() => setConfirmOpen(true)}
+          onClick={() => {
+            if (!authorizedHistory || !historyStillCurrent() || approval.busy) return;
+            setReviewed({ intent, scope, readToken: authorizedHistory.readToken });
+          }}
           data-testid="approval-recovery-close-button"
         >
           Close Local Recovery After Review
@@ -592,17 +632,19 @@ export function ApprovalRecoveryPanel(props: {
       )}
 
       <ConfirmDialog
-        open={confirmOpen}
+        open={reviewIsCurrent}
         title="Close Local Approval Recovery?"
         description="Closing local recovery sends NO new POST request, does NOT revoke or modify any backend approval, does NOT establish that the original approval failed, and does NOT prove attribution to your account. Any subsequent approval attempt will require a separate explicit confirmation."
         confirmLabel="Close Local Recovery (No POST)"
         cancelLabel="Keep Recovery Open"
-        onCancel={() => setConfirmOpen(false)}
+        onCancel={() => setReviewed(null)}
         onConfirm={() => {
+          if (!reviewIsCurrent || !reviewed || !historyStillCurrent()) return;
           approval.closeRecoveryAfterReview(
+            reviewed.intent,
             `Reviewed authorized approval history (offset=${offset}) for binding=${intent.bindingId}, evaluation=${intent.evaluationId}, environment=${intent.environment}.`,
           );
-          setConfirmOpen(false);
+          setReviewed(null);
         }}
       />
     </section>

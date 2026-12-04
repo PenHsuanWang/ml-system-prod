@@ -51,6 +51,7 @@ import {
   isApprovalEnvironment,
   isValidApprovalHistoryPage,
   isValidEvaluationRecord,
+  matchesApprovalReadback,
   verifyDeploymentHandoffBundle,
 } from "./modelGovernanceDomain";
 
@@ -59,16 +60,19 @@ export interface ModelApprovalsPanelProps extends DatasetWorkspaceProps {
   readonly verifiedBindingDigest: string | null;
   readonly bindingDigestError: string | null;
   readonly lineage: ModelLineageResponse | null;
+  readonly lineagePending: boolean;
+  readonly evaluationsUnavailable: boolean;
+  readonly reviewReadsCurrent: () => boolean;
   readonly selectedEvaluation: TrainingEvaluation | null;
   readonly verifiedEvaluationsById: ReadonlyMap<string, TrainingEvaluation>;
   readonly approval: ModelApprovalMutation;
 }
 
 interface PinnedReviewSnapshot {
-  readonly bindingId: string;
-  readonly bindingDigest: string;
-  readonly evaluationId: string;
-  readonly environment: ApprovalEnvironment;
+  readonly epoch: number;
+  readonly datasetDigest: string;
+  readonly lineageDatasetDigest: string | null;
+  readonly intent: Omit<ApprovalMutationIntent, "knownPreSubmissionApprovalIds" | "preSubmissionWasComplete">;
 }
 
 export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
@@ -79,13 +83,15 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
     verifiedBindingDigest,
     bindingDigestError,
     lineage,
+    lineagePending,
+    evaluationsUnavailable,
+    reviewReadsCurrent,
     selectedEvaluation,
     verifiedEvaluationsById,
     approval,
   } = props;
 
   const [environment, setEnvironment] = useState<"" | ApprovalEnvironment>("");
-  const [confirmOpen, setConfirmOpen] = useState(false);
   const [pinnedReview, setPinnedReview] = useState<PinnedReviewSnapshot | null>(null);
   const [historyOffset, setHistoryOffset] = useState(0);
   const [selectedApproval, setSelectedApproval] = useState<ModelApprovalRecord | null>(null);
@@ -93,33 +99,10 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   // Reset form selections whenever the active binding changes.
   useEffect(() => {
     setEnvironment("");
-    setConfirmOpen(false);
     setPinnedReview(null);
     setHistoryOffset(0);
     setSelectedApproval(null);
-  }, [binding.binding_id, binding.manifest_digest]);
-
-  // B5-V30 / B5-V31: Changing evaluation, environment, binding, or binding digest MUST immediately
-  // invalidate any pending review confirmation.
-  useEffect(() => {
-    if (!confirmOpen || !pinnedReview) return;
-    if (
-      pinnedReview.bindingId !== binding.binding_id ||
-      pinnedReview.bindingDigest !== verifiedBindingDigest ||
-      pinnedReview.evaluationId !== selectedEvaluation?.evaluation_id ||
-      pinnedReview.environment !== environment
-    ) {
-      setConfirmOpen(false);
-      setPinnedReview(null);
-    }
-  }, [
-    confirmOpen,
-    pinnedReview,
-    binding.binding_id,
-    verifiedBindingDigest,
-    selectedEvaluation?.evaluation_id,
-    environment,
-  ]);
+  }, [binding.binding_id, binding.manifest_digest, session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
 
   const approvalsRead = useDatasetRead(
     { runtime, session },
@@ -146,16 +129,16 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
       }
       return page;
     },
+    approval.canReadModel,
   );
 
-  // Clear selected approval on auth loss to avoid retaining protected references.
+  const historyPage = approvalsRead.view.kind === "authorized" ? approvalsRead.view.data : null;
   useEffect(() => {
-    if (approvalsRead.view.kind === "forbidden" || approvalsRead.view.kind === "unauthenticated") {
+    if (evaluationsUnavailable || (!historyPage && approvalsRead.view.kind !== "loading")) {
       setSelectedApproval(null);
     }
-  }, [approvalsRead.view.kind]);
+  }, [historyPage, approvalsRead.view.kind, evaluationsUnavailable]);
 
-  const historyPage = approvalsRead.view.kind === "authorized" ? approvalsRead.view.data : null;
   const historyNextOffset =
     historyPage && historyPage.continuation.kind === "offset"
       ? historyPage.continuation.nextOffset
@@ -193,6 +176,9 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   } else if (!verifiedBindingDigest) {
     blockers.push("Authoritative binding_digest has not yet been verified from binding summary evidence.");
   }
+  if (!lineage) {
+    blockers.push("Wait for current authorized lineage evidence. An incomplete lineage response can be reviewed.");
+  }
   if (!selectedEvaluation) {
     blockers.push("Select an exact persisted evaluation record above.");
   } else {
@@ -222,85 +208,71 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
     blockers.push("An approval submission is currently in flight.");
   }
 
-  const canOpenReview = blockers.length === 0;
-
-  const handleOpenReview = () => {
-    if (!canOpenReview || !selectedEvaluation || !verifiedBindingDigest || !isApprovalEnvironment(environment)) {
-      return;
-    }
-    setPinnedReview({
-      bindingId: binding.binding_id,
-      bindingDigest: verifiedBindingDigest,
-      evaluationId: selectedEvaluation.evaluation_id,
-      environment,
-    });
-    setConfirmOpen(true);
-  };
+  const currentReview: PinnedReviewSnapshot | null =
+    blockers.length === 0 && reviewReadsCurrent() && session.principal && selectedEvaluation && verifiedBindingDigest &&
+    isApprovalEnvironment(environment) ? {
+      epoch: session.epoch,
+      datasetDigest: selectedEvaluation.dataset_digest,
+      lineageDatasetDigest: lineage?.dataset?.content_digest ?? null,
+      intent: {
+        bindingId: binding.binding_id,
+        registeredName: binding.registered_name,
+        modelVersion: binding.model_version,
+        manifestDigest: binding.manifest_digest,
+        bindingDigest: verifiedBindingDigest,
+        evaluationId: selectedEvaluation.evaluation_id,
+        reportDigest: selectedEvaluation.report_digest,
+        policyVersion: selectedEvaluation.policy_version,
+        decision: selectedEvaluation.decision,
+        environment,
+        tenantId: session.principal.tenant_id,
+        actorId: session.principal.user_id,
+      },
+    } : null;
+  const reviewIsCurrent = pinnedReview !== null && currentReview !== null &&
+    JSON.stringify(pinnedReview) === JSON.stringify(currentReview);
+  useEffect(() => {
+    if (!reviewIsCurrent) setPinnedReview(null);
+  }, [reviewIsCurrent]);
 
   const handleConfirmApproval = async () => {
-    if (
-      !pinnedReview ||
-      !selectedEvaluation ||
-      !verifiedBindingDigest ||
-      !isApprovalEnvironment(environment) ||
-      !session.principal ||
-      pinnedReview.bindingId !== binding.binding_id ||
-      pinnedReview.bindingDigest !== verifiedBindingDigest ||
-      pinnedReview.evaluationId !== selectedEvaluation.evaluation_id ||
-      pinnedReview.environment !== environment
-    ) {
-      setConfirmOpen(false);
-      setPinnedReview(null);
-      return;
-    }
-    setConfirmOpen(false);
     setPinnedReview(null);
-
-    const intent: ApprovalMutationIntent = {
-      bindingId: binding.binding_id,
-      registeredName: binding.registered_name,
-      modelVersion: binding.model_version,
-      manifestDigest: binding.manifest_digest,
-      bindingDigest: verifiedBindingDigest,
-      evaluationId: selectedEvaluation.evaluation_id,
-      reportDigest: selectedEvaluation.report_digest,
-      policyVersion: selectedEvaluation.policy_version,
-      decision: selectedEvaluation.decision,
-      environment,
-      tenantId: session.principal.tenant_id,
-      actorId: session.principal.user_id,
-      knownPreSubmissionApprovalIds: historyPage
-        ? historyPage.items.map((item) => item.approval_id)
-        : [],
-      preSubmissionWasComplete: Boolean(
-        historyPage && historyOffset === 0 && historyNextOffset === null,
-      ),
-    };
-    await approval.submitApproval(intent);
+    if (!reviewIsCurrent || !pinnedReview || !reviewReadsCurrent()) return;
+    await approval.submitApproval({
+      ...pinnedReview.intent,
+      knownPreSubmissionApprovalIds: historyPage?.items.map((item) => item.approval_id) ?? [],
+      preSubmissionWasComplete: Boolean(historyPage && historyOffset === 0 && historyNextOffset === null),
+    });
   };
 
-  // Creation acknowledgement for THIS binding (distinct from verified history visibility).
+  // Creation acknowledgement is independent of the current bounded history page.
   const createdForThisBinding =
-    approval.lastCreated?.response.model_binding_id === binding.binding_id
+    approval.canReadModel && approval.lastCreated?.response.model_binding_id === binding.binding_id
       ? approval.lastCreated
       : null;
-  const createdVisibleInHistory = Boolean(
-    createdForThisBinding &&
-      historyPage?.items.some(
-        (item) => item.approval_id === createdForThisBinding.response.approval_id,
-      ),
+  const createdOnPage = historyPage?.items.find(
+    (item) => item.approval_id === createdForThisBinding?.response.approval_id,
   );
+  const createdReadbackMatches = createdOnPage && createdForThisBinding &&
+    matchesApprovalReadback(createdOnPage, createdForThisBinding.response);
+  const creationReadbackLabel = createdReadbackMatches ? "Verified in Approval History Readback" :
+    createdOnPage ? "Approval History Evidence Mismatch" :
+    historyPage || approvalsRead.view.kind === "loading" ? "History Readback Pending / Off Loaded Page" :
+    "Approval History Readback Unavailable";
 
-  // Selected approval verification & FE10-T08 Deployment Workspace handoff.
-  const matchedEvalForApproval = selectedApproval
-    ? (verifiedEvaluationsById.get(selectedApproval.evaluation_id) ?? null)
-    : null;
-  const handoffVerification = selectedApproval
-    ? verifyDeploymentHandoffBundle({
+  // A failed or pending history read cannot authorize a handoff from retained selection.
+  const selectedOnPage = historyPage?.items.find((item) => item.approval_id === selectedApproval?.approval_id);
+  const handoffVerification = selectedApproval && historyPage && !lineagePending
+    ? (selectedOnPage && !matchesApprovalReadback(selectedOnPage, selectedApproval)) ||
+      (selectedApproval.approval_id === createdForThisBinding?.response.approval_id &&
+        !matchesApprovalReadback(selectedApproval, createdForThisBinding.response))
+      ? { ok: false as const, reason: "Approval history conflicts with the reviewed immutable approval." }
+      : verifyDeploymentHandoffBundle({
         binding,
         bindingDigest: verifiedBindingDigest,
-        evaluation: matchedEvalForApproval,
+        evaluation: verifiedEvaluationsById.get(selectedApproval.evaluation_id) ?? null,
         approval: selectedApproval,
+        lineage,
       })
     : null;
 
@@ -315,7 +287,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
           runtime={runtime}
           session={session}
           approval={approval}
-          onSelectExistingApproval={(record) => setSelectedApproval(record)}
+          onSelectExistingApproval={setSelectedApproval}
         />
       )}
 
@@ -393,8 +365,8 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
 
           <Button
             variant="primary"
-            disabled={!canOpenReview}
-            onClick={handleOpenReview}
+            disabled={!currentReview}
+            onClick={() => { if (reviewReadsCurrent()) setPinnedReview(currentReview); }}
             data-testid="approval-review-button"
           >
             {approval.busy ? "Submitting Approval..." : "Review & Approve Binding"}
@@ -445,12 +417,8 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
               <StatusIndicator label="HTTP 201 Created · Immutable Approval Recorded" tone="ok" />
               <StatusIndicator
-                label={
-                  createdVisibleInHistory
-                    ? "Verified in Approval History Readback"
-                    : "History Readback Pending / Off Loaded Page"
-                }
-                tone={createdVisibleInHistory ? "ok" : "info"}
+                label={creationReadbackLabel}
+                tone={createdReadbackMatches ? "ok" : createdOnPage ? "danger" : "info"}
               />
             </div>
             <p style={{ margin: "4px 0", fontSize: 13 }}>
@@ -508,29 +476,27 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
         )}
 
         <ConfirmDialog
-          open={confirmOpen && pinnedReview !== null && selectedEvaluation !== null}
+          open={reviewIsCurrent}
           title="Confirm Immutable Model Approval"
           confirmLabel="Submit Explicit Approval (POST)"
           cancelLabel="Cancel Review"
           description={
-            pinnedReview && selectedEvaluation
+            pinnedReview
               ? [
-                  `Model: ${binding.registered_name}@${binding.model_version}`,
-                  `Binding ID: ${binding.binding_id}`,
-                  `Manifest Digest: ${binding.manifest_digest}`,
-                  `Binding Digest: ${pinnedReview.bindingDigest}`,
-                  `Evaluation ID: ${selectedEvaluation.evaluation_id}`,
-                  `Policy: ${selectedEvaluation.policy_version} (${selectedEvaluation.decision})`,
-                  `Report Digest: ${selectedEvaluation.report_digest}`,
-                  `Target Environment: ${pinnedReview.environment}`,
+                  `Model: ${pinnedReview.intent.registeredName}@${pinnedReview.intent.modelVersion}`,
+                  `Binding ID: ${pinnedReview.intent.bindingId}`,
+                  `Manifest Digest: ${pinnedReview.intent.manifestDigest}`,
+                  `Binding Digest: ${pinnedReview.intent.bindingDigest}`,
+                  `Evaluation ID: ${pinnedReview.intent.evaluationId}`,
+                  `Policy: ${pinnedReview.intent.policyVersion} (${pinnedReview.intent.decision})`,
+                  `Report Digest: ${pinnedReview.intent.reportDigest}`,
+                  `Dataset Digest: ${pinnedReview.datasetDigest}`,
+                  `Target Environment: ${pinnedReview.intent.environment}`,
                   "Approval records deployment authorization for the selected environment. Approval does not deploy the model or activate a serving route. Approvals are immutable and non-idempotent.",
                 ].join(" | ")
               : ""
           }
-          onCancel={() => {
-            setConfirmOpen(false);
-            setPinnedReview(null);
-          }}
+          onCancel={() => setPinnedReview(null)}
           onConfirm={() => void handleConfirmApproval()}
         />
       </section>
@@ -590,7 +556,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
                 key: "select",
                 header: "Handoff",
                 render: (row) => {
-                  const isSelected = selectedApproval?.approval_id === row.approval_id;
+                  const isSelected = selectedApproval !== null && matchesApprovalReadback(row, selectedApproval);
                   return (
                     <Button
                       size="sm"

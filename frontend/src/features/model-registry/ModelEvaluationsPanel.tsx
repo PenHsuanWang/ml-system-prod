@@ -41,43 +41,26 @@ import {
   isValidEvaluationPage,
 } from "./modelGovernanceDomain";
 
-export interface ModelEvaluationsPanelProps extends DatasetWorkspaceProps {
-  readonly binding: TrainingBinding;
-  readonly lineage: ModelLineageResponse | null;
-  readonly selectedEvaluation: TrainingEvaluation | null;
-  readonly onSelectEvaluation: (evaluation: TrainingEvaluation | null) => void;
-  /** Emits verified evaluations observed on authorized pages for approval-history cross-checks. */
-  readonly onVerifiedEvaluationsObserved?: (items: readonly TrainingEvaluation[]) => void;
-}
-
-export function ModelEvaluationsPanel(props: ModelEvaluationsPanelProps) {
-  const {
-    runtime,
-    session,
-    binding,
-    lineage,
-    selectedEvaluation,
-    onSelectEvaluation,
-    onVerifiedEvaluationsObserved,
-  } = props;
+export function useModelEvaluations(
+  { runtime, session }: DatasetWorkspaceProps,
+  binding: TrainingBinding | null,
+  enabled: boolean,
+) {
   const [offset, setOffset] = useState(0);
 
   useEffect(() => {
     setOffset(0);
-  }, [binding.binding_id, binding.manifest_digest]);
+  }, [binding?.binding_id, binding?.manifest_digest]);
 
+  const scope = {
+    ...scopes.modelEvaluations,
+    qualifiers: [binding?.binding_id ?? null, binding?.manifest_digest ?? null, DEFAULT_GOVERNANCE_PAGE_LIMIT, offset],
+  };
   const evalRead = useDatasetRead(
     { runtime, session },
-    {
-      ...scopes.modelEvaluations,
-      qualifiers: [
-        binding.binding_id,
-        binding.manifest_digest,
-        DEFAULT_GOVERNANCE_PAGE_LIMIT,
-        offset,
-      ],
-    },
+    scope,
     async (options) => {
+      if (!binding) throw new Error("Binding not loaded");
       const response = await runtime.managementClient.listModelEvaluationResults(
         binding.binding_id,
         { limit: DEFAULT_GOVERNANCE_PAGE_LIMIT, offset },
@@ -92,22 +75,20 @@ export function ModelEvaluationsPanel(props: ModelEvaluationsPanelProps) {
       }
       return page;
     },
+    enabled && binding !== null,
   );
+  return { evalRead, scope, offset, setOffset };
+}
 
+export function ModelEvaluationsPanel({
+  evaluations: { evalRead, offset, setOffset }, lineage, selectedEvaluation, onSelectEvaluation,
+}: {
+  readonly evaluations: ReturnType<typeof useModelEvaluations>;
+  readonly lineage: ModelLineageResponse | null;
+  readonly selectedEvaluation: TrainingEvaluation | null;
+  readonly onSelectEvaluation: (evaluationId: string | null) => void;
+}) {
   const page = evalRead.view.kind === "authorized" ? evalRead.view.data : null;
-
-  useEffect(() => {
-    if (page && page.items.length > 0) {
-      onVerifiedEvaluationsObserved?.(page.items);
-    }
-  }, [page, onVerifiedEvaluationsObserved]);
-
-  // If authorization is lost or read fails, clear selected evaluation so stale unverified evidence cannot be approved.
-  useEffect(() => {
-    if (evalRead.view.kind === "forbidden" || evalRead.view.kind === "unauthenticated") {
-      onSelectEvaluation(null);
-    }
-  }, [evalRead.view.kind, onSelectEvaluation]);
 
   const nextOffset =
     page && page.continuation.kind === "offset" ? page.continuation.nextOffset : null;
@@ -165,7 +146,7 @@ export function ModelEvaluationsPanel(props: ModelEvaluationsPanelProps) {
                   <Button
                     size="sm"
                     variant={isSelected ? "primary" : "secondary"}
-                    onClick={() => onSelectEvaluation(isSelected ? null : row)}
+                    onClick={() => onSelectEvaluation(isSelected ? null : row.evaluation_id)}
                     data-testid={`select-evaluation-${row.evaluation_id}`}
                   >
                     {isSelected ? "Selected" : "Select"}
