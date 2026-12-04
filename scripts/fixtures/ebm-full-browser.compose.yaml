@@ -1,0 +1,6 @@
+# Keep the disposable browser principals valid across the bounded, multi-role C3 case.
+# This uses the existing Identity lifetime setting and leaves C1, C2 and production unchanged.
+services:
+  management:
+    environment:
+      APP_ACCESS_TOKEN_SECONDS: "3600"

@@ -559,8 +559,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 4670,
-      "sha256": "1540126cf97b6de98fcdf63b5228737cfa2e355a0cd1d1eda166bd7252547942"
+      "bytes": 4889,
+      "sha256": "fc9191941cd3ca24dea6a0b352adaa8bd1da1a588160b1cb53defdd738b92720"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -838,6 +838,11 @@
       "sha256": "47a30d0bf6bf5c11991d24f84e6f5dcd7305f418e24c87b9b68d6ff3c9dd95b0"
     },
     {
+      "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
+      "bytes": 9673,
+      "sha256": "a3e83ffa5cb9ab6b5a8562aa2202d1ac9b7366edd3903cc707c6244cb234bc4f"
+    },
+    {
       "path": "docs/frontend/integration-contract.md",
       "bytes": 36592,
       "sha256": "3a0b7d35b46cecb99106f90c4ec970a456992c1b2b6ff51ce1c04d8bd74835ec"
@@ -993,6 +998,11 @@
       "sha256": "0ab80284c493022352abfb66574e97a4965bdfbc7e3083b22e27ba73af9db695"
     },
     {
+      "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
+      "bytes": 41483,
+      "sha256": "56559d2a30cf49497f5c3137dce683180af581c57efbc59db1809e090267f263"
+    },
+    {
       "path": "frontend/e2e/integration-spike.spec.ts",
       "bytes": 18889,
       "sha256": "d027af0347dcc092d966acb457560df7db63ba8444808004ef0bdb364bd8123a"
@@ -1044,8 +1054,8 @@
     },
     {
       "path": "frontend/playwright.config.ts",
-      "bytes": 5475,
-      "sha256": "c9d9947cbf26529fd4548e1174222d69a1feae09e014665fc7e64af110d186df"
+      "bytes": 5991,
+      "sha256": "4eb8a835b306b5a3c6e9142732c691db377d4b1a4d371a222df6b520267de786"
     },
     {
       "path": "frontend/scripts/generate-api.mjs",
@@ -1614,8 +1624,8 @@
     },
     {
       "path": "frontend/tests/mvpWorkflowIntegration.test.tsx",
-      "bytes": 32621,
-      "sha256": "d4c6e48d3ac9bc11d243927589b4907d8db98a101505b95078aa432b50ab2228"
+      "bytes": 32806,
+      "sha256": "ded2c3baeea67477a4c43564fdb1dacea59a5923a14af04758b596d97eb3cd05"
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
@@ -1624,8 +1634,8 @@
     },
     {
       "path": "frontend/tests/portalAcceptanceProfiles.test.ts",
-      "bytes": 7960,
-      "sha256": "bf681d14bf513942dee7bd68db819f72826a0d92b14b749e2ade73f9f49dd89b"
+      "bytes": 9453,
+      "sha256": "16be00df2e146e3481fe8b3093948b026483871eab3e51d03b0a7a9701177970"
     },
     {
       "path": "frontend/tests/portalBehavior.test.tsx",
@@ -1898,14 +1908,19 @@
       "sha256": "06cc99c8bc3a5a724338703a19bf6c1c74c7d57311de0fcb5ba94aa2d0e46161"
     },
     {
+      "path": "scripts/fixtures/ebm-full-browser.compose.yaml",
+      "bytes": 262,
+      "sha256": "e20de6e7abb4f061d7b9bb3a4bf4548d3fef7070732f1bce6234c119b9d79ae7"
+    },
+    {
       "path": "scripts/fixtures/ebm-public-api.compose.yaml",
       "bytes": 787,
       "sha256": "104e6c19471121a39e152e551efd38dce0493fcb4880fe3448be294ff27277b6"
     },
     {
       "path": "scripts/fixtures/ebm_public_api.py",
-      "bytes": 38534,
-      "sha256": "8c4571cfe8080012e669c7c07237507d0b3c5ea6dec9b5d8044e72a8ed358296"
+      "bytes": 38732,
+      "sha256": "cb5fe133ee5925692f2f5a8ad255b530272548fa039c7f751e2dbaf8fd2ee7cf"
     },
     {
       "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
@@ -1976,6 +1991,11 @@
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 15445,
       "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
+    },
+    {
+      "path": "scripts/run_ebm_full_browser_e2e.py",
+      "bytes": 59953,
+      "sha256": "abe360af42da18903194453128b04e4d9d75192e57f1c2140e9d395ce4ce7e7e"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4046,6 +4066,11 @@
       "path": "tests/test_docker_validation.py",
       "bytes": 3949,
       "sha256": "f4992938717a2e0f16866425c88039d78a0eb8c770d76e379879a949c8840b5b"
+    },
+    {
+      "path": "tests/test_ebm_full_browser_e2e_runner.py",
+      "bytes": 15997,
+      "sha256": "35c7c7ad15774e6eab924daedce03e7a3a9360c300f0831f130fd2419e9a53aa"
     },
     {
       "path": "tests/test_execution.py",

@@ -22,6 +22,7 @@ const executablePath =
  * - `training-mvp`: FE-PR09 real EBM training with an enrolled immutable dataset.
  * - `model-governance-mvp`: FE-PR10 real EBM model registry inspection, approval, and handoff.
  * - `deployment-mvp`: FE-PR11 real EBM rollout, replacement, rollback, and prediction.
+ * - `full-lifecycle-mvp`: C3 real browser lifecycle on fresh, runner-enrolled resources.
  */
 const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
 const INGESTION_SPEC_PATTERN = /data-ingestion-qualification\.spec\.ts$/;
@@ -31,6 +32,8 @@ const DATASET_SPEC_PATTERN = /dataset-build-qualification\.spec\.ts$/;
 const TRAINING_SPEC_PATTERN = /training-qualification\.spec\.ts$/;
 
 const MODEL_GOVERNANCE_SPEC_PATTERN = /model-governance-qualification\.spec\.ts$/;
+
+const FULL_LIFECYCLE_SPEC_PATTERN = /full-lifecycle-qualification\.spec\.ts$/;
 
 const DEPLOYMENT_SPEC_PATTERN = /deployment-qualification\.spec\.ts$/;
 
@@ -42,7 +45,8 @@ type AcceptanceProfile =
   | "dataset-build-mvp"
   | "training-mvp"
   | "model-governance-mvp"
-  | "deployment-mvp";
+  | "deployment-mvp"
+  | "full-lifecycle-mvp";
 
 function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
   const normalized = (raw ?? "m1").trim().toLowerCase();
@@ -54,12 +58,13 @@ function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
     normalized === "dataset-build-mvp" ||
     normalized === "training-mvp" ||
     normalized === "model-governance-mvp" ||
-    normalized === "deployment-mvp"
+    normalized === "deployment-mvp" ||
+    normalized === "full-lifecycle-mvp"
   ) {
     return normalized;
   }
   throw new Error(
-    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', 'model-governance-mvp', or 'deployment-mvp'.`,
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', 'model-governance-mvp', 'deployment-mvp', or 'full-lifecycle-mvp'.`,
   );
 }
 
@@ -74,6 +79,7 @@ const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
     TRAINING_SPEC_PATTERN,
     MODEL_GOVERNANCE_SPEC_PATTERN,
     DEPLOYMENT_SPEC_PATTERN,
+    FULL_LIFECYCLE_SPEC_PATTERN,
   ],
   use: { browserName: "chromium" },
 };
@@ -114,7 +120,7 @@ const DEPLOYMENT_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] 
   use: { browserName: "chromium" },
 };
 
-const profiles = {
+const profiles: Record<AcceptanceProfile, NonNullable<PlaywrightTestConfig["projects"]>> = {
   m1: [M1_PROJECT],
   "ebm-mvp": [EBM_PROJECT],
   "ingestion-mvp": [INGESTION_PROJECT],
@@ -122,6 +128,11 @@ const profiles = {
   "training-mvp": [TRAINING_PROJECT],
   "model-governance-mvp": [MODEL_GOVERNANCE_PROJECT],
   "deployment-mvp": [DEPLOYMENT_PROJECT],
+  "full-lifecycle-mvp": [{
+    name: "full-lifecycle-mvp",
+    testMatch: [FULL_LIFECYCLE_SPEC_PATTERN],
+    use: { browserName: "chromium" },
+  }],
   all: [M1_PROJECT, EBM_PROJECT],
 };
 

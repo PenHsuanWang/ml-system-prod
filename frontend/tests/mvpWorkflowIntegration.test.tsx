@@ -442,7 +442,10 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
     await ui.tap("deployment-portal-handoff-link");
     await ui.until(() => expect(ui.id("deployment-discovery-comparison")?.textContent).toContain(`${deploy.deployment_id}, generation ${deploy.generation}`));
     expect(countReads(discovery)).toBeGreaterThan(gatewayReads);
-    await ui.tap("portal-open-playground-cta");
+    await ui.tap("portal-tab-contract");
+    await ui.until(() => expect(ui.id("contract-raw-input-schema")).toBeDefined());
+    expect(ui.id("portal-open-playground-cta")).toBeUndefined();
+    await ui.tap("portal-tab-playground");
     checkWrites(buildJobs, trainingJobs, `${bindingPath}/approvals`, deployments);
     await ui.tap("submit-prediction-button");
     await ui.until(() => expect(ui.id("deployment-prediction-comparison")?.textContent).toContain("Matches the reviewed deployment"));

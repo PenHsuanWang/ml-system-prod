@@ -478,41 +478,50 @@ def build_dataset(
             expected = {k: v for k, v in snapshot.items() if k not in {"job_id", "created_at"}}
             match(inputs[snapshot["role"]], expected, "RECEIPT_SNAPSHOT_MISMATCH")
 
-        # Independent bytes, read-only. The host path is the same volume published by the worker.
-        build_root = runtime / "executions" / "dataset-builder"
-        receipt_bytes = (build_root / "receipts" / f"{receipt_digest}.json").read_bytes()
-        require(
-            hashlib.sha256(receipt_bytes).hexdigest() == receipt_digest
-            and canonical_json(receipt).encode() == receipt_bytes,
-            "RECEIPT_FILE_DIGEST",
-        )
-        store = build_root / "artifacts"
-        verified = EBMFileDatasetSource(store).load(
-            {
-                "snapshot_ref": str(store / content / "manifest.json"),
-                "content_digest": content,
-            }
-        )
-        metadata = verified.metadata
-        partitions = [
-            {metadata.samples[index].lot_id for index in split}
-            for split in (metadata.train, metadata.validation, metadata.test)
-        ]
-        require(
-            verified.spectrograms.shape == (len(metadata.samples), *EBM_FEATURE_SHAPE)
-            and all(partitions)
-            and sum(map(len, partitions)) == len(set.union(*partitions)),
-            "DATASET_SHAPE_OR_SPLIT",
-        )
+        shape, held_out = verify_dataset_artifacts(runtime, receipt, receipt_digest, content)
         report["dataset"] = {
             **reference,
             "builder": BUILDER,
             "job_id": job_id,
             "receipt_digest": receipt_digest,
-            "feature_shape": list(verified.spectrograms.shape),
-            "held_out_samples": len(metadata.test),
+            "feature_shape": shape,
+            "held_out_samples": held_out,
         }
-    return reference, len(metadata.test)
+    return reference, held_out
+
+
+def verify_dataset_artifacts(
+    runtime: Path, receipt: dict[str, Any], receipt_digest: str, content: str
+) -> tuple[list[int], int]:
+    """Read the persisted receipt and published arrays without modifying worker artifacts."""
+    safe(receipt_digest, SHA)
+    safe(content, SHA)
+    build_root = runtime / "executions" / "dataset-builder"
+    receipt_bytes = (build_root / "receipts" / f"{receipt_digest}.json").read_bytes()
+    require(
+        hashlib.sha256(receipt_bytes).hexdigest() == receipt_digest
+        and canonical_json(receipt).encode() == receipt_bytes,
+        "RECEIPT_FILE_DIGEST",
+    )
+    store = build_root / "artifacts"
+    verified = EBMFileDatasetSource(store).load(
+        {
+            "snapshot_ref": str(store / content / "manifest.json"),
+            "content_digest": content,
+        }
+    )
+    metadata = verified.metadata
+    partitions = [
+        {metadata.samples[index].lot_id for index in split}
+        for split in (metadata.train, metadata.validation, metadata.test)
+    ]
+    require(
+        verified.spectrograms.shape == (len(metadata.samples), *EBM_FEATURE_SHAPE)
+        and all(partitions)
+        and sum(map(len, partitions)) == len(set.union(*partitions)),
+        "DATASET_SHAPE_OR_SPLIT",
+    )
+    return list(verified.spectrograms.shape), len(metadata.test)
 
 
 def train(
