@@ -27,19 +27,42 @@ TRAINING_CHECKS = (
     "normal_supervisor_pod_drain_confirms_stop_and_new_pod_identity",
 )
 LINEAGE_ASSERTIONS = {
-    "lineage.run_identity": "TRACKER_LINEAGE_MISMATCH",
+    "lineage.version_identity": "TRACKER_VERSION_RUN_MISMATCH",
     "lineage.manifest_digest": "TRACKER_MANIFEST_MISMATCH",
-    "lineage.bundle_dataset_digest": "BUNDLE_DATASET_MISMATCH",
+    "lineage.run_identity": "TRACKER_RUN_IDENTITY_MISMATCH",
     "lineage.tracking_dataset_digest": "TRACKER_DATASET_MISMATCH",
+    "lineage.terminal_sync": "TRACKER_TERMINAL_STATE_CONFLICT",
+    "lineage.bundle_dataset_digest": "BUNDLE_DATASET_MISMATCH",
 }
+TERMINAL_OBSERVATION_SECONDS = 75
+RUN_STATUSES = {"RUNNING", "FINISHED", "FAILED", "KILLED", "SCHEDULED"}
 LINEAGE_PHASES = (
+    "operator.initialize",
+    "registry.binding_lookup",
+    "registry.version_search",
+    "lineage.version_identity",
+    "lineage.manifest_digest",
+    "tracking.run_observation",
+    "lineage.run_identity",
+    "lineage.tracking_dataset_digest",
+    "lineage.terminal_sync",
+    "artifact.materialize",
+    "artifact.verify",
+    "lineage.bundle_dataset_digest",
+    "operator.result",
+    "operator.cleanup",
+)
+LEGACY_LINEAGE_PHASES = (
     "operator.initialize",
     "registry.binding_lookup",
     "tracking.run_lookup",
     "registry.version_search",
     "artifact.materialize",
     "artifact.verify",
-    *LINEAGE_ASSERTIONS,
+    "lineage.run_identity",
+    "lineage.manifest_digest",
+    "lineage.bundle_dataset_digest",
+    "lineage.tracking_dataset_digest",
     "operator.result",
     "operator.cleanup",
 )
@@ -57,6 +80,8 @@ LINEAGE_CATEGORIES = {
 }
 LINEAGE_CODES = {
     *LINEAGE_ASSERTIONS.values(),
+    "TRACKER_LINEAGE_MISMATCH",  # Legacy receipt
+    "TRACKER_TERMINAL_SYNC_TIMEOUT",
     "ARTIFACT_VERIFICATION_FAILURE",
     "AUTHENTICATION_FAILURE",
     "AUTHORIZATION_FAILURE",
@@ -94,7 +119,7 @@ def parse_lineage_failure(stderr):
             return None
         if (
             not isinstance(value, dict)
-            or value.get("phase") not in LINEAGE_PHASES
+            or value.get("phase") not in (*LINEAGE_PHASES, *LEGACY_LINEAGE_PHASES)
             or not isinstance(value.get("exception_category"), str)
             or value["exception_category"] not in LINEAGE_CATEGORIES
             or not isinstance(value.get("error_code"), str)
@@ -106,6 +131,13 @@ def parse_lineage_failure(stderr):
             safe["http_status"] = status
         if type(retryable := value.get("retryable")) is bool:
             safe["retryable"] = retryable
+        for name in ("initial_run_status", "run_status"):
+            status = value.get(name)
+            if isinstance(status, str) and status in RUN_STATUSES:
+                safe[name] = status
+        elapsed = value.get("terminal_elapsed_ms")
+        if type(elapsed) is int and 0 <= elapsed <= TERMINAL_OBSERVATION_SECONDS * 1000:
+            safe["terminal_elapsed_ms"] = elapsed
         return safe
     return None
 
@@ -123,6 +155,29 @@ def validate_checkpoint(previous, current):
         and len(previous.get("deployments", [])) == 1
     ):
         raise ValueError("Only the verified early recovery checkpoint can resume")
+
+
+def validate_ebm_lineage(lineage, job):
+    identities = {
+        "run_id": r"[a-f0-9]{32}",
+        "version": r"[1-9][0-9]*",
+        "manifest_digest": r"[a-f0-9]{64}",
+    }
+    if (
+        not isinstance(lineage, dict)
+        or not job.get("binding_id")
+        or lineage.get("binding_id") != job["binding_id"]
+        or lineage.get("producer_job_id") != job["job_id"]
+        or any(
+            not isinstance(value := lineage.get(key), str) or not re.fullmatch(pattern, value)
+            for key, pattern in identities.items()
+        )
+        or lineage.get("initial_run_status") not in ("RUNNING", "FINISHED")
+        or lineage.get("run_status") != "FINISHED"
+        or type(elapsed := lineage.get("terminal_elapsed_ms")) is not int
+        or not 0 <= elapsed <= TERMINAL_OBSERVATION_SECONDS * 1000
+    ):
+        raise ValueError("Exact EBM lineage and terminal synchronization evidence are required")
 
 
 def validate(report):
@@ -204,3 +259,7 @@ def validate(report):
             or job.get("image_digest") != image
         ):
             raise ValueError("Unconfirmed or mixed-source lifecycle execution")
+
+    validate_ebm_lineage(report.get("ebm_lineage", {}), jobs[-1])
+    if report.get("ebm_lineage_completed_phases") != [*LINEAGE_PHASES, "lineage.producer_job"]:
+        raise ValueError("Complete EBM lineage phases are required")

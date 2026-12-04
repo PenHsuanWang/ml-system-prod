@@ -15,10 +15,22 @@ import httpx
 
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_wiring import build_components
-from scripts.k8s_acceptance_contract import LINEAGE_ASSERTIONS, LINEAGE_CODES, LINEAGE_DIAGNOSTIC
+from scripts.k8s_acceptance_contract import (
+    LINEAGE_ASSERTIONS,
+    LINEAGE_CODES,
+    LINEAGE_DIAGNOSTIC,
+    RUN_STATUSES,
+    TERMINAL_OBSERVATION_SECONDS,
+)
 from src.domain.ml import Actor, MLError, canonical_json
+from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
 
 NAMESPACE = "ml-k8s-acceptance"
+TERMINAL_POLL_SECONDS = 1.0
+
+
+class TerminalSyncTimeout(TimeoutError):
+    pass
 
 
 def require(condition, code):
@@ -105,13 +117,12 @@ def build_dataset(account, references):
         }
 
 
-def lineage_failure(phase, error):
+def lineage_failure(phase, error, progress=None):
     from mlflow.exceptions import MlflowException
     from requests.exceptions import RequestException
     from urllib3.exceptions import HTTPError
 
     from src.infrastructure.mlflow.diagnostics import error_code
-    from src.infrastructure.mlflow.transport import RemoteFailure
 
     diagnostic = {
         "phase": phase,
@@ -125,6 +136,8 @@ def lineage_failure(phase, error):
         diagnostic.update(exception_category="mlflow_sdk", error_code=error_code(error))
     elif isinstance(error, (RequestException, HTTPError)):
         diagnostic.update(exception_category="mlflow_transport", error_code=error_code(error))
+    elif isinstance(error, TerminalSyncTimeout):
+        diagnostic.update(exception_category="timeout", error_code="TRACKER_TERMINAL_SYNC_TIMEOUT")
     elif isinstance(error, TimeoutError):
         diagnostic.update(exception_category="timeout", error_code="DEPENDENCY_TIMEOUT")
     elif phase == "artifact.verify" and isinstance(error, (MLError, ValueError, OSError)):
@@ -146,6 +159,10 @@ def lineage_failure(phase, error):
     if diagnostic["error_code"] not in LINEAGE_CODES:
         diagnostic["error_code"] = "UNEXPECTED_ERROR"
 
+    if progress is not None:
+        for key in ("initial_run_status", "run_status", "terminal_elapsed_ms"):
+            if key in progress:
+                diagnostic[key] = progress[key]
     current = error
     for _ in range(8):
         response = getattr(current, "response", None)
@@ -157,6 +174,101 @@ def lineage_failure(phase, error):
         if current is None:
             break
     return diagnostic
+
+
+def verify_tracker_lineage(transport, binding, dataset_digest, progress):
+    """Verify immutable origin, then observe only the bound run's terminal status."""
+    progress["phase"] = "registry.version_search"
+    versions = transport.call("model_version.lookup", binding.registered_name, binding.attempt_id)
+    exact = [
+        version
+        for version in versions["items"]
+        if version["name"] == binding.registered_name and str(version["version"]) == binding.version
+    ]
+    progress["phase"] = "lineage.version_identity"
+    require(
+        not versions["more"] and len(exact) == 1 and exact[0]["run_id"] == binding.run_id,
+        "TRACKER_VERSION_RUN_MISMATCH",
+    )
+    progress["phase"] = "lineage.manifest_digest"
+    require(
+        exact[0]["tags"]["manifest_digest"] == binding.manifest_digest, "TRACKER_MANIFEST_MISMATCH"
+    )
+
+    started = time.monotonic()
+    deadline = started + TERMINAL_OBSERVATION_SECONDS
+    last_failure = None
+    while (remaining := deadline - time.monotonic()) > 0:
+        progress["phase"] = "tracking.run_observation"
+        try:
+            # The existing transport gives the SDK subprocess a hard limit of
+            # at most 12 seconds and disables SDK retries for this read.
+            run = transport.call("run.get", binding.run_id, deadline=time.time() + remaining)
+        except RemoteFailure as error:
+            if not error.retryable or last_failure is not None:
+                raise
+            last_failure = error
+        else:
+            last_failure = None
+            progress["phase"] = "lineage.run_identity"
+            require(
+                run["run_id"] == binding.run_id
+                and run["lifecycle"] == "active"
+                and run["tags"]["attempt_id"] == binding.attempt_id,
+                "TRACKER_RUN_IDENTITY_MISMATCH",
+            )
+            progress["phase"] = "lineage.tracking_dataset_digest"
+            require(run["tags"]["dataset_digest"] == dataset_digest, "TRACKER_DATASET_MISMATCH")
+            progress["phase"] = "lineage.terminal_sync"
+            status = run["status"]
+            if isinstance(status, str) and status in RUN_STATUSES:
+                progress.setdefault("initial_run_status", status)
+                progress["run_status"] = status
+            require(status in ("RUNNING", "FINISHED"), "TRACKER_TERMINAL_STATE_CONFLICT")
+            elapsed = time.monotonic() - started
+            if status == "FINISHED" and elapsed < TERMINAL_OBSERVATION_SECONDS:
+                progress["terminal_elapsed_ms"] = int(elapsed * 1000)
+                return
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(TERMINAL_POLL_SECONDS, remaining))
+
+    progress["terminal_elapsed_ms"] = TERMINAL_OBSERVATION_SECONDS * 1000
+    if last_failure is not None:
+        progress["phase"] = "tracking.run_observation"
+        raise last_failure
+    progress["phase"] = "lineage.terminal_sync"
+    raise TerminalSyncTimeout("TRACKER_TERMINAL_SYNC_TIMEOUT")
+
+
+def verify_ebm_lineage(binding, value, settings, progress):
+    from src.infrastructure.serving.materializer import BundleMaterializer, verify_bundle
+
+    dataset_digest = value["ebm_reference"]["content_digest"]
+    verify_tracker_lineage(
+        MLflowTransport(settings.tracking_uri), binding, dataset_digest, progress
+    )
+    progress["phase"] = "artifact.materialize"
+    bundle = BundleMaterializer(settings.artifact_root, settings.tracking_uri).materialize(
+        binding.artifact_ref, binding.manifest_digest
+    )
+    progress["phase"] = "artifact.verify"
+    manifest = verify_bundle(bundle, binding.manifest_digest)
+    progress["phase"] = "lineage.bundle_dataset_digest"
+    require(manifest["lineage"]["dataset_digest"] == dataset_digest, "BUNDLE_DATASET_MISMATCH")
+    progress["phase"] = "operator.result"
+    return {
+        "binding_id": binding.binding_id,
+        "run_id": binding.run_id,
+        "version": binding.version,
+        "manifest_digest": binding.manifest_digest,
+        "producer_job_id": manifest["producer"]["job_id"],
+        "dataset": value["dataset_evidence"],
+        **{
+            key: progress[key]
+            for key in ("initial_run_status", "run_status", "terminal_elapsed_ms")
+        },
+    }
 
 
 def operate(mode, arguments, progress):
@@ -282,65 +394,9 @@ def operate(mode, arguments, progress):
             )
             return
         if mode == "lineage":
-            from mlflow import MlflowClient
-
-            from src.infrastructure.serving.materializer import BundleMaterializer, verify_bundle
-
             progress["phase"] = "registry.binding_lookup"
             binding = components.registry.get_model(actor, arguments[0])
-            progress["phase"] = "tracking.run_lookup"
-            client = MlflowClient(
-                tracking_uri=settings.tracking_uri, registry_uri=settings.tracking_uri
-            )
-            run = client.get_run(binding.run_id)
-            # MLflow 3.6 with psycopg's typed parameters cannot compare its
-            # integer version column with GetModelVersion's string parameter.
-            # Match the exact immutable version from the supported search API.
-            progress["phase"] = "registry.version_search"
-            (version,) = [
-                item
-                for item in client.search_model_versions(f"name = '{binding.registered_name}'")
-                if str(item.version) == binding.version
-            ]
-            progress["phase"] = "artifact.materialize"
-            bundle = BundleMaterializer(settings.artifact_root, settings.tracking_uri).materialize(
-                binding.artifact_ref, binding.manifest_digest
-            )
-            progress["phase"] = "artifact.verify"
-            manifest = verify_bundle(bundle, binding.manifest_digest)
-            progress["phase"] = "lineage.run_identity"
-            require(
-                run.info.status == "FINISHED" and version.run_id == binding.run_id,
-                "TRACKER_LINEAGE_MISMATCH",
-            )
-            progress["phase"] = "lineage.manifest_digest"
-            require(
-                version.tags["manifest_digest"] == binding.manifest_digest,
-                "TRACKER_MANIFEST_MISMATCH",
-            )
-            progress["phase"] = "lineage.bundle_dataset_digest"
-            require(
-                manifest["lineage"]["dataset_digest"] == value["ebm_reference"]["content_digest"],
-                "BUNDLE_DATASET_MISMATCH",
-            )
-            progress["phase"] = "lineage.tracking_dataset_digest"
-            require(
-                run.data.tags["dataset_digest"] == value["ebm_reference"]["content_digest"],
-                "TRACKER_DATASET_MISMATCH",
-            )
-            progress["phase"] = "operator.result"
-            print(
-                json.dumps(
-                    {
-                        "binding_id": binding.binding_id,
-                        "run_id": binding.run_id,
-                        "version": binding.version,
-                        "manifest_digest": binding.manifest_digest,
-                        "producer_job_id": manifest["producer"]["job_id"],
-                        "dataset": value["dataset_evidence"],
-                    }
-                )
-            )
+            print(json.dumps(verify_ebm_lineage(binding, value, settings, progress)))
             progress["phase"] = "operator.cleanup"
             return
 
@@ -451,7 +507,7 @@ def main():
         operate(mode, arguments, progress)
     except Exception as error:
         if mode == "lineage":
-            diagnostic = lineage_failure(progress["phase"], error)
+            diagnostic = lineage_failure(progress["phase"], error, progress)
             print(LINEAGE_DIAGNOSTIC + json.dumps(diagnostic), file=sys.stderr, flush=True)
         raise
 

@@ -15,10 +15,12 @@ from uuid import uuid4
 
 from scripts.k8s_acceptance_contract import (
     CHECKS,
+    LEGACY_LINEAGE_PHASES,
     LINEAGE_PHASES,
     parse_lineage_failure,
     validate,
     validate_checkpoint,
+    validate_ebm_lineage,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -522,6 +524,7 @@ def verify(args, output, progress):
             report["ebm_lineage"]["producer_job_id"] == ebm_job["job_id"],
             "EBM_JOB_LINEAGE_MISMATCH",
         )
+        validate_ebm_lineage(report["ebm_lineage"], ebm_job)
         report["ebm_lineage_completed_phases"] = [*LINEAGE_PHASES, "lineage.producer_job"]
         progress.update(operation="scenario", phase="runner")
         ebm = create(approval(ebm_job), "ebm-quality")
@@ -632,7 +635,12 @@ def write_failure(output, progress, error):
         failure.update(exception_category="validation", error_code="INVALID_ACCEPTANCE_EVIDENCE")
     if failure["operation"] == "lineage":
         phase = failure["phase"]
-        completed = LINEAGE_PHASES[: LINEAGE_PHASES.index(phase)] if phase in LINEAGE_PHASES else ()
+        phases = (
+            LEGACY_LINEAGE_PHASES
+            if phase == "tracking.run_lookup" or failure["error_code"] == "TRACKER_LINEAGE_MISMATCH"
+            else LINEAGE_PHASES
+        )
+        completed = phases[: phases.index(phase)] if phase in phases else ()
         if phase == "lineage.producer_job":
             completed = LINEAGE_PHASES
         failure["completed_phases"] = list(completed)

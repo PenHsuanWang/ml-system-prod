@@ -659,8 +659,8 @@
     },
     {
       "path": "docs/deployment/enterprise-release-qualification.md",
-      "bytes": 13222,
-      "sha256": "b268b40f354c2e91a1bfbbdb5d9e42e25620de227cbad05a536f7155924271ce"
+      "bytes": 13642,
+      "sha256": "3d1544665e430528705a1aeac25a131bc49c4146a322b3ce7503402bfe25391f"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -669,8 +669,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 7411,
-      "sha256": "c9ff0448acde876bd65bb4c5881ce75d4b3256e897117e7648f50c318258a9ea"
+      "bytes": 9117,
+      "sha256": "c02f3a05f4252561f5efa3668057389ff97996aed7aab0f7e22d82922435a577"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
@@ -1944,13 +1944,13 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 8473,
-      "sha256": "6bb8eaf9a0c75aa96ebb42b3ee7bf6484a1f6748106bf6f7b86f2634ca034943"
+      "bytes": 10925,
+      "sha256": "3a943db5be86b3a8ee44a8d9ff2dcbf97998f2a6be0b8749ff09194ca010b5d2"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
-      "bytes": 19984,
-      "sha256": "c3a32f5f5d47aea356d39a9a0f328c37ad5b18e1a72923769e64d3d873866629"
+      "bytes": 22193,
+      "sha256": "90f92842373fb9d954af7e3541e1e101227f4b5bd601e5f55119eeaf1a2b4497"
     },
     {
       "path": "scripts/k8s_foundation.py",
@@ -2049,8 +2049,8 @@
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
-      "bytes": 25493,
-      "sha256": "704368c961d234092529cc8ce931b305f77851ce49e17cc2dbf197b0910e8352"
+      "bytes": 25779,
+      "sha256": "df046d849c32eb2cef93011c290d9b6352c366670c63bda97245f70097a2389e"
     },
     {
       "path": "scripts/verify_k8s_production_acceptance.py",
@@ -3864,8 +3864,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 13857,
-      "sha256": "a3cd498ebef3610f7ccdfb225851f8bb9dc09c66ef2bddbab7f534172989d18e"
+      "bytes": 25106,
+      "sha256": "96c1bd3ffefe7c59e2e2975177cc7fdba0b73c007971ab197c438fcd46dd174a"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
@@ -4074,8 +4074,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 17133,
-      "sha256": "d056fa24e6ab182648410e25789b1dc41093799f9519a81c28df3e2067772f8e"
+      "bytes": 17553,
+      "sha256": "6eb5fb3dfed631d761e3093beef3beb248f411af8aa91182bd429b6aa0ba68d0"
     },
     {
       "path": "tests/test_execution.py",
