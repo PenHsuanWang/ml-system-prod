@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { DeploymentDetail, DeploymentRecord, ManagementEndpoint } from "../../api/management/client";
 import { AppLink } from "../../app/router";
+import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
 import { DEPLOYMENT_OBSERVATION_POLICY } from "../../shared/observation/jobObservation";
 import { useBoundedJobObservation } from "../../shared/observation/useBoundedJobObservation";
 import { buildScopedProtectedQueryKey, invalidateProtectedScopes, PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
@@ -9,7 +10,7 @@ import { Button, DiagnosticReference, ErrorState, ForbiddenState, PageHeader, Re
 import { DatasetPageControls, DatasetReadState, utc, workspacePage, type DatasetWorkspaceProps } from "../datasets/workspaceReads";
 import { APPROVAL_ENVIRONMENTS } from "../model-registry/modelGovernanceDomain";
 import {
-  deploymentStates, gatewayMatches, rejectDeploymentEvidence, routeMatch, sameGeneration,
+  conflictsWithFixedRouteIdentity, deploymentStates, gatewayMatches, rejectDeploymentEvidence, routeMatch, sameGeneration,
   validDeploymentPage, validEndpoint, validEventPage, validManagementEndpoint,
 } from "./deploymentDomain";
 import { DeploymentRecovery, type DeploymentMutation } from "./deploymentMutation";
@@ -136,7 +137,7 @@ export function DeploymentEndpointPage(props: DeploymentPageProps & { endpointId
 }
 
 interface DeploymentObservation extends DeploymentDetail {
-  readonly route: ManagementEndpoint | null;
+  readonly route: ManagementEndpoint;
 }
 
 const observationPolicy = {
@@ -145,7 +146,7 @@ const observationPolicy = {
   getState: (detail: DeploymentObservation) => detail.state,
   getPhase: () => null,
   getStatusUrl: () => undefined,
-  getRevision: (detail: DeploymentObservation) => detail.route?.route_revision ?? null,
+  getRevision: (detail: DeploymentObservation) => detail.route.route_revision,
   getAttemptId: (detail: DeploymentObservation) => String(detail.generation),
   isResultAvailable: (detail: DeploymentObservation) => routeMatch(detail, detail.route) === "matched",
 };
@@ -156,6 +157,7 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
   const queryClient = useQueryClient();
   const [started, setStarted] = useState(false);
   const [fresh, setFresh] = useState(false);
+  const [routeFailure, setRouteFailure] = useState<ApiFailure | null>(null);
   const [rollback, setRollback] = useState(false);
   const pinned = useRef<DeploymentDetail | null>(null);
   const observed = useBoundedJobObservation<DeploymentObservation>({
@@ -163,19 +165,32 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
     policy: observationPolicy, autoStart: false,
     readStatus: async ({ signal, timeoutMs }) => {
       const options = { signal, timeoutMs };
+      let source: "deployment" | "route" = "deployment";
       try {
         const response = await readDeployment(props, deploymentId, options);
         if (pinned.current && !sameGeneration(response.data, pinned.current)) rejectDeploymentEvidence(response);
-        const route = await readRoute(props, response.data.endpoint_id, options).then(result => result.data, () => null);
-        if (!signal.aborted) setFresh(true);
+        source = "route";
+        const { data: route } = await readRoute(props, response.data.endpoint_id, options);
+        if (!signal.aborted) {
+          setRouteFailure(null);
+          setFresh(true);
+        }
         return { ...response, data: { ...response.data, route } };
       } catch (error) {
-        if (!signal.aborted) setFresh(false);
+        if (!signal.aborted) {
+          setFresh(false);
+          setRouteFailure(source === "route" ? normalizeApiFailure(error, { service: "management", operationKind: "read" }) : null);
+        }
+        // The shared observer owns the read budget, authorization loss and Retry-After.
         throw error;
       }
     },
   });
   const display = started ? fresh && mutation.canRead && !observed.failure && !observed.suppressProtectedState ? observed.detail : null : exact.view.data;
+  // The shared observer suppresses errors after a local budget stop. Retain the route
+  // diagnostic if its Retry-After forced that stop so the operator can see the cause.
+  const failure = mutation.canRead ? observed.failure ??
+    (observed.stopReason === "observation_budget_elapsed" ? routeFailure : null) : null;
   useEffect(() => { if (!mutation.canRead) observed.stop(); }, [mutation.canRead, observed.stop]);
   // Re-open a settled observation with fresh data, rather than letting cached ACTIVE stop it.
   async function start() {
@@ -183,6 +198,7 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
     if (!pinned.current) return;
     setStarted(true);
     setFresh(false);
+    setRouteFailure(null);
     setRollback(false);
     await queryClient.resetQueries({
       queryKey: buildScopedProtectedQueryKey(session, { ...scopes.deploymentStatus, qualifiers: [deploymentId] }), exact: true,
@@ -200,7 +216,9 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
         <Button disabled={!mutation.canRead || (!pinned.current && !exact.view.data)} onClick={() => void start()}>{started ? "Resume observation" : "Start observing"}</Button>}
       {observed.isFetching && <p role="status">Reading deployment status…</p>}
       {observed.stopReason === "observation_budget_elapsed" && <p>Observation budget elapsed. Resume to check current SQL state.</p>}
-      {observed.failure && <ErrorState title="Deployment status unavailable" message="Resume for current authorized status." failure={observed.failure} />}
+      {failure && <ErrorState title={routeFailure ? "Route observation unavailable" : "Deployment status unavailable"}
+        message={failure.message} failure={failure} />}
+      {failure?.retryAfterSeconds != null && <p>Service requested a delay of {failure.retryAfterSeconds} seconds before retrying.</p>}
       {display && <DiagnosticReference service="management" operation="deployment.status" requestId={observed.requestId} observedAtIso={observed.lastObservedIso} />}
     </section>
     {display && <>
@@ -263,15 +281,24 @@ function DeploymentProof(props: DeploymentPageProps & { detail: DeploymentDetail
   }, options => readHistory(props, endpoint, 0, options));
   const route = routeRead.view.data;
   const page = history.view.data;
-  const recorded = page?.items.find(row => row.deployment_id === detail.deployment_id);
+  const recorded = page?.items.find(row => row.deployment_id === detail.deployment_id || row.generation === detail.generation);
   const governance = props.mutation.lastAccepted?.accepted?.deployment_id === detail.deployment_id
     ? props.mutation.lastAccepted.intent.governance : undefined;
-  const governanceConflicts = !!(route?.route_state === "active" && governance &&
+  const governanceConflicts = !!(route?.route_state === "active" && route.deployment_id === detail.deployment_id && governance &&
     (governance.binding.manifest_digest !== route.manifest_digest ||
       governance.binding.registered_name !== route.registered_name || governance.binding.model_version !== route.model_version ||
       governance.approval.environment !== route.environment));
-  const match = governanceConflicts ? "SQL route conflicts with reviewed model identity" : routeMatch(detail, route, recorded);
-  const verified = match === "matched" && !!route && routeRead.current() && history.current();
+  const conflict = governanceConflicts || conflictsWithFixedRouteIdentity(detail, route, recorded);
+  const match = routeMatch(detail, route, recorded);
+  const currentMatch = match === "matched" && !!route && routeRead.current() && history.current() && !conflict;
+  const resolvesConflict = currentMatch && !!recorded;
+  const conflicts = props.mutation.contradictions.routeIdentities;
+  const retainedConflict = (conflicts.has(detail.deployment_id) || conflict) && !resolvesConflict;
+  useEffect(() => {
+    if (conflict) conflicts.add(detail.deployment_id);
+    if (resolvesConflict) conflicts.delete(detail.deployment_id);
+  }, [conflict, conflicts, detail.deployment_id, resolvesConflict]);
+  const verified = currentMatch && !retainedConflict;
   const gateway = useDeploymentRead(props, {
     ...scopes.endpointDetail, qualifiers: [endpoint, "requalification", detail.deployment_id, verified ? route.route_revision : null],
   }, options => runtime.predictionClient.getEndpointDetail(endpoint, options).then(response => response.data),
@@ -293,7 +320,8 @@ function DeploymentProof(props: DeploymentPageProps & { detail: DeploymentDetail
     <DatasetReadState {...routeRead} />
     <DatasetReadState {...history} />
     {route && <RouteSummary route={route} />}
-    <p data-testid="deployment-route-verification">{verified ? "Matching active SQL route" : match === "matched" ? "Waiting for current SQL readback" : match}</p>
+    <p data-testid="deployment-route-verification">{retainedConflict ? "Fixed deployment identity conflict. Read matching SQL route and generation history to continue."
+      : verified ? "Matching active SQL route" : match === "matched" ? "Waiting for current SQL readback" : match}</p>
     {!props.canDiscoverPrediction && <p>Prediction Gateway discovery requires separate authorization.</p>}
     {verified && props.canDiscoverPrediction && <>
       <Button variant="secondary" onClick={gateway.refresh}>Refresh Gateway discovery</Button>

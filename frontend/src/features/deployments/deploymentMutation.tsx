@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeploymentAccepted } from "../../api/management/client";
 import { TransportError, type JsonResponse } from "../../api/transport/httpClient";
 import { AppLink } from "../../app/router";
@@ -23,6 +23,10 @@ export function useDeploymentMutation(props: DatasetWorkspaceProps & { canRead: 
   const capabilities = useRef({ canRead, canDeploy });
   capabilities.current = { canRead, canDeploy };
   const outstanding = useRef<DeploymentIntent | null>(null);
+  // Keep only conflict markers across navigation within the authenticated authority.
+  const contradictions = useMemo(() => ({
+    governanceDatasets: new Set<string>(), routeIdentities: new Set<string>(),
+  }), [session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
   const [pending, setPending] = useState<PendingDeployment | null>(null);
   const [lastAccepted, setLastAccepted] = useState<PendingDeployment | null>(null);
   useEffect(() => {
@@ -110,7 +114,7 @@ export function useDeploymentMutation(props: DatasetWorkspaceProps & { canRead: 
   }
 
   return {
-    canRead, canDeploy, busy: create.busy || rollback.busy,
+    canRead, canDeploy, contradictions, busy: create.busy || rollback.busy,
     blocked: create.busy || rollback.busy || create.requiresRecovery || rollback.requiresRecovery,
     recovery: isCurrent && active.requiresRecovery ? {
       ...pending, requestId: pending.requestId ?? (active.outcome.kind === "ambiguous" ? active.outcome.failure.requestId : null),

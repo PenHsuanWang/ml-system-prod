@@ -102,16 +102,23 @@ export function validEventPage(rows: readonly DeploymentEvent[], id: string) {
       (index === 0 || rows[index - 1]!.created_at <= row.created_at));
 }
 
+export function conflictsWithFixedRouteIdentity(detail: DeploymentDetail, route: ManagementEndpoint | null, row?: DeploymentRecord) {
+  if (row && !sameGeneration(row, detail)) return true;
+  if (!route || route.route_state !== "active" ||
+      (route.deployment_id !== detail.deployment_id && route.generation !== detail.generation)) return false;
+  return route.deployment_id !== detail.deployment_id || route.endpoint_id !== detail.endpoint_id ||
+    route.generation !== detail.generation || route.model_binding_id !== detail.model_binding_id ||
+    route.approval_id !== detail.approval_id ||
+    !!row && (row.manifest_digest !== route.manifest_digest || row.registered_name !== route.registered_name ||
+      row.model_version !== route.model_version || row.environment !== route.environment);
+}
+
 export function routeMatch(detail: DeploymentDetail, route: ManagementEndpoint | null, row?: DeploymentRecord) {
   if (!route) return "Route readback unavailable";
   if (route.route_state !== "active") return route.route_state === "unassigned" ? "Endpoint is unassigned" : "SQL assignment is inconsistent";
   if (route.endpoint_id !== detail.endpoint_id || route.deployment_id !== detail.deployment_id) return "Another generation is routed";
-  if (route.generation !== detail.generation || route.model_binding_id !== detail.model_binding_id ||
-      route.approval_id !== detail.approval_id || detail.state !== "ACTIVE") return "SQL observations disagree";
-  if (row && (!sameGeneration(row, detail) || row.route_revision !== route.route_revision ||
-      row.state !== detail.state || !row.routed || row.manifest_digest !== route.manifest_digest ||
-      row.registered_name !== route.registered_name || row.model_version !== route.model_version ||
-      row.environment !== route.environment)) return "SQL observations disagree";
+  if (conflictsWithFixedRouteIdentity(detail, route, row) || detail.state !== "ACTIVE" ||
+      (row && (row.route_revision !== route.route_revision || row.state !== detail.state || !row.routed))) return "SQL observations disagree";
   return "matched";
 }
 

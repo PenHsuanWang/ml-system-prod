@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { DeploymentDetail, ManagementEndpoint } from "../../api/management/client";
 import { AppLink } from "../../app/router";
 import { PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
@@ -6,7 +6,7 @@ import { Button, ConfirmDialog, ErrorState, PageHeader } from "../../shared/ui";
 import { verifyApprovalIdentity, verifyEvaluationIdentity } from "../../shared/workflow/contextHandoff";
 import { DatasetPageControls, DatasetReadState, workspacePage, type DatasetWorkspaceProps } from "../datasets/workspaceReads";
 import {
-  isValidApprovalHistoryPage, isValidBindingDetail, isValidBindingSummaryPage, isValidEvaluationPage, isValidModelLineage,
+  compareEvaluationDatasetWithLineage, isValidApprovalHistoryPage, isValidBindingDetail, isValidBindingSummaryPage, isValidEvaluationPage, isValidModelLineage,
   resolveVerifiedBindingDigestFromPage, verifyDeploymentHandoffBundle, verifyPastedModelBindingHandoff,
 } from "../model-registry/modelGovernanceDomain";
 import { parseDeploymentHandoff, rejectDeploymentEvidence, sameGeneration, validEndpoint, type DeploymentHandoff, type DeploymentIntent } from "./deploymentDomain";
@@ -82,12 +82,26 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
   const bindingDigest = bindingResult?.kind === "matched" ? bindingResult.summary.binding_digest : null;
   const evaluation = evaluations.view.data?.items.find(row => row.evaluation_id === handoff.evaluation.evaluation_id);
   const approval = approvals.view.data?.items.find(row => row.approval_id === handoff.approval.approval_id);
-  const verified = binding && lineage.view.data && evaluation && approval &&
+  // Binding, evaluation and approval always need their exact current record. Dataset lineage
+  // is optional evidence, so specifically remember a mismatch when that evidence disappears.
+  const datasetConflicts = props.mutation.contradictions.governanceDatasets;
+  const handoffKey = JSON.stringify(handoff);
+  const datasetComparison = evaluation && compareEvaluationDatasetWithLineage(evaluation, lineage.view.data);
+  const bundleMatches = binding && lineage.view.data && evaluation && approval &&
     verifyPastedModelBindingHandoff(handoff.binding, binding, bindingDigest).matched &&
     verifyEvaluationIdentity(handoff.evaluation, evaluation).matched &&
     verifyApprovalIdentity(handoff.approval, approval).matched &&
     verifyDeploymentHandoffBundle({ binding, bindingDigest, evaluation, approval, lineage: lineage.view.data }).ok;
-  const governanceCurrent = () => !!verified && [detail, summary, evaluations, approvals, lineage].every(read => read.current());
+  const resolvesDataset = !!bundleMatches && datasetComparison === "matched" &&
+    [detail, summary, evaluations, approvals, lineage].every(read => read.current());
+  const datasetBlocked = datasetComparison === "mismatch" || (datasetConflicts.has(handoffKey) && !resolvesDataset);
+  useEffect(() => {
+    if (datasetComparison === "mismatch") datasetConflicts.add(handoffKey);
+    if (resolvesDataset) datasetConflicts.delete(handoffKey);
+  }, [datasetComparison, datasetConflicts, handoffKey, resolvesDataset]);
+  const verified = bundleMatches && !datasetBlocked;
+  const governanceCurrent = () => !!verified && (!datasetConflicts.has(handoffKey) || resolvesDataset) &&
+    [detail, summary, evaluations, approvals, lineage].every(read => read.current());
 
   return <>
     <section className="ml-card">
@@ -112,6 +126,7 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
         <p>{approval ? `${approval.approval_id} · ${approval.environment}` : "Exact approval not on this page"}</p>
         <DatasetPageControls offset={approvalOffset} next={nextPage(approvals.view.data)} onPage={setApprovalOffset} /></div>}
       {lineage.view.data && <p>Authorized lineage · {lineage.view.data.status}{!lineage.view.data.dataset && " · dataset comparison unavailable"}</p>}
+      {datasetBlocked && <p role="alert">The evaluation dataset conflicts with model lineage. Read matching authorized lineage to continue.</p>}
       {verified ? <p role="status" data-testid="rollout-governance-verified">Verified binding, evaluation and approval.</p> :
         <p role="status">Deployment review requires matching, current authorized evidence.</p>}
     </section>
@@ -122,7 +137,7 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
     }}>
       <label>Logical endpoint <input className="ml-input" value={endpoint} maxLength={64}
         onChange={event => { setEndpoint(event.target.value); setSelectedEndpoint(""); setLookupError(false); }} /></label>
-    <Button type="submit" variant="secondary">Inspect endpoint for rollout</Button>
+      <Button type="submit" variant="secondary">Inspect endpoint for rollout</Button>
       {lookupError && <p role="alert">Use a lowercase endpoint identifier of up to 64 characters, starting with a letter.</p>}
     </form>
     {selectedEndpoint && <DeploymentActionReview key={selectedEndpoint} {...props} endpoint={selectedEndpoint}
@@ -141,6 +156,8 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
 }) {
   const { mutation, session, source, endpoint } = props;
   const [review, setReview] = useState<string | null>(null);
+  const [targetOffset, setTargetOffset] = useState(0);
+  const selectedOffset = useRef(0);
   const create = source.kind === "create";
   const route = useRoute(props, endpoint, true, create);
   const history = useHistory(props, endpoint, 0, true, create);
@@ -148,9 +165,15 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
   const page = history.view.data?.record;
   const rows = page?.items ?? [];
   const target = source.kind === "rollback" ? source.target : null;
-  const targetRow = rows.find(row => row.deployment_id === target?.deployment_id);
+  const browsingHistory = !!target && targetOffset > 0;
+  const historicalPage = useHistory(props, browsingHistory ? endpoint : "", targetOffset, browsingHistory);
+  const targetPage = targetOffset === 0 ? page : historicalPage.view.data?.record;
+  const targetRow = targetPage?.items.find(row => row.deployment_id === target?.deployment_id);
   const activeRow = rows.find(row => row.deployment_id === currentRoute?.deployment_id);
-  const baseCurrent = () => route.current() && history.current() && source.readCurrent();
+  const baseCurrent = () => route.current() && history.current() && source.readCurrent() &&
+    selectedOffset.current === targetOffset && (targetOffset === 0 || historicalPage.current());
+  const replacesActive = currentRoute?.route_state === "active" && currentRoute.deployment_id !== target?.deployment_id;
+  const redeploysUnassigned = currentRoute?.route_state === "unassigned";
   const canReview = !!session.principal && mutation.canDeploy && !mutation.blocked && baseCurrent() &&
     currentRoute !== undefined && page !== undefined && (currentRoute === null) === (page === null) &&
     currentRoute?.route_state !== "inconsistent" &&
@@ -160,19 +183,20 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
       activeRow.registered_name === currentRoute.registered_name && activeRow.model_version === currentRoute.model_version &&
       activeRow.manifest_digest === currentRoute.manifest_digest && activeRow.environment === currentRoute.environment) &&
     rows.every(row => !row.routed || row.deployment_id === currentRoute?.deployment_id) &&
-    (!target || currentRoute?.route_state === "active" && currentRoute.deployment_id !== target.deployment_id &&
-      (!targetRow || sameGeneration(targetRow, target)));
+    (!target || (replacesActive || redeploysUnassigned) && !!targetRow &&
+      sameGeneration(targetRow, target) && targetPage?.items.every(row =>
+        row.route_revision === currentRoute.route_revision && (!row.routed || row.deployment_id === currentRoute.deployment_id)));
   const intent: DeploymentIntent | null = canReview && session.principal ? {
     kind: source.kind, endpointId: endpoint,
     bindingId: source.kind === "create" ? source.governance.binding.binding_id : source.target.model_binding_id,
     approvalId: source.kind === "create" ? source.governance.approval.approval_id : source.target.approval_id,
     ...(source.kind === "create" ? { governance: source.governance } : { historicalId: source.target.deployment_id }),
     routeRevision: currentRoute?.route_revision ?? null,
-    knownIds: rows.map(row => row.deployment_id),
+    knownIds: [...new Set([...rows, ...(targetPage?.items ?? [])].map(row => row.deployment_id))],
     newestObserved: Math.max(rows[0]?.generation ?? 0, currentRoute?.generation ?? 0, target?.generation ?? 0) || null,
     epoch: session.epoch, tenantId: session.principal.tenant_id, actorId: session.principal.user_id,
   } : null;
-  const fingerprint = intent ? JSON.stringify([intent, currentRoute, page, source.kind === "create" ? source.evidence : source.target]) : null;
+  const fingerprint = intent ? JSON.stringify([intent, currentRoute, page, targetRow, source.kind === "create" ? source.evidence : source.target]) : null;
   const reviewCurrent = review !== null && review === fingerprint;
   useEffect(() => { if (!reviewCurrent) setReview(null); }, [reviewCurrent]);
 
@@ -188,17 +212,31 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
         Generation {row.generation} · {row.deployment_id} · {row.registered_name}@{row.model_version} · {row.state}
       </li>)}</ul>}
     </>}
-    {target && <p>Historical target {target.deployment_id} · generation {target.generation} · {targetRow
-      ? `${targetRow.registered_name}@${targetRow.model_version} · ` : ""}binding {target.model_binding_id}, approval {target.approval_id}.
-      {!targetRow && " Browse history for the fixed model name and version."}</p>}
-    {!intent && <p role="status">Review needs current, consistent endpoint and history evidence and permission to submit. Rollback requires a different currently routed generation.</p>}
+    {target && <>
+      {targetOffset > 0 && <DatasetReadState {...historicalPage} />}
+      <p>Historical target {target.deployment_id} · generation {target.generation} · binding {target.model_binding_id}, approval {target.approval_id}.</p>
+      {targetRow && <p>Fixed model {targetRow.registered_name}@{targetRow.model_version} · manifest <code>{targetRow.manifest_digest}</code></p>}
+      {!targetRow && <p>Find the exact historical target on an authorized history page before confirming.</p>}
+      {targetPage && <DatasetPageControls offset={targetOffset} next={nextPage(targetPage)} onPage={next => {
+        selectedOffset.current = next;
+        setTargetOffset(next);
+        setReview(null);
+      }} />}
+      {replacesActive && <p>Replacement of the currently assigned generation.</p>}
+      {redeploysUnassigned && <p>Historical redeployment to an unassigned endpoint.</p>}
+    </>}
+    {!intent && <p role="status">Review needs current, consistent endpoint and history evidence and permission to submit.</p>}
     <div className="ml-dataset-actions">
-      <Button variant="secondary" onClick={() => { setReview(null); route.refresh(); history.refresh(); }}>Refresh endpoint and history</Button>
+      <Button variant="secondary" onClick={() => {
+        setReview(null); route.refresh(); history.refresh();
+        if (targetOffset > 0) historicalPage.refresh();
+      }}>Refresh endpoint and history</Button>
       <Button disabled={!intent} onClick={() => { if (baseCurrent()) setReview(fingerprint); }}>
         {create ? "Review rollout" : "Review rollback"}
       </Button>
     </div>
-    <ConfirmDialog open={reviewCurrent} title={create ? "Request this rollout?" : "Create a new generation from the historical target?"}
+    <ConfirmDialog open={reviewCurrent} title={create ? "Request this rollout?" : redeploysUnassigned
+      ? "Redeploy the historical model to this unassigned endpoint?" : "Replace the current assignment with a new generation?"}
       confirmLabel={create ? "Submit rollout" : "Submit rollback"}
       description={intent ? `Endpoint ${endpoint}, binding ${intent.bindingId}, approval ${intent.approvalId}. ${intent.historicalId ? `Historical deployment ${intent.historicalId}. ` : ""}An accepted request allocates a generation. Management checks environment, capacity and qualification.` : ""}
       onCancel={() => setReview(null)} onConfirm={() => {

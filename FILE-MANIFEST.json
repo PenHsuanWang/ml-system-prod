@@ -834,8 +834,8 @@
     },
     {
       "path": "docs/frontend/deployment-requalification.md",
-      "bytes": 9933,
-      "sha256": "89ae7c5d9584c9d77504eff953174f9306d3896b12268c0ae9802d3b28b77a8b"
+      "bytes": 10696,
+      "sha256": "47a30d0bf6bf5c11991d24f84e6f5dcd7305f418e24c87b9b68d6ff3c9dd95b0"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -1159,23 +1159,23 @@
     },
     {
       "path": "frontend/src/features/deployments/DeploymentPages.tsx",
-      "bytes": 20466,
-      "sha256": "bc86f7146b59ddd261198fbf08359f89dc8ebd19aa634269fae05f6af5df2d2e"
+      "bytes": 22240,
+      "sha256": "f0ce99d31a9d014eaa982410ef621e9d15b583c6c9392ef9e41201cb7855cef4"
     },
     {
       "path": "frontend/src/features/deployments/DeploymentReview.tsx",
-      "bytes": 16322,
-      "sha256": "4e1be8e4a070db44f214ad82e419a9771b7b76719569a2c48553a8d39391886f"
+      "bytes": 19057,
+      "sha256": "af12a86515caeda238b4c3a4f080f55cec40ef79bb3cd15b8b2f10a362870308"
     },
     {
       "path": "frontend/src/features/deployments/deploymentDomain.ts",
-      "bytes": 11122,
-      "sha256": "bf30490c6191b84ab7ffa62bdaf090a04dec823cfcdbb3a3f553fed66a902386"
+      "bytes": 11570,
+      "sha256": "b646a5d9d218100d04e275b8c57301fcae843e2413ea12e3352e618a47eeaf14"
     },
     {
       "path": "frontend/src/features/deployments/deploymentMutation.tsx",
-      "bytes": 12808,
-      "sha256": "f35a96bda211830ba283e76bbaf2234f59591f75a36e948a4a052c842023640c"
+      "bytes": 13122,
+      "sha256": "f758683b2fcd4aecf749a93027cfad2751b154830eaa13aee4119cddb0802239"
     },
     {
       "path": "frontend/src/features/deployments/deploymentReads.ts",
@@ -1579,8 +1579,8 @@
     },
     {
       "path": "frontend/tests/deploymentWorkspace.test.tsx",
-      "bytes": 27475,
-      "sha256": "eec0e46913217a0f89ce2773a3dc9c01012e900db6ae8469c3bd911bf9056e89"
+      "bytes": 45720,
+      "sha256": "942a4e38f860c815416ae873601aff1af6226dcf8ec995609b2cc8a2bc012756"
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
