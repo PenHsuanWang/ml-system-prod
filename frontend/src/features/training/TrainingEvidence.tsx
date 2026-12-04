@@ -118,7 +118,8 @@ export function TrainingOutcome(props: DatasetWorkspaceProps & {
       </dl>
       <RoleHandoffCard title="Model Registry handoff" targetRoleLabel="Model Registry and Governance"
         resources={[ref]} requestId={props.requestId} testId="training-model-handoff"
-        nextStepDescription="Copy the verified binding reference for governance review. Evaluation and human approval are separate decisions." />
+        destinationUrl={`/studio/models/${ref.binding_id}`} destinationLabel="Open in Model Registry"
+        nextStepDescription="Copy the verified binding reference or open it in Model Registry for governance review. Evaluation and human approval are separate decisions." />
       <TrainingEvaluations {...props} binding={binding.view.data.data} />
     </>}
   </section>;

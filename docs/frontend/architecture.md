@@ -46,6 +46,7 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 | `/studio/dataset-builds`, `/studio/dataset-builds/:buildJobId` | Management Studio | Build Jobs and detail | Authenticated owner or same-tenant operator per API | [Dataset Workspace](dataset-workspace.md) |
 | `/studio/training/recipes`, `/studio/training/recipes/:recipeId/versions/:recipeVersion` | Management Studio | Recipe list and version | `management`: `training` | [Training & Experiment Studio](training-experiment-studio.md) |
 | `/studio/training/jobs`, `/studio/training/jobs/:trainingJobId` | Management Studio | Training Jobs and detail | Authenticated owner or same-tenant operator per API | [Training & Experiment Studio](training-experiment-studio.md) |
+| `/studio/models`, `/studio/models/:bindingId` | Management Studio | `studio-models`, `studio-model-binding` | `management`: `model-registry` (`ml:model:read`; approval additionally checks `ml:model:approve`) | [Model Registry & Governance](model-registry-governance.md) |
 | `/portal` | Model Service Portal | `portal-catalog` | `prediction`: `prediction-discovery` | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) |
 | `/portal/endpoints/:endpointId` | Model Service Portal | `portal-endpoint-detail` | `prediction`: `prediction-discovery` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
 | `/portal/endpoints/:endpointId/playground` | Model Service Portal | `portal-endpoint-playground` | `prediction`: `prediction-discovery` and `prediction` (`:endpointId` validated by `assertValidEndpointId`) | [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) ([model-service-portal.md](model-service-portal.md)) |
@@ -56,7 +57,7 @@ The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/ro
 
 Direct navigation to any reserved path renders `PlannedFeatureNotice` (never fake UI):
 
-- **Management Studio (FE-PR10–FE-PR11):** `/studio/models`, `/studio/deployments`.
+- **Management Studio (FE-PR11):** `/studio/deployments`.
 - **Platform Operations (FE-PR12–FE-PR13):** `/operations/audit`, `/operations/identity`.
 - **Not supported as standalone API:** No standalone `/studio/experiments` page is registered; per-job metrics belong under Training Job Detail (`GET /api/v1/training/jobs/{job_id}/metrics`), and full experiment comparison belongs to external MLflow.
 
@@ -121,5 +122,6 @@ See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a 
 - **Implemented in FE-PR06 (PR #48):** Complete Model Service Portal, Technical Contract Inspector, Integration Guide, and Dedicated Prediction Playground (`/portal/endpoints/:endpointId/playground`) — see [model-service-portal.md](model-service-portal.md).
 - **Implemented in FE-PR07 (PR #51):** Governed Data Catalog, Approved Sources, Durable Ingestion Jobs, and Published Raw Snapshots (`/studio/catalog`, `/studio/sources`, `/studio/ingestion/jobs`, `/studio/snapshots`) — see [data-discovery-ingestion.md](data-discovery-ingestion.md).
 - **Implemented in FE-PR09:** [Training & Experiment Studio](training-experiment-studio.md) with explicit admission and persisted experiment evidence.
+- **Implemented in FE-PR10:** [Model Registry & Governance](model-registry-governance.md) with immutable binding discovery, contract/lineage/evaluation inspection, explicit non-idempotent approval & recovery, and immutable Deployment Workspace handoff.
 - **Implemented in FE-PR08:** [Dataset Workspace](dataset-workspace.md) with explicit build admission and immutable training handoff.
-- **Deferred to M3 (Agent B):** Training Studio (FE-PR09), Model Governance (FE-PR10), Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).
+- **Deferred to M3 (Agent B):** Deployment workflows (FE-PR11), Audit & Identity Admin (FE-PR12/13).

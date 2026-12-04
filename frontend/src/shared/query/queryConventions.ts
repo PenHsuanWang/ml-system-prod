@@ -64,6 +64,9 @@ export const PROTECTED_RESOURCE_SCOPES = Object.freeze({
   // Model Governance (FE-PR10)
   modelFamilies: { service: "management", resource: "model-families" } as const,
   modelBindings: { service: "management", resource: "model-bindings" } as const,
+  modelBindingDetail: { service: "management", resource: "model-binding-detail" } as const,
+  modelContract: { service: "management", resource: "model-contract" } as const,
+  modelLineage: { service: "management", resource: "model-lineage" } as const,
   modelEvaluations: { service: "management", resource: "model-evaluations" } as const,
   modelApprovals: { service: "management", resource: "model-approvals" } as const,
   // Deployments & Prediction Portal (FE-PR11 / FE-PR06)

@@ -420,7 +420,7 @@ describe("F10: Session-coupled navigation async race verification", () => {
       "/?toString=1",
       "/?__proto__=1",
       "/portal?token=secret",
-      "/studio/models",
+      "/studio/deployments",
       "/portal/endpoints/:endpointId",
       "/portal/endpoints/INVALID_ID",
       "/mgmt/api/v1/datasets",

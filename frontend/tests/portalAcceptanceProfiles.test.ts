@@ -59,6 +59,7 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     expect(output).not.toContain("data-ingestion-qualification.spec.ts");
     expect(output).not.toContain("dataset-build-qualification.spec.ts");
     expect(output).not.toContain("training-qualification.spec.ts");
+    expect(output).not.toContain("model-governance-qualification.spec.ts");
   }, 15_000);
 
   it("selects ONLY B1-E2E-EBM under ebm-mvp, ONLY B2-E2E-INGESTION under ingestion-mvp, and preserves all profile", () => {
@@ -99,6 +100,21 @@ describe("R01: Playwright M1 vs. EBM MVP acceptance profile isolation", () => {
     const spec = readFileSync(resolve(FRONTEND_DIR, "e2e/training-qualification.spec.ts"), "utf-8");
     expect(spec).not.toMatch(/\btest\.skip\s*\(/);
     expect(spec).toContain('fixture("TRAINING_DATASET_DIGEST")');
+  }, 15_000);
+
+  it("isolates B5 model-governance real runtime fixtures from M1, all, and training qualification", () => {
+    const governance = listPlaywrightTests("model-governance-mvp");
+    expect(governance).toContain("B5-E2E-GOVERNANCE:");
+    expect(governance).toContain("Total: 1 test in 1 file");
+    expect(listPlaywrightTests("all")).not.toContain("B5-E2E-GOVERNANCE:");
+    expect(listPlaywrightTests("training-mvp")).not.toContain("B5-E2E-GOVERNANCE:");
+    const spec = readFileSync(
+      resolve(FRONTEND_DIR, "e2e/model-governance-qualification.spec.ts"),
+      "utf-8",
+    );
+    expect(spec).not.toMatch(/\btest\.skip\s*\(/);
+    expect(spec).toContain('fixture("GOVERNANCE_BINDING_ID")');
+    expect(spec).toContain('fixture("GOVERNANCE_BINDING_DIGEST")');
   }, 15_000);
 
   it("fails closed on invalid PLAYWRIGHT_E2E_PROFILE and enforces zero test.skip in Portal & Ingestion E2E specs", () => {

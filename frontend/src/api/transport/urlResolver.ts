@@ -163,6 +163,7 @@ const SAFE_ENDPOINT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const SAFE_JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const SAFE_RESOURCE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const SAFE_CATALOG_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/;
 
 /**
  * Validate a Prediction endpoint identifier before interpolating it into any URL path.
@@ -204,6 +205,17 @@ export function assertValidResourceIdentifier(value: string, label = "Resource i
 export function assertValidDatasetKey(value: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(value)) {
     throw new UrlResolutionError("INVALID_DATASET_KEY", "Expected a safe dataset identifier of at most 64 characters");
+  }
+  return value;
+}
+
+/** Validate a registered model family name (1..256 safe path-segment characters, no dot traversal). */
+export function assertValidModelName(value: string): string {
+  if (typeof value !== "string" || !SAFE_MODEL_NAME.test(value)) {
+    throw new UrlResolutionError(
+      "INVALID_MODEL_NAME",
+      "Expected a safe registered model name of 1 to 256 characters",
+    );
   }
   return value;
 }
