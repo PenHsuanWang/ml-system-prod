@@ -20,24 +20,31 @@ import type { ApiFailure } from "../errors/apiFailure";
 
 export type RawCapabilityItem = ManagementComponents["schemas"]["Capability"];
 
-export const KNOWN_CAPABILITY_IDS = Object.freeze(
-  new Set<string>([
-    "catalog",
-    "source-management",
-    "ingestion-submit",
-    "snapshot-read",
-    "dataset-build",
-    "dataset-read",
-    "training",
-    "deployment-submit",
-    "model-registry",
-    "deployment-read",
-    "audit",
-    "metrics",
-    "prediction-discovery",
-    "prediction",
-  ]),
-);
+// Entry-point grants in src/api/ml_platform.py. Discovery can still contain the
+// previous grants after a principal refresh. The server authorizes each request.
+const CAPABILITY_GRANTS = new Map<string, readonly string[]>([
+  ["catalog", ["ml:catalog:read"]],
+  ["source-management", ["ml:source:manage"]],
+  ["ingestion-submit", ["ml:ingest"]],
+  ["snapshot-read", ["ml:ingest", "ml:ingestion:read", "ml:ingestion:operate"]],
+  ["dataset-build", ["ml:dataset:manage"]],
+  ["dataset-read", ["ml:train", "ml:dataset:read"]],
+  ["training", ["ml:train"]],
+  ["deployment-submit", ["ml:deploy"]],
+  ["model-registry", ["ml:model:read"]],
+  ["deployment-read", ["ml:deploy", "ml:deployment:read"]],
+  ["audit", ["ml:operate"]],
+  ["metrics", ["ml:operate"]],
+  ["prediction-discovery", ["ml:predict"]],
+  ["prediction", ["ml:predict"]],
+]);
+
+export const KNOWN_CAPABILITY_IDS = Object.freeze(new Set(CAPABILITY_GRANTS.keys()));
+
+export function hasCapabilityGrant(id: string, permissions: readonly string[]): boolean {
+  const grants = CAPABILITY_GRANTS.get(id);
+  return !!grants && permissions.some(permission => grants.includes(permission.replaceAll(".", ":")));
+}
 
 export interface ValidatedCapability {
   readonly id: string;

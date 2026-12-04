@@ -13,6 +13,7 @@ import type { ServiceKey } from "../api/config";
 import type { SessionSnapshot } from "../shared/auth/sessionManager";
 import {
   classifyCapabilityFailure,
+  hasCapabilityGrant,
   type CapabilityLoadState,
 } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure } from "../shared/errors/apiFailure";
@@ -117,12 +118,13 @@ export function CapabilitiesProvider(props: CapabilitiesProviderProps) {
       return classifyCapabilityFailure(failure);
     }
     if (query.data) {
-      if (query.data.data.length === 0) {
+      const items = query.data.data.filter(item => !item.known || hasCapabilityGrant(item.id, principal?.permissions ?? []));
+      if (items.length === 0) {
         return { status: "empty", items: [], requestId: query.data.requestId };
       }
       return {
         status: "available",
-        items: query.data.data,
+        items,
         requestId: query.data.requestId,
       };
     }
