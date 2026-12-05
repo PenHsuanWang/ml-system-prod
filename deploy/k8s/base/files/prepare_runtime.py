@@ -15,9 +15,9 @@ def copy_private(source: Path, destination: Path, maximum: int = 65536) -> None:
         data = stream.read(maximum + 1)
     if not data or len(data) > maximum:
         raise ValueError("Projected configuration has an invalid size")
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any(path.is_symlink() for path in (destination, *destination.parents)):
         raise ValueError("Private configuration destination links are forbidden")
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     destination.parent.chmod(0o700)
     try:
         descriptor = os.open(
@@ -30,6 +30,7 @@ def copy_private(source: Path, destination: Path, maximum: int = 65536) -> None:
             info = os.fstat(stream.fileno())
             if (
                 stat.S_ISREG(info.st_mode)
+                and info.st_nlink == 1
                 and info.st_uid == os.geteuid()
                 and stat.S_IMODE(info.st_mode) == 0o400
                 and stream.read(maximum + 1) == data
@@ -42,6 +43,18 @@ def copy_private(source: Path, destination: Path, maximum: int = 65536) -> None:
         os.fsync(stream.fileno())
 
 
+def copy_site_configuration(projected_root: Path, private_root: Path) -> None:
+    for scope in ("source", "catalog"):
+        projected = projected_root / ("site-" + scope)
+        if projected.is_dir():
+            private = private_root / scope
+            for filename in ("connections.json", "policy.json"):
+                copy_private(projected / filename, private / filename)
+            for filename in ("templates.json", "oauth-secret"):
+                if (projected / filename).exists():
+                    copy_private(projected / filename, private / filename)
+
+
 def main() -> None:
     from bootstrap.deployment_entrypoint import (
         configure_runtime_home,
@@ -51,6 +64,7 @@ def main() -> None:
 
     copy_private(Path("/projected/role/runtime.json"), Path("/run/private/config/runtime.json"))
     copy_private(Path("/projected/ca/ca.crt"), Path("/run/private/config/mlflow-ca.pem"))
+    copy_site_configuration(Path("/projected"), Path("/run/private/config"))
     environment = load_runtime_environment(os.environ)
     verify_release_revision(environment)
     configure_runtime_home(environment)

@@ -17,7 +17,7 @@ from scripts.k8s_foundation import private_write
 from src.infrastructure.deployment.kubernetes_serving import _contains
 
 SCHEMA = "production-qualification-v1"
-PLAN_FILES = ("admission.yaml", "common.yaml", "migration.yaml", "preflight.json", "workloads.yaml")
+PLAN_FILES = production.PLAN_FILES
 UID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 DIGEST = r"sha256:[a-f0-9]{64}"
 REVISION = r"[a-f0-9]{40}"
@@ -56,13 +56,8 @@ def private_json(path, limit=65536):
     return json.loads(production.read_site_file(path, limit), object_pairs_hook=_pairs)
 
 
-def plan_files(directory):
-    directory = production.checked_directory(directory, existing=True)
-    return {name: production.read_site_file(directory / name, 2 * 1024**2) for name in PLAN_FILES}
-
-
-def plan_digest(files):
-    return digest(canonical({name: digest(data) for name, data in files.items()}))
+plan_files = production.plan_files
+plan_digest = production.plan_digest
 
 
 def enrolled(input_dir, plan_dir, context):
@@ -208,10 +203,11 @@ def pod_contract(actual, expected):
         require(not actual.get(key), "Observed Pod has an unapproved execution capability")
     for key in containers:
         require(
-            isinstance(actual.get(key), list) and len(actual[key]) == len(expected[key]),
+            isinstance(actual.get(key, []), list)
+            and len(actual.get(key, [])) == len(expected.get(key, [])),
             "Observed container inventory differs from the prepared release",
         )
-        for running, approved in zip(actual[key], expected[key], strict=True):
+        for running, approved in zip(actual.get(key, []), expected.get(key, []), strict=True):
             # The API omits empty args and canonicalizes resource quantities.
             require(
                 _contains(
@@ -235,18 +231,42 @@ def pod_contract(actual, expected):
 
 def prepared_workloads(files):
     docs = list(yaml.safe_load_all(files["workloads.yaml"]))
+    plan = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
+    web = plan.get("frontend")
+    inventory = production.WORKLOADS | ({"ml-frontend"} if web is not None else set())
     require(
-        len(docs) == len(production.WORKLOADS)
-        and {doc["metadata"]["name"] for doc in docs} == production.WORKLOADS
+        len(docs) == len(inventory)
+        and {doc["metadata"]["name"] for doc in docs} == inventory
         and all(doc["kind"] == "Deployment" for doc in docs),
         "Prepared workload inventory is incomplete",
     )
+    if web is not None:
+        common = list(yaml.safe_load_all(files["common.yaml"]))
+        expected = {"common": [], "workloads": []}
+        production.add_frontend(expected, plan["namespace"], plan["enrollment"]["frontend"], web)
+        require(
+            [doc for doc in docs if doc["metadata"]["name"] == "ml-frontend"]
+            == expected["workloads"]
+            and [doc for doc in common if doc["metadata"]["name"] == "ml-frontend"]
+            == expected["common"],
+            "Prepared frontend declarations differ from the approved Web release",
+        )
     return {doc["metadata"]["name"]: doc["spec"] for doc in docs}
+
+
+def service_ports(workloads):
+    return SERVICE_PORTS | ({"ml-frontend": 8080} if "ml-frontend" in workloads else {})
 
 
 def workload_evidence(get, files, scope):
     results = {}
+    plan = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
     for name, spec in prepared_workloads(files).items():
+        image_digest = (
+            plan["frontend"]["image"].rsplit("@", 1)[1]
+            if name == "ml-frontend"
+            else scope["runtime_digest"]
+        )
         deployment = get("deployment", name)
         status = deployment["status"]
         count = spec["replicas"]
@@ -300,14 +320,14 @@ def workload_evidence(get, files, scope):
             ):
                 observed = {c["name"]: c for c in pod_status.get(state, [])}
                 require(
-                    observed.keys() == {c["name"] for c in pod_spec[key]},
+                    observed.keys() == {c["name"] for c in pod_spec.get(key, [])},
                     "Container evidence is incomplete",
                 )
-                for declared in pod_spec[key]:
+                for declared in pod_spec.get(key, []):
                     item = observed[declared["name"]]
                     require(
-                        declared["image"].rsplit("@", 1)[-1] == scope["runtime_digest"]
-                        and item.get("imageID", "").rsplit("@", 1)[-1] == scope["runtime_digest"]
+                        declared["image"].rsplit("@", 1)[-1] == image_digest
+                        and item.get("imageID", "").rsplit("@", 1)[-1] == image_digest
                         and flag in item.get("state", {})
                         and (
                             item.get("ready") is True
@@ -328,13 +348,15 @@ def workload_evidence(get, files, scope):
             "service_account": pod_spec["serviceAccountName"],
             "pods": sorted(ready, key=lambda item: item["uid"]),
         }
+        if name == "ml-frontend":
+            results[name]["image_digest"] = image_digest
     return results
 
 
 def service_evidence(get, common, workloads):
     checks = {}
     expected_services = {doc["metadata"]["name"]: doc for doc in common if doc["kind"] == "Service"}
-    for name, port in SERVICE_PORTS.items():
+    for name, port in service_ports(workloads).items():
         service = get("service", name)
         require(
             _contains(service["spec"], expected_services[name]["spec"])
@@ -383,6 +405,14 @@ def policy_matches(live, declared):
         if spec.get("unhealthyPodEvictionPolicy") == "IfHealthyBudget":
             del spec["unhealthyPodEvictionPolicy"]
         return spec == declared["spec"]
+    if kind == "Secret":
+        return (
+            live.get("immutable") is True
+            and live.get("type") == "Opaque"
+            and live.get("data") == declared["data"]
+        )
+    if kind == "ConfigMap":
+        return live.get("data") == declared["data"] and not live.get("binaryData")
     if kind == "ServiceAccount":
         return live.get("automountServiceAccountToken") is False and not any(
             live.get(key) for key in ("secrets", "imagePullSecrets")
@@ -407,7 +437,20 @@ def policy_matches(live, declared):
 
 
 def supporting_declarations(common):
-    return [doc for doc in common if doc["kind"] in {"ServiceAccount", "PodDisruptionBudget"}]
+    enrolled_source = any(
+        doc["kind"] == "Secret" and doc["metadata"]["name"].startswith("ml-site-") for doc in common
+    )
+    return [
+        doc
+        for doc in common
+        if doc["kind"] in {"ServiceAccount", "PodDisruptionBudget"}
+        or (
+            enrolled_source
+            and doc["kind"] == "ConfigMap"
+            and doc["metadata"]["name"] == "ml-foundation-files"
+        )
+        or (doc["kind"] == "Secret" and doc["metadata"]["name"].startswith("ml-site-"))
+    ]
 
 
 def declaration_names(documents):
@@ -443,6 +486,18 @@ def observe(args):
         policies = [
             doc for doc in common if doc["kind"] in {"NetworkPolicy", "Role", "RoleBinding"}
         ]
+        preflight = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
+        enrolled_site = bool(preflight.get("enrollment"))
+        if enrolled_site:
+            observed_policies = get("networkpolicies")["items"]
+            expected_names = {
+                doc["metadata"]["name"] for doc in policies if doc["kind"] == "NetworkPolicy"
+            }
+            require(
+                len(observed_policies) == len(expected_names)
+                and {item["metadata"]["name"] for item in observed_policies} == expected_names,
+                "Additional or missing NetworkPolicies change the additive allow rules",
+            )
         policies.extend(yaml.safe_load_all(files["admission.yaml"]))
         supporting = supporting_declarations(common)
         for doc in policies + supporting:
@@ -507,6 +562,7 @@ def observe(args):
             "services": services,
             "policy_declarations_matched": len(policies),
             "support_declarations_matched": declaration_names(supporting),
+            **({"network_inventory_matched": True} if enrolled_site else {}),
         },
     )
 
@@ -537,6 +593,7 @@ def validate_collector(artifact, workloads, files):
         and artifact["policy_declarations_matched"]
         == len(list(yaml.safe_load_all(files["admission.yaml"])))
         + sum(doc["kind"] in {"NetworkPolicy", "Role", "RoleBinding"} for doc in common)
+        and (not plan.get("enrollment") or artifact.get("network_inventory_matched") is True)
         and artifact.get("support_declarations_matched")
         == declaration_names(supporting_declarations(common)),
         "Collector receipt is missing validated storage, provenance or declaration evidence",
@@ -554,9 +611,15 @@ def validate_collector(artifact, workloads, files):
     )
     service_pods = {}
     for name, expected in workloads.items():
-        item = production.object_keys(
-            observed[name], {"uid", "service_account", "pods"}, "collector workload evidence"
-        )
+        keys = {"uid", "service_account", "pods"}
+        if name == "ml-frontend":
+            keys.add("image_digest")
+        item = production.object_keys(observed[name], keys, "collector workload evidence")
+        if name == "ml-frontend":
+            require(
+                item["image_digest"] == plan["frontend"]["image"].rsplit("@", 1)[1],
+                "Collector frontend image identity differs from the approved release",
+            )
         require(
             item["service_account"] == expected["template"]["spec"]["serviceAccountName"]
             and isinstance(item["pods"], list)
@@ -570,7 +633,7 @@ def validate_collector(artifact, workloads, files):
                 matches(pod["node_digest"], DIGEST), "Collector Pod placement evidence is invalid"
             )
             identities.append(pod["uid"])
-        if name in SERVICE_PORTS:
+        if name in service_ports(workloads):
             service_pods[name] = [pod["uid"] for pod in item["pods"]]
     require(
         all(
@@ -581,9 +644,9 @@ def validate_collector(artifact, workloads, files):
         "Collector runtime UIDs are invalid or repeated",
     )
     services = production.object_keys(
-        artifact.get("services"), SERVICE_PORTS.keys(), "collector Service inventory"
+        artifact.get("services"), service_ports(workloads).keys(), "collector Service inventory"
     )
-    for name, port in SERVICE_PORTS.items():
+    for name, port in service_ports(workloads).items():
         service = production.object_keys(
             services[name], {"port", "ready_pod_uids"}, "collector Service evidence"
         )

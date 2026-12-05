@@ -21,13 +21,13 @@ def test_runtime_configmap_keeps_settings_out_of_object_meta():
     assert config["data"]["ML_LOG_HEALTH_INTERVAL_SECONDS"] == "60"
 
 
-def load_copy():
+def load_prepare_runtime():
     spec = importlib.util.spec_from_file_location(
         "foundation_copy", ROOT / "deploy/k8s/base/files/prepare_runtime.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.copy_private
+    return module
 
 
 def test_projected_symlink_becomes_private_regular_owned_file(tmp_path):
@@ -36,13 +36,13 @@ def test_projected_symlink_becomes_private_regular_owned_file(tmp_path):
     source = tmp_path / "projected"
     source.symlink_to(value)
     destination = tmp_path / "private/runtime.json"
-    load_copy()(source, destination)
+    load_prepare_runtime().copy_private(source, destination)
     assert not destination.is_symlink()
     assert destination.read_bytes() == value.read_bytes()
     assert stat.S_IMODE(destination.stat().st_mode) == 0o400
     assert destination.stat().st_uid == value.stat().st_uid
     assert stat.S_IMODE(destination.parent.stat().st_mode) == 0o700
-    load_copy()(source, destination)
+    load_prepare_runtime().copy_private(source, destination)
 
 
 def test_copy_refuses_existing_destination_and_symlink_parent(tmp_path):
@@ -53,12 +53,51 @@ def test_copy_refuses_existing_destination_and_symlink_parent(tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(target, target_is_directory=True)
     with pytest.raises(ValueError):
-        load_copy()(source, alias / "runtime.json")
+        load_prepare_runtime().copy_private(source, alias / "runtime.json")
     destination = target / "runtime.json"
     destination.write_text("existing")
     with pytest.raises(FileExistsError):
-        load_copy()(source, destination)
+        load_prepare_runtime().copy_private(source, destination)
     assert destination.read_text() == "existing"
+
+
+def test_site_files_are_scoped_and_immutable_across_init_retries(tmp_path):
+    source = tmp_path / "projected/site-source"
+    source.mkdir(parents=True)
+    (source / "connections.json").write_text("{}")
+    (source / "policy.json").write_text("{}")
+    (source / "oauth-secret").write_text("oauth-test")
+    (source / "access-token").write_text("must-not-copy")
+    output = tmp_path / "private"
+    module = load_prepare_runtime()
+    for _ in range(2):
+        module.copy_site_configuration(source.parent, output)
+    assert {p.name for p in (output / "source").iterdir()} == {
+        "connections.json",
+        "policy.json",
+        "oauth-secret",
+    }
+    assert not (output / "catalog").exists()
+    assert stat.S_IMODE((output / "source").stat().st_mode) == 0o700
+    assert stat.S_IMODE((output / "source/oauth-secret").stat().st_mode) == 0o400
+    assert (output / "source/oauth-secret").read_text() == "oauth-test"
+    (source / "policy.json").write_text('{"changed":true}')
+    with pytest.raises(FileExistsError):
+        module.copy_site_configuration(source.parent, output)
+    assert (output / "source/policy.json").read_text() == "{}"
+
+
+def test_site_copy_does_not_create_directories_through_a_symlink(tmp_path):
+    projected = tmp_path / "projected/site-source"
+    projected.mkdir(parents=True)
+    (projected / "connections.json").write_text("{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    private = tmp_path / "private"
+    private.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="destination links"):
+        load_prepare_runtime().copy_site_configuration(projected.parent, private)
+    assert not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("data", [b"", b"x" * 65537])
@@ -66,7 +105,7 @@ def test_copy_rejects_invalid_size_before_creating_destination(tmp_path, data):
     source = tmp_path / "source"
     source.write_bytes(data)
     with pytest.raises(ValueError):
-        load_copy()(source, tmp_path / "private/runtime.json")
+        load_prepare_runtime().copy_private(source, tmp_path / "private/runtime.json")
     assert not (tmp_path / "private/runtime.json").exists()
 
 

@@ -35,7 +35,9 @@ cluster's active `kube-system` namespace, the active disposable namespace UID an
 `ml-system/production-qualification=disposable` after verifying ownership and purpose. Record
 the approval reference and the approved synthetic dependency instances or principals in the
 private site change record. Grant the observer only the read permissions required for the listed
-objects. The observer performs Kubernetes `get` requests and does not request Secret contents.
+objects. In enrolled source or Catalog plans, grant get on only the exact prepared
+`ml-site-*` Secret names. The observer compares them in memory and records declaration
+names only. Backend-only and Web-only enrollment does not require Secret reads.
 
 Create a mode-0700 parent for evidence under the repository's `var/` and keep the run directory
 name unused. Use `fingerprint` on the private mode-0700 site and prepared plan directories. It
@@ -70,7 +72,10 @@ python -m scripts.verify_k8s_production_acceptance observe \
 Expect `observation.json` with the enrolled fingerprints, observed migration, bound CSI
 contract, Deployment and Pod UIDs, node digests, Service accounts and ready endpoint sets. The
 collector checks controller owner references, manifest/runtime image identity, declared native
-configuration and prepared policies, ServiceAccounts and HA PodDisruptionBudgets. Deployment templates and running Pods accept an omitted
+configuration and prepared policies, ServiceAccounts and HA PodDisruptionBudgets. Enrolled sites
+check the exact additive NetworkPolicy inventory. A final Web plan verifies the Web
+Deployment, its distinct image digest, and ready Service endpoints. Apply and record the
+[approved site ingress and runtime export](kubernetes-enterprise-site-quickstart.md) through the separate operator procedure. Deployment templates and running Pods accept an omitted
 empty argument list and canonical API spellings of the approved container resource quantities
 (for example, `1000m` becomes `1` and `1024Mi` becomes `1Gi`). For a failed observation preserve
 `failure.json` and stop promotion at the named phase. Check runtime, site and permission details

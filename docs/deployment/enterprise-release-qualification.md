@@ -18,9 +18,9 @@ Run the initializer in an interactive terminal as the runtime user. Review the g
 | --- | --- | --- |
 | Local reference | `ml-system init --profile compose` for base Compose, File Batch, Databricks OAuth or token. Compose owns its bundled database, broker, cache, identity store, storage and MLflow. | Dataset Build and Web use their documented overlays. C1, C2 and C3 each own a separate disposable project. |
 | External Compose | `ml-system init --profile external` prepares `.env.ml.production` and private role files for standalone `compose.ml.external-mlflow.yaml`. Owners supply PostgreSQL, MongoDB, Redis, RabbitMQ, Databricks, MLflow and storage. | A team-managed RabbitMQ running outside this app project can be enrolled through the private broker contract. The external file starts no bundled dependencies and declares neither a Web nor a Dataset Build worker. A combined enterprise browser/build topology requires a reviewed deployment plan. |
-| Enterprise Kubernetes | Production Preparation validates the release, role files, resources, retained RWX claim, network policy and immutable images for the enrolled site. | The stock plan lacks validated source and EBM quality-policy enrollment. The frontend image, Service and site routing need a separate approved plan. |
+| Enterprise Kubernetes | Production Preparation validates the release, role files, resources, retained RWX claim, network policy and immutable images for the enrolled site. | Optional source, discovery and EBM enrollment and the two-stage Web plan follow the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md). |
 
-For the hybrid topology, use standalone external Compose with the site-managed broker as a dependency. The base development Compose file pins bundled tracking and local infrastructure settings. The development frontend and dataset overlays have different role, mount and service assumptions. Follow the Day-1 procedure to render privately, inspect the actual pinned image, preflight, run the migration once and start the expected roles. [External Compose Day-1 deployment](day1-deployment-runbook.md)
+For the Hybrid Compose topology, use `ml-system init --profile hybrid` and the [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md). It owns local application infrastructure and connects to approved external Databricks and MLflow.
 
 ## Required operator and owner inputs
 
@@ -94,7 +94,7 @@ python -m scripts.verify_k8s_production_acceptance observe \
 
 Observation binds the enrolled identities to the installed release. Exercise D-AC storage, connectivity, lifecycle and operational checks separately. Qualify the actual RWX storage on distinct approved nodes, atomic and concurrent publication, failure recovery, read-only enforcement and persisted digest verification. Use the existing storage tools where the enrolled scope matches their contract. [Production Acceptance and D-AC coverage](kubernetes-production-acceptance.md) · [Storage contracts](kubernetes-storage-contracts.md)
 
-The Production Preparation template enforces `ML_DATABRICKS_ENABLED=false`, an empty `ML_INGESTION_FILE_ROOTS_JSON` and omission of `ML_EBM_QUALITY_POLICY_JSON`. Source egress authorization alone cannot configure an adapter. The validated plan needs a separately reviewed enrollment extension for source policy, worker-only credentials and mounts, approved workload policy and their fingerprints. Keep these fail-closed defaults until the validated enrollment contract exists. [Existing source and workload enrollment limits](kubernetes-day1-deployment.md#source-and-workload-enrollment-limits)
+Without optional enrollment, Production Preparation keeps Databricks and Catalog disabled and omits EBM quality policy. File Batch remains disabled. Use the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md) to prepare role-scoped source and workload configuration and derive the Web plan from the approved backend and its verified runtime contracts. Actual authorization, ingress, CNI and business lifecycle evidence belongs to the enrolled target.
 
 ## Demonstrate the enterprise lifecycle
 

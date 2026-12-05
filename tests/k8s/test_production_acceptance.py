@@ -11,6 +11,7 @@ import yaml
 
 from scripts import k8s_production as production
 from scripts import verify_k8s_production_acceptance as acceptance
+from tests.k8s.test_production_foundation import enroll_sources, web_candidate
 from tests.k8s.test_production_foundation import site_inputs as site_inputs
 
 
@@ -40,18 +41,28 @@ def container_status(spec, key, completed):
             "ready": not completed,
             "state": {"terminated": {"exitCode": 0}} if completed else {"running": {}},
         }
-        for item in spec[key]
+        for item in spec.get(key, [])
     ]
 
 
 @pytest.fixture
 def release(site_inputs, request):
     site, inputs, plan, write = site_inputs
-    site["ha"] = getattr(request, "param", {"management": 2, "gateway": 2})
-    # The API serializes these allowed input spellings in canonical units.
-    site["resources"]["init"]["limits"].update(cpu="1000m", memory="1024Mi")
-    write("site.json", json.dumps(site))
-    preflight = production.prepare(inputs, plan)
+    profile = getattr(request, "param", {"management": 2, "gateway": 2})
+    if profile == "frontend":
+        bundle, _ = web_candidate(site_inputs)
+        backend = plan
+        plan = plan.parent / "final"
+        preflight = production.prepare(inputs, plan, backend_plan=backend, contracts=bundle)
+    else:
+        if profile == "source":
+            enroll_sources(site_inputs)
+        else:
+            site["ha"] = profile
+        # The API serializes these allowed input spellings in canonical units.
+        site["resources"]["init"]["limits"].update(cpu="1000m", memory="1024Mi")
+        write("site.json", json.dumps(site))
+        preflight = production.prepare(inputs, plan)
     scope = {
         "context": site["context"],
         "namespace": site["namespace"],
@@ -147,9 +158,12 @@ def live(release, monkeypatch):
     objects["pods", "-l", f"batch.kubernetes.io/controller-uid={args.job_uid}"] = {"items": [pod]}
     for stage in ("common", "admission"):
         for doc in yaml.safe_load_all((args.plan / f"{stage}.yaml").read_bytes()):
-            if doc["kind"] != "Secret":
+            if doc["kind"] != "Secret" or doc["metadata"]["name"].startswith("ml-site-"):
                 objects[doc["kind"], doc["metadata"]["name"]] = doc
     objects["configmap", "ml-runtime"] = objects["ConfigMap", "ml-runtime"]
+    objects["networkpolicies",] = {
+        "items": [obj for key, obj in objects.items() if key[0] == "NetworkPolicy"]
+    }
     for index, deployment in enumerate(
         yaml.safe_load_all((args.plan / "workloads.yaml").read_bytes()), start=1
     ):
@@ -186,7 +200,7 @@ def live(release, monkeypatch):
         selector = f"{production.APP_NAME}={name}"
         objects["replicasets", "-l", selector] = {"items": [rs]}
         objects["pods", "-l", selector] = {"items": pods}
-        if name in {"ml-management", "ml-gateway"}:
+        if name in {"ml-management", "ml-gateway", "ml-frontend"}:
             service = objects["Service", name]
             service["metadata"]["uid"] = uid(index * 10 + 6)
             objects["service", name] = service
@@ -212,7 +226,8 @@ def live(release, monkeypatch):
         assert args.context in argv[:position] or f"--context={args.context}" in argv[:position]
         key = argv[position + 1 : -2]
         calls.append(key)
-        assert key[0].lower() != "secret"
+        if key[0].lower() == "secret":
+            assert len(key) == 2 and key[1].startswith("ml-site-")
         return json.dumps(objects[key])
 
     monkeypatch.setattr(production, "kubectl", kubectl)
@@ -578,3 +593,54 @@ def test_policy_defaults_do_not_admit_narrowed_match_constraints():
     assert acceptance.policy_matches(live, declared)
     constraints["objectSelector"] = {"matchLabels": {"applied": "only-sometimes"}}
     assert not acceptance.policy_matches(live, declared)
+
+
+@pytest.mark.parametrize("release", ["frontend"], indirect=True)
+def test_enrolled_frontend_observation_matches_running_image_and_ready_service(release, live):
+    args, site, _, _ = release
+    objects, calls = live
+    acceptance.observe(args)
+    observed = acceptance.private_json(args.output / "observation.json")
+    assert ("networkpolicies",) in calls
+    assert observed["network_inventory_matched"] is True
+    assert observed["workloads"]["ml-frontend"]["image_digest"] == "sha256:" + "c" * 64
+    assert observed["services"]["ml-frontend"]["port"] == 8080
+    files = acceptance.plan_files(args.plan)
+    workloads = acceptance.prepared_workloads(files)
+    acceptance.validate_collector(observed, workloads, files)
+    observed["workloads"]["ml-frontend"]["image_digest"] = "sha256:" + "e" * 64
+    with pytest.raises(production.PreflightError, match="frontend image identity"):
+        acceptance.validate_collector(observed, workloads, files)
+    wrong = objects["pods", "-l", f"{production.APP_NAME}=ml-frontend"]["items"][0]
+    wrong["status"]["containerStatuses"][0]["imageID"] = "sha256:" + "e" * 64
+    with pytest.raises(production.PreflightError, match="container image"):
+        acceptance.workload_evidence(
+            lambda *key: objects[key],
+            files,
+            {"namespace": site["namespace"], "runtime_digest": "sha256:" + "a" * 64},
+        )
+
+
+@pytest.mark.parametrize(
+    ("release", "bad"),
+    [
+        ("source", "secret"),
+        ("frontend", "networkpolicy"),
+    ],
+    indirect=["release"],
+)
+def test_enrolled_release_observer_rejects_live_policy_or_secret_drift(release, live, bad):
+    args, _, _, _ = release
+    objects, _ = live
+    if bad == "secret":
+        changed = next(obj for key, obj in objects.items() if key[0] == "Secret")
+        changed["data"] = {"policy.json": "unsafe"}
+    else:
+        objects["networkpolicies",]["items"].append(
+            {"metadata": {"name": "unexpected-additive-allow"}}
+        )
+    with pytest.raises(production.PreflightError, match="policies_and_config"):
+        acceptance.observe(args)
+    receipt = acceptance.private_json(args.output / "failure.json")
+    assert receipt["phase"] == "policies_and_config"
+    assert "unsafe" not in json.dumps(receipt)

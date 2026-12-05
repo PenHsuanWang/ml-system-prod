@@ -12,7 +12,20 @@ import yaml
 from redis.asyncio import Redis
 
 from scripts import k8s_production as production
+from scripts import verify_k8s_production_acceptance as acceptance
+from scripts.export_openapi import export_contracts
+from src.domain.ingestion.models import ExtractionLimits
+from src.domain.ml import Actor, Forbidden
+from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
+from src.infrastructure.ingestion.adapters.databricks_contract import parse_connections
+from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
 from tests.ml import test_serving_runtime
+from tests.ml.test_openapi_export import (
+    _minimal_openapi,
+    _mock_transport,
+    _standard_routes,
+    _write_provenance,
+)
 
 serving_deployment = test_serving_runtime.deployment
 
@@ -877,3 +890,402 @@ def test_new_migration_attempt_has_distinct_name_with_same_release_identity(site
     second = production.prepare(inputs, output.with_name("second-output"))["migration"]
     assert first.pop("job") != second.pop("job")
     assert first == second
+
+
+def site_documents(output, stage):
+    return {
+        doc["metadata"]["name"]: doc
+        for doc in yaml.safe_load_all((output / (stage + ".yaml")).read_text())
+    }
+
+
+def enroll_sources(site_inputs, *, oauth=True, catalog=True):
+    site, _, _, write = site_inputs
+    template = {
+        "connection_ref": "extraction",
+        "table": ["synthetic", "fdc", "traces"],
+        "delta_version": 128,
+        "projection": [{"name": "signal", "type": "float"}],
+        "predicates": [{"column": "signal", "operator": "ge", "value": 0}],
+    }
+    source_policy = {
+        "contract": "databricks-access-v1",
+        "grants": [
+            {
+                "tenant_id": "tenant-a",
+                "manager_ids": ["source-manager"],
+                "actor_ids": ["scientist"],
+                "template": template,
+                "table_scope": ["synthetic", "fdc"],
+                "limits": ExtractionLimits().to_dict(),
+            }
+        ],
+    }
+    catalog_policy = {
+        "contract": "databricks-discovery-v1",
+        "grants": [
+            {
+                "tenant_id": "tenant-a",
+                "actor_ids": ["discoverer"],
+                "connection_ref": "discovery",
+                "table_scope": ["synthetic", "fdc", "traces"],
+                "columns": ["signal"],
+            }
+        ],
+    }
+    site["enrollment"] = {}
+    for scope, alias, network, token, cidr, policy in (
+        ("source", "extraction", "source", "DATABRICKS_TOKEN", "203.0.113.4/32", source_policy),
+        (
+            "catalog",
+            "discovery",
+            "discovery",
+            "ML_DISCOVERY_DATABRICKS_TOKEN",
+            "203.0.113.5/32",
+            catalog_policy,
+        ),
+    ):
+        if scope == "catalog" and not catalog:
+            continue
+        connection = {
+            "server_hostname": "dbc-synthetic.cloud.databricks.com",
+            "http_path": "/sql/1.0/warehouses/abcd",
+        }
+        if oauth:
+            connection.update(
+                client_id="client-" + alias,
+                client_secret_file=f"/run/private/config/{scope}/oauth-secret",
+            )
+        else:
+            connection["access_token_env"] = token
+        site["enrollment"][scope] = {
+            "connections": f"{scope}-connections.json",
+            "policy": f"{scope}-policy.json",
+            "credential": f"{scope}.secret",
+            "approval": f"ticket-{scope}",
+        }
+        site["egress"][network] = {"cidrs": [cidr], "ports": [443]}
+        write(f"{scope}-connections.json", json.dumps({alias: connection}))
+        write(f"{scope}-policy.json", json.dumps(policy))
+        write(f"{scope}.secret", f"synthetic-{alias}-credential\n")
+    site["enrollment"]["ebm"] = {"policy": "quality.json", "approval": "quality-review-7"}
+    write(
+        "quality.json",
+        json.dumps(
+            {
+                "policy_version": "synthetic-v2",
+                "max_anchor_loss": 0.1,
+                "minimum_lot_correlation": 0.8,
+                "minimum_lots": 3,
+            }
+        ),
+    )
+    write("site.json", json.dumps(site))
+    return template
+
+
+@pytest.mark.parametrize(("oauth", "catalog"), [(True, True), (False, True), (True, False)])
+def test_enrolled_sources_project_credentials_and_egress_by_role(site_inputs, oauth, catalog):
+    site, inputs, output, _ = site_inputs
+    template = enroll_sources(site_inputs, oauth=oauth, catalog=catalog)
+    result = production.prepare(inputs, output)
+    assert result["enrollment"]["ebm"]["policy_version"] == "synthetic-v2"
+    common = list(yaml.safe_load_all((output / "common.yaml").read_text()))
+    objects = {(doc["kind"], doc["metadata"]["name"]): doc for doc in common}
+    secrets = {name: doc for (kind, name), doc in objects.items() if kind == "Secret"}
+    pods = {
+        key: doc["spec"]["template"]["spec"]
+        for key, doc in site_documents(output, "workloads").items()
+    }
+    for name, pod in pods.items():
+        role = name.removeprefix("ml-")
+        carrier = {
+            "management": {"site-source", "site-catalog"} if catalog else {"site-source"},
+            "ingestion-worker": {"site-source"},
+        }.get(role, set())
+        volumes = {v["name"]: v["secret"] for v in pod["volumes"] if v["name"].startswith("site-")}
+        assert volumes.keys() == carrier
+        for volume, projected in volumes.items():
+            secret = secrets[projected["secretName"]]
+            assert secret["immutable"] is True
+            assert projected["defaultMode"] == 0o440
+            assert all(i["key"] != "access-token" for i in projected["items"])
+            is_credential_role = role == "ingestion-worker" or volume == "site-catalog"
+            assert (
+                ("oauth-secret" if oauth else "access-token") in secret["data"]
+                if (is_credential_role)
+                else secret["data"].keys() == {"connections.json", "policy.json"}
+            )
+            assert {"name": volume, "mountPath": "/projected/" + volume, "readOnly": True} in (
+                pod["initContainers"][0]["volumeMounts"]
+            )
+        app = pod["containers"][0]
+        assert not any(m["name"].startswith("site-") for m in app["volumeMounts"])
+        env = {e["name"]: e for e in app["env"]}
+        assert ("DATABRICKS_TOKEN" in env) == (not oauth and role == "ingestion-worker")
+        assert ("ML_DISCOVERY_DATABRICKS_TOKEN" in env) == (
+            catalog and not oauth and role == "management"
+        )
+        if not oauth:
+            for token in {"DATABRICKS_TOKEN", "ML_DISCOVERY_DATABRICKS_TOKEN"} & env.keys():
+                ref = env[token]["valueFrom"]["secretKeyRef"]
+                assert ref["key"] == "access-token" and ref["name"] in secrets
+        assert ("ML_EBM_QUALITY_POLICY_JSON" in env) == (role == "management")
+        assert ("ML_DATABRICKS_ENABLED" in env) == (role in {"management", "ingestion-worker"})
+        assert ("ML_CATALOG_ENABLED" in env) == (catalog and role == "management")
+        net = objects["NetworkPolicy", "production-" + role]["spec"]["egress"]
+        observed_cidrs = {
+            peer["ipBlock"]["cidr"] for rule in net for peer in rule["to"] if "ipBlock" in peer
+        }
+        assert ("203.0.113.4/32" in observed_cidrs) == (role == "ingestion-worker")
+        assert ("203.0.113.5/32" in observed_cidrs) == (catalog and role == "management")
+    assert objects["ConfigMap", "ml-runtime"]["data"]["ML_INGESTION_FILE_ROOTS_JSON"] == "{}"
+    selected = production.site_enrollment(inputs, site["enrollment"])
+    source = selected["source"]
+    policy = json.loads(source["files"]["policy.json"])
+    source_approval = DatabricksSourceApproval(
+        {"extraction": source["connection"]}, {}, lambda: policy
+    )
+    manager = Actor("tenant-a", "source-manager", frozenset())
+    unlisted = Actor("tenant-a", "unlisted", frozenset())
+    assert source_approval.connections(manager) == ["extraction"]
+    assert source_approval.connections(unlisted) == []
+    definition = source_approval.create(
+        manager, "trace", "v1", template, ExtractionLimits(), ("scientist",)
+    )
+    assert json.loads(definition.configuration_json)["template"]["delta_version"] == 128
+    source_approval.execution(definition, "scientist")
+    with pytest.raises(Forbidden):
+        source_approval.execution(definition, "unlisted")
+    if catalog:
+        connections = parse_connections(
+            json.loads(selected["catalog"]["files"]["connections.json"])
+        )
+        policy = json.loads(selected["catalog"]["files"]["policy.json"])
+        discovery = DatabricksDiscoveryPolicy(connections, lambda: policy)
+        assert discovery.connections(Actor("tenant-a", "discoverer", frozenset())) == ["discovery"]
+        assert discovery.connections(unlisted) == []
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing-credential",
+        "unknown-field",
+        "duplicate-key",
+        "escaped-reference",
+        "symlink",
+        "same-file",
+        "references-other-connection",
+        "shared-identity",
+        "shared-credential",
+        "invalid-policy",
+        "missing-policy",
+        "wide-egress",
+        "additive-egress",
+        "unexpected-port",
+    ],
+)
+def test_site_enrollment_rejects_invalid_inputs_without_output(site_inputs, defect):
+    site, inputs, output, write = site_inputs
+    enroll_sources(site_inputs)
+    if defect == "missing-credential":
+        (inputs / "source.secret").unlink()
+    elif defect == "unknown-field":
+        site["enrollment"]["source"]["env"] = {}
+    elif defect == "duplicate-key":
+        write("source-policy.json", '{"contract":"databricks-access-v1","grants":[],"grants":[]}')
+    elif defect == "escaped-reference":
+        site["enrollment"]["source"]["credential"] = "../source.secret"
+    elif defect == "symlink":
+        (inputs / "source.secret").unlink()
+        (inputs / "source.secret").symlink_to("catalog.secret")
+    elif defect == "same-file":
+        site["enrollment"]["catalog"]["credential"] = "source.secret"
+    elif defect == "references-other-connection":
+        path = inputs / "source-policy.json"
+        write(path.name, path.read_text().replace('"extraction"', '"outside"'))
+    elif defect == "shared-identity":
+        path = inputs / "catalog-connections.json"
+        write(path.name, path.read_text().replace("client-discovery", "client-extraction"))
+    elif defect == "shared-credential":
+        write("catalog.secret", (inputs / "source.secret").read_text())
+    elif defect == "invalid-policy":
+        write("quality.json", '{"policy_version":"ebm-unqualified-v1"}')
+    elif defect == "missing-policy":
+        (inputs / "quality.json").unlink()
+    elif defect == "wide-egress":
+        site["egress"]["source"]["cidrs"] = ["0.0.0.0/0"]
+    elif defect == "additive-egress":
+        site["egress"]["source"]["cidrs"] = ["0.0.0.0/1"]
+        site["egress"]["sql"] = {"cidrs": ["128.0.0.0/1"], "ports": [443]}
+        for role in production.ROLES:
+            path = inputs / (role + ".json")
+            write(path.name, path.read_text().replace("sql.example.test/", "sql.example.test:443/"))
+    elif defect == "unexpected-port":
+        site["egress"]["discovery"]["ports"].append(80)
+    write("site.json", json.dumps(site))
+    expected_error = "unrestricted HTTPS egress" if defect == "additive-egress" else None
+    with pytest.raises((OSError, ValueError), match=expected_error):
+        production.prepare(inputs, output)
+    assert not output.exists()
+
+
+def web_candidate(site_inputs, *, provenance=True, bundle_prefix="/mgmt"):
+    site, inputs, backend, write = site_inputs
+    site["enrollment"] = {
+        "frontend": {
+            "origin": "https://ml.example.test",
+            "ingress": {"cidrs": ["198.51.100.15/32"]},
+            "resources": site["resources"]["management"],
+            "approval": "ingress-review-7",
+            "exporter_image": "registry.example.test/ml/contract-export@sha256:" + "b" * 64,
+        }
+    }
+    site["network"]["ingress"] = {}
+    write("site.json", json.dumps(site))
+    production.prepare(inputs, backend)
+    mgmt_url = "http://loopback.test:18080/mgmt"
+    gateway_url = "http://loopback.test:18080/gateway"
+    _write_provenance(
+        inputs / "evidence.json",
+        mgmt_url=mgmt_url,
+        pred_url=gateway_url,
+        evidence_type="release-image-inspect",
+        checked_out=site["revision"],
+        mgmt_rev=site["revision"],
+        pred_rev=site["revision"],
+        mgmt_img=site["image"],
+        mgmt_built_img=site["image"],
+        pred_img=site["image"],
+        pred_built_img=site["image"],
+        image_type="registry_image_digest",
+        evidence_source="oci-label-and-etc-revision",
+        extra_service_fields={
+            "oci_revision_label": site["revision"],
+            "etc_source_revision": site["revision"],
+        },
+    )
+    mgmt_doc = _minimal_openapi("management")
+    gateway_doc = _minimal_openapi("prediction-gateway")
+    mgmt_doc["servers"] = [{"url": bundle_prefix}]
+    gateway_doc["servers"] = [{"url": "/gateway"}]
+    transport = _mock_transport(
+        _standard_routes(
+            mgmt_base=mgmt_url,
+            pred_base=gateway_url,
+            mgmt_openapi_url="/mgmt/openapi.json",
+            pred_openapi_url="/gateway/openapi.json",
+            mgmt_spec=mgmt_doc,
+            pred_spec=gateway_doc,
+        )
+    )
+    bundle = backend.parent / "contracts"
+    export_contracts(
+        management_url=mgmt_url,
+        prediction_url=gateway_url,
+        output_dir=bundle,
+        profile="k8s-production",
+        provenance_file=inputs / "evidence.json",
+        require_verified_provenance=provenance,
+        trusted_ci_run_id="123456" if provenance else None,
+        transport=transport,
+    )
+    files = production.plan_files(backend)
+    approval = {
+        "approval": "release-review-11",
+        "backend_plan_digest": production.plan_digest(files),
+        "contract_manifest_digest": production.sha256((bundle / "manifest.json").read_bytes()),
+        "image": "registry.example.test/ml/web@sha256:" + "c" * 64,
+        "exporter_image": site["enrollment"]["frontend"]["exporter_image"],
+    }
+    write("frontend-release.json", json.dumps(approval))
+    return bundle, approval
+
+
+def test_frontend_release_derives_a_new_complete_plan(site_inputs):
+    _, inputs, backend, _ = site_inputs
+    bundle, approval = web_candidate(site_inputs)
+    old = production.plan_files(backend)
+    assert "ml-frontend" not in acceptance.prepared_workloads(old)
+    final = backend.parent / "frontend"
+    result = production.prepare(inputs, final, backend_plan=backend, contracts=bundle)
+    files = production.plan_files(final)
+    assert old == production.plan_files(backend)
+    assert files["migration.yaml"] == old["migration.yaml"]
+    assert result["frontend"]["backend_plan_digest"] == approval["backend_plan_digest"]
+    assert result["frontend"]["contract_manifest_digest"] == approval["contract_manifest_digest"]
+    assert production.plan_digest(files) != production.plan_digest(old)
+    workloads = acceptance.prepared_workloads(files)
+    assert workloads.keys() == production.WORKLOADS | {"ml-frontend"}
+    assert acceptance.service_ports(workloads)["ml-frontend"] == 8080
+    for role, prefix in (("management", "/mgmt"), ("gateway", "/gateway")):
+        pod = workloads["ml-" + role]["template"]["spec"]
+        assert pod["containers"][0]["args"][-3:] == ["--root-path", prefix, "--no-proxy-headers"]
+    web = workloads["ml-frontend"]["template"]["spec"]
+    assert web["automountServiceAccountToken"] is False
+    assert web["securityContext"]["runAsUser"] == 101
+    assert web["securityContext"]["runAsNonRoot"] is True
+    assert web["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+    (container,) = web["containers"]
+    assert container["image"] == approval["image"]
+    assert {"name": "ML_PREDICTION_UPSTREAM", "value": "ml-gateway:8001"} in container["env"]
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    assert web["volumes"] == [{"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}]
+    acceptance.pod_contract(web, web)
+    common = {
+        (doc["kind"], doc["metadata"]["name"]): doc
+        for doc in yaml.safe_load_all(files["common.yaml"])
+    }
+    assert common["Service", "ml-frontend"]["spec"]["type"] == "ClusterIP"
+    network = common["NetworkPolicy", "production-frontend"]["spec"]
+    assert [rule["ports"][0]["port"] for rule in network["egress"]] == [53, 8000, 8001]
+    assert network["ingress"][0]["from"] == [{"ipBlock": {"cidr": "198.51.100.15/32"}}]
+    for role in ("management", "gateway"):
+        api = common["NetworkPolicy", "production-" + role]["spec"]
+        assert api["ingress"][0]["from"] == [
+            {"podSelector": {"matchLabels": {production.APP_NAME: "ml-frontend"}}}
+        ]
+    changed = dict(files)
+    docs = list(yaml.safe_load_all(changed["workloads.yaml"]))
+    web_doc = next(doc for doc in docs if doc["metadata"]["name"] == "ml-frontend")
+    web_doc["spec"]["template"]["spec"]["containers"][0]["env"].clear()
+    changed["workloads.yaml"] = yaml.safe_dump_all(docs).encode()
+    with pytest.raises(production.PreflightError, match="frontend declarations differ"):
+        acceptance.prepared_workloads(changed)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "unverified",
+        "wrong-prefix",
+        "contract-tampered",
+        "backend-tampered",
+        "wrong-approval",
+    ],
+)
+def test_frontend_release_rejects_unbound_evidence(site_inputs, defect):
+    _, inputs, backend, write = site_inputs
+    bundle, approval = web_candidate(
+        site_inputs,
+        provenance=(defect != "unverified"),
+        bundle_prefix="/" if defect == "wrong-prefix" else "/mgmt",
+    )
+    if defect == "contract-tampered":
+        path = bundle / "prediction.openapi.json"
+        path.write_bytes(path.read_bytes() + b" ")
+    elif defect == "backend-tampered":
+        path = backend / "common.yaml"
+        path.write_bytes(path.read_bytes() + b" ")
+    elif defect == "wrong-approval":
+        approval["exporter_image"] = approval["image"]
+        write("frontend-release.json", json.dumps(approval))
+    final = backend.parent / "frontend"
+    with pytest.raises(production.PreflightError):
+        production.prepare(inputs, final, backend_plan=backend, contracts=bundle)
+    assert not final.exists()

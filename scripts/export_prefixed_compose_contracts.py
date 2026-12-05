@@ -52,6 +52,7 @@ def _start_loopback_bridge(
     prediction_upstream: str,
     management_prefix: str,
     prediction_prefix: str,
+    bridge_port: int = 0,
 ) -> tuple[ThreadingHTTPServer, threading.Thread]:
     """Start a loopback-only GET bridge for prefixed OpenAPI discovery and schema routes."""
     routes = (
@@ -101,7 +102,7 @@ def _start_loopback_bridge(
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), BridgeHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", bridge_port), BridgeHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
@@ -117,6 +118,9 @@ def export_prefixed_compose_contracts(
     prediction_prefix: str = "/gateway",
     wait_seconds: float = 60.0,
     replace: bool = False,
+    bridge_port: int = 0,
+    provenance_file: Path | None = None,
+    require_verified_provenance: bool = False,
 ) -> None:
     """Export and verify OpenAPI contracts from internal prefixed services.
 
@@ -128,6 +132,9 @@ def export_prefixed_compose_contracts(
     :param prediction_prefix: Public Prediction Gateway prefix configured via ``--root-path``.
     :param wait_seconds: Maximum seconds to wait for both services' ``/health/live`` probes.
     :param replace: Whether to pass ``--replace`` to ``scripts/export_openapi.py``.
+    :param bridge_port: Optional fixed loopback port for trusted endpoint evidence.
+    :param provenance_file: Structured release evidence from the trusted CI execution.
+    :param require_verified_provenance: Refuse to publish an unverified bundle.
     :raises ExportError: If validation, readiness, export, or verification fails.
     """
     mgmt = validate_base_url(management_upstream, "Management upstream")
@@ -135,10 +142,16 @@ def export_prefixed_compose_contracts(
     mgmt_prefix = _normalize_prefix(management_prefix, "Management prefix")
     pred_prefix = _normalize_prefix(prediction_prefix, "Prediction prefix")
 
+    if not 0 <= bridge_port <= 65535:
+        raise ExportError("The loopback bridge port must be within 0..65535")
+    if provenance_file is not None and not bridge_port:
+        raise ExportError("Provenance requires a fixed loopback bridge port")
+    if require_verified_provenance and provenance_file is None:
+        raise ExportError("Verified export requires release provenance")
     _wait_live(mgmt, wait_seconds, "management")
     _wait_live(pred, wait_seconds, "prediction-gateway")
 
-    server, thread = _start_loopback_bridge(mgmt, pred, mgmt_prefix, pred_prefix)
+    server, thread = _start_loopback_bridge(mgmt, pred, mgmt_prefix, pred_prefix, bridge_port)
     try:
         port = server.server_address[1]
         exporter = str(REPO_ROOT / "scripts" / "export_openapi.py")
@@ -154,6 +167,10 @@ def export_prefixed_compose_contracts(
             "--profile",
             profile,
         ]
+        if provenance_file is not None:
+            export_cmd.extend(["--provenance-file", str(provenance_file)])
+        verified = ["--require-verified-provenance"] if require_verified_provenance else []
+        export_cmd.extend(verified)
         if replace:
             export_cmd.append("--replace")
         subprocess.run(export_cmd, check=True)
@@ -164,6 +181,7 @@ def export_prefixed_compose_contracts(
                 "--verify-only",
                 "--output-dir",
                 str(output_dir),
+                *verified,
             ],
             check=True,
         )
@@ -183,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--profile", default="compose-frontend-dev")
     parser.add_argument("--wait-seconds", type=float, default=60.0)
+    parser.add_argument("--bridge-port", type=int, default=0)
+    parser.add_argument("--provenance-file", type=Path)
+    parser.add_argument("--require-verified-provenance", action="store_true")
     parser.add_argument("--replace", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -195,8 +216,11 @@ def main(argv: list[str] | None = None) -> int:
             prediction_prefix=args.prediction_prefix,
             wait_seconds=args.wait_seconds,
             replace=args.replace,
+            bridge_port=args.bridge_port,
+            provenance_file=args.provenance_file,
+            require_verified_provenance=args.require_verified_provenance,
         )
-    except (ExportError, subprocess.CalledProcessError) as exc:
+    except (ExportError, OSError, subprocess.CalledProcessError) as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         return 1
     return 0

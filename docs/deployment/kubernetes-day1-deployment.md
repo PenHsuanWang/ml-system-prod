@@ -73,10 +73,10 @@ approved values at the site. Its illustrative unresolved settings require replac
 
 | File | Origin and contract |
 | --- | --- |
-| `site.json` | Operator-approved namespace/context, `revision`, `image`, `tracking_uri`, `mongo_database`, `storage`, `resources`, `egress`, `network`, `admission`, unique 8–24 lowercase alphanumeric `migration_execution`, optional `ha`. File limit 64 KiB. |
+| `site.json` | Operator-approved namespace/context, `revision`, `image`, `tracking_uri`, `mongo_database`, `storage`, `resources`, `egress`, `network`, `admission`, unique 8–24 lowercase alphanumeric `migration_execution`, optional HA and Enterprise site enrollment. File limit 64 KiB. |
 | `<role>.json` | One per migration (`migrate`), management, relay, supervisor, control, gateway, ingestion-worker, dataset-build-worker and serving. Use exactly the per-role private keys from the [role contract](../../bootstrap/deployment_entrypoint.py). See the dependency table for which roles consume each connection. Supervisor and Control require MLflow writer; Control and Serving require MLflow reader. Each uses either a full username/password pair or token. Max 64 KiB per JSON and 16 KiB per string. |
 | `mlflow-ca.crt` | Site trust owner supplies approved certificate-only PEM, max 64 KiB. The application verifies the server with this trust material. |
-| Source and EBM policy files | Owner-controlled runtime inputs. The Databricks JSON reader caps each approved mapping at 1 MiB, and the file-root map is bounded to 64 KiB and 128 entries. There is no validated path to include these or the EBM policy in the current Production preparation format. See the enrollment limits below. |
+| Source, discovery and EBM policy files | Optional owner-approved private inputs. See the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md#2-configure-optional-enrollments) for roles, file bounds and credential references. |
 | `qualification.json` | Needed for the observer in an explicitly approved disposable target. Store exact target UIDs, approval and dependency references, level, release/image/plan fingerprints and a fresh private evidence destination. See [fields and example values](kubernetes-production-acceptance.md#enroll-and-observe-a-release). Max 64 KiB. |
 
 Structurally valid synthetic migration role JSON is `{"ML_DATABASE_URL":"postgresql+psycopg://schema-owner:synthetic@sql.example.test:5432/ml"}`.
@@ -85,20 +85,10 @@ It generates all role JSON and uses synthetic credentials. Create real credentia
 
 ### Source and workload enrollment limits
 
-The application runtime supports the following owner-controlled setup. The repository supports these procedures in the linked local/Compose
-profiles. A Production Kubernetes release using one of these optional capabilities must stop until the corresponding enrollment path
-can prepare, validate and emit the **final** workload plan. Fingerprinting identifies the approved bytes. It cannot validate a private
-edit to a generated ConfigMap, role Secret or mount.
-
-| Optional capability | Known runtime procedure and pre-deployment evidence | Kubernetes preparation gap |
-| --- | --- | --- |
-| Databricks SQL | Use [approved connection and immutable source templates](../databricks-ingestion-runbook.md#核准設定與憑證) (`ML_DATABRICKS_CONNECTIONS_FILE`, `ML_DATABRICKS_SOURCES_FILE`). Prefer a scoped OAuth M2M principal with the required warehouse access and table SELECT and only an approved pinned Delta version, projection and predicates. Mount metadata RO to Management/Ingestion. Supply the credential only to Ingestion via the approved secret-file pattern. Add approved `ML_DATABRICKS_POLICY_FILE` grants when using runtime source management. Validate the source version/digests, policy and exact Identity privileges before submission. Qualify the actual SQL Warehouse and OAuth endpoint TLS and egress. [Source management](../runtime-source-management.md) | `prepare` requires `ML_DATABRICKS_ENABLED=false`; site schema and role projections have no Databricks input/credential slots. `egress.source` can enroll the permitted peers and ports for Management/Ingestion, with no adapter enablement. |
-| File ingestion | Enroll only approved read-only roots via `ML_INGESTION_FILE_ROOTS_JSON`, validate the `file@1` source's `root_key`, safe relative path and pinned digest, and register a versioned source before submitting. Mount only the approved source bytes separately from raw publication. [File source flow](../data-ingress-implementation.md) | Production enforces an empty root map and has no approved input volume/mount enrollment. |
-| EBM quality | Have the model owner approve a versioned threshold policy in private storage. Validate exactly `policy_version`, `max_anchor_loss`, `minimum_lot_correlation` and `minimum_lots` with [the evaluator policy parser](../../src/plugins/evaluation/ebm_v1.py). Record the policy digest and actual evaluation against the exact bundle. The reference synthetic thresholds apply only to their reference test profile. Absence in the real profile prevents policy-based EBM approval. [Workload validation](../workload-validation.md) | The preparer excludes `ML_EBM_QUALITY_POLICY_JSON` and accepts no owner-approved policy file in the site input. |
-
-A focused follow-up should add typed opt-in inputs and explicit role projection for source metadata, worker credentials, RO file
-roots and owner-approved policy. Validate actual safe volume/credential references, parsers, site egress and policy identity as a
-single final-plan check before generating the private bundle. Keep source adapters, approved mounts and EBM policy disabled by default.
+Production defaults leave Databricks, Catalog and File Batch disabled and have no EBM policy.
+The [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md#2-configure-optional-enrollments)
+explains the approved Databricks, Catalog and EBM projections. The Production profile has no
+File Batch root enrollment. Use the supported reference profile for bounded File Batch tests.
 
 ## Prepare and deploy the reviewed release
 
@@ -180,10 +170,7 @@ requires the actual prediction and [Production qualification](kubernetes-product
 
 ## Frontend boundary
 
-The shipped Kubernetes plan deploys independent Management/Gateway backend Services and dynamically managed Native Serving. The
-current Frontend and Nginx integration runs in the local and Compose profiles. A future Kubernetes Frontend Web Service and site
-Ingress/TLS would serve the UI and proxies from one origin, strip `/mgmt` and `/gateway` before forwarding to the respective Services,
-and set the backend ASGI `root_path` to `/mgmt` or `/gateway` for generated links. The Gateway trusts the configured Identity prefix
-`ML_GATEWAY_IDENTITY_PREFIX=/mgmt/api/v1/identity` for the specific advertised Management Identity routes. Site security must enroll
-the actual proxy peers in NetworkPolicy, verify prefix rewriting and same-origin behavior, and qualify TLS and CNI. The current
-Kubernetes deployment does not generate these Frontend components. [Frontend integration contract](../frontend/integration-contract.md#9-kubernetes-production-compatibility-constraints)
+The backend plan prepares independent Management and Gateway Services. Optional Web deployment
+uses a separate, pinned frontend image built from the verified contracts of the ready backend.
+The [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md#4-export-the-ready-runtime-contracts) covers
+export, the derived frontend release plan, and enrollment with site-managed ingress and TLS.
