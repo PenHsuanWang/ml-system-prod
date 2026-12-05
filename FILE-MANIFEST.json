@@ -29,8 +29,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 19709,
-      "sha256": "99067b59d8743f5c1330567e77da1035c70d953ce770fabc9ba9640a8e87cc3c"
+      "bytes": 22183,
+      "sha256": "138725f6bff5163d22c3835fc919c691def1fcecd1bfa6390bf1a27f6d069f84"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 22458,
-      "sha256": "67ce5c6de23de7bdb77724d292551e129c41de820783e75270930d2539712973"
+      "bytes": 23997,
+      "sha256": "dcd64fc3ec37b5480404a4e4fd2a3df7a971f4dd95d4474134f8cc1b8ed1e94c"
     },
     {
       "path": ".gitignore",
@@ -564,8 +564,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 5463,
-      "sha256": "1d2132d5d926435f650c881d10fdfcbed586c642b04183d3180b37dd0f428f95"
+      "bytes": 5625,
+      "sha256": "d2fbe8821be7c0ed6203b9156485b19d5c1b29ab807ec121ea801c0d82a57c1e"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -694,8 +694,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-enterprise-site-quickstart.md",
-      "bytes": 26126,
-      "sha256": "84db99cfec01e961b1c2dba9acf7c8b1c6278913a18c125a6e54e22f7ea533e9"
+      "bytes": 26301,
+      "sha256": "b090b03d1c202d80558ebcb7956b29c1dface1e9fa1497c6c2a162a0a1c3b045"
     },
     {
       "path": "docs/deployment/kubernetes-production-acceptance.md",
@@ -731,6 +731,11 @@
       "path": "docs/deployment/kubernetes-training-runtime.md",
       "bytes": 6726,
       "sha256": "d2fefedd6549777aba2cfde19df1d5a8ea746cbd46efae3a7af723c3efe32187"
+    },
+    {
+      "path": "docs/deployment/release-1-final-qualification-playbook.md",
+      "bytes": 14588,
+      "sha256": "805dc104cd5646130bf1812a71002f75f71a999c134a23f64b08712b2ca2f5ed"
     },
     {
       "path": "docs/developer-guide.md",
@@ -1909,8 +1914,8 @@
     },
     {
       "path": "scripts/export_openapi.py",
-      "bytes": 58914,
-      "sha256": "877a4fd37c053f08a7d7392fcddaa9a854171bb731a0091ae79bfc97f03bc513"
+      "bytes": 60108,
+      "sha256": "0a938a521c9f489383e36cb9ebd5bedbbd083349011ea1bdb467b427f0ca5018"
     },
     {
       "path": "scripts/export_prefixed_compose_contracts.py",
@@ -3554,8 +3559,8 @@
     },
     {
       "path": "tests/k8s/test_production_foundation.py",
-      "bytes": 60496,
-      "sha256": "7f2ee179d83819b0e412a737f3ed116140d6ee41fdc96977d48a800ff4a8f1b2"
+      "bytes": 62186,
+      "sha256": "26308d86d098d988299df5cc6508d645bb776d27a1623d0824e3de3229909d98"
     },
     {
       "path": "tests/ml/__init__.py",
@@ -3869,8 +3874,8 @@
     },
     {
       "path": "tests/ml/integration/test_backend_stack.py",
-      "bytes": 10030,
-      "sha256": "bc0f22c30dde608a581b1dcfdeed718850c094469b2820a73a219d5332e532df"
+      "bytes": 10476,
+      "sha256": "e5319ce01a25a712e3590bb8bcd977e5f90898d9411913b66c1b4c4e78327c7c"
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
@@ -3994,8 +3999,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 52694,
-      "sha256": "6cc73cb5fd4ffb1b30d93ed95480006eed13d6ed69732dbd7c11b239225eb4d7"
+      "bytes": 54076,
+      "sha256": "60e77d780c0bf8adfacf662be59acfd59ce2938783edfdfe5de68bc7e475f53c"
     },
     {
       "path": "tests/ml/test_platform_portal.py",
