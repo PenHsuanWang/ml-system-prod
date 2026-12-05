@@ -1069,6 +1069,21 @@ def _cleanup_bundle_dir(directory: Path) -> None:
     directory.rmdir()
 
 
+def _write_private_contract(path: Path, payload: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise ExportError("Kubernetes contract file must be private and owned by the exporter")
+        stream.write(payload)
+
+
 def publish_bundle(
     output_dir: Path,
     *,
@@ -1104,9 +1119,26 @@ def publish_bundle(
     backup: Path | None = None
     promoted = False
     try:
-        (staging / MANAGEMENT_FILE).write_bytes(management.raw_bytes)
-        (staging / PREDICTION_FILE).write_bytes(prediction.raw_bytes)
-        (staging / MANIFEST_FILE).write_bytes(serialize_deterministic(manifest))
+        private = manifest["deployment_profile"] == "k8s-production"
+        if private:
+            staging.chmod(0o700)
+            info = staging.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o700
+            ):
+                raise ExportError("Kubernetes contract directory must be private and owned")
+        for name, payload in (
+            (MANAGEMENT_FILE, management.raw_bytes),
+            (PREDICTION_FILE, prediction.raw_bytes),
+            (MANIFEST_FILE, serialize_deterministic(manifest)),
+        ):
+            path = staging / name
+            if private:
+                _write_private_contract(path, payload)
+            else:
+                path.write_bytes(payload)
         verify_bundle(staging)
 
         if dest.exists():

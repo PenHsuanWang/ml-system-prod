@@ -274,7 +274,7 @@ python scripts/export_openapi.py --verify-only --output-dir "$CONTRACTS/bundle" 
 
 Use a trusted runner with an approved identity and record the exporter manifest digest
 alongside the contract manifest. An operator-only unverified export can help diagnose
-routing. The trusted exporter cross-checks each selected UID, release revision and image digest
+routing. Kubernetes production export publishes a mode-0700 bundle with three mode-0600 files\nowned by the exporting operator. Use the named BuildKit context with those permissions.\nThe trusted exporter cross-checks each selected UID, release revision and image digest
 against the observer receipt from the same CI run. It records the observed backend plan fingerprint, exporter
 image and receipt digest in the manifest. Production Preparation requires the same plan
 fingerprint in the verified bundle, the stage-one plan and the Web approval. It also checks

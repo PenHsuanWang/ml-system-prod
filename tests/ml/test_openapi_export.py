@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -817,14 +818,48 @@ def test_oversized_response_url_credentials_and_invalid_provenance(tmp_path: Pat
         )
 
 
-def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kubernetes", [False, True], ids=["compose", "kubernetes"])
+def test_atomic_publication_symlink_rejection_and_backup_recovery(
+    tmp_path: Path, kubernetes: bool
+) -> None:
+    options: dict[str, Any] = {}
+    if kubernetes:
+        provenance = _write_provenance(
+            tmp_path / "evidence.json",
+            evidence_type="release-image-inspect",
+            mgmt_img=REGISTRY_DIGEST_A,
+            mgmt_built_img=REGISTRY_DIGEST_A,
+            pred_img=REGISTRY_DIGEST_A,
+            pred_built_img=REGISTRY_DIGEST_A,
+            image_type="registry_image_digest",
+            evidence_source="oci-label-and-etc-revision",
+            extra_service_fields={
+                "oci_revision_label": SYNTHETIC_REV_A,
+                "etc_source_revision": SYNTHETIC_REV_A,
+            },
+        )
+        options = {
+            "provenance_file": provenance,
+            "kubernetes_observation": _write_kubernetes_observation(
+                tmp_path / "observation.json", provenance
+            ),
+            "trusted_ci_run_id": "123456",
+        }
+
+    def publish(*, profile: str = "unspecified", **kwargs: Any) -> dict[str, Any]:
+        return export_contracts(
+            profile="k8s-production" if kubernetes else profile,
+            **options,
+            **kwargs,
+        )
+
     # 1. Symlink destination must be rejected BEFORE resolving paths.
     real_target = tmp_path / "real-target"
     real_target.mkdir()
     link_dest = tmp_path / "symlink-contracts"
     link_dest.symlink_to(real_target, target_is_directory=True)
     with pytest.raises(ExportError, match="symlink destination"):
-        export_contracts(
+        publish(
             management_url="http://management.local:8000",
             prediction_url="http://prediction.local:8001",
             output_dir=link_dest,
@@ -835,7 +870,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
 
     # 2. Create initial valid bundle.
     dest = tmp_path / "contracts"
-    export_contracts(
+    publish(
         management_url="http://management.local:8000",
         prediction_url="http://prediction.local:8001",
         output_dir=dest,
@@ -847,7 +882,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
 
     # Without --replace, existing non-empty bundle is refused and preserved.
     with pytest.raises(ExportError, match="already contains files"):
-        export_contracts(
+        publish(
             management_url="http://management.local:8000",
             prediction_url="http://prediction.local:8001",
             output_dir=dest,
@@ -860,7 +895,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
     failing_routes = _standard_routes()
     failing_routes["http://prediction.local:8001/openapi.json"] = httpx.Response(503, text="down")
     with pytest.raises(ExportError, match="HTTP 503"):
-        export_contracts(
+        publish(
             management_url="http://management.local:8000",
             prediction_url="http://prediction.local:8001",
             output_dir=dest,
@@ -883,7 +918,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
 
     with patch("scripts.export_openapi.os.rename", side_effect=fail_second_rename):
         with pytest.raises(ExportError, match="Failed to promote"):
-            export_contracts(
+            publish(
                 management_url="http://management.local:8000",
                 prediction_url="http://prediction.local:8001",
                 output_dir=dest,
@@ -905,7 +940,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
 
     with patch("scripts.export_openapi.os.rename", side_effect=fail_promote_and_restore):
         with pytest.raises(ExportError, match="recoverable backup preserved at") as exc_info:
-            export_contracts(
+            publish(
                 management_url="http://management.local:8000",
                 prediction_url="http://prediction.local:8001",
                 output_dir=dest,
@@ -926,7 +961,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
     user_dir.mkdir()
     (user_dir / "keep.txt").write_text("important", encoding="utf-8")
     with pytest.raises(ExportError, match="non-contract entries"):
-        export_contracts(
+        publish(
             management_url="http://management.local:8000",
             prediction_url="http://prediction.local:8001",
             output_dir=user_dir,
@@ -936,7 +971,7 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
     assert (user_dir / "keep.txt").read_text(encoding="utf-8") == "important"
 
     # 6. Explicit --replace updates contract-only directory cleanly, and tampering is detected.
-    replaced = export_contracts(
+    replaced = publish(
         management_url="http://management.local:8000",
         prediction_url="http://prediction.local:8001",
         output_dir=dest,
@@ -944,7 +979,10 @@ def test_atomic_publication_symlink_rejection_and_backup_recovery(tmp_path: Path
         replace=True,
         transport=_mock_transport(_standard_routes()),
     )
-    assert replaced["deployment_profile"] == "replaced"
+    assert replaced["deployment_profile"] == ("k8s-production" if kubernetes else "replaced")
+    if kubernetes:
+        assert stat.S_IMODE(dest.stat().st_mode) == 0o700
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in dest.iterdir())
 
     (dest / PREDICTION_FILE).write_bytes(b'{"tampered": true}\n')
     with pytest.raises(ExportError, match="Digest mismatch"):

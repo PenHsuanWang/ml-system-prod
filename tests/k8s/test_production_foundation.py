@@ -1222,9 +1222,21 @@ def web_candidate(site_inputs, *, provenance=True, bundle_prefix="/mgmt"):
     return bundle, approval
 
 
-def test_frontend_release_derives_a_new_complete_plan(site_inputs):
+@pytest.mark.parametrize("umask", [0o022, 0o077], ids=["umask-0022", "umask-0077"])
+def test_frontend_release_derives_a_new_complete_plan(site_inputs, umask):
     _, inputs, backend, _ = site_inputs
-    bundle, approval = web_candidate(site_inputs)
+    previous_umask = os.umask(umask)
+    try:
+        bundle, approval = web_candidate(site_inputs)
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(bundle.stat().st_mode) == 0o700
+    assert bundle.stat().st_uid == os.geteuid()
+    assert {member.name for member in bundle.iterdir()} == production.BUNDLE_FILES
+    for member in bundle.iterdir():
+        info = member.stat()
+        assert stat.S_IMODE(info.st_mode) == 0o600
+        assert info.st_uid == os.geteuid() and info.st_nlink == 1
     old = production.plan_files(backend)
     assert "ml-frontend" not in acceptance.prepared_workloads(old)
     final = backend.parent / "frontend"
@@ -1385,3 +1397,28 @@ def test_preparation_rejects_hard_linked_private_inputs(site_inputs, role):
         else:
             production.prepare(inputs, output, backend_plan=backend, contracts=bundle)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("drift", ["mode", "symlink", "owner"])
+def test_private_contract_reader_rejects_drift(site_inputs, monkeypatch, drift):
+    _, inputs, backend, _ = site_inputs
+    contracts, _ = web_candidate(site_inputs)
+    manifest = contracts / "manifest.json"
+    if drift == "mode":
+        manifest.chmod(0o644)
+    elif drift == "symlink":
+        relocated = inputs / "relocated-manifest.json"
+        manifest.rename(relocated)
+        manifest.symlink_to(relocated)
+    else:
+        # The unprivileged test runner cannot assign another UID to the file.
+        uid = os.geteuid()
+        with monkeypatch.context() as owner:
+            owner.setattr(os, "geteuid", lambda: uid + 1)
+            with pytest.raises(production.PreflightError, match="owned by the operator"):
+                production.read_site_file(manifest, production.DEFAULT_MAX_BYTES)
+        return
+    final = backend.parent / "frontend"
+    with pytest.raises(OSError if drift == "symlink" else production.PreflightError):
+        production.prepare(inputs, final, backend_plan=backend, contracts=contracts)
+    assert not final.exists()
