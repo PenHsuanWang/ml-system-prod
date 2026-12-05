@@ -15,6 +15,7 @@ Start with the [documentation index](docs/README.md),
 | Reference development stack | `compose.ml.yaml` below | Project-owned infrastructure, MLflow and MinIO; `dev` settings |
 | Reference stack with batch ingestion | Add Ingestion / Databricks overlays below | The separate Ingestion Worker plus approved source configuration |
 | One-node Kubernetes engineering qualification | [K8s profile index](deploy/k8s/README.md) and [Acceptance runbook](docs/deployment/kubernetes-acceptance.md) | Pinned production image, private role Secrets/CA, native Serving and Pod-aware Training in isolated Minikube |
+| Governed Kubernetes enterprise deployment | [Enterprise site quick start](docs/deployment/kubernetes-enterprise-site-quickstart.md) | Approved site, immutable runtime images, optional Databricks/Catalog and EBM policy, reviewed Web plan |
 | A release using existing external services | [Day-1 deployment runbook](docs/deployment/day1-deployment-runbook.md) | Pinned release image/source, production settings, existing MLflow and approved infrastructure / secrets |
 
 Start with the Day-1 runbook when MLflow and Databricks are already supplied by another team. It gives the preflight, migration, dependency qualification, complete role startup, operator source registration, smoke tests and Go/No-Go evidence in one order. The reference development command is not the production deployment command.

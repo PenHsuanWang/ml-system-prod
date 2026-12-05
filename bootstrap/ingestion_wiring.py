@@ -43,10 +43,10 @@ def ingress_enabled() -> bool:
     return value in {"true", "1"}
 
 
-def _databricks_enabled() -> bool:
-    value = os.environ.get("ML_DATABRICKS_ENABLED", "false").lower()
+def _databricks_flag(key: str) -> bool:
+    value = os.environ.get(key, "false").lower()
     if value not in {"true", "false", "1", "0"}:
-        raise ValueError("ML_DATABRICKS_ENABLED must be an explicit boolean")
+        raise ValueError(f"{key} must be an explicit boolean")
     return value in {"true", "1"}
 
 
@@ -81,6 +81,7 @@ class IngestionSettings:
     databricks_connections_file: Path | None = None
     databricks_sources_file: Path | None = None
     databricks_policy_file: Path | None = None
+    databricks_require_runtime_contract: bool = False
 
     @classmethod
     def from_env(cls) -> IngestionSettings:
@@ -108,7 +109,10 @@ class IngestionSettings:
             queue_timeout=float(os.environ.get("ML_INGESTION_QUEUE_TIMEOUT", "600")),
             max_pending=int(os.environ.get("ML_INGESTION_MAX_PENDING", "100")),
             poll_seconds=float(os.environ.get("ML_INGESTION_POLL_SECONDS", "1")),
-            databricks_enabled=_databricks_enabled(),
+            databricks_enabled=_databricks_flag("ML_DATABRICKS_ENABLED"),
+            databricks_require_runtime_contract=_databricks_flag(
+                "ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT"
+            ),
             databricks_connections_file=(
                 Path(os.environ["ML_DATABRICKS_CONNECTIONS_FILE"])
                 if os.environ.get("ML_DATABRICKS_CONNECTIONS_FILE")
@@ -136,8 +140,16 @@ class IngestionSettings:
             max_pending=self.max_pending,
         )
         validate_poll_seconds(self.poll_seconds)
-        if type(self.databricks_enabled) is not bool:
-            raise ValueError("Databricks enablement must be boolean")
+        if type(self.databricks_enabled) is not bool or (
+            type(self.databricks_require_runtime_contract) is not bool
+        ):
+            raise ValueError("Databricks flags must be boolean")
+        if self.databricks_require_runtime_contract and (
+            not self.databricks_enabled
+            or self.databricks_policy_file is None
+            or self.databricks_sources_file is not None
+        ):
+            raise ValueError("Governed Databricks requires a policy and forbids legacy templates")
         for path in (
             self.databricks_connections_file,
             self.databricks_sources_file,
@@ -225,7 +237,12 @@ def build_ingestion(
                 return {"contract": "databricks-access-v1", "grants": []}
             return _approved_mapping(settings.databricks_policy_file)
 
-        approval = DatabricksSourceApproval(connections, templates, policy)
+        approval = DatabricksSourceApproval(
+            connections,
+            templates,
+            policy,
+            require_runtime_contract=settings.databricks_require_runtime_contract,
+        )
         if any(template.connection_ref not in connections for template in templates.values()):
             raise ValueError("Databricks template references an unknown approved connection")
         template_digests = tuple(

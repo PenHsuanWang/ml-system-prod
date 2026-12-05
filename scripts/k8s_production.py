@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -12,6 +13,7 @@ import ssl
 import stat
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import yaml
@@ -30,12 +32,21 @@ from bootstrap.deployment_entrypoint import (
     load_runtime_environment,
 )
 from bootstrap.ml_config import MLSettings
+from scripts.export_openapi import BUNDLE_FILES, DEFAULT_MAX_BYTES, ExportError, verify_bundle
 from scripts.k8s_foundation import NAMESPACES, ROOT, private_write
 from scripts.k8s_serving_admission import serving_admission
+from src.domain.ml import Actor, MLError
+from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
+from src.infrastructure.ingestion.adapters.databricks_contract import (
+    parse_connections,
+)
+from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
+from src.plugins.evaluation.ebm_v1 import EBMQualityPolicy
 
 PROFILE = ROOT / "deploy/k8s/overlays/production"
 PRIVATE_ROOT = ROOT / "var"
 ROLES = tuple(role for role in REQUIRED if role != "operator")
+PLAN_FILES = ("admission.yaml", "common.yaml", "migration.yaml", "preflight.json", "workloads.yaml")
 WORKLOADS = {"ml-" + role for role in ROLES if role not in {"serving", "migrate"}}
 APP_NAME = "app.kubernetes.io/name"
 SERVING_SELECTOR = {"app.kubernetes.io/part-of": "ml-system", "ml-system/stage": "serving"}
@@ -110,6 +121,7 @@ def read_site_file(path: Path, maximum: int) -> bytes:
             and 0 < info.st_size <= maximum,
             "Site inputs must be bounded private regular files owned by the operator",
         )
+        require(info.st_nlink == 1, "Site inputs must not be hard-linked")
         data = stream.read(maximum + 1)
     require(len(data) <= maximum, "Site input exceeds its size limit")
     return data
@@ -130,17 +142,21 @@ def amount(quantity, resource):
     return int(match[1]) * scales[match[2]]
 
 
+def validate_budget(budget):
+    object_keys(budget, {"requests", "limits"}, "resource budget")
+    for values in budget.values():
+        object_keys(values, {"cpu", "memory", "ephemeral-storage"}, "resource quantities")
+    for key, request in budget["requests"].items():
+        require(
+            amount(request, key) <= amount(budget["limits"][key], key),
+            "A resource request exceeds its limit",
+        )
+
+
 def resource_review(resources):
     object_keys(resources, set(ROLES) | {"init"}, "resource budget")
     for budget in resources.values():
-        object_keys(budget, {"requests", "limits"}, "resource budget")
-        for values in budget.values():
-            object_keys(values, {"cpu", "memory", "ephemeral-storage"}, "resource quantities")
-        for key, request in budget["requests"].items():
-            require(
-                amount(request, key) <= amount(budget["limits"][key], key),
-                "A resource request exceeds its limit",
-            )
+        validate_budget(budget)
     require(
         resources["serving"] == SERVING_RESOURCES,
         "Native Serving requires approval of its existing fixed adapter budget",
@@ -388,13 +404,37 @@ def approved_peers(value):
     return peers
 
 
-def network_policies(egress, network, namespace, ports):
+def network_policies(egress, network, namespace, ports, *, enrollment=None):
     object_keys(network, {"dns", "ingress"}, "site network")
-    ingress = object_keys(network["ingress"], {"management", "gateway"}, "site ingress")
+    enrollment = enrollment or {}
+    web = enrollment.get("frontend")
+    ingress = network["ingress"]
+    api_roles = {"management": 8000, "gateway": 8001}
     require(
-        isinstance(egress, dict) and SCOPE <= egress.keys() <= SCOPE | {"source"},
+        isinstance(ingress, dict)
+        and (set(ingress) <= api_roles.keys() if web else set(ingress) == api_roles.keys()),
+        "Invalid site ingress fields",
+    )
+    source_scopes = set(enrollment) & {"source", "catalog"}
+    optional_egress = (
+        {"source"}
+        if not source_scopes
+        else {"discovery" if scope == "catalog" else scope for scope in source_scopes}
+    )
+    require(
+        isinstance(egress, dict)
+        and SCOPE <= egress.keys() <= SCOPE | optional_egress
+        and (not source_scopes or optional_egress <= egress.keys()),
         "Invalid network egress fields",
     )
+    if source_scopes:
+        require(
+            all(
+                isinstance(egress[key], dict) and egress[key].get("ports") == [443]
+                for key in optional_egress
+            ),
+            "Databricks enrollment requires explicit HTTPS-only egress",
+        )
     rules = {}
     for name, value in egress.items():
         require(
@@ -442,8 +482,30 @@ def network_policies(egress, network, namespace, ports):
     policy("production-default-deny", {})
     for role, dependencies in ROLE_DEPENDENCIES.items():
         names = set(dependencies)
-        if role in {"management", "ingestion-worker"} and "source" in rules:
+        if "source" in rules and (
+            role == "ingestion-worker" or (role == "management" and not source_scopes)
+        ):
             names.add("source")
+        if role == "management" and "discovery" in rules:
+            names.add("discovery")
+        if source_scopes and names & optional_egress:
+            https_peers = [
+                ipaddress.ip_network(peer["ipBlock"]["cidr"])
+                for key in names
+                if {"protocol": "TCP", "port": 443} in rules[key]["ports"]
+                for peer in rules[key]["to"]
+                if "ipBlock" in peer
+            ]
+            require(
+                all(
+                    network.prefixlen > 0
+                    for version in (4, 6)
+                    for network in ipaddress.collapse_addresses(
+                        peer for peer in https_peers if peer.version == version
+                    )
+                ),
+                "Additive source or discovery rules allow unrestricted HTTPS egress",
+            )
         out = [dns, *(rules[key] for key in sorted(names - {"kubernetes_api"}))]
         incoming = []
         if role in {"control", "gateway"}:
@@ -454,7 +516,14 @@ def network_policies(egress, network, namespace, ports):
             incoming.append(
                 {
                     "from": approved_peers(ingress[role]),
-                    "ports": [{"protocol": "TCP", "port": 8000 if role == "management" else 8001}],
+                    "ports": [{"protocol": "TCP", "port": api_roles[role]}],
+                }
+            )
+        if web and role in api_roles:
+            incoming.append(
+                {
+                    "from": [{"podSelector": {"matchLabels": {APP_NAME: "ml-frontend"}}}],
+                    "ports": [{"protocol": "TCP", "port": api_roles[role]}],
                 }
             )
         if role == "serving":
@@ -478,6 +547,27 @@ def network_policies(egress, network, namespace, ports):
         },
         egress=[rules["kubernetes_api"]],
     )
+    if web:
+        policy(
+            "production-frontend",
+            {"matchLabels": {APP_NAME: "ml-frontend"}},
+            ingress=[
+                {
+                    "from": approved_peers(web["ingress"]),
+                    "ports": [{"protocol": "TCP", "port": 8080}],
+                }
+            ],
+            egress=[
+                dns,
+                *(
+                    {
+                        "to": [{"podSelector": {"matchLabels": {APP_NAME: "ml-" + role}}}],
+                        "ports": [{"protocol": "TCP", "port": port}],
+                    }
+                    for role, port in api_roles.items()
+                ),
+            ],
+        )
     return policies
 
 
@@ -579,9 +669,26 @@ def check_workload_references(stages):
                             (kind, source[key][name_key]) in common,
                             "Unknown workload configuration reference",
                         )
-        for container in pod["initContainers"] + pod["containers"]:
+        for container in pod.get("initContainers", []) + pod["containers"]:
+            for entry in container.get("env", []):
+                secret = entry.get("valueFrom", {}).get("secretKeyRef")
+                if secret is None:
+                    continue
+                scope = {
+                    ("ml-ingestion-worker", "ingestion-worker", "DATABRICKS_TOKEN"): "source",
+                    ("ml-management", "management", "ML_DISCOVERY_DATABRICKS_TOKEN"): "catalog",
+                }.get((name, container["name"], entry["name"]))
+                require(
+                    scope is not None
+                    and re.fullmatch(
+                        rf"ml-site-{scope}-{container['name']}-[a-f0-9]{{24}}", secret["name"]
+                    )
+                    and secret == {"name": secret["name"], "key": "access-token"}
+                    and ("Secret", secret["name"]) in common,
+                    "Unknown or out-of-scope workload token reference",
+                )
             require(
-                all(mount["name"] in volumes for mount in container["volumeMounts"]),
+                all(mount["name"] in volumes for mount in container.get("volumeMounts", [])),
                 "A workload mount references an unknown volume",
             )
 
@@ -666,7 +773,7 @@ def release_migration(job, revision, image, execution):
     return {"job": name, "source_revision": revision, "image": image, "expected_schema": schema}
 
 
-def check_runtime_separation(stages, namespace, ha):
+def check_runtime_separation(stages, namespace, ha, *, web=False):
     workloads = {doc["metadata"]["name"]: doc["spec"] for doc in stages["workloads"]}
     common = {(doc["kind"], doc["metadata"]["name"]): doc for doc in stages["common"]}
     pods = {}
@@ -740,7 +847,12 @@ def check_runtime_separation(stages, namespace, ha):
             container.get("envFrom") == [{"configMapRef": {"name": "ml-runtime"}}]
             and container.get("env")
             == [{"name": "ML_RUNTIME_ROLE", "value": "gateway"}]
-            + ([{"name": "ML_WAIT_FOR_SCHEMA", "value": "true"}] if is_init else []),
+            + ([{"name": "ML_WAIT_FOR_SCHEMA", "value": "true"}] if is_init else [])
+            + (
+                [{"name": "ML_GATEWAY_IDENTITY_PREFIX", "value": "/mgmt/api/v1/identity"}]
+                if web and not is_init
+                else []
+            ),
             "Production Gateway environment must use its own runtime role",
         )
         mounts = {
@@ -819,7 +931,428 @@ def role_secret(role, values, namespace):
     }
 
 
-def prepare(directory: Path, output: Path, *, context: str | None = None):
+def approval_reference(value):
+    require(
+        isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value),
+        "Supply an immutable site approval reference",
+    )
+
+
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def plan_files(directory):
+    directory = checked_directory(directory, existing=True)
+    require(
+        {file.name for file in directory.iterdir()} == set(PLAN_FILES),
+        "Unexpected file in the prepared plan",
+    )
+    return {name: read_site_file(directory / name, 2 * 1024 * 1024) for name in PLAN_FILES}
+
+
+def plan_digest(files):
+    manifest = {name: sha256(content) for name, content in files.items()}
+    return sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode())
+
+
+def site_enrollment(directory, raw):
+    require(
+        isinstance(raw, dict) and raw.keys() <= {"source", "catalog", "ebm", "frontend"},
+        "Invalid site enrollment fields",
+    )
+    used_files = {"site.json", "mlflow-ca.crt", "frontend-release.json", "qualification.json"}
+    used_files.update(role + ".json" for role in ROLES)
+
+    def read(reference, maximum=65536):
+        require(
+            isinstance(reference, str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reference)
+            and reference not in used_files,
+            "Site enrollment requires distinct files directly in the private input directory",
+        )
+        used_files.add(reference)
+        return read_site_file(directory / reference, maximum)
+
+    def read_json(reference, maximum=65536):
+        value = json.loads(read(reference, maximum), object_pairs_hook=_pairs)
+        require(
+            isinstance(value, dict) and not PLACEHOLDER.search(json.dumps(value)),
+            "Invalid or unresolved enrollment document",
+        )
+        return value
+
+    result = {}
+    for scope in ("source", "catalog"):
+        if scope not in raw:
+            continue
+        section = raw[scope]
+        fields = {"connections", "policy", "credential", "approval"}
+        object_keys(section, fields, scope + " enrollment")
+        approval_reference(section["approval"])
+        metadata = read_json(section["connections"])
+        policy = read_json(section["policy"])
+        credential = read(section["credential"], 4096).rstrip(b"\r\n")
+        require(
+            bool(credential)
+            and all(33 <= byte <= 126 for byte in credential)
+            and not PLACEHOLDER.search(credential.decode("ascii")),
+            "Invalid Databricks credential file",
+        )
+        try:
+            connections = parse_connections(metadata)
+            require(len(connections) == 1, "Enroll exactly one connection per role scope")
+            alias, connection = next(iter(connections.items()))
+            token = "DATABRICKS_TOKEN" if scope == "source" else "ML_DISCOVERY_DATABRICKS_TOKEN"
+            require(
+                connection.access_token_env == token
+                or str(connection.client_secret_file)
+                == f"/run/private/config/{scope}/oauth-secret",
+                "Databricks credential reference must use its dedicated role projection",
+            )
+            files = {
+                "connections.json": json.dumps(
+                    metadata, ensure_ascii=False, separators=(",", ":")
+                ).encode(),
+                "policy.json": json.dumps(
+                    policy, ensure_ascii=False, separators=(",", ":")
+                ).encode(),
+            }
+            if scope == "source":
+                DatabricksSourceApproval(
+                    connections, {}, lambda policy=policy: policy, require_runtime_contract=True
+                ).connections(Actor("site-check", "site-check", frozenset()))
+                require(
+                    all(g["template"]["connection_ref"] == alias for g in policy["grants"]),
+                    "Source policy references a connection outside its enrollment",
+                )
+            else:
+                DatabricksDiscoveryPolicy(connections, lambda policy=policy: policy).connections(
+                    Actor("site-check", "site-check", frozenset())
+                )
+                require(
+                    all(
+                        g["connection_ref"] == alias and len(g["table_scope"]) == 3
+                        for g in policy["grants"]
+                    ),
+                    "Catalog grants require exact tables on the enrolled discovery connection",
+                )
+        except MLError:
+            raise PreflightError("Invalid governed Databricks configuration") from None
+        require(
+            all(len(value) <= 65536 for value in files.values()),
+            "Canonical projected configuration exceeds its file budget",
+        )
+        result[scope] = {
+            "approval": section["approval"],
+            "connection": connection,
+            "alias": alias,
+            "files": files,
+            "credential": credential,
+        }
+    if "source" in result and "catalog" in result:
+        source, catalog = result["source"], result["catalog"]
+        require(
+            source["alias"] != catalog["alias"]
+            and source["credential"] != catalog["credential"]
+            and (
+                source["connection"].client_id is None
+                or source["connection"].client_id != catalog["connection"].client_id
+            ),
+            "Extraction and discovery require distinct approved connections and credentials",
+        )
+    if "ebm" in raw:
+        section = object_keys(raw["ebm"], {"policy", "approval"}, "EBM enrollment")
+        approval_reference(section["approval"])
+        policy = EBMQualityPolicy.from_dict(read_json(section["policy"], 8192)).to_dict()
+        require(policy["policy_version"] != "ebm-unqualified-v1", "Reserved EBM quality policy")
+        result["ebm"] = {"approval": section["approval"], "policy": policy}
+    if "frontend" in raw:
+        web = object_keys(
+            raw["frontend"],
+            {"origin", "ingress", "resources", "approval", "exporter_image"},
+            "frontend enrollment",
+        )
+        approval_reference(web["approval"])
+        origin = web["origin"]
+        require(
+            isinstance(origin, str)
+            and len(origin) <= 261
+            and re.fullmatch(
+                rf"https://{DNS_LABEL}(?:\.{DNS_LABEL})*\.[a-z][a-z0-9-]{{0,62}}", origin
+            ),
+            "Use the approved HTTPS Web origin without a path or credentials",
+        )
+        require(immutable_image(web["exporter_image"]), "Pin the approved contract exporter image")
+        validate_budget(web["resources"])
+        require(
+            amount(web["resources"]["limits"]["ephemeral-storage"], "ephemeral-storage")
+            >= 64 * 2**20,
+            "Frontend scratch requires a limit of at least 64Mi",
+        )
+        approved_peers(web["ingress"])
+        result["frontend"] = web
+    return result
+
+
+def immutable_image(value):
+    match = re.fullmatch(IMAGE, value) if isinstance(value, str) else None
+    return bool(match and match[2] != "sha256:" + "0" * 64 and urlsplit("//" + match[1]).port != 0)
+
+
+def project_enrollment(stages, enrollment, namespace):
+    workloads = {
+        doc["metadata"]["name"]: doc["spec"]["template"]["spec"] for doc in stages["workloads"]
+    }
+
+    def environment(role, values):
+        workloads["ml-" + role]["containers"][0]["env"].extend(
+            {"name": key, "value": value} for key, value in values.items()
+        )
+
+    def project(scope, role, extract):
+        selected = enrollment[scope]
+        values = dict(selected["files"])
+        token = selected["connection"].access_token_env if extract else None
+        if extract:
+            values["access-token" if token else "oauth-secret"] = selected["credential"]
+        data = {key: base64.b64encode(value).decode() for key, value in values.items()}
+        digest = sha256(json.dumps(data, sort_keys=True).encode())[7:31]
+        name = f"ml-site-{scope}-{role}-{digest}"
+        stages["common"].append(
+            {
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {"name": name, "namespace": namespace},
+                "immutable": True,
+                "type": "Opaque",
+                "data": data,
+            }
+        )
+        pod = workloads["ml-" + role]
+        pod["volumes"].append(
+            {
+                "name": "site-" + scope,
+                "secret": {
+                    "secretName": name,
+                    "defaultMode": 0o440,
+                    "items": [{"key": key, "path": key} for key in data if key != "access-token"],
+                },
+            }
+        )
+        init = pod["initContainers"][0]
+        init["volumeMounts"].append(
+            {"name": "site-" + scope, "mountPath": "/projected/site-" + scope, "readOnly": True}
+        )
+        if token:
+            pod["containers"][0]["env"].append(
+                {
+                    "name": token,
+                    "valueFrom": {"secretKeyRef": {"name": name, "key": "access-token"}},
+                }
+            )
+        root = "/run/private/config/" + scope + "/"
+        if scope == "source":
+            env = {
+                "ML_DATABRICKS_ENABLED": "true",
+                "ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT": "true",
+                "ML_DATABRICKS_CONNECTIONS_FILE": root + "connections.json",
+                "ML_DATABRICKS_POLICY_FILE": root + "policy.json",
+            }
+        else:
+            env = {
+                "ML_CATALOG_ENABLED": "true",
+                "ML_CATALOG_CONNECTIONS_FILE": root + "connections.json",
+                "ML_CATALOG_POLICY_FILE": root + "policy.json",
+            }
+        environment(role, env)
+
+    if "source" in enrollment:
+        project("source", "management", False)
+        project("source", "ingestion-worker", True)
+    if "catalog" in enrollment:
+        project("catalog", "management", True)
+    if "ebm" in enrollment:
+        environment(
+            "management",
+            {
+                "ML_EBM_QUALITY_POLICY_JSON": json.dumps(
+                    enrollment["ebm"]["policy"], sort_keys=True, separators=(",", ":")
+                )
+            },
+        )
+    if "frontend" in enrollment:
+        environment("gateway", {"ML_GATEWAY_IDENTITY_PREFIX": "/mgmt/api/v1/identity"})
+        for role, prefix in (("management", "/mgmt"), ("gateway", "/gateway")):
+            workloads["ml-" + role]["containers"][0]["args"].extend(
+                ["--root-path", prefix, "--no-proxy-headers"]
+            )
+
+
+def frontend_release(directory, contracts, site, backend_digest):
+    approval = json.loads(
+        read_site_file(directory / "frontend-release.json", 8192), object_pairs_hook=_pairs
+    )
+    object_keys(
+        approval,
+        {"approval", "backend_plan_digest", "contract_manifest_digest", "image", "exporter_image"},
+        "frontend release approval",
+    )
+    approval_reference(approval["approval"])
+    require(
+        immutable_image(approval["image"])
+        and approval["image"] != site["image"]
+        and approval["image"] != approval["exporter_image"],
+        "Pin the approved, distinct frontend registry manifest digest",
+    )
+    require(
+        approval["backend_plan_digest"] == backend_digest
+        and approval["exporter_image"] == site["enrollment"]["frontend"]["exporter_image"],
+        "Frontend approval does not match the backend plan and enrolled exporter",
+    )
+    contracts = checked_directory(contracts, existing=True)
+    require(
+        {file.name for file in contracts.iterdir()} == set(BUNDLE_FILES),
+        "Use the exact approved runtime contract bundle",
+    )
+    captured = {name: read_site_file(contracts / name, DEFAULT_MAX_BYTES) for name in BUNDLE_FILES}
+    require(
+        approval["contract_manifest_digest"] == sha256(captured["manifest.json"]),
+        "Contract manifest does not match the approved frontend build",
+    )
+    # Verify a private snapshot so the bundle cannot change between hashing and validation.
+    with TemporaryDirectory(dir=directory) as temporary:
+        for name, data in captured.items():
+            private_write(Path(temporary) / name, data.decode("utf-8"))
+        try:
+            manifest = verify_bundle(Path(temporary), require_verified_provenance=True)
+        except ExportError:
+            raise PreflightError(
+                "The approved runtime contract bundle failed verification"
+            ) from None
+    require(
+        manifest["deployment_profile"] == "k8s-production"
+        and manifest["source_revision"] == site["revision"]
+        and manifest["provenance_evidence_type"] == "release-image-inspect"
+        and all(
+            entry["image_identity"] == site["image"]
+            and entry["image_identity_type"] == "registry_image_digest"
+            for entry in manifest["contracts"].values()
+        ),
+        "Contract bundle provenance does not match the enrolled backend release",
+    )
+    require(
+        manifest["kubernetes"]["backend_plan_digest"] == backend_digest
+        and manifest["kubernetes"]["exporter_image"] == approval["exporter_image"],
+        "Contract export observation does not match the approved backend plan and exporter",
+    )
+    for role, prefix in (("management", "/mgmt"), ("prediction", "/gateway")):
+        doc = json.loads(captured[manifest["contracts"][role]["file"]], object_pairs_hook=_pairs)
+        require(doc.get("servers") == [{"url": prefix}], "Runtime contract prefix differs")
+    return {
+        **approval,
+        "origin": site["enrollment"]["frontend"]["origin"],
+        "source_revision": site["revision"],
+        "backend_image": site["image"],
+        "contract_observation_digest": manifest["kubernetes"]["observation_digest"],
+        "contract_digests": {
+            role: "sha256:" + entry["sha256"] for role, entry in manifest["contracts"].items()
+        },
+    }
+
+
+def add_frontend(stages, namespace, web, release):
+    name = "ml-frontend"
+    labels = {APP_NAME: name}
+    metadata = {"name": name, "namespace": namespace, "labels": labels}
+    port = 8080
+    stages["common"].extend(
+        [
+            {
+                "apiVersion": "v1",
+                "kind": "ServiceAccount",
+                "metadata": metadata,
+                "automountServiceAccountToken": False,
+            },
+            {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": metadata,
+                "spec": {
+                    "type": "ClusterIP",
+                    "selector": labels,
+                    "ports": [{"name": "http", "port": port, "targetPort": port}],
+                },
+            },
+        ]
+    )
+    probe = {"httpGet": {"path": "/", "port": port}, "periodSeconds": 10, "timeoutSeconds": 3}
+    stages["workloads"].append(
+        {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": metadata,
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": labels},
+                "template": {
+                    "metadata": {
+                        "labels": labels,
+                        "annotations": {
+                            "ml-system/backend-plan": release["backend_plan_digest"],
+                            "ml-system/openapi-bundle": release["contract_manifest_digest"],
+                        },
+                    },
+                    "spec": {
+                        "serviceAccountName": name,
+                        "automountServiceAccountToken": False,
+                        "securityContext": {
+                            "runAsNonRoot": True,
+                            "runAsUser": 101,
+                            "runAsGroup": 101,
+                            "fsGroup": 101,
+                            "seccompProfile": {"type": "RuntimeDefault"},
+                        },
+                        "containers": [
+                            {
+                                "name": "frontend",
+                                "image": release["image"],
+                                "imagePullPolicy": "IfNotPresent",
+                                "securityContext": {
+                                    "allowPrivilegeEscalation": False,
+                                    "readOnlyRootFilesystem": True,
+                                    "capabilities": {"drop": ["ALL"]},
+                                },
+                                "env": [
+                                    {
+                                        "name": "ML_MANAGEMENT_UPSTREAM",
+                                        "value": "ml-management:8000",
+                                    },
+                                    {"name": "ML_PREDICTION_UPSTREAM", "value": "ml-gateway:8001"},
+                                ],
+                                "ports": [{"name": "http", "containerPort": port}],
+                                "livenessProbe": {**probe, "initialDelaySeconds": 5},
+                                "readinessProbe": probe,
+                                "resources": web["resources"],
+                                "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}],
+                            }
+                        ],
+                        "volumes": [{"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}],
+                    },
+                },
+            },
+        }
+    )
+
+
+def prepare(
+    directory: Path,
+    output: Path,
+    *,
+    context: str | None = None,
+    backend_plan: Path | None = None,
+    contracts: Path | None = None,
+):
     directory = checked_directory(directory, existing=True)
     output = checked_directory(output, existing=False)
     require(not output.exists(), "Use a new private output directory")
@@ -840,10 +1373,16 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
             "admission",
             "migration_execution",
         }
-        | ({"ha"} if isinstance(site, dict) and "ha" in site else set()),
+        | (site.keys() & {"ha", "enrollment"} if isinstance(site, dict) else set()),
         "site configuration",
     )
     require(not PLACEHOLDER.search(json.dumps(site)), "Unresolved production setting")
+    enrollment = site_enrollment(directory, site.get("enrollment", {}))
+    require(
+        (backend_plan is None) == (contracts is None)
+        and (backend_plan is None or "frontend" in enrollment),
+        "Frontend preparation requires an enrolled Web site, backend plan and contracts",
+    )
     validate_target(site)
     validate_storage(site["storage"])
     resource_review(site["resources"])
@@ -961,7 +1500,9 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         not any(doc["kind"] == "NetworkPolicy" for doc in rendered),
         "Production template cannot inherit shared network allow rules",
     )
-    egress = network_policies(site["egress"], site["network"], namespace, ports)
+    egress = network_policies(
+        site["egress"], site["network"], namespace, ports, enrollment=enrollment
+    )
     stages = {"common": egress, "migration": [], "workloads": []}
     for doc in rendered:
         kind, meta = doc["kind"], doc["metadata"]
@@ -975,7 +1516,7 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
                     subject["namespace"] = namespace
         if kind in {"Job", "Deployment"}:
             pod = doc["spec"]["template"]["spec"]
-            for container in pod["initContainers"] + pod["containers"]:
+            for container in pod.get("initContainers", []) + pod["containers"]:
                 container["image"] = image
                 role = container["name"]
                 container["resources"] = site["resources"][
@@ -998,21 +1539,19 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
             "data": {"ca.crt": certificate.decode("ascii")},
         }
     )
+    project_enrollment(stages, enrollment, namespace)
     ha = site.get("ha", {})
     configure_availability(stages, ha)
-    check_runtime_separation(stages, namespace, ha)
+    check_runtime_separation(stages, namespace, ha, web="frontend" in enrollment)
     check_workload_references(stages)
+    identities = [
+        (doc["kind"], doc["metadata"]["name"]) for stage in stages.values() for doc in stage
+    ]
+    require(len(set(identities)) == len(identities), "Duplicate resource in production plan")
     migration = release_migration(
         stages["migration"][0], revision, image, site["migration_execution"]
     )
     live = live_preflight(site, context) if context is not None else "NOT_RUN"
-    output.mkdir(mode=0o700, exist_ok=False)
-    for name, docs in stages.items():
-        private_write(output / (name + ".yaml"), yaml.safe_dump_all(docs, sort_keys=False))
-    private_write(
-        output / "admission.yaml",
-        yaml.safe_dump_all(list(serving_admission(namespace, approved_images)), sort_keys=False),
-    )
     result = {
         "offline": "PASSED",
         "live_storage": live,
@@ -1022,7 +1561,60 @@ def prepare(directory: Path, output: Path, *, context: str | None = None):
         "admission_enforcement": "NOT_RUN",
         "migration": migration,
     }
-    private_write(output / "preflight.json", json.dumps(result, indent=2) + "\n")
+    if enrollment:
+        result["enrollment"] = {
+            scope: {"approval": config["approval"]} for scope, config in enrollment.items()
+        }
+        if "ebm" in enrollment:
+            policy = enrollment["ebm"]["policy"]
+            result["enrollment"]["ebm"].update(
+                policy_version=policy["policy_version"],
+                policy_digest=sha256(
+                    json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+                ),
+            )
+        if "frontend" in enrollment:
+            web = enrollment["frontend"]
+            result["enrollment"]["frontend"].update(
+                origin=web["origin"],
+                exporter_image=web["exporter_image"],
+                resources=web["resources"],
+            )
+    admission_yaml = yaml.safe_dump_all(
+        list(serving_admission(namespace, approved_images)), sort_keys=False
+    )
+
+    def serialize():
+        return {
+            **{
+                name + ".yaml": yaml.safe_dump_all(docs, sort_keys=False)
+                for name, docs in stages.items()
+            },
+            "admission.yaml": admission_yaml,
+            "preflight.json": json.dumps(result, indent=2) + "\n",
+        }
+
+    if backend_plan is not None and contracts is not None:
+        files = plan_files(backend_plan)
+        prior = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
+        require(
+            prior.get("live_storage") in {"NOT_RUN", "BOUND_CSI_CONTRACT_MATCHED"},
+            "Backend plan storage evidence is invalid",
+        )
+        result["live_storage"] = prior["live_storage"]
+        require(
+            {name: content.encode() for name, content in serialize().items()} == files,
+            "Frontend release must derive from the exact approved backend plan",
+        )
+        result["live_storage"] = live
+        result["frontend"] = frontend_release(directory, contracts, site, plan_digest(files))
+        add_frontend(stages, namespace, enrollment["frontend"], result["frontend"])
+        check_workload_references(
+            {"common": stages["common"], "migration": [], "workloads": stages["workloads"][-1:]}
+        )
+    output.mkdir(mode=0o700, exist_ok=False)
+    for name, content in serialize().items():
+        private_write(output / name, content)
     return result
 
 
@@ -1119,6 +1711,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--backend-plan", type=Path)
+    parser.add_argument("--contracts", type=Path)
     parser.add_argument("--verify-migration", action="store_true")
     parser.add_argument("--job-uid", help="UID captured when the new migration Job was created")
     parser.add_argument(
@@ -1132,7 +1726,9 @@ def main() -> None:
         if args.verify_migration:
             require(
                 bool(args.live_context and args.job_uid and args.observed_schema)
-                and args.output is None,
+                and args.output is None
+                and args.backend_plan is None
+                and args.contracts is None,
                 "Migration verification needs an explicit context, "
                 "recorded Job UID and observed SQL head",
             )
@@ -1144,7 +1740,13 @@ def main() -> None:
                 args.output is not None and args.job_uid is None and args.observed_schema is None,
                 "Provide a new private output directory for preparation",
             )
-            result = prepare(args.input, args.output, context=args.live_context)
+            result = prepare(
+                args.input,
+                args.output,
+                context=args.live_context,
+                backend_plan=args.backend_plan,
+                contracts=args.contracts,
+            )
     except PreflightError as error:
         parser.exit(2, f"Production preflight rejected: {error}\n")
     except (
@@ -1157,7 +1759,15 @@ def main() -> None:
         yaml.YAMLError,
     ):
         parser.exit(2, "Production preflight rejected malformed or inaccessible inputs\n")
-    print(json.dumps({key: value for key, value in result.items() if key != "context"}))
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in result.items()
+                if key not in {"context", "enrollment", "frontend"}
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

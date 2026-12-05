@@ -13,10 +13,13 @@ from sqlalchemy import select
 from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion
 from bootstrap.ml_api import create_app
 from src.domain.ingestion.errors import IngestionError, SourceRejected
-from src.domain.ingestion.models import ExtractionLimits, IngestionRequest
+from src.domain.ingestion.models import ExtractionLimits, IngestionRequest, SourceDefinition
 from src.domain.ml import Actor, Conflict, Forbidden, canonical_json
 from src.infrastructure.ingestion.adapters.databricks_contract import (
+    SERIALIZATION_VERSION,
     build_query,
+    parse_connections,
+    parse_templates,
     validate_source,
 )
 from src.infrastructure.persistence.ml_database import audit
@@ -61,6 +64,7 @@ def runtime(components, actor, tmp_path):
         database_url=components.settings.database_url,
         raw_root=tmp_path / "raw",
         databricks_enabled=True,
+        databricks_require_runtime_contract=True,
         databricks_connections_file=connections,
         databricks_policy_file=policy,
     )
@@ -149,8 +153,15 @@ def test_policy_revocation_disable_and_queued_execution(runtime):
     ingress.source_management.set_enabled(owner, "trace", "v1", True)
     policy_path = settings.databricks_policy_file
     approved = policy_path.read_bytes()
-    policy_data["grants"] = []
     replacement = policy_path.with_suffix(".new")
+    policy_data["grants"][0]["actor_ids"] = ["replacement-scientist"]
+    replacement.write_text(json.dumps(policy_data))
+    replacement.replace(policy_path)
+    with pytest.raises(Forbidden):
+        ingress.sources.for_execution(job)
+    with pytest.raises(Forbidden):
+        ingress.service.submit(owner, "actor-revoked", IngestionRequest("trace", "v1"))
+    policy_data["grants"] = []
     replacement.write_text(json.dumps(policy_data))
     replacement.replace(policy_path)
     with pytest.raises(Forbidden):
@@ -164,6 +175,52 @@ def test_policy_revocation_disable_and_queued_execution(runtime):
     replacement.replace(policy_path)
     restored = ingress.sources.resolve(owner, "trace", "v1")
     assert restored.configuration_digest == source.configuration_digest
+
+
+def test_kubernetes_policy_rejects_retained_legacy_sql_source_without_migrating_it(runtime):
+    ingress, owner, _, settings, policy = runtime
+    connections = parse_connections(json.loads(settings.databricks_connections_file.read_bytes()))
+    approved_template = policy["grants"][0]["template"]
+    template = parse_templates({"retained": approved_template})["retained"]
+    template_file = settings.databricks_policy_file.with_name("legacy-templates.json")
+    template_file.write_text(json.dumps({"retained": approved_template}))
+    legacy = SourceDefinition(
+        "retained-trace",
+        "v1",
+        owner.tenant_id,
+        "databricks-sql",
+        "1",
+        canonical_json(
+            {
+                "template_ref": "retained",
+                "template_digest": template.digest(connections[template.connection_ref]),
+                "serialization_version": SERIALIZATION_VERSION,
+            }
+        ),
+        ExtractionLimits(),
+        allowed_actor_ids=(owner.actor_id,),
+    )
+    compatibility = build_ingestion(
+        replace(
+            settings,
+            databricks_require_runtime_contract=False,
+            databricks_sources_file=template_file,
+        ),
+        database=ingress.database,
+    )
+    assert compatibility.sources.register(owner, legacy) == legacy
+    request = IngestionRequest(legacy.source_id, legacy.version)
+    queued = compatibility.service.submit(owner, "before-site-enrollment", request)
+    assert compatibility.sources.for_execution(queued) == legacy
+    strict = build_ingestion(settings, database=ingress.database)
+    with pytest.raises(Forbidden, match="governed Databricks"):
+        strict.service.submit(owner, "after-site-enrollment", request)
+    with pytest.raises(Forbidden, match="governed Databricks"):
+        strict.sources.for_execution(queued)
+    with pytest.raises(Forbidden, match="governed Databricks"):
+        strict.sources.register(owner, legacy)
+    assert strict.sources.list_metadata(owner, None, 20, 0) == [(legacy, True)]
+    assert compatibility.sources.for_execution(queued) == legacy
 
 
 def test_concurrent_versions_and_restart_resolution(runtime):

@@ -8,19 +8,20 @@ environment. Site qualification is recorded separately from offline rendering.
 ## Network and admission enrollment
 
 The prepared plan includes deny-by-default ingress and egress, and policies
-that open these paths. Only the site ingress peers can initiate traffic to the
-Management and Gateway Services. DNS uses explicit site-approved peers on
+that open the paths below. Web-enrolled sites add a namespace-local frontend peer
+for Management and Gateway. Explicitly enrolled direct API peers can retain access. DNS uses explicit site-approved peers on
 TCP and UDP 53.
 
 | Role | Dependency egress in addition to DNS | In-namespace Serving path |
 | --- | --- | --- |
 | Migration | PostgreSQL | |
-| Management | PostgreSQL, MongoDB Identity, optional approved source | |
+| Management | PostgreSQL, MongoDB Identity, optional approved Catalog discovery | |
 | Relay | PostgreSQL, RabbitMQ | |
 | Supervisor | PostgreSQL, RabbitMQ, Redis, MLflow writer, Kubernetes API | |
 | Control | PostgreSQL, MongoDB Identity, MLflow reader and writer, Kubernetes API | Serving health and identity, TCP 8001 |
 | Gateway | PostgreSQL, MongoDB Identity | Authenticated Serving traffic and health, TCP 8001 |
-| Ingestion | PostgreSQL, optional approved source | |
+| Ingestion | PostgreSQL, optional approved Databricks extraction | |
+| Frontend, when enrolled | Management on TCP 8000 and independent Gateway on TCP 8001 | Accepts TCP 8080 only from approved ingress peers |
 | Dataset Build | PostgreSQL, restricted MongoDB Identity lookup | |
 | Native Serving | MongoDB Identity and MLflow reader/artifact proxy | Accepts TCP 8001 from Control and Gateway |
 
@@ -34,6 +35,8 @@ enrolled cluster, including NodeLocal DNS addresses if applicable. Review
 MongoDB SRV targets and ports, and approve a bounded proxy or site CNI mechanism
 when destination addresses are dynamic. Standard NetworkPolicy filters IPs and
 ports. Confirm port and protocol paths with real probes in a disposable namespace.
+See the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md) for the optional source and Web policies.
+Existing backend-only plans retain their legacy optional source-egress contract.
 
 For a fresh installation, install and verify the administrator-managed admission
 boundary and role policies before starting workloads. For an existing PR A/B

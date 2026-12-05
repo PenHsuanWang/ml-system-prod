@@ -8,7 +8,9 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -189,6 +191,43 @@ def _standard_routes(
         ),
         pred_resolved: httpx.Response(200, json=pred_doc),
     }
+
+
+def _write_kubernetes_observation(
+    path,
+    provenance_path,
+    *,
+    revision=SYNTHETIC_REV_A,
+    image=REGISTRY_DIGEST_A,
+    plan_digest=IMG_ID_B,
+    exporter_image=REGISTRY_DIGEST_B,
+):
+    provenance = json.loads(provenance_path.read_bytes())
+    receipt = {
+        "schema_version": "production-qualification-v1",
+        "purpose": "k8s-contract-export",
+        "ci_run_id": provenance["ci_run_id"],
+        "release_revision": revision,
+        "runtime_digest": image.rsplit("@", 1)[1],
+        "plan_digest": plan_digest,
+        "exporter_image": exporter_image,
+        "storage": "BOUND_CSI_CONTRACT_MATCHED",
+        "network_inventory_matched": True,
+        "workloads": {},
+        "services": {},
+    }
+    for key, role, port, suffix in (
+        ("management", "ml-management", 8000, "1"),
+        ("prediction", "ml-gateway", 8001, "2"),
+    ):
+        uid = "00000000-0000-0000-0000-00000000000" + suffix
+        provenance["services"][key]["pod_uid"] = uid
+        receipt["workloads"][role] = {"pods": [{"uid": uid}]}
+        receipt["services"][role] = {"port": port, "ready_pod_uids": [uid]}
+    provenance_path.write_text(json.dumps(provenance))
+    path.write_text(json.dumps(receipt))
+    path.chmod(0o600)
+    return path
 
 
 def _write_provenance(
@@ -946,6 +985,7 @@ def test_live_network_http_export_against_real_management_and_gateway_factories(
         f"""
 import threading
 from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1145,3 +1185,143 @@ if __name__ == "__main__":
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=3)
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_prefixed_bridge_requires_trusted_release_provenance(tmp_path, monkeypatch, trusted):
+    from scripts.export_prefixed_compose_contracts import main as bridge_cli
+
+    def start(role, prefix):
+        class FixtureHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                response = {
+                    "/health/live": {"status": "alive"},
+                    "/api/v1/platform/info": {
+                        "service": role,
+                        "openapi_url": prefix + "/openapi.json",
+                    },
+                    "/openapi.json": {**_minimal_openapi(role), "servers": [{"url": prefix}]},
+                }.get(self.path)
+                self.send_response(200 if response is not None else 404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(response).encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
+
+    management, mt = start("management", "/mgmt")
+    gateway, gt = start("prediction-gateway", "/gateway")
+    bridge_port = _free_port()
+    base = f"http://127.0.0.1:{bridge_port}"
+    bundle = tmp_path / "bundle"
+    try:
+        provenance = _write_provenance(
+            tmp_path / "evidence.json",
+            mgmt_url=base + "/mgmt",
+            pred_url=base + "/gateway",
+            evidence_type="release-image-inspect",
+            mgmt_img=REGISTRY_DIGEST_A,
+            mgmt_built_img=REGISTRY_DIGEST_A,
+            pred_img=REGISTRY_DIGEST_A,
+            pred_built_img=REGISTRY_DIGEST_A,
+            image_type="registry_image_digest",
+            evidence_source="oci-label-and-etc-revision",
+            extra_service_fields={
+                "oci_revision_label": SYNTHETIC_REV_A,
+                "etc_source_revision": SYNTHETIC_REV_A,
+            },
+        )
+        observation = _write_kubernetes_observation(tmp_path / "observation.json", provenance)
+        monkeypatch.setenv("GITHUB_ACTIONS", "true" if trusted else "false")
+        monkeypatch.setenv("GITHUB_RUN_ID", "123456")
+        status = bridge_cli(
+            [
+                "--management-upstream",
+                f"http://127.0.0.1:{management.server_port}",
+                "--prediction-upstream",
+                f"http://127.0.0.1:{gateway.server_port}",
+                "--bridge-port",
+                str(bridge_port),
+                "--profile",
+                "k8s-production",
+                "--output-dir",
+                str(bundle),
+                "--provenance-file",
+                str(provenance),
+                "--kubernetes-observation",
+                str(observation),
+                "--require-verified-provenance",
+            ]
+        )
+        if trusted:
+            assert status == 0
+            verified = verify_bundle(bundle, require_verified_provenance=True)
+            assert verified["deployment_profile"] == "k8s-production"
+            assert verified["kubernetes"] == {
+                "backend_plan_digest": IMG_ID_B,
+                "exporter_image": REGISTRY_DIGEST_B,
+                "observation_digest": "sha256:"
+                + hashlib.sha256(observation.read_bytes()).hexdigest(),
+            }
+            assert verified["contracts"]["prediction"]["image_identity"] == REGISTRY_DIGEST_A
+        else:
+            assert status == 1
+            assert not bundle.exists()
+    finally:
+        for server, thread in ((management, mt), (gateway, gt)):
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("drift", ["missing", "release", "image", "pod", "ci-run", "hard-link"])
+def test_kubernetes_export_rejects_missing_or_contradictory_observation(tmp_path, drift):
+    evidence = _write_provenance(
+        tmp_path / "provenance.json",
+        evidence_type="release-image-inspect",
+        mgmt_img=REGISTRY_DIGEST_A,
+        mgmt_built_img=REGISTRY_DIGEST_A,
+        pred_img=REGISTRY_DIGEST_A,
+        pred_built_img=REGISTRY_DIGEST_A,
+        image_type="registry_image_digest",
+        evidence_source="oci-label-and-etc-revision",
+        extra_service_fields={
+            "oci_revision_label": SYNTHETIC_REV_A,
+            "etc_source_revision": SYNTHETIC_REV_A,
+        },
+    )
+    observation = _write_kubernetes_observation(tmp_path / "observation.json", evidence)
+    receipt = json.loads(observation.read_bytes())
+    if drift == "release":
+        receipt["release_revision"] = SYNTHETIC_REV_B
+    elif drift == "image":
+        receipt["runtime_digest"] = IMG_ID_MISMATCH
+    elif drift == "pod":
+        receipt["services"]["ml-gateway"]["ready_pod_uids"] = []
+    elif drift == "ci-run":
+        receipt["ci_run_id"] = "different-ci-run"
+    elif drift == "hard-link":
+        os.link(observation, tmp_path / "unexpected-link")
+    observation.write_text(json.dumps(receipt))
+    output = tmp_path / "bundle"
+    message = {
+        "missing": "backend observation",
+        "release": "does not match the exported release",
+        "ci-run": "does not match the exported release",
+        "hard-link": "must be a private regular file",
+    }.get(drift, "observed ready Pod")
+    with pytest.raises(ExportError, match=message):
+        export_contracts(
+            management_url="http://management.local:8000",
+            prediction_url="http://prediction.local:8001",
+            output_dir=output,
+            profile="k8s-production",
+            provenance_file=evidence,
+            kubernetes_observation=None if drift == "missing" else observation,
+            trusted_ci_run_id="123456",
+            transport=_mock_transport(_standard_routes()),
+        )
+    assert not output.exists()

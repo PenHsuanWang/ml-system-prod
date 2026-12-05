@@ -45,10 +45,10 @@ before application resources can be installed.
 5. Enroll explicit `network.dns` and `network.ingress` peers, and supply
    site-approved TCP ports and destination peers for PostgreSQL, RabbitMQ,
    Redis, MongoDB, MLflow and the Kubernetes API. Optional approved
-   source egress targets Management and Ingestion only. The shipped runtime
-   keeps Databricks and file roots disabled. The [Day-1 enrollment limits](kubernetes-day1-deployment.md#source-and-workload-enrollment-limits)
-   identify the inputs and validation still needed for these adapters and EBM quality. No broad namespace allow
-   policy is inherited.
+   Databricks and Catalog need explicit enrollment and bounded role-specific egress.
+   The [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md) covers source, EBM and Web enrollment.
+   Unenrolled capabilities retain their disabled defaults. No broad namespace allow policy
+   is inherited.
 6. Set `admission.images` to the exact current image and any reviewed
    retained Serving image digests from the same registry repository.
    An administrator reviews the generated policies separately from the
