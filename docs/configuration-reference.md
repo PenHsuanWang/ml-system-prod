@@ -15,10 +15,11 @@ then `compose.ml.hybrid.yaml`. The Wizard records `ML_HYBRID_PROJECT`, `ML_RUNTI
 The Hybrid wizard defaults to `var/hybrid-contracts`, separate from the shared application
 runtime at `var/hybrid`. Use a separate contract output root on reinitialization; existing
 bundles stay in their original directory.
-Hybrid adds `ML_MONGO_APP_PASSWORD`, `ML_MONGO_LOOKUP_PASSWORD` and `ML_REDIS_PASSWORD`
-alongside the local database, broker and Mongo initialization passwords. It generates separate
-role JSON connection strings. Dataset Build uses `ML_DATASET_BUILD_CPUS` and
-`ML_DATASET_BUILD_MEMORY`, plus a find-only Identity account and read-only snapshot mount.
+Hybrid generates independent PostgreSQL bootstrap, migrator, runtime and Identity
+credentials plus broker and Redis passwords. Private role JSON carries only the role's
+connection strings. Dataset Build uses `ML_DATASET_BUILD_CPUS` and
+`ML_DATASET_BUILD_MEMORY`, plus a PostgreSQL active-actor view reader and a read-only
+snapshot mount.
 Only Web publishes a loopback port. See the [Hybrid Quick Start](deployment/hybrid-enterprise-compose-quickstart.md)
 for the complete input inventory and credential consumers.
 
@@ -120,7 +121,7 @@ The Gateway keeps its configured ASGI root path for its own docs and prediction 
 通用 Backend 的 `APP_*`、Identity、Taskiq 及 HTTP 設定另見
 [Developer Guide](developer-guide.md) 與 [bootstrap/config.py](../bootstrap/config.py)。
 實際 [Settings](../src/config/settings.py) 使用 `APP_` prefix 並讀取 `.env`；ML
-Management 要求 `APP_IDENTITY_ENABLED=true` 及 Mongo／JWT。ML profiles 設定
+Management 要求 `APP_IDENTITY_ENABLED=true`、`APP_IDENTITY_DATABASE_URL` 及 JWT。ML profiles 設定
 `APP_TASK_BACKEND=disabled`，不以通用 Backend 的 memory jobs 代替 durable Training。
 VM host 路徑／資源／ports 等 Compose interpolation 鍵見 production `.env` 範例；
 image targets／版本見 [Runtime 相容性](ml-runtime-compatibility.md)。這些不是額外的

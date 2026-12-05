@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from bootstrap.init_config import POSTGRES_ROLE_PASSWORDS
+
 
 @pytest.mark.parametrize("authentication", ["oauth", "token"])
 def test_compose_discovery_identity_is_management_only(tmp_path, authentication):
@@ -19,7 +21,7 @@ def test_compose_discovery_identity_is_management_only(tmp_path, authentication)
             "ML_DB_PASSWORD": "synthetic-db",
             "MLFLOW_DB_PASSWORD": "synthetic-tracker",
             "ML_MQ_PASSWORD": "synthetic-mq",
-            "ML_MONGO_PASSWORD": "synthetic-mongo",
+            **{key: f"synthetic-{i}" for i, key in enumerate(POSTGRES_ROLE_PASSWORDS)},
             "ML_S3_PASSWORD": "synthetic-objects",
             "APP_JWT_SECRET": "s" * 48,
             "ML_INGESTION_INPUT_DIR": str(tmp_path),

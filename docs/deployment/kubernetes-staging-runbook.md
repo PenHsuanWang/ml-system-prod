@@ -45,7 +45,6 @@ minikube -p minikube image load ml-k8s-mc:local
 minikube -p minikube image pull postgres:17
 minikube -p minikube image pull rabbitmq:4.4-management
 minikube -p minikube image pull redis:7
-minikube -p minikube image pull mongo:7
 minikube -p minikube image pull nginx:1.28-alpine
 
 python scripts/k8s_foundation.py lock-images \

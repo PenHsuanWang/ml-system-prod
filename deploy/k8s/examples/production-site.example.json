@@ -4,7 +4,6 @@
   "image": "registry.example.test/ml/runtime@sha256:REPLACE_WITH_MANIFEST_DIGEST",
   "revision": "REPLACE_WITH_SOURCE_COMMIT",
   "tracking_uri": "https://tracking.example.test:8443/mlflow",
-  "mongo_database": "example-identity",
   "storage": {
     "claim": "ml-runtime",
     "class": "REPLACE_WITH_CSI_STORAGE_CLASS",
@@ -159,14 +158,6 @@
       ],
       "ports": [
         6379
-      ]
-    },
-    "mongo": {
-      "cidrs": [
-        "192.0.2.4/32"
-      ],
-      "ports": [
-        27017
       ]
     },
     "mlflow": {

@@ -82,7 +82,7 @@ docker compose --env-file .env.ml -f compose.ml.yaml up --build -d
 
 `create_ml_env.py` generates private credentials for this local reference stack and refuses to overwrite an existing file. It is not production secrets provisioning. This Compose file explicitly uses the built-in `http://mlflow:5000` endpoint and `dev` mode; adding an external URI to `.env.ml` alone does not replace those service settings or dependencies.
 
-Management is at `http://127.0.0.1:8000`; prediction ingress is at `http://127.0.0.1:8001`. Roles include management, relay, training supervisor and controller, backed by PostgreSQL, RabbitMQ quorum queues, Redis, Mongo Identity, MLflow and MinIO. MLflow has its own metadata database. An explicit one-shot service applies migrations.
+Management is at `http://127.0.0.1:8000`; prediction ingress is at `http://127.0.0.1:8001`. Roles include management, relay, training supervisor and controller, backed by PostgreSQL, RabbitMQ quorum queues, Redis, PostgreSQL Identity, MLflow and MinIO. MLflow has its own metadata database. An explicit one-shot service applies migrations.
 
 The local/VM controller starts a separate serving process for each generation; the reference ingress shares its network namespace in Compose. The standalone `serving` Docker target also accepts a controller-delivered DeploymentSpec and externally supplied expected digest. Qualify the target release image, source identity and complete Backend path with the applicable acceptance procedure.
 
@@ -104,14 +104,21 @@ This starts Management, Relay, Supervisor, Controller, Gateway and Ingestion Wor
 Provision an operator explicitly; startup never creates accounts:
 
 ```sh
-docker compose --env-file .env.ml -f compose.ml.yaml exec management \
-  python manage.py create-admin --tenant-id demo --username mladmin \
+export APP_IDENTITY_DATABASE_URL="$(python -c '
+from pathlib import Path
+from bootstrap.init_files import env_values
+from scripts.create_ml_env import operator_identity_url
+print(operator_identity_url(env_values(Path(".env.ml").read_text())))
+')"
+docker compose --env-file .env.ml -f compose.ml.yaml run --rm --no-deps \
+  -e APP_IDENTITY_DATABASE_URL management python manage.py create-admin --tenant-id demo --username mladmin \
   --permission ml.train --permission ml.cancel --permission ml.model.read \
   --permission ml.model.approve --permission ml.deploy --permission ml.predict \
   --permission ml.jobs.read_all --permission ml.operate
+unset APP_IDENTITY_DATABASE_URL
 ```
 
-The command prompts for a password. Template permissions use dots; ML identity adapters map them to the explicit public `ml:...` scopes. Configure separate scientist, reviewer, deployment and prediction accounts as needed. Authenticate at `POST /api/v1/identity/login` and send the bearer token to ML endpoints.
+The command prompts for a password. Review the [Identity cutover procedure](docs/deployment/postgresql-identity-cutover.md) before upgrading an existing volume. Template permissions use dots; ML identity adapters map them to the explicit public `ml:...` scopes. Configure separate scientist, reviewer, deployment and prediction accounts as needed. Authenticate at `POST /api/v1/identity/login` and send the bearer token to ML endpoints.
 
 Submit `POST /api/v1/training/jobs` with an `Idempotency-Key` and this body:
 

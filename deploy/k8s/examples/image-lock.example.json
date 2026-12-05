@@ -6,6 +6,5 @@
   "postgres:17": "docker.io/library/postgres@sha256:REPLACE_WITH_CRI_MANIFEST_DIGEST",
   "rabbitmq:4.4-management": "docker.io/library/rabbitmq@sha256:REPLACE_WITH_CRI_MANIFEST_DIGEST",
   "redis:7": "docker.io/library/redis@sha256:REPLACE_WITH_CRI_MANIFEST_DIGEST",
-  "mongo:7": "docker.io/library/mongo@sha256:REPLACE_WITH_CRI_MANIFEST_DIGEST",
   "nginx:1.28-alpine": "docker.io/library/nginx@sha256:REPLACE_WITH_CRI_MANIFEST_DIGEST"
 }

@@ -841,3 +841,153 @@ async def test_postgres_role_timeouts_connection_loss_and_recovery(postgres, cap
             await asyncio.gather(waiting, return_exceptions=True)
         await resource.aclose()
         admin.dispose()
+
+
+async def test_postgres_runtime_management_gateway_and_operator_without_mongo(
+    postgres,
+    monkeypatch,
+    tmp_path,
+):
+    from fastapi.testclient import TestClient
+
+    from bootstrap.ml_api import create_app as management_app
+    from bootstrap.ml_gateway import create_app as gateway_app
+    from manage import create_admin
+
+    command.upgrade(migration(postgres.owner), "head")
+    postgres.grant_roles()
+    owner = sa.create_engine(postgres.owner, hide_parameters=True)
+    try:
+        with owner.begin() as connection:
+            name = connection.dialect.identifier_preparer.quote_identifier(
+                postgres.logins["control"].username
+            )
+            connection.exec_driver_sql(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {name}")
+    finally:
+        owner.dispose()
+
+    def set_identity(role):
+        monkeypatch.setenv(
+            "APP_IDENTITY_DATABASE_URL", postgres.logins[role].render_as_string(hide_password=False)
+        )
+
+    monkeypatch.setenv("APP_IDENTITY_ENABLED", "true")
+    monkeypatch.setenv("APP_TASK_BACKEND", "disabled")
+    monkeypatch.setenv("APP_JWT_SECRET", SECRET)
+    monkeypatch.setenv("APP_MONGO_ENABLED", "true")
+    monkeypatch.setenv("APP_MONGO_URI", "mongodb://127.0.0.1:1")
+    monkeypatch.setenv(
+        "ML_DATABASE_URL", postgres.logins["control"].render_as_string(hide_password=False)
+    )
+    monkeypatch.setenv("ML_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("ML_DATASET_ROOT", str(tmp_path / "datasets"))
+    monkeypatch.setenv("ML_EXECUTION_ROOT", str(tmp_path / "executions"))
+
+    set_identity("operator")
+    await create_admin(
+        "runtime-test",
+        "SqlOperator",
+        "synthetic-password",
+        additional_permissions=frozenset({"ml.predict"}),
+    )
+    set_identity("management")
+    with TestClient(management_app()) as management:
+        assert management.get("/health/ready").json() == {"ready": True}
+        assert "mongodb" not in management.app.state.runtime.resources
+        response = management.post(
+            "/api/v1/identity/login",
+            json={
+                "tenant_id": "runtime-test",
+                "username": "SqlOperator",
+                "password": "synthetic-password",
+            },
+        )
+        assert response.status_code == 200
+        headers = {"Authorization": "Bearer " + response.json()["access_token"]}
+        assert (
+            management.get("/api/v1/identity/me", headers=headers).json()["username"]
+            == "sqloperator"
+        )
+
+        set_identity("gateway")
+        with TestClient(gateway_app()) as gateway:
+            assert gateway.get("/health/ready").json() == {"ready": True}
+            assert gateway.get("/api/v1/prediction/endpoints", headers=headers).status_code == 200
+            assert management.post("/api/v1/identity/logout", headers=headers).status_code == 204
+            assert gateway.get("/api/v1/prediction/endpoints", headers=headers).status_code == 401
+            assert management.get("/api/v1/identity/me", headers=headers).status_code == 401
+
+
+def test_postgres_cutover_validates_preserves_and_repeats_account_import(postgres, tmp_path):
+    from bson.json_util import dumps
+
+    from scripts.import_identity_accounts import accounts, import_accounts
+
+    command.upgrade(migration(postgres.owner), "head")
+    postgres.grant_roles()
+    path = tmp_path / "private-accounts.json"
+    row = {
+        "_id": "a" * 32,
+        "tenant_id": "fixture",
+        "username": "CaseThing",
+        "active": True,
+        "password_hash": "synthetic-original-hash",
+        "permissions": ["ml.train", "ml.predict", "ml.train"],
+        "created_at": NOW.replace(microsecond=123000),
+    }
+    path.write_text(dumps([row, {**row, "_id": "b" * 32, "username": "CASETHING"}]))
+    path.chmod(0o600)
+    with pytest.raises(ValueError, match="normalized username"):
+        accounts(path)
+    path.write_text(dumps([row]))
+    rows = accounts(path)
+    resource = IdentitySQL(postgres.logins["management"], role="management")
+    try:
+        assert import_accounts(resource, rows, apply=False) == 1
+        with resource.transaction() as connection:
+            assert connection.execute(sa.select(users)).all() == []
+        assert import_accounts(resource, rows, apply=True) == 1
+        assert import_accounts(resource, rows, apply=True) == 1
+        with resource.transaction() as connection:
+            account = connection.execute(sa.select(users)).one()
+            assert account.user_id == row["_id"]
+            assert account.username == "casething"
+            assert account.password_hash == row["password_hash"]
+            assert account.permissions == ["ml.predict", "ml.train"]
+        with pytest.raises(ValueError, match="differ"):
+            import_accounts(resource, [{**rows[0], "active": False}], apply=True)
+        with resource.transaction() as connection:
+            assert connection.scalar(sa.select(users.c.active)) is True
+    finally:
+        resource.close()
+
+
+async def test_management_cleanup_waits_one_interval_per_batch(monkeypatch):
+    from types import SimpleNamespace
+
+    from bootstrap import identity
+
+    ticks = []
+    runs = []
+    stopped = asyncio.Event()
+
+    async def sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) == 3:
+            stopped.set()
+            await asyncio.Future()
+
+    async def cleanup(now):
+        runs.append(now)
+        if len(runs) == 1:
+            raise IdentityUnavailable("synthetic storage failure")
+
+    monkeypatch.setattr(identity, "asyncio", SimpleNamespace(sleep=sleep))
+    task = asyncio.create_task(identity._cleanup(SimpleNamespace(cleanup_expired=cleanup)))
+    try:
+        await asyncio.wait_for(stopped.wait(), 1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert ticks == [300, 300, 300]
+    assert len(runs) == 2 and all(value.tzinfo is UTC for value in runs)

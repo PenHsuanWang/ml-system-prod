@@ -58,7 +58,12 @@ spec:
           capabilities:
             drop:
             - ALL
+        envFrom:
+        - secretRef:
+            name: ml-postgres-roles
         env:
+        - name: ML_DB_ENROLL_SQL
+          value: /docker-entrypoint-initdb.d/enroll.input
         - name: POSTGRES_USER
           value: ml
         - name: POSTGRES_PASSWORD
@@ -80,6 +85,8 @@ spec:
           exec:
             command:
             - pg_isready
+            - -h
+            - 127.0.0.1
             - -U
             - ml
             - -d

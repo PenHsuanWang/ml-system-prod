@@ -90,8 +90,8 @@ def test_real_management_factory_links_to_existing_identity_without_showing_admi
     config = Settings(
         _env_file=None,
         task_backend="disabled",
-        mongo_enabled=True,
         identity_enabled=True,
+        identity_database_url="postgresql+psycopg://identity@fixture/ml",
         jwt_secret="synthetic-secret-for-isolated-platform-tests",
     )
     monkeypatch.setattr("bootstrap.config.load_settings", lambda: config)

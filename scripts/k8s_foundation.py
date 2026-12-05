@@ -25,7 +25,6 @@ IMAGES = (
     "postgres:17",
     "rabbitmq:4.4-management",
     "redis:7",
-    "mongo:7",
     "nginx:1.28-alpine",
 )
 
@@ -38,6 +37,29 @@ def private_write(path: Path, data: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(data)
+
+
+POSTGRES_ENROLLMENT_FILES = {
+    "15-ml-identity.sh": ROOT / "deploy/ml-compose-postgres.sh",
+    "enroll.input": ROOT / "deploy/ml-compose-postgres.sql",
+}
+
+
+def mount_fixture_operator_identity(pod, container):
+    """Project enrollment credentials only into the disposable operator Pod."""
+    pod["volumes"].append(
+        {
+            "name": "identity-operator",
+            "secret": {"secretName": "ml-identity-operator", "defaultMode": 288},
+        }
+    )
+    container["volumeMounts"].append(
+        {
+            "name": "identity-operator",
+            "mountPath": "/run/identity-operator",
+            "readOnly": True,
+        }
+    )
 
 
 def image_overrides(images: dict[str, str]) -> list[dict[str, str]]:
@@ -148,7 +170,6 @@ def prepare(
         for key in (
             "postgres",
             "rabbit",
-            "mongo",
             "redis",
             "minio",
             "writer",
@@ -157,26 +178,45 @@ def prepare(
             "flask",
         )
     }
-    database = f"postgresql+psycopg://ml:{values['postgres']}@postgres:5432/ml"
+    db_roles = {
+        "ml_db_migrator": "ML_DB_MIGRATOR_PASSWORD",
+        "ml_db_runtime": "ML_DB_RUNTIME_PASSWORD",
+        **{
+            f"ml_identity_{role}": f"ML_IDENTITY_{role.upper()}_PASSWORD"
+            for role in ("management", "operator", "gateway", "serving", "builder")
+        },
+    }
+    enrolled = {setting: secrets.token_hex(24) for setting in db_roles.values()}
+
+    def postgres(login: str) -> str:
+        return f"postgresql+psycopg://{login}:{enrolled[db_roles[login]]}@postgres:5432/ml"
+
+    database = postgres("ml_db_runtime")
     connection = {
         "ML_DATABASE_URL": database,
         "ML_RABBITMQ_URL": f"amqp://ml:{values['rabbit']}@rabbitmq:5672/",
         "ML_REDIS_URL": f"redis://:{values['redis']}@redis:6379/0",
-        "APP_MONGO_URI": f"mongodb://ml:{values['mongo']}@mongodb:27017/backend?authSource=admin",
         "APP_JWT_SECRET": values["jwt"],
     }
     fields = {
         "migrate": ["ML_DATABASE_URL"],
-        "management": ["ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"],
+        "management": ["ML_DATABASE_URL", "APP_JWT_SECRET"],
         "relay": ["ML_DATABASE_URL", "ML_RABBITMQ_URL"],
         "supervisor": ["ML_DATABASE_URL", "ML_RABBITMQ_URL", "ML_REDIS_URL"],
-        "control": ["ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"],
-        "gateway": ["ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"],
+        "control": ["ML_DATABASE_URL"],
+        "gateway": ["ML_DATABASE_URL", "APP_JWT_SECRET"],
         "ingestion-worker": ["ML_DATABASE_URL"],
     }
     generators = []
     for role in ROLES:
         config = {key: connection[key] for key in fields[role]}
+        if role == "migrate":
+            config["ML_DATABASE_URL"] = postgres("ml_db_migrator")
+        if role in {"management", "gateway"}:
+            config["APP_IDENTITY_DATABASE_URL"] = postgres(f"ml_identity_{role}")
+        if role == "control" and not serving_runtime:
+            config["ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"] = postgres("ml_identity_serving")
+            config["APP_JWT_SECRET"] = values["jwt"]
         if role in {"supervisor", "control"}:
             config.update(
                 MLFLOW_TRACKING_USERNAME="foundation-writer",
@@ -192,37 +232,26 @@ def prepare(
             {"name": "ml-runtime-" + role, "files": ["runtime.json=" + role + ".json"]}
         )
     if acceptance:
-        password = secrets.token_hex(24)
         private_write(
             directory / (DATASET_BUILD_ROLE + ".json"),
             json.dumps(
                 {
                     "ML_DATABASE_URL": database,
-                    "APP_MONGO_URI": (
-                        f"mongodb://dataset-build:{password}@mongodb:27017/backend?authSource=backend"
-                    ),
+                    "APP_IDENTITY_DATABASE_URL": postgres("ml_identity_builder"),
                 }
             ),
         )
-        # The Mongo entrypoint runs this during fresh disposable volume initialization.
-        private_write(
-            directory / "dataset-build-identity.js",
-            'const identity = db.getSiblingDB("backend");\n'
-            'identity.createRole({role:"datasetBuildLookup", roles:[], privileges:[{'
-            'resource:{db:"backend",collection:"identity_users"},actions:["find"]}]});\n'
-            'identity.createUser({user:"dataset-build", pwd:'
-            + json.dumps(password)
-            + ', roles:[{role:"datasetBuildLookup",db:"backend"}]});\n',
-        )
-        generators += [
+        generators.append(
             {
                 "name": "ml-runtime-" + DATASET_BUILD_ROLE,
                 "files": ["runtime.json=" + DATASET_BUILD_ROLE + ".json"],
-            },
-            {"name": "ml-dataset-build-identity-init", "files": ["dataset-build-identity.js"]},
-        ]
+            }
+        )
     if serving_runtime:
-        serving = {key: connection[key] for key in ("APP_MONGO_URI", "APP_JWT_SECRET")}
+        serving = {
+            "APP_IDENTITY_DATABASE_URL": postgres("ml_identity_serving"),
+            "APP_JWT_SECRET": values["jwt"],
+        }
         serving.update(
             ML_SERVING_MLFLOW_USERNAME="foundation-reader",
             ML_SERVING_MLFLOW_PASSWORD=values["reader"],
@@ -236,7 +265,6 @@ def prepare(
             for key, value in {
                 "POSTGRES_PASSWORD": values["postgres"],
                 "RABBITMQ_DEFAULT_PASS": values["rabbit"],
-                "MONGO_INITDB_ROOT_PASSWORD": values["mongo"],
                 "MINIO_ROOT_PASSWORD": values["minio"],
                 "MLFLOW_BACKEND_STORE_URI": f"postgresql+psycopg://ml:{values['postgres']}@postgres:5432/mlflow",
                 "AWS_ACCESS_KEY_ID": "ml-artifacts",
@@ -254,8 +282,25 @@ def prepare(
         f"admin_username = foundation-writer\nadmin_password = {values['writer']}\n"
         "authorization_function = mlflow.server.auth:authenticate_request_basic_auth\n",
     )
+    private_write(
+        directory / "postgres-roles.env",
+        "".join(f"{key}={value}\n" for key, value in enrolled.items()),
+    )
+    private_write(
+        directory / "operator.json",
+        json.dumps(
+            {
+                "APP_IDENTITY_DATABASE_URL": postgres("ml_identity_operator"),
+                "APP_JWT_SECRET": values["jwt"],
+            }
+        ),
+    )
+    for target, source in POSTGRES_ENROLLMENT_FILES.items():
+        private_write(directory / target, source.read_text())
     generators += [
         {"name": "ml-infra", "envs": ["infra.env"]},
+        {"name": "ml-postgres-roles", "envs": ["postgres-roles.env"]},
+        {"name": "ml-identity-operator", "files": ["runtime.json=operator.json"]},
         {"name": "ml-redis", "files": ["redis.conf"]},
         {"name": "mlflow-auth", "files": ["basic_auth.ini"]},
         {"name": "mlflow-tls", "type": "kubernetes.io/tls", "files": ["tls.crt", "tls.key"]},
@@ -343,6 +388,11 @@ def prepare(
         "configMapGenerator": [
             {"name": "mlflow-ca", "files": ["ca.crt"]},
             {
+                "name": "postgres-init",
+                "behavior": "merge",
+                "files": ["15-ml-identity.sh", "enroll.input"],
+            },
+            {
                 "name": "ml-runtime",
                 "behavior": "merge",
                 "literals": [
@@ -362,12 +412,12 @@ def prepare(
             }
         ]
     if serving_runtime:
-        config["configMapGenerator"][1]["literals"].append("ML_SERVING_NAMESPACE=" + namespace)
-        config["configMapGenerator"][1]["literals"].append(
+        config["configMapGenerator"][2]["literals"].append("ML_SERVING_NAMESPACE=" + namespace)
+        config["configMapGenerator"][2]["literals"].append(
             "ML_SERVING_IMAGE_REPOSITORY=" + images["ml-system-runtime:unconfigured"].split("@")[0]
         )
     if training_runtime:
-        config["configMapGenerator"][1]["literals"].append("ML_TRAINING_NAMESPACE=" + namespace)
+        config["configMapGenerator"][2]["literals"].append("ML_TRAINING_NAMESPACE=" + namespace)
     private_write(directory / "kustomization.yaml", yaml.safe_dump(config, sort_keys=False))
     private_write(directory / "image-lock.json", json.dumps(images, indent=2) + "\n")
     print("Private Minikube overlay prepared (credentials omitted)")
@@ -430,7 +480,7 @@ def deploy(directory: Path, namespace: str = NAMESPACE) -> None:
             runtime.append(document)
     apply("common", common)
     apply("infrastructure", infrastructure)
-    for name in ("postgres", "rabbitmq", "redis", "mongodb", "minio", "mlflow"):
+    for name in ("postgres", "rabbitmq", "redis", "minio", "mlflow"):
         run([*kubectl, "rollout", "status", "deployment/" + name, "--timeout=300s"])
     run([*kubectl, "wait", "--for=condition=complete", "job/minio-init", "--timeout=180s"])
     apply("migration", migration)

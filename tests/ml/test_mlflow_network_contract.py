@@ -30,7 +30,7 @@ from bootstrap.ml_wiring import build_components
 from src.infrastructure.mlflow.environment import AUTH_KEYS, NETWORK_KEYS
 from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
-from tests.ml.serving_fixture import disposable_mongo_uri
+from tests.ml.serving_fixture import disposable_sql_urls
 from tests.ml.test_mlflow_recovery import predict_with_tracking_outage
 
 HOST = "mlflow.fixture.invalid"
@@ -100,7 +100,7 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
         if required:
             pytest.fail("The proxy fixture needs a disposable HTTP MLflow backend")
         pytest.skip("Requires disposable HTTP MLflow")
-    disposable_mongo_uri(required=required)
+    disposable_sql_urls(required=required)
 
     connections = []
     non_tracking_loopback = []

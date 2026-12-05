@@ -12,6 +12,9 @@ class Identity:
     def __init__(self, actor):
         self.actor = actor
 
+    async def ready(self):
+        return True
+
     async def resolve(self, token):
         return self.actor if token == "owner" else replace(self.actor, tenant_id="other")
 

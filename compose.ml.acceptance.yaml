@@ -1,6 +1,9 @@
 # Always use a disposable project and a separate execution directory.
 # Start runtime roles first, then run the one-shot acceptance service.
 services:
+  postgres:
+    environment:
+      ML_ACCEPTANCE_SQL_PASSWORD: ${ML_ACCEPTANCE_SQL_PASSWORD:?}
   migrate:
     volumes: ["${ML_ACCEPTANCE_VAR_DIR:?set isolated ML_ACCEPTANCE_VAR_DIR}:/app/var"]
   management:
@@ -26,7 +29,7 @@ services:
     security_opt: [no-new-privileges:true]
     volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
     environment:
-      ML_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?}@postgres:5432/ml
+      ML_DATABASE_URL: postgresql+psycopg://ml_db_runtime:${ML_DB_RUNTIME_PASSWORD:?}@postgres:5432/ml
       ML_TRACKER_BACKEND: mlflow
       ML_TRACKING_URI: http://mlflow:5000
       ML_ARTIFACT_ROOT: /app/var/artifacts
@@ -35,7 +38,7 @@ services:
       ML_EBM_E2E_REPORT: /app/var/acceptance/ebm-e2e.json
       ML_E2E_SOURCE_COMMIT: ${ML_E2E_SOURCE_COMMIT:-unqualified}
       ML_EBM_QUALITY_POLICY_JSON: '{"policy_version":"engineering-test-only-v1","max_anchor_loss":1000000.0,"minimum_lot_correlation":-1.0,"minimum_lots":2}'
-      ML_TEST_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?}@postgres:5432/ml
+      ML_TEST_DATABASE_URL: postgresql+psycopg://ml_acceptance_fixture:${ML_ACCEPTANCE_SQL_PASSWORD:?}@postgres:5432/ml_acceptance
       ML_TEST_AMQP_URL: amqp://ml:${ML_MQ_PASSWORD:?}@rabbitmq:5672/
       ML_TEST_REDIS_URL: redis://redis:6379/1
       ML_TEST_MANAGEMENT_URL: http://management:8000
@@ -44,12 +47,13 @@ services:
       ML_TEST_TRACKING_RECOVERY_URI: http://mlflow:5000
       ML_TEST_TRACKING_RECOVERY_EVIDENCE: /app/var/acceptance/mlflow-recovery.json
       ML_REQUIRE_SERVING_RECOVERY: "1"
-      ML_TEST_SERVING_MONGO_URI: mongodb://root:${ML_MONGO_PASSWORD:?}@mongo:27017/?authSource=admin
       APP_TASK_BACKEND: disabled
-      APP_MONGO_ENABLED: "true"
+      APP_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_operator:${ML_IDENTITY_OPERATOR_PASSWORD:?}@postgres:5432/ml
+      ML_TEST_WRITER_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_management:${ML_IDENTITY_MANAGEMENT_PASSWORD:?}@postgres:5432/ml
+      ML_TEST_GATEWAY_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_gateway:${ML_IDENTITY_GATEWAY_PASSWORD:?}@postgres:5432/ml
+      ML_TEST_SERVING_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_serving:${ML_IDENTITY_SERVING_PASSWORD:?}@postgres:5432/ml
+      ML_TEST_BUILDER_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_builder:${ML_IDENTITY_BUILDER_PASSWORD:?}@postgres:5432/ml
       APP_IDENTITY_ENABLED: "true"
-      APP_MONGO_URI: mongodb://root:${ML_MONGO_PASSWORD:?}@mongo:27017/?authSource=admin
-      APP_MONGO_DATABASE: backend
       APP_JWT_SECRET: ${APP_JWT_SECRET:?}
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"

@@ -30,7 +30,7 @@ def test_c3_rendered_compose_contract_requires_shared_mounts_and_loopback_only(s
     assert safe["publications"] == {"frontend": 18080, "mlflow_readback": 18012}
     assert "dataset-build-worker" in safe["services"]
     assert "environment" not in json.dumps(safe)
-    assert stack.worker_password not in json.dumps(safe)
+    assert "mongo" not in safe["services"]
     raw = next(
         item
         for item in model["services"]["dataset-build-worker"]["volumes"]

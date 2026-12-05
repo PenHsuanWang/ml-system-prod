@@ -19,6 +19,8 @@ from typing import Any
 import httpx
 import yaml  # type: ignore[import-untyped]
 
+from bootstrap.init_files import env_values
+from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
 from scripts.fixtures.ebm_public_api import (
     GRANTS,
     REVIEW,
@@ -124,16 +126,12 @@ class Stack:
             for key, val in os.environ.items()
             if not key.startswith(("ML_", "MLFLOW_", "APP_", "COMPOSE_", "OTEL_", "C2_"))
         }
-        self.worker_password = secrets.token_hex(24)
         self.env.update(
             C2_RUNTIME_DIR=str(self.runtime),
             C2_MANAGEMENT_PORT=str(ports[0]),
             C2_GATEWAY_PORT=str(ports[1]),
             C2_MLFLOW_PORT=str(ports[2]),
             ML_INGESTION_INPUT_DIR=str(self.inbox),
-            ML_DATASET_BUILD_MONGO_URI=(
-                f"mongodb://c2lookup:{self.worker_password}@mongo:27017/backend?authSource=backend"
-            ),
             ML_EBM_QUALITY_POLICY_JSON=policy_fixture(),
             OTEL_EXPORTER_OTLP_ENDPOINT="",
         )
@@ -205,38 +203,7 @@ class Stack:
     def startup(self) -> None:
         self.command("IMAGE_BUILD", "build", *BUILD, seconds=1200)
         self.started = True
-        self.command(
-            "MONGO_START", "up", "-d", "--wait", "--wait-timeout", "90", "mongo", seconds=110
-        )
-        self.provision_lookup()
         self.start_backend()
-
-    def provision_lookup(self) -> None:
-        # Use the current disposable Mongo root identity inside its own container. The bounded
-        # JS is passed on stdin, keeping both passwords out of command lines and evidence.
-        javascript = f"""
-const admin = encodeURIComponent(process.env.MONGO_INITDB_ROOT_USERNAME);
-const secret = encodeURIComponent(process.env.MONGO_INITDB_ROOT_PASSWORD);
-const connection = new Mongo("mongodb://" + admin + ":" + secret + "@127.0.0.1:27017/admin");
-const identity = connection.getDB("backend");
-identity.createRole({{role: "c2IdentityLookup", privileges: [
-  {{resource: {{db: "backend", collection: "identity_users"}}, actions: ["find"]}}
-], roles: []}});
-identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
-  roles: [{{role: "c2IdentityLookup", db: "backend"}}]}});
-"""
-        self.command(
-            "DATASET_BUILD_LOOKUP_SETUP",
-            "exec",
-            "-T",
-            "mongo",
-            "mongosh",
-            "--nodb",
-            "--quiet",
-            "--file",
-            "/dev/stdin",
-            data=javascript,
-        )
 
     def start_backend(self) -> None:
         self.command(
@@ -317,22 +284,28 @@ identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
 
     def admin(self, tenant: str, password: str, users: list[str]) -> None:
         permissions = sorted({permission for name in users for permission in GRANTS[name]})
-        self.command(
-            "TENANT_ADMIN_SETUP",
-            "exec",
-            "-T",
-            "management",
-            "python",
-            "manage.py",
-            "create-admin",
-            "--tenant-id",
-            tenant,
-            "--username",
-            "c2-admin",
-            "--password-stdin",
-            *(item for permission in permissions for item in ("--permission", permission)),
-            data=password + "\n",
+        self.env["APP_IDENTITY_DATABASE_URL"] = operator_identity_url(
+            env_values((self.work / ".env.ml").read_text())
         )
+        try:
+            self.command(
+                "TENANT_ADMIN_SETUP",
+                "run", "--rm", "--no-deps", "-T",
+                "-e", "APP_IDENTITY_DATABASE_URL",
+                "management",
+                "python",
+                "manage.py",
+                "create-admin",
+                "--tenant-id",
+                tenant,
+                "--username",
+                "c2-admin",
+                "--password-stdin",
+                *(item for permission in permissions for item in ("--permission", permission)),
+                data=password + "\n",
+            )
+        finally:
+            self.env.pop("APP_IDENTITY_DATABASE_URL")
 
     def register_source(self, tenant: str, role: str) -> dict[str, Any]:
         output = self.command(
@@ -371,6 +344,8 @@ identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
         return object_json(json.loads(output))
 
     def publish_contract(self, binding: str, token: str) -> dict[str, Any]:
+        identity = publisher_identity_environment(env_values((self.work / ".env.ml").read_text()))
+
         token_path = self.runtime / ".c2-token"
         review_path = self.runtime / ".c2-review.json"
         try:
@@ -378,11 +353,12 @@ identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
                 stream.write(token + "\n")
             with review_path.open("x", encoding="utf-8") as stream:
                 json.dump(REVIEW, stream)
+            self.env.update(identity)
             result = self.command(
                 "TECHNICAL_PUBLICATION",
-                "exec",
-                "-T",
-                "control",
+                "run", "--rm", "--no-deps", "-T",
+                "-e", "APP_IDENTITY_DATABASE_URL", "-e", "APP_JWT_SECRET",
+                "supervisor",
                 "python",
                 "-m",
                 "bootstrap.prediction_contract_cli",
@@ -396,6 +372,8 @@ identity.createUser({{user: "c2lookup", pwd: {json.dumps(self.worker_password)},
             )
             return object_json(json.loads(result))
         finally:
+            for key in identity:
+                self.env.pop(key, None)
             token_path.unlink(missing_ok=True)
             review_path.unlink(missing_ok=True)
 

@@ -8,7 +8,17 @@ services:
       POSTGRES_DB: ml
       POSTGRES_USER: ml
       POSTGRES_PASSWORD: ${ML_DB_PASSWORD:?set local database password}
-    volumes: [app-db:/var/lib/postgresql/data]
+      ML_DB_MIGRATOR_PASSWORD: ${ML_DB_MIGRATOR_PASSWORD:?}
+      ML_DB_RUNTIME_PASSWORD: ${ML_DB_RUNTIME_PASSWORD:?}
+      ML_IDENTITY_MANAGEMENT_PASSWORD: ${ML_IDENTITY_MANAGEMENT_PASSWORD:?}
+      ML_IDENTITY_OPERATOR_PASSWORD: ${ML_IDENTITY_OPERATOR_PASSWORD:?}
+      ML_IDENTITY_GATEWAY_PASSWORD: ${ML_IDENTITY_GATEWAY_PASSWORD:?}
+      ML_IDENTITY_SERVING_PASSWORD: ${ML_IDENTITY_SERVING_PASSWORD:?}
+      ML_IDENTITY_BUILDER_PASSWORD: ${ML_IDENTITY_BUILDER_PASSWORD:?}
+    volumes:
+      - app-db:/var/lib/postgresql/data
+      - ./deploy/ml-compose-postgres.sh:/docker-entrypoint-initdb.d/15-ml-identity.sh:ro
+      - ./deploy/ml-compose-postgres.sql:/run/ml-db-enrollment/enroll.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U ml -d ml -w -Atqc "SELECT 1"']
       interval: 5s
@@ -29,23 +39,6 @@ services:
       timeout: 10s
       retries: 20
     restart: unless-stopped
-  mongo:
-    image: mongo:7
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: root
-      MONGO_INITDB_ROOT_PASSWORD: ${ML_MONGO_PASSWORD:?set local Mongo admin password}
-      MONGO_INITDB_DATABASE: ${APP_MONGO_DATABASE:?set Identity database}
-      ML_MONGO_APP_PASSWORD: ${ML_MONGO_APP_PASSWORD:?set local Identity account password}
-      ML_MONGO_LOOKUP_PASSWORD: ${ML_MONGO_LOOKUP_PASSWORD:?set local Dataset Build lookup password}
-    volumes:
-      - identity-db:/data/db
-      - ./scripts/fixtures/hybrid-identity.js:/docker-entrypoint-initdb.d/10-identity.js:ro
-    healthcheck:
-      test: [CMD, mongosh, --host, mongo, --quiet, --eval, 'quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)']
-      interval: 5s
-      timeout: 5s
-      retries: 20
-    restart: unless-stopped
   redis:
     image: redis:7
     environment:
@@ -59,6 +52,7 @@ services:
       retries: 20
     restart: unless-stopped
   migrate:
+    command: [sh, /app/deploy/ml-compose-migrate.sh]
     depends_on:
       postgres: {condition: service_healthy}
   management:
@@ -66,8 +60,6 @@ services:
     build: !reset null
     ports: !reset []
     command: [uvicorn, "bootstrap.ml_api:create_app", --factory, --host, 0.0.0.0, --port, "8000", --root-path, /mgmt, --limit-concurrency, "${ML_API_CONCURRENCY:?}"]
-    depends_on:
-      mongo: {condition: service_healthy}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
       interval: 5s
@@ -82,10 +74,8 @@ services:
       redis: {condition: service_healthy}
   control:
     ports: !reset []
-    depends_on:
-      mongo: {condition: service_healthy}
     environment:
-      NO_PROXY: "postgres,rabbitmq,mongo,redis,management,control,localhost,127.0.0.1,${ML_EXTERNAL_NO_PROXY:-}"
+      NO_PROXY: "postgres,rabbitmq,redis,management,control,localhost,127.0.0.1,${ML_EXTERNAL_NO_PROXY:-}"
   gateway:
     environment:
       ML_GATEWAY_IDENTITY_PREFIX: /mgmt/api/v1/identity
@@ -110,7 +100,6 @@ services:
       ML_TRACKER_BACKEND: mlflow
       ML_IMAGE_DIGEST: ${ML_IMAGE_DIGEST:?}
       ML_CODE_REVISION: ${ML_CODE_REVISION:?}
-      APP_MONGO_DATABASE: ${APP_MONGO_DATABASE:?}
       ML_ARTIFACT_ROOT: /app/var/artifacts
       ML_DATASET_ROOT: /app/var/datasets
       ML_EXECUTION_ROOT: /app/var/executions
@@ -134,7 +123,6 @@ services:
         bind: {create_host_path: false}
     depends_on:
       migrate: {condition: service_completed_successfully}
-      mongo: {condition: service_healthy}
     healthcheck:
       test: [CMD, python, -m, bootstrap.deployment_entrypoint, python, -m, bootstrap.dataset_build_worker, --health]
       interval: 15s
@@ -209,5 +197,4 @@ secrets:
 volumes:
   app-db:
   broker:
-  identity-db:
   cache:

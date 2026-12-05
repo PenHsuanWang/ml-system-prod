@@ -487,10 +487,10 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
     from tests.ml.serving_fixture import (
         authenticated_gateway,
         await_condition,
-        disposable_mongo_uri,
+        disposable_sql_urls,
     )
 
-    disposable_mongo_uri()
+    disposable_sql_urls()
     settings, repo = components.settings, components.deployments
     proxy_environment = {
         "HTTP_PROXY": "http://127.0.0.1:1",

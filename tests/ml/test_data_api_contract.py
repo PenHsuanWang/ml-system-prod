@@ -141,8 +141,8 @@ def test_prb_openapi_preserves_operation_ids_reuses_dtos_and_hardens_errors(comp
     config = Settings(
         _env_file=None,
         task_backend="disabled",
-        mongo_enabled=True,
         identity_enabled=True,
+        identity_database_url="postgresql+psycopg://identity@fixture/ml",
         jwt_secret="synthetic-secret-for-prb-openapi-contract",
     )
     fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=SimpleNamespace())
@@ -305,8 +305,8 @@ async def test_optional_capability_mounting_and_unconfigured_source_management(c
     config = Settings(
         _env_file=None,
         task_backend="disabled",
-        mongo_enabled=True,
         identity_enabled=True,
+        identity_database_url="postgresql+psycopg://identity@fixture/ml",
         jwt_secret=SECRET,
     )
     no_mongo = Settings(

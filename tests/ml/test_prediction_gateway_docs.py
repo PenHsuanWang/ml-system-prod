@@ -189,6 +189,10 @@ def gateway_runtime():
                     response.status_code, content=response.content, headers=response.headers
                 )
 
+            async def identity_ready():
+                dependency_ready()
+                return True
+
             app = create_app(
                 components=SimpleNamespace(
                     database=SimpleNamespace(ready=dependency_ready),
@@ -196,7 +200,7 @@ def gateway_runtime():
                 ),
                 identity=SimpleNamespace(
                     resolve=resolve,
-                    client=SimpleNamespace(admin=SimpleNamespace(command=dependency_ready)),
+                    ready=identity_ready,
                 ),
                 resolver=SimpleNamespace(resolve=lambda _: "http://synthetic-runtime"),
                 transport=httpx.MockTransport(handle),

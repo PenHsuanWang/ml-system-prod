@@ -47,7 +47,7 @@ jobs:
           from contextlib import ExitStack, asynccontextmanager
           from pathlib import Path
           from types import SimpleNamespace
-          from unittest.mock import patch
+          from unittest.mock import AsyncMock, Mock, patch
           import uvicorn
           import server as server_mod
           from bootstrap.components import ModuleDefinition, ModuleExports
@@ -60,6 +60,7 @@ jobs:
           from src.application.identity.service import IdentityService
           from src.config.settings import Settings
           from src.domain.ml import Actor
+          from src.infrastructure.persistence.identity_sql import IdentitySQL
           from src.infrastructure.persistence.ml_database import metadata
           from src.infrastructure.security import JwtTokenCodec
           from tests.ml.test_api import Identity
@@ -99,8 +100,8 @@ jobs:
               config = Settings(
                   _env_file=None,
                   task_backend="disabled",
-                  mongo_enabled=True,
                   identity_enabled=True,
+                  identity_database_url="postgresql+psycopg://identity@fixture/ml",
                   jwt_secret=SECRET,
               )
               no_mongo = Settings(
@@ -108,7 +109,10 @@ jobs:
               )
               real_open = server_mod.open_resources
               async def open_without_mongo(res_stack, _cfg):
-                  return await real_open(res_stack, no_mongo)
+                  resources = await real_open(res_stack, no_mongo)
+                  identity = Mock(spec=IdentitySQL)
+                  identity.run = AsyncMock(return_value=True)
+                  return {**resources, "identity-sql": identity}
               fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=SimpleNamespace())
               stack.enter_context(patch("server.open_resources", side_effect=open_without_mongo))
               with (
@@ -233,7 +237,7 @@ jobs:
           from contextlib import ExitStack, asynccontextmanager
           from pathlib import Path
           from types import SimpleNamespace
-          from unittest.mock import patch
+          from unittest.mock import AsyncMock, Mock, patch
           import httpx
           import uvicorn
           import server as server_mod
@@ -247,6 +251,7 @@ jobs:
           from src.application.identity.service import IdentityService
           from src.config.settings import Settings
           from src.domain.ml import Actor
+          from src.infrastructure.persistence.identity_sql import IdentitySQL
           from src.infrastructure.persistence.ml_database import metadata
           from src.infrastructure.security import JwtTokenCodec
           from tests.ml.test_api import Identity
@@ -295,8 +300,8 @@ jobs:
               config = Settings(
                   _env_file=None,
                   task_backend="disabled",
-                  mongo_enabled=True,
                   identity_enabled=True,
+                  identity_database_url="postgresql+psycopg://identity@fixture/ml",
                   jwt_secret=SECRET,
               )
               no_mongo = Settings(
@@ -304,7 +309,10 @@ jobs:
               )
               real_open = server_mod.open_resources
               async def open_without_mongo(res_stack, _cfg):
-                  return await real_open(res_stack, no_mongo)
+                  resources = await real_open(res_stack, no_mongo)
+                  identity = Mock(spec=IdentitySQL)
+                  identity.run = AsyncMock(return_value=True)
+                  return {**resources, "identity-sql": identity}
               fake_ingress = SimpleNamespace(service=SimpleNamespace(), source_management=SimpleNamespace())
               stack.enter_context(patch("server.open_resources", side_effect=open_without_mongo))
               with (

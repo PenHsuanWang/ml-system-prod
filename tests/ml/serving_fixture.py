@@ -1,5 +1,6 @@
-"""Disposable MongoDB identity and the real TCP Gateway shared by Serving qualifications."""
+"""Disposable SQL Identity and the real TCP Gateway shared by Serving qualifications."""
 
+import asyncio
 import os
 import secrets
 import socket
@@ -13,7 +14,10 @@ from uuid import uuid4
 import httpx
 import jwt
 import pytest
-from pymongo import MongoClient
+
+from src.domain.identity.models import Session
+from src.infrastructure.persistence.identity_schema import users
+from src.infrastructure.persistence.identity_sql import IdentitySQL, SQLIdentityRepository
 
 
 def await_condition(operation, seconds=25):
@@ -29,27 +33,27 @@ def await_condition(operation, seconds=25):
     pytest.fail("Disposable Serving recovery exceeded its test deadline")
 
 
-def disposable_mongo_uri(*, required=False):
-    uri = os.getenv("ML_TEST_SERVING_MONGO_URI")
-    if not uri:
-        message = (
-            "Set ML_TEST_SERVING_MONGO_URI to disposable MongoDB for authenticated TCP recovery"
-        )
+def disposable_sql_urls(*, required=False):
+    writer = os.getenv("ML_TEST_WRITER_IDENTITY_DATABASE_URL")
+    reader = os.getenv("ML_TEST_GATEWAY_IDENTITY_DATABASE_URL")
+    serving = os.getenv("ML_TEST_SERVING_IDENTITY_DATABASE_URL")
+    if not (writer and reader and serving):
+        message = "Set disposable Identity SQL writer, Gateway and Serving URLs for TCP recovery"
         if required or os.getenv("ML_REQUIRE_SERVING_RECOVERY") == "1":
             pytest.fail(message)
         pytest.skip(message)
-    return uri
+    return writer, reader, serving
 
 
 @contextmanager
 def authenticated_gateway(
     settings, actor, monkeypatch, tmp_path, *, required=False, environment=None
 ):
-    mongo_uri = disposable_mongo_uri(required=required)
-    mongo_name, secret = "recovery_" + uuid4().hex, secrets.token_hex(32)
+    writer, reader, serving = disposable_sql_urls(required=required)
+    secret, session_id = secrets.token_hex(32), uuid4().hex
+    user_id = uuid4().hex
     env = {
-        "APP_MONGO_URI": mongo_uri,
-        "APP_MONGO_DATABASE": mongo_name,
+        "APP_IDENTITY_DATABASE_URL": reader,
         "APP_JWT_SECRET": secret,
         "ML_DATABASE_URL": settings.database_url,
         "ML_ARTIFACT_ROOT": str(settings.artifact_root),
@@ -60,33 +64,34 @@ def authenticated_gateway(
         **(environment or {}),
     }
     gateway = None
-    mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
+    sql = IdentitySQL(writer, role="management")
+    repository = SQLIdentityRepository(sql)
     try:
         now = datetime.now(UTC)
         expires = now + timedelta(minutes=5)
-        mongo[mongo_name].identity_users.insert_one(
-            {
-                "_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "active": True,
-                "permissions": ["ml:predict"],
-            }
-        )
-        mongo[mongo_name].identity_sessions.insert_one(
-            {
-                "_id": "disposable-session",
-                "user_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "revoked": False,
-                "jti": "test-only",
-                "expires_at": expires,
-            }
+        with sql.transaction() as connection:
+            connection.execute(
+                users.insert().values(
+                    user_id=user_id,
+                    tenant_id=actor.tenant_id,
+                    username=user_id,
+                    active=True,
+                    password_hash="unusable-test-hash",
+                    permissions=["ml:predict"],
+                    created_at=now,
+                )
+            )
+        # These private test sessions are revoked during disposal.
+        asyncio.run(
+            repository.create_session(
+                Session(session_id, user_id, actor.tenant_id, "test-only", expires)
+            )
         )
         token = jwt.encode(
             {
-                "sub": actor.actor_id,
+                "sub": user_id,
                 "tenant": actor.tenant_id,
-                "session": "disposable-session",
+                "session": session_id,
                 "jti": "test-only",
                 "exp": expires,
                 "iat": now,
@@ -98,7 +103,12 @@ def authenticated_gateway(
         )
         with monkeypatch.context() as scoped:
             for key, value in env.items():
-                scoped.setenv(key, value)
+                if key != "APP_IDENTITY_DATABASE_URL":
+                    scoped.setenv(key, value)
+            scoped.delenv("APP_IDENTITY_DATABASE_URL", raising=False)
+            scoped.setenv("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", serving)
+            gateway_env = {**os.environ, "APP_IDENTITY_DATABASE_URL": reader}
+            gateway_env.pop("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", None)
             with socket.socket() as listener, (tmp_path / "gateway.log").open("wb") as log:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen()
@@ -116,6 +126,7 @@ def authenticated_gateway(
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     pass_fds=(listener.fileno(),),
+                    env=gateway_env,
                 )
             with httpx.Client(
                 base_url=f"http://127.0.0.1:{gateway_port}",
@@ -130,5 +141,7 @@ def authenticated_gateway(
             if gateway.poll() is None:
                 gateway.kill()
             gateway.wait(timeout=5)
-        mongo.drop_database(mongo_name)
-        mongo.close()
+        try:
+            asyncio.run(repository.revoke_session(actor.tenant_id, session_id))
+        finally:
+            sql.close()

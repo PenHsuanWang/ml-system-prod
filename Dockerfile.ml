@@ -5,6 +5,8 @@ COPY pyproject.toml README.md alembic.ini server.py worker.py manage.py ./
 COPY src ./src
 COPY bootstrap ./bootstrap
 COPY migrations ./migrations
+COPY --chmod=0644 deploy/identity-grants.sql deploy/ml-compose-migrate.sh deploy/ml-compose-runtime-grants.sql deploy/ml-compose-postgres.sh deploy/ml-compose-postgres.sql ./deploy/
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 # COPY preserves host modes. Package source must be readable by the non-root runtime.
 RUN chmod -R a+rX src bootstrap migrations && chmod a+r pyproject.toml README.md alembic.ini server.py worker.py manage.py \
     && pip install --no-cache-dir '.[observability]' && useradd --uid 10001 --create-home mlapp && mkdir -p var && chown mlapp:mlapp var
@@ -84,7 +86,7 @@ USER mlapp
 FROM python:3.12-slim AS serving
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-RUN pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir 'numpy>=1.26,<3' 'fastapi>=0.115,<1' 'uvicorn>=0.30,<1' 'pydantic>=2.8,<3' 'httpx>=0.27,<1' 'PyJWT[crypto]>=2.10,<3' 'pymongo>=4.13,<5' 'mlflow-skinny==3.6.0' 'opentelemetry-sdk>=1.28,<2' 'opentelemetry-exporter-otlp-proto-http>=1.28,<2'
+RUN pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir 'numpy>=1.26,<3' 'fastapi>=0.115,<1' 'uvicorn>=0.30,<1' 'pydantic>=2.8,<3' 'httpx>=0.27,<1' 'PyJWT[crypto]>=2.10,<3' 'SQLAlchemy>=2.0.44,<2.1' 'psycopg[binary]>=3.2,<4' 'mlflow-skinny==3.6.0' 'opentelemetry-sdk>=1.28,<2' 'opentelemetry-exporter-otlp-proto-http>=1.28,<2'
 COPY src ./src
 COPY bootstrap ./bootstrap
 RUN chmod -R a+rX src bootstrap && useradd --uid 10001 --create-home mlapp

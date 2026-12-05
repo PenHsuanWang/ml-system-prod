@@ -17,7 +17,7 @@ Run the initializer in an interactive terminal as the runtime user. Review the g
 | Profile | Setup and authority | Boundary |
 | --- | --- | --- |
 | Local reference | `ml-system init --profile compose` for base Compose, File Batch, Databricks OAuth or token. Compose owns its bundled database, broker, cache, identity store, storage and MLflow. | Dataset Build and Web use their documented overlays. C1, C2 and C3 each own a separate disposable project. |
-| External Compose | `ml-system init --profile external` prepares `.env.ml.production` and private role files for standalone `compose.ml.external-mlflow.yaml`. Owners supply PostgreSQL, MongoDB, Redis, RabbitMQ, Databricks, MLflow and storage. | A team-managed RabbitMQ running outside this app project can be enrolled through the private broker contract. The external file starts no bundled dependencies and declares neither a Web nor a Dataset Build worker. A combined enterprise browser/build topology requires a reviewed deployment plan. |
+| External Compose | `ml-system init --profile external` prepares `.env.ml.production` and private role files for standalone `compose.ml.external-mlflow.yaml`. Owners supply PostgreSQL with scoped ML and Identity logins, Redis, RabbitMQ, Databricks, MLflow and storage. | A team-managed RabbitMQ running outside this app project can be enrolled through the private broker contract. The external file starts no bundled dependencies and declares neither a Web nor a Dataset Build worker. A combined enterprise browser/build topology requires a reviewed deployment plan. |
 | Enterprise Kubernetes | Production Preparation validates the release, role files, resources, retained RWX claim, network policy and immutable images for the enrolled site. | Optional source, discovery and EBM enrollment and the two-stage Web plan follow the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md). |
 
 For the Hybrid Compose topology, use `ml-system init --profile hybrid` and the [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md). It owns local application infrastructure and connects to approved external Databricks and MLflow.
@@ -116,7 +116,7 @@ The release packet records source and image/contract digests, site and plan fing
 ## Hybrid Compose qualification
 
 C4c defines the [Hybrid Enterprise Compose profile](hybrid-enterprise-compose-quickstart.md)
-for local application PostgreSQL, RabbitMQ, MongoDB, Redis and runtime storage with approved
+for local application PostgreSQL, RabbitMQ, Redis and runtime storage with approved
 external Databricks and MLflow. Its effective service graph excludes bundled tracking and
 artifact infrastructure and includes Dataset Build and the prefixed Web contract flow.
 

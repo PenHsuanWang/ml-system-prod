@@ -71,8 +71,8 @@
 <text x="60" y="709" class="name">Application PostgreSQL</text>
 <text x="60" y="732" class="body">Business authority</text>
 <rect x="317" y="685" width="255" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
-<text x="329" y="709" class="name">MongoDB Identity</text>
-<text x="329" y="732" class="body">Accounts and sessions</text>
+<text x="329" y="709" class="name">Identity schema</text>
+<text x="329" y="732" class="body">In application PostgreSQL</text>
 <rect x="586" y="685" width="255" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
 <text x="598" y="709" class="name">Redis</text>
 <text x="598" y="732" class="body">Technical terminal ACK snapshot</text>

@@ -48,10 +48,10 @@
 <text x="48" y="478" class="group">Bundled dependencies and storage</text>
 <rect x="48" y="493" width="255" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
 <text x="60" y="517" class="name">Application PostgreSQL</text>
-<text x="60" y="540" class="body">Business and route state</text>
+<text x="60" y="540" class="body">Business, route and Identity state</text>
 <rect x="317" y="493" width="255" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
-<text x="329" y="517" class="name">MongoDB / RabbitMQ / Redis</text>
-<text x="329" y="540" class="body">Identity, command transport and</text>
+<text x="329" y="517" class="name">RabbitMQ / Redis</text>
+<text x="329" y="540" class="body">Command transport and</text>
 <text x="329" y="559" class="body">technical receipt</text>
 <rect x="586" y="493" width="255" height="90" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
 <text x="598" y="517" class="name">MLflow / mlflow-db / MinIO</text>

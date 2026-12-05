@@ -4,7 +4,6 @@ resources:
 - postgres.yaml
 - rabbitmq.yaml
 - redis.yaml
-- mongodb.yaml
 - minio.yaml
 - mlflow.yaml
 - minio-init-job.yaml

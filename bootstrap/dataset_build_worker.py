@@ -11,10 +11,11 @@ from pathlib import Path
 
 from bootstrap.dataset_build_wiring import build_worker
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_identity import identity_sql
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.runtime_logging import runtime_lifecycle
-from src.domain.ml import Forbidden, Unavailable
-from src.infrastructure.ml_identity import MongoActiveActorResolver
+from src.domain.ml import Unavailable
+from src.infrastructure.ml_identity_sql import SQLActiveActorResolver
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
 from src.infrastructure.persistence.ml_database import Database
 
@@ -41,19 +42,13 @@ def main() -> None:
         database = Database(settings.database_url)
         try:
             database.ready()
-            identity = MongoActiveActorResolver(
-                os.environ["APP_MONGO_URI"], os.environ.get("APP_MONGO_DATABASE", "backend")
-            )
+            identity = SQLActiveActorResolver(identity_sql("dataset-build"))
             try:
+                if not identity.ready():
+                    raise Unavailable("Identity storage is unavailable")
                 if args.health:
-                    # Empty IDs cannot identify an enrolled principal. A successful lookup
-                    # with zero matches proves the worker can use its actual find privilege.
-                    try:
-                        identity.resolve_active("", "")
-                    except Forbidden:
-                        print('{"ready":true}')
-                        return
-                    raise ValueError("Invalid empty Identity principal")
+                    print('{"ready":true}')
+                    return
                 worker = build_worker(
                     settings,
                     SQLDatasetBuildJobs(database),

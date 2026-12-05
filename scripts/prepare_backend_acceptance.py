@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-HEALTHY = {"mlflow-db", "mlflow", "postgres", "rabbitmq", "mongo"}
+HEALTHY = {"mlflow-db", "mlflow", "postgres", "rabbitmq"}
 COMPLETED = {"minio-init", "migrate"}
 RUNNING = {"minio", "redis", "management", "relay", "supervisor", "control", "gateway"}
 SERVICES = HEALTHY | COMPLETED | RUNNING

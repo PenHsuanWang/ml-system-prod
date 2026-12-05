@@ -29,7 +29,7 @@ async def test_generic_factory_preserves_default_readiness_without_mutating_shar
 
 
 @pytest.mark.parametrize("ingestion_enabled", [False, True])
-@pytest.mark.parametrize("dependency_state", ["ready", "mongo-unready", "sql-unready"])
+@pytest.mark.parametrize("dependency_state", ["ready", "identity-unready", "sql-unready"])
 async def test_production_factory_registers_health_and_opt_in_ingestion(
     components, actor, tmp_path, monkeypatch, ingestion_enabled, dependency_state
 ):
@@ -42,7 +42,7 @@ async def test_production_factory_registers_health_and_opt_in_ingestion(
     monkeypatch.setenv("APP_ENVIRONMENT", "development")
     monkeypatch.setenv("APP_TASK_BACKEND", "disabled")
     monkeypatch.setenv("APP_IDENTITY_ENABLED", "true")
-    monkeypatch.setenv("APP_MONGO_ENABLED", "true")
+    monkeypatch.setenv("APP_IDENTITY_DATABASE_URL", "postgresql+psycopg://identity@fixture/ml")
     monkeypatch.setenv("APP_KERNEL_API_ENABLED", "false")
     monkeypatch.setenv("APP_EXPORTS_API_ENABLED", "false")
     monkeypatch.setenv("APP_EXPOSE_JOB_API", "false")
@@ -52,24 +52,27 @@ async def test_production_factory_registers_health_and_opt_in_ingestion(
     monkeypatch.setenv("ML_RAW_SNAPSHOT_ROOT", str(tmp_path / "raw"))
     monkeypatch.setenv("ML_INGESTION_FILE_ROOTS_JSON", "{}")
     monkeypatch.setenv("ML_INGESTION_ENABLED", str(ingestion_enabled).lower())
-    mongo_lifecycle = []
+    identity_lifecycle = []
 
-    class MongoResource:
-        def __init__(self, config):
-            assert config.identity_enabled and config.mongo_enabled
-
-        async def start(self):
-            mongo_lifecycle.append("start")
+    class IdentitySQL:
+        def __init__(self, url, *, role):
+            assert role == "management"
+            self.role = role
+            identity_lifecycle.append("start")
 
         async def aclose(self):
-            mongo_lifecycle.append("close")
+            identity_lifecycle.append("close")
 
-        async def is_ready(self):
-            return dependency_state != "mongo-unready"
+        async def run(self, operation):
+            return operation()
 
-    # Keep the actual template factory, module catalog, dispatcher, resource
-    # coordinator and thread lifecycle. Do not connect a test to an external IdP.
-    monkeypatch.setattr(resources, "MongoResource", MongoResource)
+        def ready(self, *tables):
+            assert {table.name for table in tables} == {"users", "sessions", "login_attempts"}
+            return dependency_state != "identity-unready"
+
+    # Keep the real template lifecycle and simulate only the SQL readiness dependency.
+    monkeypatch.setattr(resources, "IdentitySQL", IdentitySQL)
+    monkeypatch.setattr(factory, "IdentitySQL", IdentitySQL)
     monkeypatch.setattr(
         wiring,
         "build_modules",
@@ -131,4 +134,4 @@ async def test_production_factory_registers_health_and_opt_in_ingestion(
             app.dependency_overrides.clear()
             assert (await client.get("/api/v1/training/jobs/no-such-job")).status_code == 401
     assert app.state.runtime is None
-    assert mongo_lifecycle == ["start", "close"]
+    assert identity_lifecycle == ["start", "close"]

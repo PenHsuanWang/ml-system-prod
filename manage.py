@@ -3,13 +3,18 @@
 import argparse
 import asyncio
 import getpass
+import os
 import sys
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 
 from bootstrap.config import load_settings
 from bootstrap.identity import build_identity_services
+from bootstrap.ml_identity import identity_sql
 from src.domain.identity.errors import IdentityError
+from src.domain.identity.ports import IdentityRepository
+from src.infrastructure.persistence.identity import MongoIdentityRepository
+from src.infrastructure.persistence.identity_sql import SQLIdentityRepository
 from src.infrastructure.persistence.mongo import MongoResource
 from src.services.concurrency import BoundedThreadExecutor
 
@@ -22,16 +27,25 @@ async def create_admin(
     additional_permissions: frozenset[str] = frozenset(),
 ) -> None:
     settings = load_settings()
-    if not settings.mongo_enabled or not settings.identity_enabled:
-        raise ValueError("Enable APP_MONGO_ENABLED and APP_IDENTITY_ENABLED before provisioning")
+    if not settings.identity_enabled:
+        raise ValueError("Enable APP_IDENTITY_ENABLED before provisioning")
     async with AsyncExitStack() as stack:
-        mongo = MongoResource(settings)
-        stack.push_async_callback(mongo.aclose)
-        await mongo.start()
+        repository: IdentityRepository
+        if settings.identity_database_url is not None:
+            resource = identity_sql("operator", settings.identity_database_url.get_secret_value())
+            stack.push_async_callback(resource.aclose)
+            repository = SQLIdentityRepository(resource)
+        else:
+            if os.environ.get("ML_RUNTIME_ROLE") or os.environ.get("ML_DEPLOYMENT_ROLE"):
+                raise ValueError("ML Operator requires APP_IDENTITY_DATABASE_URL")
+            mongo = MongoResource(settings)
+            stack.push_async_callback(mongo.aclose)
+            await mongo.start()
+            repository = MongoIdentityRepository(mongo.database)
         runner = BoundedThreadExecutor(settings)
         stack.push_async_callback(runner.aclose)
         await runner.start()
-        services = await build_identity_services(settings, mongo, runner)
+        services = await build_identity_services(settings, repository, runner)
         user = await services.service.bootstrap_admin(
             tenant_id, username, password, additional_permissions=additional_permissions
         )

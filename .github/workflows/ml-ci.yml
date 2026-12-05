@@ -56,10 +56,6 @@ jobs:
       redis:
         image: redis:7
         ports: [6379:6379]
-      mongo:
-        image: "${{ matrix.database == 'postgres' && 'mongo:7' || '' }}"
-        ports: [27017:27017]
-        options: --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'" --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -80,13 +76,20 @@ jobs:
       - name: Training Runtime adapter boundaries
         run: python scripts/check_training_runtime.py
       - run: python scripts/check_ebm_typing.py
+      - name: Install Identity schema for disposable TCP recovery fixtures
+        if: matrix.database == 'postgres'
+        run: python -m bootstrap.ml_cli migrate
+        env:
+          ML_DATABASE_URL: postgresql+psycopg://ml:ci-only@localhost:5432/ml_test
       - run: python -m pytest tests/ml tests/test_boundaries.py -q --junitxml=ml-results.xml
         env:
           ML_TEST_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
           IDENTITY_TEST_POSTGRES_ADMIN_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
           ML_TEST_AMQP_URL: amqp://guest:guest@localhost:5672/
           ML_TEST_REDIS_URL: redis://localhost:6379/15
-          ML_TEST_SERVING_MONGO_URI: "${{ matrix.database == 'postgres' && 'mongodb://127.0.0.1:27017' || '' }}"
+          ML_TEST_WRITER_IDENTITY_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
+          ML_TEST_GATEWAY_IDENTITY_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
+          ML_TEST_SERVING_IDENTITY_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
           ML_REQUIRE_SERVING_RECOVERY: "${{ matrix.database == 'postgres' && '1' || '' }}"
       - name: EBM synthetic CPU train and independent bundle load
         if: matrix.database == 'sqlite'

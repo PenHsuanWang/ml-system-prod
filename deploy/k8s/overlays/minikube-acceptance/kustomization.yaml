@@ -3,8 +3,6 @@ kind: Kustomization
 resources:
 - ../minikube-training
 - ../../dataset-build
-patches:
-- path: dataset-build-identity.yaml
 configMapGenerator:
 - name: ml-runtime
   behavior: merge

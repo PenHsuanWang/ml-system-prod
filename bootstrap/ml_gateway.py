@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_identity import session_resolver
 from bootstrap.ml_serving_wiring import endpoint_resolver
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.ml_wiring import build_components
@@ -34,7 +35,6 @@ from src.domain.deployments.identity import matches_identity
 from src.domain.ml import Conflict, Unavailable
 from src.infrastructure.deployment.endpoints import LocalEndpointResolver
 from src.infrastructure.deployment.local_runtime import INSTANCE_HEADER
-from src.infrastructure.ml_identity import MongoActorResolver
 from src.infrastructure.ml_tracing import MLTraceMiddleware, capture_context
 from src.infrastructure.persistence.prediction_catalog import SQLPredictionCatalog
 
@@ -55,7 +55,7 @@ def _proxy_identity_links() -> IdentityLinks | None:
 def create_app(
     *, components=None, identity=None, resolver=None, transport=None, endpoint_discovery=None
 ) -> FastAPI:
-    from contextlib import asynccontextmanager
+    from contextlib import AsyncExitStack, asynccontextmanager
 
     state = {}
 
@@ -63,22 +63,22 @@ def create_app(
     async def lifespan(app: FastAPI):
         settings = MLSettings.from_env()
         configure_telemetry("gateway")
-        runtime = components or build_components(settings)
-        endpoints = resolver or endpoint_resolver(settings)
-        provider = identity or MongoActorResolver(
-            os.environ["APP_MONGO_URI"],
-            os.environ.get("APP_MONGO_DATABASE", "backend"),
-            os.environ["APP_JWT_SECRET"],
-            os.environ.get("APP_JWT_ISSUER", "backend"),
-            os.environ.get("APP_JWT_AUDIENCE", "backend-api"),
-        )
-        async with httpx.AsyncClient(
-            timeout=10,
-            limits=httpx.Limits(max_connections=32),
-            transport=transport,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
+        async with AsyncExitStack() as stack:
+            runtime = components or build_components(settings)
+            if components is None:
+                stack.callback(runtime.database.close)
+            endpoints = resolver or endpoint_resolver(settings)
+            provider = identity
+            if provider is None:
+                provider = session_resolver("gateway")
+                stack.push_async_callback(provider.aclose)
+            client = await stack.enter_async_context(httpx.AsyncClient(
+                timeout=10,
+                limits=httpx.Limits(max_connections=32),
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+            ))
             state.update(components=runtime, resolver=endpoints, identity=provider, client=client)
             app.state.ml_identity = provider
             catalog = endpoint_discovery
@@ -96,10 +96,6 @@ def create_app(
                 yield
             finally:
                 logger.info("Gateway stopped", extra={"event": "gateway.stopped"})
-                if identity is None:
-                    provider.close()
-                if components is None:
-                    runtime.database.close()
 
     bearer = HTTPBearer(
         auto_error=False, bearerFormat="JWT", description="Management Identity access_token"
@@ -148,7 +144,8 @@ def create_app(
         try:
             await asyncio.to_thread(state["components"].database.ready)
             dependency = "identity"
-            await asyncio.to_thread(state["identity"].client.admin.command, "ping")
+            if not await state["identity"].ready():
+                raise Unavailable("Identity storage is unavailable")
             return JSONResponse({"ready": True})
         except Exception:
             logger.debug(

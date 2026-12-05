@@ -70,7 +70,7 @@ def site_inputs(tmp_path, monkeypatch):
             "ML_DATABASE_URL": f"postgresql+psycopg://{sql_user}:test@sql.example.test/ml",
             "ML_RABBITMQ_URL": "amqps://queue-user:test@broker.example.test/vhost",
             "ML_REDIS_URL": "rediss://worker:test@cache.example.test/0",
-            "APP_MONGO_URI": "mongodb://test:test@mongo.example.test/identity",
+            "APP_IDENTITY_DATABASE_URL": f"postgresql+psycopg://identity-{role}:test@sql.example.test/ml",
             "APP_JWT_SECRET": "synthetic-fixture-" * 3,
         }
         private = {key: values[key] for key in production.REQUIRED[role]}
@@ -270,7 +270,7 @@ def test_actual_kustomize_production_preflight(site_inputs):
         (("revision", "a" * 40), "source commit is unavailable"),
         (("tracking_uri", "http://tracking.example.test:8443"), "private configuration"),
         (("context", "REPLACE_WITH_TARGET"), "Unresolved"),
-        (("mongo_database", ""), "approved MongoDB"),
+        (("mongo_database", ""), "site configuration"),
     ],
 )
 def test_rejects_invalid_site_inputs(site_inputs, change, reason):
@@ -610,11 +610,6 @@ def test_generated_role_secret_preserves_utf8_and_runtime_size_limit():
 
 def test_role_network_policy_enrolls_only_expected_paths(site_inputs):
     site, inputs, output, write = site_inputs
-    site["egress"]["mongo"] = {
-        "ports": [27017],
-        "pods": [{"namespace": "approved-deps", "labels": {"component": "identity"}}],
-    }
-    write("site.json", json.dumps(site))
     production.prepare(inputs, output)
     policies = {
         doc["metadata"]["name"]: doc["spec"]
@@ -623,14 +618,14 @@ def test_role_network_policy_enrolls_only_expected_paths(site_inputs):
     }
     roles = {
         "migrate": {"sql"},
-        "management": {"sql", "mongo"},
+        "management": {"sql"},
         "relay": {"sql", "rabbitmq"},
         "supervisor": {"sql", "rabbitmq", "redis", "mlflow"},
-        "control": {"sql", "mongo", "mlflow"},
-        "gateway": {"sql", "mongo"},
+        "control": {"sql", "mlflow"},
+        "gateway": {"sql"},
         "ingestion-worker": {"sql"},
-        "dataset-build-worker": {"sql", "mongo"},
-        "serving": {"mongo", "mlflow"},
+        "dataset-build-worker": {"sql"},
+        "serving": {"sql", "mlflow"},
     }
     assert set(policies) == {"production-" + r for r in roles} | {
         "production-default-deny",
@@ -639,10 +634,6 @@ def test_role_network_policy_enrolls_only_expected_paths(site_inputs):
     assert policies["production-default-deny"] == {
         "podSelector": {},
         "policyTypes": ["Ingress", "Egress"],
-    }
-    identity = {
-        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "approved-deps"}},
-        "podSelector": {"matchLabels": {"component": "identity"}},
     }
     dependencies = {cfg["cidrs"][0]: key for key, cfg in site["egress"].items() if "cidrs" in cfg}
     for role, expected in roles.items():
@@ -656,8 +647,6 @@ def test_role_network_policy_enrolls_only_expected_paths(site_inputs):
             for peer in rule["to"]
             if "ipBlock" in peer
         }
-        if any(rule["to"] == [identity] for rule in egress):
-            actual.add("mongo")
         assert actual == expected
         if role in {"control", "gateway"}:
             assert egress[-1] == {

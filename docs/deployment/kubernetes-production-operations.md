@@ -15,15 +15,15 @@ TCP and UDP 53.
 | Role | Dependency egress in addition to DNS | In-namespace Serving path |
 | --- | --- | --- |
 | Migration | PostgreSQL | |
-| Management | PostgreSQL, MongoDB Identity, optional approved Catalog discovery | |
+| Management | PostgreSQL (ML and Identity), optional approved Catalog discovery | |
 | Relay | PostgreSQL, RabbitMQ | |
 | Supervisor | PostgreSQL, RabbitMQ, Redis, MLflow writer, Kubernetes API | |
-| Control | PostgreSQL, MongoDB Identity, MLflow reader and writer, Kubernetes API | Serving health and identity, TCP 8001 |
-| Gateway | PostgreSQL, MongoDB Identity | Authenticated Serving traffic and health, TCP 8001 |
+| Control | PostgreSQL (ML only), MLflow reader and writer, Kubernetes API | Serving health and identity, TCP 8001 |
+| Gateway | PostgreSQL (ML and Identity session view) | Authenticated Serving traffic and health, TCP 8001 |
 | Ingestion | PostgreSQL, optional approved Databricks extraction | |
 | Frontend, when enrolled | Management on TCP 8000 and independent Gateway on TCP 8001 | Accepts TCP 8080 only from approved ingress peers |
-| Dataset Build | PostgreSQL, restricted MongoDB Identity lookup | |
-| Native Serving | MongoDB Identity and MLflow reader/artifact proxy | Accepts TCP 8001 from Control and Gateway |
+| Dataset Build | PostgreSQL (ML and Identity actor view) | |
+| Native Serving | PostgreSQL (Identity session view) and MLflow reader/artifact proxy | Accepts TCP 8001 from Control and Gateway |
 
 Dynamic Serving policies target the actual `ml-system/stage=serving` and
 `app.kubernetes.io/part-of=ml-system` Pod labels. Pod policies use ingress peers
@@ -32,7 +32,7 @@ peers select both a named namespace and specific Pod labels. Use those peers
 for in-cluster dependencies where the CNI supports Service translation, or
 approved CIDRs for site-managed endpoints. Use the DNS peers required by the
 enrolled cluster, including NodeLocal DNS addresses if applicable. Review
-MongoDB SRV targets and ports, and approve a bounded proxy or site CNI mechanism
+dependency destinations and ports, and approve a bounded proxy or site CNI mechanism
 when destination addresses are dynamic. Standard NetworkPolicy filters IPs and
 ports. Confirm port and protocol paths with real probes in a disposable namespace.
 See the [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md) for the optional source and Web policies.
@@ -47,7 +47,7 @@ application-owned `namespace-boundary` and `production-dependency-egress`
 policies if present. `production-kubernetes-api` is replaced in place and still
 selects Control and Supervisor only. Review every other matching policy: allows
 are additive. Confirm required traffic and representative blocked traffic from
-the relevant Pod identities, including Gateway to the API, Relay to MongoDB,
+the relevant Pod identities, including Gateway to the Kubernetes API, Relay to MLflow,
 and unrelated Pods to Native Serving. If required connectivity fails, stop
 promotion and correct the scoped peer or port. Restore previously verified
 scoped rules only after incident review.
@@ -79,7 +79,7 @@ Use the application clients to qualify dependency transport. MLflow requires
 HTTPS, an approved CA and distinct effective reader/writer credentials, with
 artifact transfer through the approved tracking proxy contract. Validate correct
 and incorrect CA and credential cases, artifact reads/writes and redirect/proxy
-behavior. Site owners qualify PostgreSQL, RabbitMQ, Redis, MongoDB and object
+behavior. Site owners qualify PostgreSQL, RabbitMQ, Redis and object
 storage transport and recovery under their configured client and server
 settings. The endpoint spelling alone cannot prove transport protection.
 
@@ -191,11 +191,11 @@ role allowlists, owned files and bounded directories.
 | PostgreSQL | All static roles including the separate migration identity. Native Serving uses no application SQL credential. Preserve a single SQL authority and validate schema access. |
 | RabbitMQ | Relay and Supervisor. Verify confirmed publication and terminal-only acknowledgement through drain/restart. |
 | Redis | Supervisor. Verify durable terminal settlement and replay under the approved credentials. |
-| MongoDB Identity | Management, Gateway, Control, Native Serving and Dataset Build's restricted lookup principal. |
+| PostgreSQL Identity | Management, Gateway, Native Serving, Dataset Build and Operator each use a scoped login. Review the [credential inventory](postgresql-identity-cutover.md#runtime-credential-inventory). |
 | MLflow writer | Supervisor and Control. Confirm tracking recovery and finalization before revocation. |
 | MLflow reader | Control and every affected Native Serving generation. Validate artifact loading and prediction. |
 | MLflow CA | All clients that contact tracking or the artifact proxy. The projection is shared and bootstrap copies it; qualify an overlapping trust bundle if supported. |
-| JWT | Management, Gateway, Control and Native Serving use a shared signing key. Plan coordinated cutover and token reissuance with an explicit maintenance window. The current runtime resolves a single key. |
+| JWT | Management, Gateway and Native Serving use a shared signing key. Plan coordinated cutover and token reissuance with an explicit maintenance window. The current runtime resolves a single key. |
 | Runtime image pull | All scheduled role Pods and Native Serving on all eligible nodes. Verify the approved registry and immutable digest on restart. |
 | Projected Kubernetes API token | Control and Supervisor use bounded kubelet tokens. The client rereads the token on each call. Runtime roles do not need a static substitute. |
 
@@ -224,7 +224,7 @@ and a 600-second progress deadline. Each enabled role gets its own
 `minAvailable: 1` PDB for voluntary evictions. Hostname topology spread
 requires two eligible domains with skew at most one. Site reviewers must
 account for three Pods of the role during rollout, initializer and Pod
-scratch requirements, SQL/Mongo pool capacity and shared CSI access for
+scratch requirements, SQL pool capacity and shared CSI access for
 Management. The PDB cannot prevent involuntary failures or replace the
 Deployment's rollout controls. To revert to one replica, drain the released
 replica under a reviewed availability window, apply the original singleton

@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bootstrap.deployment_entrypoint import (
     PRIVATE_KEYS,
@@ -30,6 +30,7 @@ from bootstrap.init_files import (
     read_regular,
 )
 from bootstrap.ml_config import MLSettings
+from src.config.identity import identity_database_url
 from src.domain.ml import Actor
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.ingestion.adapters.databricks_contract import (
@@ -40,21 +41,37 @@ from src.infrastructure.ingestion.adapters.source_approval import DatabricksSour
 from src.infrastructure.mlflow.environment import validate_production_network
 
 ROLES = tuple(role for role in REQUIRED if role != "serving")
+POSTGRES_ROLE_PASSWORDS = (
+    "ML_DB_MIGRATOR_PASSWORD",
+    "ML_DB_RUNTIME_PASSWORD",
+    "ML_IDENTITY_MANAGEMENT_PASSWORD",
+    "ML_IDENTITY_OPERATOR_PASSWORD",
+    "ML_IDENTITY_GATEWAY_PASSWORD",
+    "ML_IDENTITY_SERVING_PASSWORD",
+    "ML_IDENTITY_BUILDER_PASSWORD",
+)
 LOCAL_PASSWORDS = (
     "ML_DB_PASSWORD",
+    *POSTGRES_ROLE_PASSWORDS,
     "MLFLOW_DB_PASSWORD",
     "ML_MQ_PASSWORD",
-    "ML_MONGO_PASSWORD",
     "ML_S3_PASSWORD",
 )
 HYBRID_PASSWORDS = (
     "ML_DB_PASSWORD",
+    *POSTGRES_ROLE_PASSWORDS,
     "ML_MQ_PASSWORD",
-    "ML_MONGO_PASSWORD",
-    "ML_MONGO_APP_PASSWORD",
-    "ML_MONGO_LOOKUP_PASSWORD",
     "ML_REDIS_PASSWORD",
 )
+ROLE_SQL_INPUTS = {
+    "migrate": ("ML_DATABASE_URL", "ML_MIGRATION_DATABASE_URL"),
+    "management": ("APP_IDENTITY_DATABASE_URL", "ML_MANAGEMENT_IDENTITY_DATABASE_URL"),
+    "operator": ("APP_IDENTITY_DATABASE_URL", "ML_OPERATOR_IDENTITY_DATABASE_URL"),
+    "control": ("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"),
+    "gateway": ("APP_IDENTITY_DATABASE_URL", "ML_GATEWAY_IDENTITY_DATABASE_URL"),
+    "dataset-build-worker": ("APP_IDENTITY_DATABASE_URL", "ML_BUILDER_IDENTITY_DATABASE_URL"),
+    "contract-publisher": ("APP_IDENTITY_DATABASE_URL", "ML_GATEWAY_IDENTITY_DATABASE_URL"),
+}
 HYBRID_KEYS = frozenset(
     {
         *HYBRID_PASSWORDS,
@@ -197,12 +214,20 @@ class SetupPlan:
 def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
     result = {}
     for role in ROLES:
-        keys = set(REQUIRED[role])
+        role_sql = ROLE_SQL_INPUTS.get(role)
+        required = set(REQUIRED[role])
+        if role_sql is not None:
+            required.add(role_sql[0])
+        if role == "control":
+            required.add("APP_JWT_SECRET")
+        keys = required.copy()
         if role in {"supervisor", "control", "operator"}:
             keys.update(WRITER_KEYS)
-        if role in {"control", "operator"}:
+        if role in {"control", "operator", "contract-publisher"}:
             keys.update(READER_KEYS)
-        previous = spec.existing_roles.get(role, {})
+        previous = {
+            k: v for k, v in spec.existing_roles.get(role, {}).items() if k != "APP_MONGO_URI"
+        }
         if set(previous) - keys:
             raise SetupError("Existing role file contains unsupported or overprivileged fields.")
         configuration = previous.copy()
@@ -212,13 +237,13 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
                 configuration = {k: v for k, v in configuration.items() if k not in group}
                 configuration.update({k: v for k, v in spec.private_values.items() if k in allowed})
         for key, value in spec.private_values.items():
-            if key in REQUIRED[role] and (key not in configuration or key in spec.changed_private):
+            if key in required and (key not in configuration or key in spec.changed_private):
                 configuration[key] = value
-        if spec.profile == "hybrid" and role == "dataset-build-worker":
-            configuration["APP_MONGO_URI"] = _hybrid_mongo(
-                spec.environment, "dataset-build", "ML_MONGO_LOOKUP_PASSWORD"
-            )
-        if not REQUIRED[role] <= set(configuration) or not set(configuration) <= keys:
+        if role_sql is not None:
+            key, source = role_sql
+            if source in spec.private_values:
+                configuration[key] = spec.private_values[source]
+        if not required <= set(configuration) or not set(configuration) <= keys:
             raise SetupError("Missing or unsupported role configuration fields.")
         if keys & WRITER_KEYS:
             writer = _credential_identity(configuration, "MLFLOW_TRACKING_")
@@ -232,15 +257,42 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
                 "ML_DATABASE_URL": {"postgresql+psycopg"},
                 "ML_RABBITMQ_URL": {"amqp", "amqps"},
                 "ML_REDIS_URL": {"redis", "rediss"},
-                "APP_MONGO_URI": {"mongodb", "mongodb+srv"},
             }
             if key in schemes:
                 connection_uri(value, schemes[key])
+            if key in {"APP_IDENTITY_DATABASE_URL", "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"}:
+                identity_database_url(value, setting=key)
             if key == "APP_JWT_SECRET":
                 jwt_secret(value)
         if len(json_bytes(configuration)) > 65536:
             raise SetupError("Private role configuration exceeds 64 KiB.")
         result[role] = configuration
+    application = urlsplit(result["management"]["ML_DATABASE_URL"])
+    migration = urlsplit(result["migrate"]["ML_DATABASE_URL"])
+    runtime = [
+        urlsplit(config["ML_DATABASE_URL"]) for role, config in result.items() if role != "migrate"
+    ]
+    scoped = [
+        urlsplit(result[role][key])
+        for role, (key, _) in ROLE_SQL_INPUTS.items()
+        if role not in {"migrate", "contract-publisher"}
+    ]
+    runtime_names = {unquote(uri.username or "") for uri in runtime}
+    migration_name = unquote(migration.username or "")
+    identity_names = {unquote(uri.username or "") for uri in scoped}
+    if (
+        any(
+            (uri.hostname, uri.port or 5432, uri.path)
+            != (application.hostname, application.port or 5432, application.path)
+            for uri in [migration, *runtime, *scoped]
+        )
+        or "" in runtime_names
+        or not migration_name
+        or migration_name in runtime_names
+        or len(identity_names) != len(scoped)
+        or identity_names & (runtime_names | {migration_name})
+    ):
+        raise SetupError("Migration, runtime and Identity require distinct logins on one database.")
     return result
 
 
@@ -309,8 +361,6 @@ def _validate_external(spec: SetupSpec) -> None:
     timeout = float(values["ML_PREDICTION_TIMEOUT_SECONDS"])
     if not 0 < timeout < float("inf"):
         raise SetupError("Prediction timeout must be positive and finite.")
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,62}", values["APP_MONGO_DATABASE"]):
-        raise SetupError("Invalid Identity database name.")
     if values.get("ML_EBM_QUALITY_POLICY_JSON"):
         from src.plugins.evaluation.ebm_v1 import EBMQualityPolicy
 
@@ -332,28 +382,32 @@ def local_password(value: str) -> str:
     return value
 
 
-def _hybrid_mongo(values: dict[str, str], username: str, password_key: str) -> str:
-    database = values["APP_MONGO_DATABASE"]
-    return (
-        f"mongodb://{username}:{values[password_key]}@mongo:27017/{database}?authSource={database}"
-    )
-
-
 def hybrid_connections(spec: SetupSpec) -> None:
     values = spec.environment
     for key in HYBRID_PASSWORDS:
         local_password(values[key])
     if len({values[key] for key in HYBRID_PASSWORDS}) != len(HYBRID_PASSWORDS):
-        raise SetupError("Local services and Mongo identities require distinct passwords.")
-    identity = values["APP_MONGO_DATABASE"]
-    if identity in {"admin", "local", "config"}:
-        raise SetupError("Use a dedicated, non-system Mongo Identity database.")
+        raise SetupError("Local services and PostgreSQL roles require distinct passwords.")
+
+    def postgres(user: str, password: str) -> str:
+        return f"postgresql+psycopg://{user}:{values[password]}@postgres:5432/ml"
+
     connections = {
-        "ML_DATABASE_URL": f"postgresql+psycopg://ml:{values['ML_DB_PASSWORD']}@postgres:5432/ml",
+        "ML_DATABASE_URL": postgres("ml_db_runtime", "ML_DB_RUNTIME_PASSWORD"),
+        "ML_MIGRATION_DATABASE_URL": postgres("ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD"),
         "ML_RABBITMQ_URL": f"amqp://ml:{values['ML_MQ_PASSWORD']}@rabbitmq:5672/",
         "ML_REDIS_URL": f"redis://:{values['ML_REDIS_PASSWORD']}@redis:6379/0",
-        "APP_MONGO_URI": _hybrid_mongo(values, "ml-identity", "ML_MONGO_APP_PASSWORD"),
     }
+    for role, source in (
+        ("management", "ML_MANAGEMENT_IDENTITY_DATABASE_URL"),
+        ("operator", "ML_OPERATOR_IDENTITY_DATABASE_URL"),
+        ("gateway", "ML_GATEWAY_IDENTITY_DATABASE_URL"),
+        ("builder", "ML_BUILDER_IDENTITY_DATABASE_URL"),
+        ("serving", "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"),
+    ):
+        connections[source] = postgres(
+            f"ml_identity_{role}", f"ML_IDENTITY_{role.upper()}_PASSWORD"
+        )
     spec.private_values.update(connections)
     spec.changed_private.update(connections)
 

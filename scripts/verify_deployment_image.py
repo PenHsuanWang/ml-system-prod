@@ -174,7 +174,7 @@ alias = base / "linked-datasets"
 alias.symlink_to(dataset, target_is_directory=True)
 private = {
     "ML_DATABASE_URL": "postgresql+psycopg://fixture@not-connected.invalid/fixture",
-    "APP_MONGO_URI": "mongodb://not-connected.invalid/fixture",
+    "APP_IDENTITY_DATABASE_URL": "postgresql+psycopg://identity@not-connected.invalid/fixture",
 }
 config = base / "storage-probe.json"
 config.touch(mode=0o600)

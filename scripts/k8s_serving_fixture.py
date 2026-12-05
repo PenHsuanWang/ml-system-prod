@@ -73,6 +73,10 @@ def main():
             subprocess.run(
                 command,
                 input=value["password"] + "\n",
+                env={
+                    **os.environ,
+                    **json.loads(Path("/run/identity-operator/runtime.json").read_text()),
+                },
                 text=True,
                 capture_output=True,
                 check=True,

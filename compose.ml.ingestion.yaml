@@ -14,7 +14,7 @@ services:
     environment:
       ML_LOG_LEVEL: ${ML_LOG_LEVEL:-INFO}
       ML_LOG_HEALTH_INTERVAL_SECONDS: ${ML_LOG_HEALTH_INTERVAL_SECONDS:-60}
-      ML_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?set ML_DB_PASSWORD}@postgres:5432/ml
+      ML_DATABASE_URL: postgresql+psycopg://ml_db_runtime:${ML_DB_RUNTIME_PASSWORD:?}@postgres:5432/ml
       ML_INGESTION_ENABLED: "true"
       ML_DATABRICKS_ENABLED: "false"
       ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots

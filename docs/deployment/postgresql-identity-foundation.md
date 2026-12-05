@@ -1,10 +1,11 @@
 # PostgreSQL Identity persistence foundation
 
 Alembic `0012_identity` extends `0011_training_liveness` in the existing ML
-database. The SQL adapters are available for integration and verification.
-Management, Gateway, Native Serving, Dataset Build and `manage.py` still use
-their existing MongoDB-backed Identity configuration. Public APIs, JWTs, Argon2
-password verification, and ML ownership records are unchanged.
+database. ML Management, Gateway, Native/Local Serving, Dataset Build and the ML
+Operator use the SQL foundation. Generic optional Mongo Identity remains
+available in the template. Public APIs, JWTs, Argon2 password verification
+and ML ownership records retain their existing contracts. See the
+[cutover procedure](postgresql-identity-cutover.md) for runtime configuration.
 
 ## Storage and authorization
 
@@ -61,8 +62,7 @@ attempts, including unknown usernames with valid input format. One UPSERT
 admits the first five attempts and resets the window at its expiration. A
 successful login clears its record. Cleanup primitives delete up to 200
 eligible records per table in one transaction, retaining expired sessions for
-24 hours by default. PostgreSQL skips rows under concurrent use. Runtime
-cleanup scheduling is a separate integration step.
+24 hours by default. PostgreSQL skips rows under concurrent use. Management runs one batch every five minutes.
 
 ## DBA enrollment
 
@@ -104,7 +104,7 @@ logins, including denied access to the other view, password hashes, writes
 and unrelated ML tables. A login that can assume an owner or superuser role
 fails this review. The v1.0.1 Hybrid bootstrap login is the initial PostgreSQL
 superuser on new volumes. Separate its responsibilities before any runtime
-cutover. Apply approved ownership changes to existing volumes during PR02.
+cutover. Follow the explicit ownership procedure for an existing application volume.
 
 ## Resource boundaries and verification
 
@@ -139,6 +139,4 @@ PostgreSQL migration fixtures also allocate a database per test because the
 Identity schema has a canonical name. Use a test login with those provisioning
 privileges only in the disposable environment.
 
-PR02 owns credential enrollment, runtime adapter wiring, migration of old
-accounts, session cutover and scheduled cleanup. The foundation tests do not
-establish deployed role isolation or silent packet-loss behavior at a site.
+The foundation tests verify isolated roles and database behavior. Site enrollment and network fault qualification require separate evidence.

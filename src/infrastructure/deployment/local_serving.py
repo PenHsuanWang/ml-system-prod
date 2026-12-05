@@ -242,8 +242,6 @@ class LocalServingExecutor:
             "ML_IMAGE_DIGEST",
             "ML_CODE_REVISION",
             "ML_LOG_LEVEL",
-            "APP_MONGO_URI",
-            "APP_MONGO_DATABASE",
             "APP_JWT_SECRET",
             "APP_JWT_ISSUER",
             "APP_JWT_AUDIENCE",
@@ -252,6 +250,8 @@ class LocalServingExecutor:
             "OTEL_EXPORTER_OTLP_HEADERS",
         }
         environment = {key: value for key, value in os.environ.items() if key in permitted}
+        if serving_identity_url := os.environ.get("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"):
+            environment["APP_IDENTITY_DATABASE_URL"] = serving_identity_url
         environment.update(network_environment(os.environ))
         for source, target in (
             ("ML_SERVING_MLFLOW_USERNAME", "MLFLOW_TRACKING_USERNAME"),
