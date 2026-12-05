@@ -5,13 +5,14 @@ import hashlib
 import json
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 
 from bootstrap.ml_config import MLSettings, positive_seconds
+from bootstrap.ml_identity import session_resolver
 from bootstrap.ml_telemetry import configure_telemetry
 from src.api.ebm_schemas import EBMPredictionRequest
 from src.api.ml_http import ActorDependency, install_errors
@@ -28,7 +29,6 @@ from src.infrastructure.deployment.local_runtime import (
     read_record,
     valid_runtime_id,
 )
-from src.infrastructure.ml_identity import MongoActorResolver
 from src.infrastructure.ml_tracing import MLTraceMiddleware, operation
 from src.infrastructure.serving.bounded_ebm_prediction import BoundedEBMPredictionExecutor
 from src.infrastructure.serving.bounded_prediction import BoundedPredictionExecutor
@@ -60,104 +60,106 @@ def create_app(
     async def lifespan(app: FastAPI):
         configure_telemetry("serving")
         logger.info("serving.started", extra={"event": "serving.started"})
-        try:
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != trusted_digest:
-                raise ValueError("Deployment spec digest mismatch")
-            spec = json.loads(data)
-            if spec["runtime_image_digest"] != settings.image_digest:
-                raise ValueError("Running image does not match deployment qualification")
-            if spec.get("runtime_code_revision", settings.code_revision) != settings.code_revision:
-                raise ValueError("Running source does not match deployment qualification")
-            provider = identity or MongoActorResolver(
-                os.environ["APP_MONGO_URI"],
-                os.environ.get("APP_MONGO_DATABASE", "backend"),
-                os.environ["APP_JWT_SECRET"],
-                os.environ.get("APP_JWT_ISSUER", "backend"),
-                os.environ.get("APP_JWT_AUDIENCE", "backend-api"),
-            )
-            directory = BundleMaterializer(
-                settings.artifact_root, settings.tracking_uri
-            ).materialize(spec["artifact_ref"], spec["manifest_digest"])
-            manifest = verify_bundle(directory, spec["manifest_digest"])
-            logger.info(
-                "serving.bundle.verified",
-                extra={
-                    "event": "serving.bundle.verified",
-                    "deployment_id": spec["deployment_id"],
-                    "manifest_digest": spec["manifest_digest"],
-                },
-            )
-            is_ebm = manifest.get("artifact", {}).get("profile") == "ebm-neural-bundle-v1"
-            if runtime_factory:
-                runtime = runtime_factory(directory, spec["manifest_digest"])
-            elif is_ebm:
-                runtime = EBMRuntime(
-                    directory,
-                    spec["manifest_digest"],
-                    build_ebm_cnn,
-                    expected_code_digest=settings.code_revision,
-                    max_batch=16,
+        async with AsyncExitStack() as stack:
+            try:
+                data = path.read_bytes()
+                if hashlib.sha256(data).hexdigest() != trusted_digest:
+                    raise ValueError("Deployment spec digest mismatch")
+                spec = json.loads(data)
+                if spec["runtime_image_digest"] != settings.image_digest:
+                    raise ValueError("Running image does not match deployment qualification")
+                if (
+                    spec.get("runtime_code_revision", settings.code_revision)
+                    != settings.code_revision
+                ):
+                    raise ValueError("Running source does not match deployment qualification")
+                provider = identity
+                if provider is None:
+                    provider = session_resolver("serving")
+                    stack.push_async_callback(provider.aclose)
+                directory = BundleMaterializer(
+                    settings.artifact_root, settings.tracking_uri
+                ).materialize(spec["artifact_ref"], spec["manifest_digest"])
+                manifest = verify_bundle(directory, spec["manifest_digest"])
+                logger.info(
+                    "serving.bundle.verified",
+                    extra={
+                        "event": "serving.bundle.verified",
+                        "deployment_id": spec["deployment_id"],
+                        "manifest_digest": spec["manifest_digest"],
+                    },
                 )
-            else:
-                runtime = PyTorchRuntime(
-                    directory,
-                    spec["manifest_digest"],
-                    build_mlp,
-                    expected_code_digest=settings.code_revision,
+                is_ebm = manifest.get("artifact", {}).get("profile") == "ebm-neural-bundle-v1"
+                if runtime_factory:
+                    runtime = runtime_factory(directory, spec["manifest_digest"])
+                elif is_ebm:
+                    runtime = EBMRuntime(
+                        directory,
+                        spec["manifest_digest"],
+                        build_ebm_cnn,
+                        expected_code_digest=settings.code_revision,
+                        max_batch=16,
+                    )
+                else:
+                    runtime = PyTorchRuntime(
+                        directory,
+                        spec["manifest_digest"],
+                        build_mlp,
+                        expected_code_digest=settings.code_revision,
+                    )
+                executor = (
+                    BoundedEBMPredictionExecutor(
+                        runtime,
+                        latent_dim=runtime.mapping["latent_dim"],
+                        capacity=2,
+                        timeout=timeout,
+                    )
+                    if is_ebm
+                    else BoundedPredictionExecutor(runtime, capacity=2, timeout=timeout)
                 )
-            executor = (
-                BoundedEBMPredictionExecutor(
-                    runtime, latent_dim=runtime.mapping["latent_dim"], capacity=2, timeout=timeout
+                stack.callback(executor.close)
+                deployment = ServingDeployment(
+                    spec["tenant_id"],
+                    spec["endpoint_id"],
+                    spec["deployment_id"],
+                    spec["generation"],
+                    spec["registered_name"],
+                    spec["model_version"],
                 )
-                if is_ebm
-                else BoundedPredictionExecutor(runtime, capacity=2, timeout=timeout)
-            )
-            deployment = ServingDeployment(
-                spec["tenant_id"],
-                spec["endpoint_id"],
-                spec["deployment_id"],
-                spec["generation"],
-                spec["registered_name"],
-                spec["model_version"],
-            )
-            service = (
-                EBMPredictionService(executor, deployment)
-                if is_ebm
-                else PredictionService(executor, deployment)
-            )
-            state.update(
-                spec=spec,
-                prediction=service,
-                input_schema_version=("ebm-spectrogram-input-v1" if is_ebm else "1"),
-            )
-            app.state.ml_identity = provider
-            logger.info(
-                "serving.ready",
-                extra={
-                    "event": "serving.ready",
-                    "pod_uid": os.environ.get("ML_SERVING_POD_UID", ""),
-                    "deployment_id": spec["deployment_id"],
-                    "generation": spec["generation"],
-                },
-            )
-        except Exception:
-            logger.error(
-                "Serving initialization failed",
-                exc_info=True,
-                extra={"event": "serving.failed", "phase": "initialize"},
-            )
-            raise
-        try:
-            yield
-        finally:
-            executor.close()
-            logger.info(
-                "serving.stopped",
-                extra={"event": "serving.stopped", "deployment_id": spec["deployment_id"]},
-            )
-            if identity is None:
-                provider.close()
+                service = (
+                    EBMPredictionService(executor, deployment)
+                    if is_ebm
+                    else PredictionService(executor, deployment)
+                )
+                state.update(
+                    spec=spec,
+                    prediction=service,
+                    input_schema_version=("ebm-spectrogram-input-v1" if is_ebm else "1"),
+                )
+                app.state.ml_identity = provider
+                logger.info(
+                    "serving.ready",
+                    extra={
+                        "event": "serving.ready",
+                        "pod_uid": os.environ.get("ML_SERVING_POD_UID", ""),
+                        "deployment_id": spec["deployment_id"],
+                        "generation": spec["generation"],
+                    },
+                )
+            except Exception:
+                logger.error(
+                    "Serving initialization failed",
+                    exc_info=True,
+                    extra={"event": "serving.failed", "phase": "initialize"},
+                )
+                raise
+            try:
+                yield
+            finally:
+                logger.info(
+                    "serving.stopped",
+                    extra={"event": "serving.stopped", "deployment_id": spec["deployment_id"]},
+                )
 
     app = FastAPI(title="Fixed Model Serving", lifespan=lifespan)
     install_errors(app, maximum_body_bytes=8 * 1024 * 1024)
@@ -168,11 +170,14 @@ def create_app(
         return {"live": True}
 
     @app.get("/health/ready")
-    def ready(response: Response) -> dict[str, object]:
+    async def ready(response: Response) -> dict[str, object]:
         if runtime_id is not None:
             response.headers[INSTANCE_HEADER] = runtime_id
+        authorized = bool(state) and (identity is not None or await app.state.ml_identity.ready())
+        if not authorized:
+            response.status_code = 503
         return {
-            "ready": bool(state),
+            "ready": authorized,
             "deployment_id": state["spec"]["deployment_id"],
             "generation": state["spec"]["generation"],
             "manifest_digest": state["spec"]["manifest_digest"],

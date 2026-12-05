@@ -5,6 +5,7 @@ import pytest
 
 from bootstrap.deployment_entrypoint import load_runtime_environment
 from bootstrap.init_config import (
+    LOCAL_PASSWORDS,
     OAUTH_CONTAINER_PATH,
     ROLES,
     build_plan,
@@ -29,7 +30,8 @@ def test_local_output_matches_original_compose_contract(spec, files):
     data = env_values(plan.outputs[spec.project / ".env.ml"].decode())
     assert data["ML_UID"] == str(os.geteuid())
     assert len(data["APP_JWT_SECRET"]) >= 32
-    assert len({data[k] for k in data if k.endswith("PASSWORD")}) == 5
+    assert {k for k in data if k.endswith("PASSWORD")} == set(LOCAL_PASSWORDS)
+    assert len({data[k] for k in LOCAL_PASSWORDS}) == len(LOCAL_PASSWORDS)
     assert data["ML_DB_PASSWORD"] not in repr(plan)
 
 
@@ -98,7 +100,7 @@ def test_external_roles_load_with_unmodified_production_entrypoint(external, fil
         assert load_runtime_environment(runtime)["ML_DEPLOYMENT_ROLE"]
         assert config.stat().st_mode & 0o777 == 0o600
     management = json.loads((external.private / "roles/management.json").read_text())
-    assert set(management) == {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"}
+    assert set(management) == {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"}
     assert (external.private / "operator-definitions").is_dir()
 
 
@@ -120,8 +122,11 @@ def test_per_role_existing_credentials_preserved_without_changes(external):
     external.changed_private = {"ML_DATABASE_URL"}
     updated = role_configurations(external)
     assert all(
-        v["ML_DATABASE_URL"] == external.private_values["ML_DATABASE_URL"] for v in updated.values()
+        config["ML_DATABASE_URL"] == external.private_values["ML_DATABASE_URL"]
+        for role, config in updated.items()
+        if role != "migrate"
     )
+    assert updated["migrate"] == original["migrate"]
     assert updated["supervisor"]["MLFLOW_TRACKING_USERNAME"] == "separate-worker"
 
 
@@ -270,8 +275,8 @@ def test_hybrid_invalid_plan_creates_no_outputs(external, files, fault):
     elif fault == "project":
         external.environment["ML_HYBRID_PROJECT"] = "Bad name"
     elif fault == "passwords":
-        external.environment["ML_MONGO_LOOKUP_PASSWORD"] = external.environment[
-            "ML_MONGO_APP_PASSWORD"
+        external.environment["ML_IDENTITY_BUILDER_PASSWORD"] = external.environment[
+            "ML_IDENTITY_MANAGEMENT_PASSWORD"
         ]
     elif fault == "nested-output":
         external.environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(

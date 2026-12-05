@@ -309,10 +309,10 @@ def test_serving_recovers_during_real_control_training_fault(
     from tests.ml.serving_fixture import (
         authenticated_gateway,
         await_condition,
-        disposable_mongo_uri,
+        disposable_sql_urls,
     )
 
-    disposable_mongo_uri()
+    disposable_sql_urls()
     settings = components.settings
     backend = components.deployments
     model, command = submit(components, actor, intent, "liveness-model")

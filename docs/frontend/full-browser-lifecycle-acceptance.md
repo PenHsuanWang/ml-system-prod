@@ -1,6 +1,6 @@
 # C3 integrated browser lifecycle acceptance
 
-C3 runs the shipped SPA in Chromium through the read-only Nginx container. Management and Prediction Gateway use their separate same-origin proxies. The test generates one EBM resource chain in a disposable Compose project. It uses real bundled PostgreSQL, RabbitMQ, Redis, MongoDB, MinIO, MLflow, ingestion and dataset workers, the training supervisor, Control and Serving.
+C3 runs the shipped SPA in Chromium through the read-only Nginx container. Management and Prediction Gateway use their separate same-origin proxies. The test generates one EBM resource chain in a disposable Compose project. It uses PostgreSQL for both ML state and scoped Identity, RabbitMQ, Redis, MinIO, MLflow, ingestion and dataset workers, the training supervisor, Control and Serving.
 
 The existing A4 mounted suite checks the browser application's behavior with controlled responses. C1 exercises the Compose browser foundation. C2 exercises the public HTTP lifecycle directly. C3 drives lifecycle mutations through the rendered application and adds independent HTTP and artifact readback. Each result has its own scope.
 
@@ -61,7 +61,7 @@ Listing only verifies selection. Execution requires the runner's private `C3_BRO
 
 ## Fixture ownership and scenario sequence
 
-The runner reuses the C2 ten-Lot synthetic fixture, with 280 FDC traces and 20 wafer targets. It enrolls the approved File Batch versions and a dedicated dataset-worker Mongo read identity. A producer with ingestion, dataset, training and model-read permissions creates both snapshots and builds `ebm-dataset-builder@1.0.0` with the fixture split seed. The dataset uses per-sample shape `[7,4,9,31]`. Independent artifact verification confirms the leading sample dimension, receipt bytes and distinct train, validation and test Lot splits.
+The runner reuses the C2 ten-Lot synthetic fixture, with 280 FDC traces and 20 wafer targets. It enrolls the approved File Batch versions and uses the dataset worker's dedicated SQL actor-view login. A producer with ingestion, dataset, training and model-read permissions creates both snapshots and builds `ebm-dataset-builder@1.0.0` with the fixture split seed. The dataset uses per-sample shape `[7,4,9,31]`. Independent artifact verification confirms the leading sample dimension, receipt bytes and distinct train, validation and test Lot splits.
 
 The producer trains with `ebm_poc_replay_v1@1.0.0` and `cpu-ebm-v1` using the same C2 model parameters and evaluation policy. A separate reviewer reads the binding, lineage and actual recorded evaluation. A private file rendezvous requests independent read-only verification of the exact dataset, admitted job, MLflow model version, immutable model bundle and evaluation report digest before browser approval. The browser stops at the actual policy decision unless it is `APPROVED_BY_POLICY`.
 

@@ -2,7 +2,7 @@
 
 Executes the full non-circular Compose bootstrap sequence against an isolated project,
 disposable credentials, isolated runtime/contracts directories, all required backend
-dependencies (PostgreSQL, MLflow DB, RabbitMQ, Redis, MongoDB, MinIO, MinIO init,
+dependencies (PostgreSQL, MLflow DB, RabbitMQ, Redis, MinIO, MinIO init,
 MLflow, Alembic migrations, Management, Relay, Supervisor, Control, Gateway), real
 HTTP fixture preparation (least-privilege actors, dataset seeding, real MLP training,
 verified contract publication via ``bootstrap.prediction_contract_cli``, approval,
@@ -37,6 +37,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from bootstrap.init_files import env_values
+from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
@@ -45,7 +48,6 @@ REQUIRED_CORE_SERVICES: tuple[str, ...] = (
     "mlflow-db",
     "rabbitmq",
     "redis",
-    "mongo",
     "minio",
     "minio-init",
     "mlflow",
@@ -474,13 +476,6 @@ def _verify_all_dependencies_ready(compose: list[str], env: dict[str, str]) -> N
     """Verify every required Compose dependency before proceeding with fixture preparation."""
     _wait_exec_ok(compose, "postgres", ["pg_isready", "-U", "ml", "-d", "ml"], env)
     _wait_exec_ok(compose, "mlflow-db", ["pg_isready", "-U", "mlflow", "-d", "mlflow"], env)
-    _wait_exec_ok(
-        compose,
-        "mongo",
-        ["mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"],
-        env,
-        expected_substring="1",
-    )
     _wait_exec_ok(compose, "rabbitmq", ["rabbitmq-diagnostics", "-q", "ping"], env)
     _wait_exec_ok(compose, "redis", ["redis-cli", "ping"], env, expected_substring="PONG")
     _wait_oneshot_completed(compose, "minio-init", env)
@@ -729,6 +724,7 @@ def _publish_verified_contract(
     compose_env: dict[str, str],
     *,
     var_dir: Path,
+    env_file: Path,
     binding_id: str,
     admin_token: str,
 ) -> None:
@@ -748,9 +744,9 @@ def _publish_verified_contract(
         _run(
             [
                 *compose,
-                "exec",
-                "-T",
-                "control",
+                "run", "--rm", "--no-deps", "-T",
+                "-e", "APP_IDENTITY_DATABASE_URL", "-e", "APP_JWT_SECRET",
+                "supervisor",
                 "python",
                 "-m",
                 "bootstrap.prediction_contract_cli",
@@ -761,7 +757,7 @@ def _publish_verified_contract(
                 "--token-file",
                 f"/app/var/{token_file.name}",
             ],
-            env=compose_env,
+            env={**compose_env, **publisher_identity_environment(env_values(env_file.read_text()))},
         )
     finally:
         for secret_file in (token_file, review_file):
@@ -1053,8 +1049,8 @@ def main() -> int:
             subprocess.run(
                 [
                     *compose,
-                    "exec",
-                    "-T",
+                    "run", "--rm", "--no-deps", "-T",
+                    "-e", "APP_IDENTITY_DATABASE_URL",
                     "management",
                     "python",
                     "manage.py",
@@ -1078,7 +1074,12 @@ def main() -> int:
                     "ml.predict",
                 ],
                 cwd=REPO_ROOT,
-                env=compose_env,
+                env={
+                    **compose_env,
+                    "APP_IDENTITY_DATABASE_URL": operator_identity_url(
+                        env_values(env_file.read_text())
+                    ),
+                },
                 input=f"{disposable_password}\n",
                 text=True,
                 check=True,
@@ -1143,6 +1144,7 @@ def main() -> int:
                 compose,
                 compose_env,
                 var_dir=var_dir,
+                env_file=env_file,
                 binding_id=binding_complete,
                 admin_token=alpha_admin_token,
             )

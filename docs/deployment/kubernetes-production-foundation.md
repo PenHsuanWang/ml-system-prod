@@ -44,7 +44,7 @@ before application resources can be installed.
    Size Control and Gateway as separate workloads.
 5. Enroll explicit `network.dns` and `network.ingress` peers, and supply
    site-approved TCP ports and destination peers for PostgreSQL, RabbitMQ,
-   Redis, MongoDB, MLflow and the Kubernetes API. Optional approved
+   Redis, MLflow and the Kubernetes API. Optional approved
    Databricks and Catalog need explicit enrollment and bounded role-specific egress.
    The [Enterprise site quick start](kubernetes-enterprise-site-quickstart.md) covers source, EBM and Web enrollment.
    Unenrolled capabilities retain their disabled defaults. No broad namespace allow policy
@@ -160,7 +160,7 @@ Files are named `migrate.json`, `management.json`, `relay.json`,
 | Application PostgreSQL | `ML_DATABASE_URL` using `postgresql+psycopg` in all roles except Serving. Migration and runtime usernames must differ. | DBA owns transport/CA, backup and tested restore. Verify schema migration, PostgreSQL locking, connectivity and pooled client privileges. |
 | RabbitMQ | `ML_RABBITMQ_URL` in Relay and Supervisor. Enroll the application vhost and grant scoped queue/topology declaration, publish and consume permissions as used by each client. | Broker owner qualifies TLS, quorum availability, durable confirmed messages and vhost recovery. Training Delivery Replay does not replace broker qualification. |
 | Redis | `ML_REDIS_URL` in Supervisor for ACK snapshots. Scope authentication and access to that runtime's keys and operations. | Cache owner qualifies connectivity, TLS, persistence and the ACK failure envelope. |
-| MongoDB Identity and tokens | `APP_MONGO_URI` in Management, Control, Gateway, Dataset Build and Serving. Only the public database name belongs in the runtime ConfigMap. Management, Control, Gateway and Serving receive consistent private `APP_JWT_SECRET`. Dataset Build needs current-user lookup only. | Identity owner enforces minimum collections, session/account authorization, agreed MongoDB TLS/CA and restore. Provide the narrow grant to Dataset Build. |
+| PostgreSQL Identity and tokens | Private `APP_IDENTITY_DATABASE_URL` for Management, Gateway, Dataset Build and Serving. Management, Gateway and Serving receive consistent private `APP_JWT_SECRET`. | Each SQL login is separate from migration and ML runtime credentials. Dataset Build can SELECT only the active-actor view. Serving uses the existing approved Secret reference and PostgreSQL network rule. |
 | MLflow | Shared HTTPS tracking endpoint, verified CA and one complete approved auth mechanism per identity. Supervisor/Control receive writer; Control/Serving receive reader. Distinct credentials. | MLflow owner qualifies experiment/registry mutation, reader authorization, TLS, artifact proxy, metadata and artifact durability. Object-store credentials stay with MLflow. |
 | Kubernetes API | Namespaced RBAC and projected API credentials only for Control and Supervisor. | Cluster owner qualifies connectivity, permissions, CNI, admission and Pod-removal behavior using a disposable namespace. |
 | Approved source dependencies | Existing runtime source admission, permissions and private connection configuration. Production preparation leaves Databricks and file roots disabled and has no validated enrollment input for them. | Data-source owner qualifies projection, credentials, policy and networking after the preparation gap closes. |

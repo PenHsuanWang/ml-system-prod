@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -38,6 +38,7 @@ from src.application.ingestion.source_management import SourceManagementService
 from src.application.ml_services import ActorResolver, MLServices
 from src.domain.ml import Actor
 from src.infrastructure.ml_tracing import MLTraceMiddleware
+from src.infrastructure.persistence.identity_sql import IdentitySQL, SQLIdentityRepository
 
 logger = logging.getLogger(__name__)
 
@@ -120,9 +121,11 @@ def create_app(
     from bootstrap.wiring import build_modules
     from server import create_app as template_factory
 
-    config = load_settings()
+    config = load_settings().model_copy(update={"mongo_enabled": False})
     if not config.identity_enabled:
         raise ValueError("ML APIs require APP_IDENTITY_ENABLED=true")
+    if config.identity_database_url is None:
+        raise ValueError("ML Management requires APP_IDENTITY_DATABASE_URL")
     components = build_components(MLSettings.from_env())
     from bootstrap.ingestion_wiring import IngestionSettings, build_ingestion, ingress_enabled
 
@@ -189,7 +192,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(current: FastAPI) -> AsyncIterator[None]:
-        async with original_lifespan(current):
+        async with AsyncExitStack() as stack:
+            stack.callback(components.database.close)
+            await stack.enter_async_context(original_lifespan(current))
             configure_telemetry("management")
             logging.getLogger(__name__).info(
                 "Management initialized", extra={"event": "management.started"}
@@ -204,7 +209,6 @@ def create_app(
             try:
                 yield
             finally:
-                components.database.close()
                 logging.getLogger(__name__).info(
                     "Management stopped", extra={"event": "management.stopped"}
                 )
@@ -225,8 +229,8 @@ def create_app(
             )
             return JSONResponse(status_code=503, content={"ready": False})
         try:
-            mongo = app.state.runtime.resources.get("mongodb")
-            if mongo is not None and await mongo.is_ready():
+            resource = app.state.runtime.resources.get("identity-sql")
+            if isinstance(resource, IdentitySQL) and await SQLIdentityRepository(resource).ready():
                 return {"ready": True}
         except Exception:
             pass

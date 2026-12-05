@@ -3,7 +3,7 @@ name: ml-system-ebm
 x-ml-environment: &ml-environment
   ML_LOG_LEVEL: ${ML_LOG_LEVEL:-INFO}
   ML_LOG_HEALTH_INTERVAL_SECONDS: ${ML_LOG_HEALTH_INTERVAL_SECONDS:-60}
-  ML_DATABASE_URL: postgresql+psycopg://ml:${ML_DB_PASSWORD:?set ML_DB_PASSWORD}@postgres:5432/ml
+  ML_DATABASE_URL: postgresql+psycopg://ml_db_runtime:${ML_DB_RUNTIME_PASSWORD:?}@postgres:5432/ml
   ML_TRACKER_BACKEND: mlflow
   ML_TRACKING_URI: http://mlflow:5000
   MLFLOW_TRACKING_URI: http://mlflow:5000
@@ -15,11 +15,6 @@ x-ml-environment: &ml-environment
   ML_MODEL_ENVIRONMENT: dev
   ML_EBM_QUALITY_POLICY_JSON: ${ML_EBM_QUALITY_POLICY_JSON:-}
   APP_TASK_BACKEND: disabled
-  APP_IDENTITY_ENABLED: "true"
-  APP_MONGO_ENABLED: "true"
-  APP_MONGO_URI: mongodb://root:${ML_MONGO_PASSWORD:?set ML_MONGO_PASSWORD}@mongo:27017/?authSource=admin
-  APP_MONGO_DATABASE: backend
-  APP_JWT_SECRET: ${APP_JWT_SECRET:?set APP_JWT_SECRET}
   MLFLOW_HTTP_REQUEST_TIMEOUT: "5"
   MLFLOW_HTTP_REQUEST_MAX_RETRIES: "1"
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -37,9 +32,22 @@ x-ml-app: &ml-app
 services:
   postgres:
     image: postgres:17
-    environment: {POSTGRES_DB: ml, POSTGRES_USER: ml, POSTGRES_PASSWORD: "${ML_DB_PASSWORD:?}"}
-    volumes: [app-db:/var/lib/postgresql/data]
-    healthcheck: {test: [CMD-SHELL, "pg_isready -U ml -d ml"], interval: 5s, timeout: 3s, retries: 20}
+    environment:
+      POSTGRES_DB: ml
+      POSTGRES_USER: ml
+      POSTGRES_PASSWORD: ${ML_DB_PASSWORD:?}
+      ML_DB_MIGRATOR_PASSWORD: ${ML_DB_MIGRATOR_PASSWORD:?}
+      ML_DB_RUNTIME_PASSWORD: ${ML_DB_RUNTIME_PASSWORD:?}
+      ML_IDENTITY_MANAGEMENT_PASSWORD: ${ML_IDENTITY_MANAGEMENT_PASSWORD:?}
+      ML_IDENTITY_OPERATOR_PASSWORD: ${ML_IDENTITY_OPERATOR_PASSWORD:?}
+      ML_IDENTITY_GATEWAY_PASSWORD: ${ML_IDENTITY_GATEWAY_PASSWORD:?}
+      ML_IDENTITY_SERVING_PASSWORD: ${ML_IDENTITY_SERVING_PASSWORD:?}
+      ML_IDENTITY_BUILDER_PASSWORD: ${ML_IDENTITY_BUILDER_PASSWORD:?}
+    volumes:
+      - app-db:/var/lib/postgresql/data
+      - ./deploy/ml-compose-postgres.sh:/docker-entrypoint-initdb.d/15-ml-identity.sh:ro
+      - ./deploy/ml-compose-postgres.sql:/run/ml-db-enrollment/enroll.sql:ro
+    healthcheck: {test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U ml -d ml"], interval: 5s, timeout: 3s, retries: 20}
   mlflow-db:
     image: postgres:17
     environment: {POSTGRES_DB: mlflow, POSTGRES_USER: mlflow, POSTGRES_PASSWORD: "${MLFLOW_DB_PASSWORD:?}"}
@@ -53,11 +61,6 @@ services:
   redis:
     image: redis:7
     command: [redis-server, --appendonly, "yes"]
-  mongo:
-    image: mongo:7
-    environment: {MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: "${ML_MONGO_PASSWORD:?}"}
-    volumes: [identity-db:/data/db]
-    healthcheck: {test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"], interval: 5s, timeout: 5s, retries: 20}
   minio:
     build: {context: ., dockerfile: Dockerfile.minio, target: server}
     command: [server, /data]
@@ -88,16 +91,22 @@ services:
   migrate:
     <<: *ml-app
     restart: "no"
-    command: [python, -m, bootstrap.ml_cli, migrate]
+    command: [sh, /app/deploy/ml-compose-migrate.sh]
+    environment: {<<: *ml-environment, ML_DATABASE_URL: "postgresql+psycopg://ml_db_migrator:${ML_DB_MIGRATOR_PASSWORD:?}@postgres:5432/ml"}
     depends_on: {postgres: {condition: service_healthy}}
   management:
     <<: *ml-app
+    environment:
+      <<: *ml-environment
+      ML_DEPLOYMENT_ROLE: management
+      APP_IDENTITY_ENABLED: "true"
+      APP_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_management:${ML_IDENTITY_MANAGEMENT_PASSWORD:?}@postgres:5432/ml
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?}
     ports: [127.0.0.1:8000:8000]
     mem_limit: 512m
     cpus: 1
     depends_on:
       migrate: {condition: service_completed_successfully}
-      mongo: {condition: service_healthy}
   relay:
     <<: *ml-app
     command: [python, -m, bootstrap.ml_cli, relay]
@@ -121,7 +130,11 @@ services:
   control:
     <<: *ml-app
     build: {context: ., dockerfile: Dockerfile.ml, target: training}
-    environment: {<<: *ml-environment, ML_DEPLOYMENT_ROLE: control}
+    environment:
+      <<: *ml-environment
+      ML_DEPLOYMENT_ROLE: control
+      ML_LOCAL_SERVING_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_serving:${ML_IDENTITY_SERVING_PASSWORD:?}@postgres:5432/ml
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?}
     depends_on: {migrate: {condition: service_completed_successfully}}
     command: [python, -m, bootstrap.ml_cli, control]
     mem_limit: 2g
@@ -135,16 +148,16 @@ services:
     environment:
       <<: *ml-environment
       ML_DEPLOYMENT_ROLE: gateway
+      APP_IDENTITY_DATABASE_URL: postgresql+psycopg://ml_identity_gateway:${ML_IDENTITY_GATEWAY_PASSWORD:?}@postgres:5432/ml
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?}
       ML_GATEWAY_IDENTITY_PREFIX: ${ML_GATEWAY_IDENTITY_PREFIX:-}
     command: [uvicorn, "bootstrap.ml_gateway:create_app", --factory, --host, 0.0.0.0, --port, "8001", --limit-concurrency, "64"]
     depends_on:
       control: {condition: service_started}
-      mongo: {condition: service_healthy}
     mem_limit: 256m
 
 volumes:
   app-db:
   mlflow-db:
-  identity-db:
   broker:
   artifacts:

@@ -44,7 +44,7 @@ jobs:
         run: |
           minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version=v1.37.2 --cpus=2 --memory=6144
           timeout 15s kubectl --context=minikube version || true
-          for image in ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci ml-k8s-minio:ci ml-k8s-mc:ci postgres:17 rabbitmq:4.4-management redis:7 mongo:7 nginx:1.28-alpine; do
+          for image in ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci ml-k8s-minio:ci ml-k8s-mc:ci postgres:17 rabbitmq:4.4-management redis:7 nginx:1.28-alpine; do
             echo "Loading $image"
             docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
             minikube -p minikube image load "$image"

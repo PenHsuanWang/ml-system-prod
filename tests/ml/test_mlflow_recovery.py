@@ -47,9 +47,9 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
 
     url = require_tracking_server()
     from bootstrap.ml_wiring import build_components
-    from tests.ml.serving_fixture import disposable_mongo_uri
+    from tests.ml.serving_fixture import disposable_sql_urls
 
-    disposable_mongo_uri(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
+    disposable_sql_urls(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
     settings = replace(components.settings, tracker_backend="mlflow", tracking_uri=url)
     runtime = build_components(settings)
     supervisor = runtime.supervisor()

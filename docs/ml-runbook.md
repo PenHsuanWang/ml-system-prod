@@ -192,7 +192,7 @@ Management body 上限 64 KiB，Gateway／Serving 8 MiB；每一模型的 batch�
 
 ## Ownership and recovery
 
-Management readiness checks App DB and Mongo Identity. Serving requires a trusted DeploymentSpec, runtime/code match, complete artifact verification and golden inference. A loaded model does not query MLflow per prediction; current authorization still applies.
+Management readiness checks the ML schema and its scoped PostgreSQL Identity relations. Serving requires a trusted DeploymentSpec, runtime/code match, complete artifact verification and golden inference. A loaded model does not query MLflow per prediction. Current SQL session authorization still applies.
 
 Inspect durable Job/attempt state before acting. Control owns stale recovery for
 both Local and Pod Training. Local admission checks the database's physical
@@ -267,9 +267,9 @@ account and access accordingly. These are current-state counts, not event counte
 | `ml_ingestion_reconciliation_exhausted` | NEEDS_RECONCILIATION jobs with exhausted automatic budget |
 | `ml_ingestion_oldest_pending_age_seconds` | Age since creation of the oldest nonterminal Ingestion job; zero if none |
 
-Management readiness checks SQL schema and Mongo; Gateway readiness checks SQL and
-Mongo, not every model. Serving readiness confirms its loaded immutable identity,
-but does not re-probe Mongo/MLflow on each readiness request. Ingestion CLI health
+Management readiness checks the ML schema and Identity relations. Gateway checks
+the ML schema and its session view. Serving readiness confirms its loaded immutable
+identity and its independently scoped session view. Ingestion CLI health
 checks local configuration/storage/schema, not remote Warehouse credentials.
 There is no exported Training duration, Outbox-age or prediction latency histogram
 in the current ML SQL reader. Alert rules, expiry checks, dashboards and SLO
@@ -421,7 +421,7 @@ python scripts/prepare_backend_acceptance.py --project "$PROJECT"
 ```
 
 Readiness helper 透過原本的 Compose graph 啟動 MLflow 和應用角色。它要求兩個 PostgreSQL、
-RabbitMQ、MongoDB 與 MLflow 為 healthy，MinIO、Redis 與各應用角色為 running，
+RabbitMQ 與 MLflow 為 healthy，MinIO、Redis 與各應用角色為 running，
 `minio-init` 與 `migrate` 已退出且 exit code 為零。一次性的 Acceptance 容器會從同一個網路
 測試 MLflow `/health`、Management `/health/ready`、以及 Control 網路命名空間上的 Gateway
 `/health/ready`。啟動或探測失敗時先看 `$ML_ACCEPTANCE_VAR_DIR/acceptance/startup.json`，
@@ -616,37 +616,22 @@ For a dependency outage or ambiguous submission, retry using the original key.
 
 ### Worker, recovery and rollout
 
-The reference Compose worker takes `ML_DATASET_BUILD_MONGO_URI` from the
-deployment's private configuration. Use a dedicated Mongo account with the
-`find` action on the configured Identity database's `identity_users` collection.
-For the reference `backend` database, an authorized Mongo operator can create
-the role and user from an authenticated `mongosh` shell:
-
-```javascript
-const identity = db.getSiblingDB("backend")
-identity.createRole({
-  role: "datasetBuildLookup",
-  roles: [],
-  privileges: [{resource: {db: "backend", collection: "identity_users"}, actions: ["find"]}]
-})
-identity.createUser({
-  user: "dataset-build", pwd: passwordPrompt(),
-  roles: [{role: "datasetBuildLookup", db: "backend"}]
-})
-```
-
-Use that account with `authSource=backend`. The worker looks up current account
-grants directly and needs neither session access nor signing material.
+The worker's private `APP_IDENTITY_DATABASE_URL` uses a dedicated PostgreSQL login
+with SELECT on `identity.v_active_actors`. The reference Compose enrollment and
+migration grant this access using `ML_IDENTITY_BUILDER_PASSWORD`. Follow the
+[DBA enrollment procedure](deployment/postgresql-identity-foundation.md#dba-enrollment)
+for external PostgreSQL. The worker looks up current account grants and requires
+neither session access nor signing material.
 For Kubernetes, apply the opt-in
 [Dataset Build Worker declaration](../deploy/k8s/README.md#dataset-build-worker)
-after migration 0009 with the endpoint and approved worker-role Secret.
+after migration 0012 with the endpoint and approved worker-role Secret.
 
-Apply migration `0009_dataset_build_jobs` through the approved maintenance role before starting
+Apply migration `0012_identity` through the approved maintenance role before starting
 upgraded roles. Run `python -m bootstrap.dataset_build_worker` separately from HTTP, with access
 to the same App SQL database and dataset/execution roots and read-only access to the shared
-RawSnapshot root. Configure `APP_MONGO_URI` and `APP_MONGO_DATABASE` for current Identity
-account lookup. Use an account that can read active identity users. No JWT signing secret,
-source connector credentials, or broker access is required by the worker. For the dev/reference
+RawSnapshot root. Configure the scoped SQL Identity login for current account lookup.
+No JWT signing secret, source connector credentials, or broker access is required by the
+worker. For the dev/reference
 Compose stack, create the expected `var/raw-snapshots`, `var/datasets`, and `var/executions`
 directories with the configured runtime UID/GID, then add the opt-in worker to existing profiles:
 
@@ -664,7 +649,7 @@ while the job is within its deadline and attempt budget. Lease loss or deadline 
 fences publication. An already running transformation can continue computing until it
 returns or the process stops.
 
-Recognized transient SQL connection and contention errors, MongoDB connection errors,
+Recognized transient SQL connection and contention errors, including Identity lookup errors,
 and temporary shared-filesystem errors can requeue an attempt after five seconds within
 the same limits. A brief heartbeat outage leaves the last committed lease in effect.
 If publication loses its SQL commit acknowledgement, the persisted job state determines

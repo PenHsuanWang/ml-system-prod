@@ -9,7 +9,10 @@ from pathlib import Path
 
 import yaml
 
+from scripts.k8s_foundation import mount_fixture_operator_identity
+
 ROOT = Path(__file__).resolve().parents[1]
+
 NAMESPACE = "ml-k8s-training-runtime"
 KUBECTL = ["kubectl", "--context=minikube", "--namespace=" + NAMESPACE]
 
@@ -91,6 +94,7 @@ def main():
         m["name"] for c in pod["containers"] + pod["initContainers"] for m in c["volumeMounts"]
     }
     pod["volumes"] = [v for v in pod["volumes"] if v["name"] in mounts]
+    mount_fixture_operator_identity(pod, container)
     existing_operator = run(
         "get", "pod/training-qualification-operator", "--ignore-not-found", "-o", "name"
     ).strip()

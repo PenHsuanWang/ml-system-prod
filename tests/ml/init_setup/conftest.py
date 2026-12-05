@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from bootstrap.init_config import SetupSpec, example_environment, local_defaults
+from bootstrap.init_config import ROLE_SQL_INPUTS, SetupSpec, example_environment, local_defaults
 from bootstrap.init_files import PrivateFiles
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -63,7 +63,11 @@ def external(project):
         "ML_DATABASE_URL": "postgresql+psycopg://user:dummy@postgres:5432/ml",
         "ML_RABBITMQ_URL": "amqp://user:dummy@rabbitmq:5672/",
         "ML_REDIS_URL": "redis://:dummy@redis:6379/0",
-        "APP_MONGO_URI": "mongodb://user:dummy@mongo:27017/?authSource=admin",
+        **{
+            key: f"postgresql+psycopg://{role}:dummy@postgres:5432/ml"
+            for role, (_, key) in ROLE_SQL_INPUTS.items()
+            if role != "contract-publisher"
+        },
         "APP_JWT_SECRET": "j" * 64,
         "MLFLOW_TRACKING_USERNAME": "writer",
         "MLFLOW_TRACKING_PASSWORD": "writer-test-only",

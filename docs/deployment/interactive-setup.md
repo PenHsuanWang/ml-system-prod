@@ -39,12 +39,12 @@ arguments。`--help` 可在非互動環境執行。選單不分大小寫，Enter
 
 | 選擇 | 詢問／產生內容 | 後續 Compose files |
 | --- | --- | --- |
-| `compose`，不啟用 ingestion | 自動產生或保留五組本地服務密碼、JWT、UID／GID；可填 OTLP HTTP collector URL；寫入 `.env.ml` | `compose.ml.yaml` |
+| `compose`，不啟用 ingestion | 自動產生或保留角色分離的 PostgreSQL、本地服務密碼、JWT、UID／GID；可填 OTLP HTTP collector URL；寫入 `.env.ml` | `compose.ml.yaml` |
 | `compose`，File Batch | 另填 approved input directory，寫入 `.env.ml.ingestion` | 加 `compose.ml.ingestion.yaml`／`--profile ingestion` |
 | `compose`，Databricks OAuth | 另填連線與 OAuth、sources；產生 JSON／secret file／`.env.ml.ingestion` | 加 ingestion 與 `compose.ml.databricks.yaml` |
 | `compose`，Databricks Token | 同上，但 Token 寫入受保護環境檔、JSON 僅保存 env reference | 加 ingestion 與 `compose.ml.databricks-token.yaml` |
-| `external` | 外部 PostgreSQL／RabbitMQ／Redis／Mongo、JWT、MLflow writer／reader、release／CA／paths／limits，以及 Databricks | 僅 `compose.ml.external-mlflow.yaml` |
-| `hybrid` | 本地 PostgreSQL／RabbitMQ／Mongo／Redis、專用 Dataset Build lookup、外部 MLflow／Databricks、Web 與 contract 目錄，輸出 `.env.ml.hybrid` | `compose.ml.external-mlflow.yaml` → 選用 `compose.ml.catalog.yaml` → `compose.ml.hybrid.yaml` |
+| `external` | 外部 PostgreSQL（分離 Migration、ML runtime 與 Identity 登入身分）／RabbitMQ／Redis、JWT、MLflow writer／reader、release／CA／paths／limits，以及 Databricks | 僅 `compose.ml.external-mlflow.yaml` |
+| `hybrid` | 本地 PostgreSQL／RabbitMQ／Redis、專用 Dataset Build lookup、外部 MLflow／Databricks、Web 與 contract 目錄，輸出 `.env.ml.hybrid` | `compose.ml.external-mlflow.yaml` → 選用 `compose.ml.catalog.yaml` → `compose.ml.hybrid.yaml` |
 
 Hybrid 預設使用 `.local/ml-system/hybrid`。實際部署與 Web 啟動請依 [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md)。
 
@@ -90,9 +90,9 @@ definitions 必須在共享 runtime root 外。初始化建立所需目錄，保
 | Databricks Token | JSON 保存 `access_token_env=DATABRICKS_TOKEN`；實際 Token 在 `.env.ml.ingestion` 或 `.env.ml.production`，只傳給 ingestion worker |
 | Host JSON／secret 路徑 | `.env` 中的 `ML_DATABRICKS_CONNECTIONS_CONFIG`／`ML_DATABRICKS_SOURCES_CONFIG`／`ML_DATABRICKS_CLIENT_SECRET_FILE`；Compose 另映射為容器的 `*_FILE` 與 secret mount |
 | MLflow HTTPS endpoint／CA | `.env.ml.production` 的 `ML_EXTERNAL_MLFLOW_URI`／`ML_MLFLOW_CA_FILE`；URI 不含 credentials／query／fragment，CA 須為可讀 regular PEM file |
-| MLflow writer／reader | 八個 role JSON 中允許的 `MLFLOW_TRACKING_*`／`ML_SERVING_MLFLOW_*`；各選完整 Basic pair 或 Token，writer／reader 身份必須不同 |
-| PostgreSQL／RabbitMQ／Redis／Mongo URI | 各角色需要的 `ML_DATABASE_URL`／`ML_RABBITMQ_URL`／`ML_REDIS_URL`／`APP_MONGO_URI`；含憑證的 URI 使用隱藏輸入，須符合既有 scheme 與 host／port 規則 |
-| JWT／Identity database | 私有角色中的 `APP_JWT_SECRET` 至少 32 bytes；public `.env` 的 `APP_MONGO_DATABASE` |
+| MLflow writer／reader | 各 role JSON 中允許的 `MLFLOW_TRACKING_*`／`ML_SERVING_MLFLOW_*`；各選完整 Basic pair 或 Token，writer／reader 身份必須不同 |
+| PostgreSQL／RabbitMQ／Redis／Identity URI | 區分 migration owner、ML runtime 和各 SQL Identity 角色。私有 role JSON 使用 `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` 及適用的 `APP_IDENTITY_DATABASE_URL`。Local Control 使用僅供 Serving 子程序的 `ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`。 |
+| JWT／Identity database | 私有角色中的 `APP_JWT_SECRET` 至少 32 bytes |
 | Release／source | 外部 profile 必填 `repository@sha256:<64 hex>` 與核准 40-hex source SHA；`ML_IMAGE_DIGEST` 從該 image reference 取得，不產生假 pin |
 | Paths／ports／resources／deadlines | 沿用 `.env.ml.production.example` 的 keys；可選逐欄檢視進階值，最終檢查 port、UID／GID、positive limits、heartbeat／stale 與 ACK timeout 關係 |
 

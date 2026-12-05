@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -72,7 +73,6 @@ def control(settings: MLSettings, once: bool) -> None:
     from sqlalchemy import or_, select
 
     from src.application.training.reconciliation import TrainingReconciler
-
     configure_telemetry("control")
     with runtime_lifecycle("control"):
         components = build_components(settings)
@@ -184,6 +184,7 @@ def demo_ebm(settings: MLSettings) -> None:
     if settings.environment != "dev":
         raise ValueError("The synthetic EBM demo is available only in development")
     from uuid import uuid4
+
     from bootstrap.ebm_cli import synthetic_snapshot
     from src.api.ml_schemas import EBMTrainingIntent
     from src.infrastructure.persistence.ml_datasets import SQLDatasetCatalog
@@ -212,6 +213,21 @@ def demo_ebm(settings: MLSettings) -> None:
             raise RuntimeError("EBM demo training did not succeed")
     finally:
         components.database.close()
+
+
+def _check_control_identity(backend: str) -> None:
+    from src.config.identity import identity_database_url
+
+    if "APP_IDENTITY_DATABASE_URL" in os.environ:
+        raise RuntimeSettingError("APP_IDENTITY_DATABASE_URL")
+    key = "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"
+    if backend == "local":
+        try:
+            identity_database_url(os.environ.get(key, ""), setting=key)
+        except ValueError:
+            raise RuntimeSettingError(key) from None
+    elif key in os.environ:
+        raise RuntimeSettingError(key)
 
 
 def main() -> None:
@@ -245,6 +261,8 @@ def main() -> None:
         parser.error("Use ml-system init before any setup options")
     try:
         settings = MLSettings.from_env()
+        if args.operation == "control":
+            _check_control_identity(settings.serving_backend)
     except RuntimeSettingError as error:
         configure_runtime_logging(args.operation)
         logging.getLogger("bootstrap.ml_cli").error(

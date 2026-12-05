@@ -45,21 +45,21 @@ from src.plugins.evaluation.ebm_v1 import EBMQualityPolicy
 
 PROFILE = ROOT / "deploy/k8s/overlays/production"
 PRIVATE_ROOT = ROOT / "var"
-ROLES = tuple(role for role in REQUIRED if role != "operator")
+ROLES = tuple(role for role in REQUIRED if role not in {"operator", "contract-publisher"})
 PLAN_FILES = ("admission.yaml", "common.yaml", "migration.yaml", "preflight.json", "workloads.yaml")
 WORKLOADS = {"ml-" + role for role in ROLES if role not in {"serving", "migrate"}}
 APP_NAME = "app.kubernetes.io/name"
 SERVING_SELECTOR = {"app.kubernetes.io/part-of": "ml-system", "ml-system/stage": "serving"}
 ROLE_DEPENDENCIES = {
     "migrate": {"sql"},
-    "management": {"sql", "mongo"},
+    "management": {"sql"},
     "relay": {"sql", "rabbitmq"},
     "supervisor": {"sql", "rabbitmq", "redis", "mlflow", "kubernetes_api"},
-    "control": {"sql", "mongo", "mlflow", "kubernetes_api"},
-    "gateway": {"sql", "mongo"},
+    "control": {"sql", "mlflow", "kubernetes_api"},
+    "gateway": {"sql"},
     "ingestion-worker": {"sql"},
-    "dataset-build-worker": {"sql", "mongo"},
-    "serving": {"mongo", "mlflow"},
+    "dataset-build-worker": {"sql"},
+    "serving": {"sql", "mlflow"},
 }
 SCOPE = set.union(*ROLE_DEPENDENCIES.values())
 PLACEHOLDER = re.compile(
@@ -308,6 +308,19 @@ def validate_principals(private):
         all(endpoint == application_endpoint for _, endpoint in sql.values()),
         "Migration and runtime must use one approved application database endpoint",
     )
+    identity = [
+        sql_connection(config["APP_IDENTITY_DATABASE_URL"])
+        for config in private.values()
+        if "APP_IDENTITY_DATABASE_URL" in config
+    ]
+    ml_logins = {migration_user} | {user for user, _ in sql.values()}
+    identity_logins = {user for user, _ in identity}
+    require(
+        len(identity_logins) == len(identity)
+        and not identity_logins & ml_logins
+        and all(user and endpoint == application_endpoint for user, endpoint in identity),
+        "Require distinct scoped Identity logins on the approved application database",
+    )
     relay = broker_endpoint(private["relay"]["ML_RABBITMQ_URL"])
     require(
         relay == broker_endpoint(private["supervisor"]["ML_RABBITMQ_URL"]),
@@ -334,16 +347,6 @@ def dependency_ports(private, tracking):
         raise PreflightError("Invalid Redis endpoint configuration") from None
     require(1 <= redis_port <= 65535, "Invalid Redis endpoint port")
     ports = {"mlflow": {urlsplit(tracking).port or 443}, "redis": {redis_port}}
-    ports["mongo"] = set()
-    for config in private.values():
-        if "APP_MONGO_URI" not in config:
-            continue
-        uri = urlsplit(config["APP_MONGO_URI"])
-        if uri.scheme == "mongodb":  # SRV targets and their ports are approved by the site.
-            for seed in uri.netloc.rsplit("@", 1)[-1].split(","):
-                endpoint = urlsplit("mongodb://" + seed)
-                require(bool(endpoint.hostname) and endpoint.port != 0, "Invalid MongoDB seed")
-                ports["mongo"].add(endpoint.port or 27017)
     return ports
 
 
@@ -454,8 +457,7 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
         rules[name] = {
             "to": peers,
             "ports": [
-                {"protocol": "TCP", "port": port}
-                for port in sorted(set(selected) if name == "mongo" else effective or set(selected))
+                {"protocol": "TCP", "port": port} for port in sorted(effective or set(selected))
             ],
         }
     dns = {
@@ -1365,7 +1367,6 @@ def prepare(
             "image",
             "revision",
             "tracking_uri",
-            "mongo_database",
             "storage",
             "resources",
             "egress",
@@ -1409,11 +1410,6 @@ def prepare(
     )
     require(source.returncode == 0, "Release source commit is unavailable in the reviewed checkout")
     require(isinstance(site["tracking_uri"], str), "Supply the approved MLflow HTTPS endpoint")
-    require(
-        isinstance(site["mongo_database"], str)
-        and re.fullmatch(r"[a-zA-Z0-9_-]{1,63}", site["mongo_database"]),
-        "Supply the approved MongoDB Identity database",
-    )
     certificate = read_site_file(directory / "mlflow-ca.crt", 65536)
     require(
         re.fullmatch(
@@ -1491,7 +1487,6 @@ def prepare(
         ML_TRAINING_NAMESPACE=namespace,
         ML_TRACKING_URI=site["tracking_uri"],
         MLFLOW_TRACKING_URI=site["tracking_uri"],
-        APP_MONGO_DATABASE=site["mongo_database"],
     )
     private = {role: role_environment(config, directory, role) for role in ROLES}
     ports = validate_principals(private)

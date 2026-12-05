@@ -285,23 +285,21 @@ def test_publication_is_idempotent_conflict_safe_and_never_registers_partial_ver
 
 
 @pytest.mark.parametrize("permitted", [True, False])
-def test_worker_health_queries_find_without_claiming(components, monkeypatch, capsys, permitted):
+def test_worker_health_checks_actor_view_without_claiming(
+    components, monkeypatch, capsys, permitted
+):
     from types import SimpleNamespace
 
     from bootstrap import dataset_build_worker
-    from src.domain.ml import Forbidden, Unavailable
-
     queried = []
 
     class Lookup:
-        def __init__(self, uri, database):
-            assert (uri, database) == ("mongodb://dataset-build@mongo/identity", "identity")
+        def __init__(self, sql):
+            assert sql == "scoped-sql"
 
-        def resolve_active(self, tenant, user):
-            queried.append((tenant, user))
-            if permitted:
-                raise Forbidden("No empty Identity row")
-            raise Unavailable("Find denied")
+        def ready(self):
+            queried.append(True)
+            return permitted
 
         def close(self):
             pass
@@ -310,11 +308,12 @@ def test_worker_health_queries_find_without_claiming(components, monkeypatch, ca
         pytest.fail("Health must not claim a dataset job")
 
     monkeypatch.setattr("sys.argv", ["dataset_build_worker", "--health"])
-    monkeypatch.setenv("APP_MONGO_URI", "mongodb://dataset-build@mongo/identity")
-    monkeypatch.setenv("APP_MONGO_DATABASE", "identity")
-    monkeypatch.setattr(dataset_build_worker, "MLSettings", SimpleNamespace(from_env=lambda: components.settings))
+    monkeypatch.setattr(dataset_build_worker, "identity_sql", lambda role: "scoped-sql")
+    monkeypatch.setattr(
+        dataset_build_worker, "MLSettings", SimpleNamespace(from_env=lambda: components.settings)
+    )
     monkeypatch.setattr(dataset_build_worker, "configure_telemetry", lambda role: None)
-    monkeypatch.setattr(dataset_build_worker, "MongoActiveActorResolver", Lookup)
+    monkeypatch.setattr(dataset_build_worker, "SQLActiveActorResolver", Lookup)
     monkeypatch.setattr(dataset_build_worker, "build_worker", forbid_claim)
     if permitted:
         dataset_build_worker.main()
@@ -323,4 +322,4 @@ def test_worker_health_queries_find_without_claiming(components, monkeypatch, ca
         with pytest.raises(SystemExit, match="1"):
             dataset_build_worker.main()
         assert "true" not in capsys.readouterr().out
-    assert queried == [("", "")]
+    assert queried == [True]

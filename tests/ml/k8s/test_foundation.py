@@ -126,7 +126,7 @@ def test_private_overlay_uses_role_allowlists_and_never_reinitializes(tmp_path, 
     prepare(directory, "b" * 40, images)
     expected = {
         "migrate": {"ML_DATABASE_URL"},
-        "management": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
+        "management": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
         "relay": {"ML_DATABASE_URL", "ML_RABBITMQ_URL"},
         "supervisor": {
             "ML_DATABASE_URL",
@@ -137,14 +137,14 @@ def test_private_overlay_uses_role_allowlists_and_never_reinitializes(tmp_path, 
         },
         "control": {
             "ML_DATABASE_URL",
-            "APP_MONGO_URI",
+            "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL",
             "APP_JWT_SECRET",
             "MLFLOW_TRACKING_USERNAME",
             "MLFLOW_TRACKING_PASSWORD",
             "ML_SERVING_MLFLOW_USERNAME",
             "ML_SERVING_MLFLOW_PASSWORD",
         },
-        "gateway": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
+        "gateway": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
         "ingestion-worker": {"ML_DATABASE_URL"},
     }
     for role, keys in expected.items():
@@ -152,7 +152,7 @@ def test_private_overlay_uses_role_allowlists_and_never_reinitializes(tmp_path, 
         assert set(json.loads(path.read_text())) == keys
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     overlay = yaml.safe_load((directory / "kustomization.yaml").read_text())
-    assert len(overlay["secretGenerator"]) == 11
+    assert len(overlay["secretGenerator"]) == 13
     assert "MLFLOW_TRACKING_PASSWORD" not in (directory / "kustomization.yaml").read_text()
     assert (directory / "ca.crt").exists() and (directory / "tls.key").exists()
     with pytest.raises(FileExistsError):
@@ -231,7 +231,7 @@ def test_native_serving_profile_scopes_secrets_and_control_token(tmp_path, monke
     prepare(directory, "b" * 40, images, serving_runtime=True, namespace="ml-k8s-serving-runtime")
     value = json.loads((directory / "serving.json").read_text())
     assert set(value) == {
-        "APP_MONGO_URI",
+        "APP_IDENTITY_DATABASE_URL",
         "APP_JWT_SECRET",
         "ML_SERVING_MLFLOW_USERNAME",
         "ML_SERVING_MLFLOW_PASSWORD",
@@ -239,7 +239,7 @@ def test_native_serving_profile_scopes_secrets_and_control_token(tmp_path, monke
     config = yaml.safe_load((directory / "kustomization.yaml").read_text())
     assert config["namespace"] == "ml-k8s-serving-runtime"
     assert "minikube-serving" in config["resources"][0]
-    literals = config["configMapGenerator"][1]["literals"]
+    literals = config["configMapGenerator"][2]["literals"]
     assert "ML_SERVING_NAMESPACE=ml-k8s-serving-runtime" in literals
     root = ROOT / "deploy/k8s/components/native-serving"
     role = next(
@@ -261,7 +261,7 @@ def test_pod_training_profile_preserves_scoped_identity_and_manual_ack(tmp_path,
     assert "minikube-training" in config["resources"][0]
     assert (
         "ML_TRAINING_NAMESPACE=ml-k8s-training-runtime"
-        in config["configMapGenerator"][1]["literals"]
+        in config["configMapGenerator"][2]["literals"]
     )
     assert (directory / "serving.json").is_file()
     root = ROOT / "deploy/k8s/components/pod-training"

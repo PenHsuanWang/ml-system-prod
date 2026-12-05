@@ -10,9 +10,10 @@ import stat
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from bootstrap.ml_config import MLSettings, RuntimeSettingError, positive_seconds
+from src.config.identity import identity_database_url
 from src.infrastructure.mlflow.environment import (
     NETWORK_KEYS,
     http_timeout,
@@ -61,6 +62,7 @@ ROLES = {
     "ingestion-worker": "management",
     "dataset-build-worker": "management",
     "operator": "management",
+    "contract-publisher": "management",
     "serving": "serving",
 }
 CONNECTION_KEYS = frozenset(
@@ -68,7 +70,8 @@ CONNECTION_KEYS = frozenset(
         "ML_DATABASE_URL",
         "ML_RABBITMQ_URL",
         "ML_REDIS_URL",
-        "APP_MONGO_URI",
+        "APP_IDENTITY_DATABASE_URL",
+        "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL",
         "APP_JWT_SECRET",
     }
 )
@@ -89,15 +92,16 @@ READER_KEYS = frozenset(
 PRIVATE_KEYS = CONNECTION_KEYS | WRITER_KEYS | READER_KEYS
 REQUIRED = {
     "migrate": {"ML_DATABASE_URL"},
-    "management": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
+    "management": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
     "relay": {"ML_DATABASE_URL", "ML_RABBITMQ_URL"},
     "supervisor": {"ML_DATABASE_URL", "ML_RABBITMQ_URL", "ML_REDIS_URL"},
-    "control": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
-    "gateway": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
+    "control": {"ML_DATABASE_URL"},
+    "gateway": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
     "ingestion-worker": {"ML_DATABASE_URL"},
-    "dataset-build-worker": {"ML_DATABASE_URL", "APP_MONGO_URI"},
-    "operator": {"ML_DATABASE_URL", "APP_MONGO_URI", "APP_JWT_SECRET"},
-    "serving": {"APP_MONGO_URI", "APP_JWT_SECRET"},
+    "dataset-build-worker": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL"},
+    "operator": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
+    "serving": {"APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
+    "contract-publisher": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
 }
 
 
@@ -169,14 +173,17 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     if any(environ.get(key) for key in PRIVATE_KEYS):
         raise ValueError("Private values must come from the role configuration file")
     private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
-    allowed = set(REQUIRED[role])
+    required = set(REQUIRED[role])
+    if role == "control" and environment.get("ML_SERVING_BACKEND", "local") == "local":
+        required.update(("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"))
+    allowed = required.copy()
     writer = role in {"supervisor", "control", "operator"}
-    reader = role in {"control", "operator", "serving"}
+    reader = role in {"control", "operator", "serving", "contract-publisher"}
     if writer:
         allowed.update(WRITER_KEYS)
     if reader:
         allowed.update(READER_KEYS)
-    if not set(private) <= allowed or not REQUIRED[role] <= set(private):
+    if not set(private) <= allowed or not required <= set(private):
         raise ValueError("Role configuration has missing or overprivileged fields")
     if writer:
         writer_identity = _credential_identity(private, "MLFLOW_TRACKING_")
@@ -188,18 +195,28 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
         ("ML_DATABASE_URL", {"postgresql+psycopg"}),
         ("ML_RABBITMQ_URL", {"amqp", "amqps"}),
         ("ML_REDIS_URL", {"redis", "rediss"}),
-        ("APP_MONGO_URI", {"mongodb", "mongodb+srv"}),
     ):
         if key in private:
             try:
                 uri = urlsplit(private[key])
-                # MongoDB can have a comma-delimited replica set seed list.
-                invalid_port = key != "APP_MONGO_URI" and uri.port == 0
-                if uri.scheme in schemes and uri.hostname and not invalid_port:
+                if uri.scheme in schemes and uri.hostname and uri.port != 0:
                     continue
             except ValueError:
                 pass
             raise ValueError(f"Invalid connection configuration {key}") from None
+    for key in ("APP_IDENTITY_DATABASE_URL", "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"):
+        if key in private:
+            identity_database_url(private[key], setting=key)
+            if "ML_DATABASE_URL" in private:
+                app_db, identity_db = map(urlsplit, (private["ML_DATABASE_URL"], private[key]))
+                if unquote(app_db.username or "") == unquote(identity_db.username or "") or (
+                    app_db.hostname,
+                    app_db.port or 5432,
+                    app_db.path,
+                ) != (identity_db.hostname, identity_db.port or 5432, identity_db.path):
+                    raise ValueError(
+                        "Use a distinct scoped Identity login on the application database"
+                    )
     if "APP_JWT_SECRET" in private and len(private["APP_JWT_SECRET"].encode()) < 32:
         raise ValueError("JWT signing material is too short")
     if (
@@ -212,7 +229,7 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     if writer or reader:
         _validate_tracking_environment(environment)
     environment.update(private)
-    if role == "serving":
+    if role in {"serving", "contract-publisher"}:
         for suffix in ("USERNAME", "PASSWORD", "TOKEN"):
             key = "ML_SERVING_MLFLOW_" + suffix
             if key in private:

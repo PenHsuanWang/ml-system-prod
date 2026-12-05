@@ -24,6 +24,7 @@ from bootstrap.init_config import (
     INGESTION_ENV_KEYS,
     LOCAL_PASSWORDS,
     OAUTH_CONTAINER_PATH,
+    ROLE_SQL_INPUTS,
     ROLES,
     SetupPlan,
     SetupSpec,
@@ -416,14 +417,6 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         )
     )
     public.update(ML_UID=str(os.geteuid()), ML_GID=str(os.getegid()))
-    public["APP_MONGO_DATABASE"] = prompt.ask(
-        "Identity database",
-        public.get("APP_MONGO_DATABASE", "ml_identity"),
-        validate=lambda v: (
-            bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,62}", v))
-            or (_ for _ in ()).throw(ValueError())
-        ),
-    )
     if hybrid:
         public["ML_HYBRID_PROJECT"] = prompt.ask(
             "Unique Compose project name",
@@ -494,16 +487,25 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         ("ML_DATABASE_URL", {"postgresql+psycopg"}, "App PostgreSQL URI"),
         ("ML_RABBITMQ_URL", {"amqp", "amqps"}, "RabbitMQ URI"),
         ("ML_REDIS_URL", {"redis", "rediss"}, "Redis URI"),
-        ("APP_MONGO_URI", {"mongodb", "mongodb+srv"}, "Mongo Identity URI"),
     ):
         if hybrid:
             continue
         spec.private_values[key] = prompt.ask(
             label + " (hidden; changing updates roles)",
-            previous_values.get(key),
+            spec.existing_roles.get("management", {}).get(key) or previous_values.get(key),
             secret=True,
             validate=_uri(schemes),
         )
+    if not hybrid:
+        for role, (key, setting) in ROLE_SQL_INPUTS.items():
+            if role == "contract-publisher":
+                continue
+            spec.private_values[setting] = prompt.ask(
+                f"{role} PostgreSQL URI (hidden)",
+                spec.existing_roles.get(role, {}).get(key),
+                secret=True,
+                validate=_uri({"postgresql+psycopg"}),
+            )
     spec.private_values["APP_JWT_SECRET"] = prompt.ask(
         "JWT signing secret",
         previous_values.get("APP_JWT_SECRET") or secrets.token_hex(32),
@@ -681,7 +683,6 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
                 "180",
                 "postgres",
                 "rabbitmq",
-                "mongo",
                 "redis",
             ],
             ["up", "-d", "--wait", "--wait-timeout", "180"],

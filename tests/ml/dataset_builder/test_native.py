@@ -6,10 +6,11 @@ import os
 import resource
 import sys
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic
+from uuid import uuid4
 
 import numpy as np
 import pytest
@@ -223,7 +224,7 @@ def _references(snapshots, *, prefix=""):
     )
 
 
-def _build(components, operator, ingress, references, version, dataset_id):
+def _build(components, operator, ingress, references, version, dataset_id, *, resolve_actor=None):
     queue = SQLDatasetBuildJobs(components.database)
     service = DatasetBuildService(queue, ingress.jobs)
     spec = DatasetBuildSpec(BUILDER, version, dataset_id, "v1", references, CONFIG)
@@ -232,7 +233,9 @@ def _build(components, operator, ingress, references, version, dataset_id):
         spec,
         inputs=tuple(sorted(spec.inputs, key=lambda item: item.role)),
     )
-    worker = build_worker(components.settings, queue, ingress.store.root, lambda *_: operator)
+    worker = build_worker(
+        components.settings, queue, ingress.store.root, resolve_actor or (lambda *_: operator)
+    )
     assert worker.run_once(job.job_id) == job.job_id
     finished = queue.get(operator, job.job_id)
     assert finished.state == "SUCCEEDED", finished.error_code
@@ -635,23 +638,31 @@ def test_native_dataset_trains_registers_and_serves_through_authenticated_gatewa
     tmp_path,
     monkeypatch,
 ):
+    import asyncio
+
+    import httpx
+    import jwt
     from mlflow import MlflowClient
 
     from bootstrap.ml_wiring import build_components
     from src.application.deployments.service import DeploymentController
     from src.domain.datasets.ebm import EBM_PAD_ORDER, EBM_SIGNAL_ORDER
+    from src.domain.identity.models import User
+    from src.infrastructure.deployment.endpoints import LocalEndpointResolver
     from src.infrastructure.deployment.local_serving import LocalServingExecutor
+    from src.infrastructure.ml_identity_sql import SQLActiveActorResolver
+    from src.infrastructure.persistence.identity_sql import IdentitySQL, SQLIdentityRepository
     from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
     from tests.ml.ebm.test_platform_training import ebm_intent
     from tests.ml.serving_fixture import (
         authenticated_gateway,
         await_condition,
-        disposable_mongo_uri,
+        disposable_sql_urls,
     )
     from tests.ml.tracking_fixture import require_tracking_server, verify_experiment
 
     uri = require_tracking_server()
-    disposable_mongo_uri(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
+    disposable_sql_urls(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
     # Reuse the existing synthetic quality policy from the EBM platform fixture.
     policy = {
         "policy_version": "engineering-test-only-v1",
@@ -673,15 +684,44 @@ def test_native_dataset_trains_registers_and_serves_through_authenticated_gatewa
     )
     try:
         fdc, wafers = raw_records(lot_count=10)
-        operator, ingress, sources = _publish(runtime, actor, tmp_path, fdc, wafers)
-        dataset, receipt, built = _build(
-            runtime,
-            operator,
-            ingress,
-            _references(sources),
-            EBM_NATIVE_BUILDER_VERSION,
-            "native-lifecycle",
+        operator, ingress, sources = _publish(
+            runtime, replace(actor, actor_id=uuid4().hex), tmp_path, fdc, wafers
         )
+        identity_writer = IdentitySQL(
+            os.environ["ML_TEST_WRITER_IDENTITY_DATABASE_URL"], role="management"
+        )
+        builder_identity = SQLActiveActorResolver(
+            IdentitySQL(os.environ["ML_TEST_BUILDER_IDENTITY_DATABASE_URL"], role="dataset-build")
+        )
+        try:
+            asyncio.run(
+                SQLIdentityRepository(identity_writer).create_user(
+                    User(
+                        user_id=operator.actor_id,
+                        tenant_id=operator.tenant_id,
+                        username="native-dataset-" + operator.actor_id[:8],
+                        password_hash="unused-fixture",
+                        permissions=frozenset(
+                            scope.replace(":", ".") for scope in operator.permissions
+                        ),
+                        active=True,
+                        created_at=datetime.now(UTC),
+                    )
+                )
+            )
+            assert builder_identity.ready()
+            dataset, receipt, built = _build(
+                runtime,
+                operator,
+                ingress,
+                _references(sources),
+                EBM_NATIVE_BUILDER_VERSION,
+                "native-lifecycle",
+                resolve_actor=builder_identity.resolve_active,
+            )
+        finally:
+            builder_identity.close()
+            identity_writer.close()
         job = runtime.services.training.submit(
             operator,
             "native-train",
@@ -747,21 +787,55 @@ def test_native_dataset_trains_registers_and_serves_through_authenticated_gatewa
                 return None
 
             active = await_condition(activate)
-            response = gateway.post(
-                "/api/v1/prediction/predict",
-                json={
-                    "schema_version": "ebm-spectrogram-input-v1",
-                    "endpoint_id": active.endpoint_id,
-                    "signal_order": list(EBM_SIGNAL_ORDER),
-                    "pad_order": list(EBM_PAD_ORDER),
-                    "instances": [{"features": snapshot.spectrograms[0].tolist()}],
-                },
-            )
+            endpoint = "/api/v1/prediction/predict"
+            payload = {
+                "schema_version": "ebm-spectrogram-input-v1",
+                "endpoint_id": active.endpoint_id,
+                "signal_order": list(EBM_SIGNAL_ORDER),
+                "pad_order": list(EBM_PAD_ORDER),
+                "instances": [{"features": snapshot.spectrograms[0].tolist()}],
+            }
+            response = gateway.post(endpoint, json=payload)
             assert response.status_code == 200, response.text
             provenance = response.json()["provenance"]
             assert provenance["deployment_id"] == active.deployment_id
             assert provenance["model_version"] == binding.version
             assert response.json()["predictions"]
+            address = LocalEndpointResolver(runtime.settings.execution_root / "serving").resolve(
+                active
+            )
+            token = gateway.headers["Authorization"].removeprefix("Bearer ")
+            claims = jwt.decode(
+                token,
+                os.environ["APP_JWT_SECRET"],
+                algorithms=["HS256"],
+                issuer="backend",
+                audience="backend-api",
+            )
+            with httpx.Client(base_url=address, timeout=5, trust_env=False) as serving:
+                assert serving.post(endpoint, json=payload).status_code == 401
+                identity = IdentitySQL(
+                    os.environ["ML_TEST_WRITER_IDENTITY_DATABASE_URL"],
+                    role="management",
+                )
+                try:
+                    asyncio.run(
+                        SQLIdentityRepository(identity).revoke_session(
+                            claims["tenant"],
+                            claims["session"],
+                        )
+                    )
+                finally:
+                    identity.close()
+                assert (
+                    serving.post(
+                        endpoint,
+                        json=payload,
+                        headers={"Authorization": f"Bearer {token}"},
+                    ).status_code
+                    == 401
+                )
+                assert gateway.post(endpoint, json=payload).status_code == 401
             if target := os.getenv("ML_TEST_NATIVE_LIFECYCLE_EVIDENCE"):
                 Path(target).write_text(
                     json.dumps(
@@ -782,6 +856,8 @@ def test_native_dataset_trains_registers_and_serves_through_authenticated_gatewa
                             "approval": approval.approval_id,
                             "deployment": active.deployment_id,
                             "prediction_http": response.status_code,
+                            "gateway_after_revocation": 401,
+                            "serving_after_revocation": 401,
                         },
                         indent=2,
                     )

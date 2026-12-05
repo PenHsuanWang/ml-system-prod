@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import run_frontend_compose_e2e as runner
 from scripts.run_frontend_compose_e2e import (
     MANDATORY_SCENARIO_PREFIXES,
     REQUIRED_CORE_SERVICES,
@@ -26,14 +27,13 @@ from scripts.run_frontend_compose_e2e import (
 )
 
 
-def test_required_core_services_cover_full_runtime_stack() -> None:
+def test_required_core_services_cover_full_runtime_stack(monkeypatch: pytest.MonkeyPatch) -> None:
     """Compose runner starts all required data, tracking, messaging, and ML runtime services."""
     expected = {
         "postgres",
         "mlflow-db",
         "rabbitmq",
         "redis",
-        "mongo",
         "minio",
         "minio-init",
         "mlflow",
@@ -44,7 +44,26 @@ def test_required_core_services_cover_full_runtime_stack() -> None:
         "control",
         "gateway",
     }
-    assert expected.issubset(set(REQUIRED_CORE_SERVICES))
+    assert set(REQUIRED_CORE_SERVICES) == expected
+
+    probed = set()
+    completed = set()
+    running = set()
+    monkeypatch.setattr(
+        runner,
+        "_wait_exec_ok",
+        lambda compose, service, command, env, **options: probed.add(service),
+    )
+    monkeypatch.setattr(
+        runner, "_wait_oneshot_completed", lambda compose, service, env: completed.add(service)
+    )
+    monkeypatch.setattr(
+        runner, "_assert_service_running", lambda compose, service, env: running.add(service)
+    )
+    runner._verify_all_dependencies_ready(["docker", "compose"], {})
+    assert probed == {"postgres", "mlflow-db", "rabbitmq", "redis", "mlflow"}
+    assert completed == {"minio-init", "migrate"}
+    assert running == {"management", "relay", "supervisor", "control", "gateway"}
 
 
 def test_build_compose_env_strips_host_secrets_and_disables_otlp(tmp_path: Path) -> None:

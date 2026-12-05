@@ -1,7 +1,7 @@
 # Day-1 部署與 Go／No-Go 操作手冊
 
 本流程使用既有的外部 MLflow Tracking／Registry、Databricks SQL Warehouse，以及
-已準備好的 PostgreSQL、MongoDB、RabbitMQ、Redis。部署拓撲是單一 Linux host／VM，
+已準備好的 PostgreSQL、RabbitMQ、Redis。部署拓撲是單一 Linux host／VM，
 Controller 與各 Serving generation 共用受控 execution filesystem，Gateway 共用
 Controller 的 network namespace。多主機、Kubernetes、NFS 與自動 Raw-to-Feature
 轉換不在這份 profile 的驗收範圍。
@@ -23,7 +23,7 @@ README 的 `create_ml_env.py` 與 `up --build` 則是參考開發環境的操作
 | Immutable release image | Registry 中的 `repository@sha256:...`、目標 platform、SBOM／安全與來源建置證據 |
 | Code revision | 核准的完整 40-hex Git commit；與 image 的 `org.opencontainers.image.revision` label 及來源證據一致 |
 | 共用 runtime image | 所有 ML roles 使用同一個已核准 image；目前 `ML_IMAGE_DIGEST` 同時用於 Training／Serving 契約，不能任意混用不同 role digest |
-| 外部依賴 | PostgreSQL、Mongo、RabbitMQ、Redis 與 MLflow 的 DNS／路由、TLS／信任、帳號、權限及維運窗口 |
+| 外部依賴 | PostgreSQL、RabbitMQ、Redis 與 MLflow 的 DNS／路由、TLS／信任、帳號、權限及維運窗口 |
 | Databricks fixture | Workspace／Warehouse reference、允許 SELECT 的固定 Delta version、template、獨立核准的筆數與 SHA256 |
 | 模型 smoke | 已核准且已註冊的 DatasetVersion、recipe／品質政策、預期輸入／輸出及人工核准者 |
 | Storage 與資源 | Runtime UID／GID、受控 Linux filesystem、CPU／memory／PID／concurrency 上限及容量核准 |
@@ -84,13 +84,13 @@ Private JSON 最低必要欄位如下；`writer`／`reader` 各選完整 Basic p
 | File | 連線／Identity 欄位 | MLflow 權限 |
 | --- | --- | --- |
 | `migrate.json` | `ML_DATABASE_URL` | 不提供 writer／reader |
-| `management.json` | `ML_DATABASE_URL`、`APP_MONGO_URI`、`APP_JWT_SECRET` | 不提供 writer／reader |
+| `management.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | 不提供 writer／reader |
 | `relay.json` | `ML_DATABASE_URL`、`ML_RABBITMQ_URL` | 不提供 writer／reader |
 | `supervisor.json` | `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` | writer |
-| `control.json` | `ML_DATABASE_URL`、`APP_MONGO_URI`、`APP_JWT_SECRET` | writer + 獨立 reader |
-| `gateway.json` | `ML_DATABASE_URL`、`APP_MONGO_URI`、`APP_JWT_SECRET` | 不提供 writer／reader |
+| `control.json` | `ML_DATABASE_URL`、`ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | writer + 獨立 reader |
+| `gateway.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | 不提供 writer／reader |
 | `ingestion-worker.json` | `ML_DATABASE_URL` | 不提供 writer／reader；OAuth 另掛載 |
-| `operator.json` | `ML_DATABASE_URL`、`APP_MONGO_URI`、`APP_JWT_SECRET` | writer + 獨立 reader，只授予核准操作範圍 |
+| `operator.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | writer + 獨立 reader，只授予核准操作範圍 |
 
 `ML_DATABASE_URL` 必須使用 `postgresql+psycopg://`，與統一應用映像內的
 psycopg 3 driver 一致；未指定 driver 的 `postgresql://` 會被拒絕。
@@ -100,7 +100,7 @@ psycopg 3 driver 一致；未指定 driver 的 `postgresql://` 會被拒絕。
 ```json
 {
   "ML_DATABASE_URL": "postgresql+psycopg://<approved-user>:<url-encoded-password>@<approved-db-host>/<approved-db>",
-  "APP_MONGO_URI": "mongodb://<approved-user>:<url-encoded-password>@<approved-mongo-host>/?authSource=<approved-auth-db>",
+  "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL": "postgresql+psycopg://<serving-reader>:<url-encoded-password>@<approved-db-host>/<approved-db>",
   "APP_JWT_SECRET": "<approved-shared-jwt-material-at-least-32-bytes>",
   "MLFLOW_TRACKING_TOKEN": "<writer-token-from-secret-manager>",
   "ML_SERVING_MLFLOW_TOKEN": "<different-readonly-token-from-secret-manager>"

@@ -4,3 +4,11 @@ namespace: ml-k8s-foundation
 resources:
 - ../../base
 - ../../infrastructure/minikube
+patches:
+- target:
+    kind: Job
+    name: ml-migrate
+  patch: |-
+    - op: replace
+      path: /spec/template/spec/containers/0/args
+      value: [sh, /app/deploy/ml-compose-migrate.sh]

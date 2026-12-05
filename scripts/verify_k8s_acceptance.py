@@ -22,6 +22,7 @@ from scripts.k8s_acceptance_contract import (
     validate_checkpoint,
     validate_ebm_lineage,
 )
+from scripts.k8s_foundation import mount_fixture_operator_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMESPACE = "ml-k8s-acceptance"
@@ -79,6 +80,7 @@ def create_operator(native, image):
         m["name"] for c in pod["initContainers"] + pod["containers"] for m in c["volumeMounts"]
     }
     pod["volumes"] = [v for v in pod["volumes"] if v["name"] in mounts]
+    mount_fixture_operator_identity(pod, container)
     return {
         "apiVersion": "v1",
         "kind": "Pod",

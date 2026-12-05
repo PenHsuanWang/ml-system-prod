@@ -12,7 +12,7 @@ import warnings
 import pytest
 
 from bootstrap.init_cli import Cancelled, Prompt, configure, main
-from bootstrap.init_config import build_plan
+from bootstrap.init_config import ROLE_SQL_INPUTS, build_plan
 from bootstrap.init_files import SetupError, env_values, merge_env
 
 
@@ -339,7 +339,11 @@ def test_external_wizard_keeps_credentials_hidden(project, external, monkeypatch
         "App PostgreSQL URI": external.private_values["ML_DATABASE_URL"],
         "RabbitMQ URI": external.private_values["ML_RABBITMQ_URL"],
         "Redis URI": external.private_values["ML_REDIS_URL"],
-        "Mongo Identity URI": external.private_values["APP_MONGO_URI"],
+        **{
+            f"{role} PostgreSQL URI": external.private_values[key]
+            for role, (_, key) in ROLE_SQL_INPUTS.items()
+            if role != "contract-publisher"
+        },
         "MLflow writer username": "writer",
         "MLflow writer password": "private-test-only-writer",
         "MLflow reader authentication": "token",
@@ -497,16 +501,19 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
     assert (env.get("DATABRICKS_TOKEN") == hidden["Databricks access token"]) is (auth == "token")
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in plan.outputs)
     roles = {path.stem: json.loads(path.read_text()) for path in (private / "roles").glob("*.json")}
-    assert roles["migrate"]["ML_DATABASE_URL"].startswith(
-        "postgresql+psycopg://ml:custom-db-secret@postgres:"
-    )
+    assert roles["migrate"]["ML_DATABASE_URL"].startswith("postgresql+psycopg://ml_db_migrator:")
     assert "APP_JWT_SECRET" not in roles["dataset-build-worker"]
-    assert roles["dataset-build-worker"]["APP_MONGO_URI"].startswith("mongodb://dataset-build:")
-    assert roles["management"]["APP_MONGO_URI"].startswith("mongodb://ml-identity:")
+    assert roles["dataset-build-worker"]["APP_IDENTITY_DATABASE_URL"].startswith(
+        "postgresql+psycopg://ml_identity_builder:"
+    )
+    assert roles["management"]["APP_IDENTITY_DATABASE_URL"].startswith(
+        "postgresql+psycopg://ml_identity_management:"
+    )
     assert roles["control"]["ML_SERVING_MLFLOW_TOKEN"] == hidden["MLflow reader token"]
     assert roles["supervisor"]["MLFLOW_TRACKING_TOKEN"] == hidden["MLflow writer token"]
     assert not any(key.startswith("MLFLOW_") for key in roles["gateway"])
     assert "config --quiet" in output and "run --build --rm contract-export" in output
+    assert "up -d --wait --wait-timeout 180 postgres rabbitmq redis" in output
 
     sentinel = Path(env["ML_RUNTIME_ROOT"]) / "datasets/export-must-not-overwrite"
     sentinel.write_text("retained")

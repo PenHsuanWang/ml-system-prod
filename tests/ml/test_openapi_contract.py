@@ -155,8 +155,8 @@ async def _production_management(components):
     config = Settings(
         _env_file=None,
         task_backend="disabled",
-        mongo_enabled=True,
         identity_enabled=True,
+        identity_database_url="postgresql+psycopg://identity@fixture/ml",
         jwt_secret=SECRET,
     )
     no_mongo = Settings(

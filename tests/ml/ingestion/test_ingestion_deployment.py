@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from bootstrap.init_config import POSTGRES_ROLE_PASSWORDS
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -40,7 +42,7 @@ def test_worker_and_management_share_raw_storage_with_least_privilege_mounts(tmp
                 "ML_DB_PASSWORD",
                 "MLFLOW_DB_PASSWORD",
                 "ML_MQ_PASSWORD",
-                "ML_MONGO_PASSWORD",
+                *POSTGRES_ROLE_PASSWORDS,
                 "ML_S3_PASSWORD",
                 "APP_JWT_SECRET",
             )
@@ -142,7 +144,7 @@ def test_databricks_token_overlay_reads_env_file_and_exposes_token_only_to_worke
                 "ML_DB_PASSWORD",
                 "MLFLOW_DB_PASSWORD",
                 "ML_MQ_PASSWORD",
-                "ML_MONGO_PASSWORD",
+                *POSTGRES_ROLE_PASSWORDS,
                 "ML_S3_PASSWORD",
                 "APP_JWT_SECRET",
             )
@@ -284,7 +286,8 @@ def test_external_production_is_standalone_pinned_and_starts_all_runtime_roles(
         assert (
             not {
                 "ML_DATABASE_URL",
-                "APP_MONGO_URI",
+                "APP_IDENTITY_DATABASE_URL",
+                "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL",
                 "APP_JWT_SECRET",
                 "MLFLOW_TRACKING_PASSWORD",
                 "MLFLOW_TRACKING_TOKEN",

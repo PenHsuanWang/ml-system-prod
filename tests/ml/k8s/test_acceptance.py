@@ -323,16 +323,17 @@ def test_acceptance_profile_is_explicit_and_does_not_change_the_production_base(
     prepare(directory, "b" * 40, images, namespace="ml-k8s-acceptance", acceptance=True)
     config = yaml.safe_load((directory / "kustomization.yaml").read_text())
     assert "minikube-acceptance" in config["resources"][0]
-    literals = config["configMapGenerator"][1]["literals"]
+    literals = config["configMapGenerator"][2]["literals"]
     assert "ML_TRAINING_NAMESPACE=ml-k8s-acceptance" in literals
     assert "ML_SERVING_NAMESPACE=ml-k8s-acceptance" in literals
     worker_secret = json.loads((directory / "dataset-build-worker.json").read_text())
-    assert set(worker_secret) == {"ML_DATABASE_URL", "APP_MONGO_URI"}
-    assert worker_secret["APP_MONGO_URI"].startswith("mongodb://dataset-build:")
-    assert worker_secret["APP_MONGO_URI"].endswith("?authSource=backend")
-    mongo_init = (directory / "dataset-build-identity.js").read_text()
-    assert 'collection:"identity_users"},actions:["find"]' in mongo_init
-    assert 'roles:[{role:"datasetBuildLookup",db:"backend"}]' in mongo_init
+    assert set(worker_secret) == {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL"}
+    assert worker_secret["APP_IDENTITY_DATABASE_URL"].startswith(
+        "postgresql+psycopg://ml_identity_builder:"
+    )
+    control = json.loads((directory / "control.json").read_text())
+    assert all("IDENTITY_DATABASE_URL" not in key for key in control)
+    assert "ML_IDENTITY_BUILDER_PASSWORD" in (directory / "postgres-roles.env").read_text()
     with pytest.raises(FileExistsError):
         prepare(directory, "b" * 40, images, namespace="ml-k8s-acceptance", acceptance=True)
     base = yaml.safe_load((ROOT / "deploy/k8s/base/configmap.yaml").read_text())["data"]

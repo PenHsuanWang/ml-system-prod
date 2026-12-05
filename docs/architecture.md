@@ -30,8 +30,10 @@ fixed-version prediction. Developers start here, then use the
 | Deploy and predict | SQL DeploymentSpec, generation, resource reservation and active route revision | Control prepares and verifies Serving before activation. Gateway forwards to a controller-owned endpoint and rechecks the route before releasing the response. |
 | Reconcile | SQL ownership, execution references and MLflow operation records | Control recovers the same attempt or ACTIVE deployment when allowed. Confirmed physical stop permits safe fit admission independently of finalization. SQL schedules original-command replay; RabbitMQ transports commands and Redis records terminal ACK evidence. Neither owns business state or proves physical termination. |
 
-MongoDB stores Identity users and sessions. Application PostgreSQL holds
-business state, including pinned references. Development verification also
+Application PostgreSQL holds ML business state, including pinned references,
+and stores ML Identity users, sessions and login limits in the `identity`
+schema. Generic template deployments can retain optional MongoDB Identity.
+Development verification also
 uses SQLite. Raw snapshots, datasets, execution artifacts and local
 bundle/cache data reside in the configured filesystem. Bundled Compose MLflow
 has its own database and MinIO artifact storage. External MLflow storage

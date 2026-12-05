@@ -23,7 +23,7 @@ def deployment_environment(tmp_path):
         json.dumps(
             {
                 "ML_DATABASE_URL": "postgresql+psycopg://operator:test@database.example/release",
-                "APP_MONGO_URI": "mongodb://identity:test@mongo.example/identity",
+                "APP_IDENTITY_DATABASE_URL": "postgresql+psycopg://identity:test@database.example/release",
                 "APP_JWT_SECRET": "test-signing-material-" + "a" * 32,
                 "MLFLOW_TRACKING_USERNAME": "release-writer",
                 "MLFLOW_TRACKING_PASSWORD": "private-writer-password",
@@ -168,13 +168,13 @@ def test_dataset_build_worker_role_requires_only_sql_and_identity_lookup(deploym
     path = Path(environment["ML_RUNTIME_CONFIG_FILE"])
     settings = {
         "ML_DATABASE_URL": "postgresql+psycopg://builder:test@database.example/release",
-        "APP_MONGO_URI": "mongodb://lookup:test@mongo.example/backend?authSource=backend",
+        "APP_IDENTITY_DATABASE_URL": "postgresql+psycopg://lookup:test@database.example/release",
     }
     path.write_text(json.dumps(settings))
     runtime = entrypoint.load_runtime_environment(environment)
     assert runtime["ML_DEPLOYMENT_ROLE"] == "management"
     assert {key: runtime[key] for key in entrypoint.PRIVATE_KEYS if key in runtime} == settings
-    settings.pop("APP_MONGO_URI")
+    settings.pop("APP_IDENTITY_DATABASE_URL")
     path.write_text(json.dumps(settings))
     with pytest.raises(ValueError, match="missing"):
         entrypoint.load_runtime_environment(environment)
@@ -288,7 +288,10 @@ def test_serving_role_accepts_only_identity_and_readonly_tracking(deployment_env
     result = entrypoint.load_runtime_environment(environment)
     assert result["ML_DEPLOYMENT_ROLE"] == "serving"
     assert result["MLFLOW_TRACKING_TOKEN"] == "private-read-only-token"
-    assert not set(entrypoint.CONNECTION_KEYS - {"APP_MONGO_URI", "APP_JWT_SECRET"}) & result.keys()
+    assert (
+        not set(entrypoint.CONNECTION_KEYS - {"APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"})
+        & result.keys()
+    )
     for key in ("ML_DATABASE_URL", "MLFLOW_TRACKING_USERNAME", "ML_REDIS_URL"):
         path.write_text(json.dumps({**scoped, key: private.get(key, "forbidden")}))
         with pytest.raises(ValueError, match="overprivileged"):
@@ -384,3 +387,32 @@ def test_mlflow_operation_settings_only_required_for_consuming_roles():
     assert MLSettings.from_env(settings).role == "management"
     with pytest.raises(ValueError, match="MLFLOW_HTTP_REQUEST_TIMEOUT"):
         MLSettings.from_env({**settings, "ML_DEPLOYMENT_ROLE": "supervisor"})
+
+
+@pytest.mark.parametrize("backend", ["local", "kubernetes"])
+def test_control_only_enrolls_the_forwarded_reader_in_local_mode(deployment_environment, backend):
+    environment = dict(
+        deployment_environment, ML_RUNTIME_ROLE="control", ML_SERVING_BACKEND=backend
+    )
+    path = Path(environment["ML_RUNTIME_CONFIG_FILE"])
+    previous = json.loads(path.read_text())
+    local_reader = "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"
+    private = {
+        key: value
+        for key, value in previous.items()
+        if key not in {"APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"}
+    }
+    if backend == "local":
+        private[local_reader] = "postgresql+psycopg://serving:test@database.example/release"
+        private["APP_JWT_SECRET"] = previous["APP_JWT_SECRET"]
+    path.write_text(json.dumps(private))
+    settings = entrypoint.load_runtime_environment(environment)
+    assert "APP_IDENTITY_DATABASE_URL" not in settings
+    assert (local_reader in settings) == (backend == "local")
+    if backend == "local":
+        private.pop(local_reader)
+    else:
+        private[local_reader] = "postgresql+psycopg://serving:test@database.example/release"
+    path.write_text(json.dumps(private))
+    with pytest.raises(ValueError, match="missing or overprivileged"):
+        entrypoint.load_runtime_environment(environment)

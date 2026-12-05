@@ -321,18 +321,16 @@ async def test_cli_rejects_historical_code_and_publishes_new_matching_bundle(
     current_settings = replace(settings, code_revision=current_revision)
     monkeypatch.setattr(prediction_contract_cli.MLSettings, "from_env", lambda: current_settings)
 
-    # Only Identity transport is controlled; CLI composition, SQL and runtime verification are real.
+    # The resolver remains injectable while SQL publication and bundle validation run.
     class Reviewer:
         async def resolve(self, token):
             assert token == "synthetic-reviewer-token"
             return actor
 
-        def close(self):
+        async def aclose(self):
             pass
 
-    monkeypatch.setattr(prediction_contract_cli, "MongoActorResolver", lambda *args: Reviewer())
-    monkeypatch.setenv("APP_MONGO_URI", "mongodb://unused-synthetic-identity")
-    monkeypatch.setenv("APP_JWT_SECRET", "synthetic-test-key" * 3)
+    monkeypatch.setattr(prediction_contract_cli, "session_resolver", lambda role: Reviewer())
     token_file, usage_file = tmp_path / "reviewer.token", tmp_path / "usage.json"
     token_file.write_text("synthetic-reviewer-token")
     token_file.chmod(0o600)

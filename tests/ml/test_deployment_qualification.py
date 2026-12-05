@@ -579,7 +579,7 @@ def test_reference_compose_bootstrap_dependencies_are_role_specific():
             services[role]["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
         )
         assert "mlflow" not in services[role]["depends_on"]
-    assert set(services["management"]["depends_on"]) == {"migrate", "mongo"}
+    assert set(services["management"]["depends_on"]) == {"migrate"}
     assert set(services["supervisor"]["depends_on"]) == {"migrate", "rabbitmq"}
     assert set(services["relay"]["depends_on"]) == {"migrate", "rabbitmq"}
     assert set(services["control"]["depends_on"]) == {"migrate"}

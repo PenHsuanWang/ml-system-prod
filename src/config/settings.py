@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.config.constants import DEFAULT_APP_NAME, DEFAULT_QUEUE_NAME
 from src.config.environment import Environment
+from src.config.identity import identity_database_url
 
 
 class Settings(BaseSettings):
@@ -41,6 +42,7 @@ class Settings(BaseSettings):
     mongo_database: str = Field(default="backend", pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,62}$")
     mongo_pool_size: int = Field(default=20, ge=1, le=1000)
     identity_enabled: bool = False
+    identity_database_url: SecretStr | None = None
     jwt_secret: SecretStr | None = None
     jwt_issuer: str = "backend"
     jwt_audience: str = "backend-api"
@@ -67,9 +69,11 @@ class Settings(BaseSettings):
             raise ValueError("production requires disabled or distributed task backend")
         if self.task_backend == "disabled" and self.expose_job_api:
             raise ValueError("job queries require an enabled task backend")
+        if self.identity_database_url is not None:
+            identity_database_url(self.identity_database_url.get_secret_value())
         if self.identity_enabled:
-            if not self.mongo_enabled:
-                raise ValueError("identity requires MongoDB")
+            if self.identity_database_url is None and not self.mongo_enabled:
+                raise ValueError("identity requires a configured datastore")
             if self.jwt_secret is None or len(self.jwt_secret.get_secret_value().encode()) < 32:
                 raise ValueError("identity requires a JWT secret of at least 32 bytes")
         if (self.kernel_api_enabled or self.exports_api_enabled) and not self.identity_enabled:

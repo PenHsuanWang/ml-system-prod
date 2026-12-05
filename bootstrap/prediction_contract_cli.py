@@ -9,12 +9,12 @@ import sys
 from pathlib import Path
 
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_identity import session_resolver
 from bootstrap.ml_wiring import build_components
 from bootstrap.prediction_contracts import extract_public_contract
 from src.application.prediction.catalog import ContractPublicationService
 from src.domain.ml import MLError
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import relative_file_fd
-from src.infrastructure.ml_identity import MongoActorResolver
 from src.infrastructure.serving.materializer import BundleMaterializer
 
 
@@ -31,13 +31,7 @@ def bounded_file(path: Path, maximum: int, *, private: bool = False) -> bytes:
 
 async def publish(binding_id: str, usage_file: Path, token_file: Path) -> int:
     settings = MLSettings.from_env()
-    identity = MongoActorResolver(
-        os.environ["APP_MONGO_URI"],
-        os.environ.get("APP_MONGO_DATABASE", "backend"),
-        os.environ["APP_JWT_SECRET"],
-        os.environ.get("APP_JWT_ISSUER", "backend"),
-        os.environ.get("APP_JWT_AUDIENCE", "backend-api"),
-    )
+    identity = session_resolver("gateway")
     try:
         actor = await identity.resolve(
             bounded_file(token_file, 16384, private=True).decode().strip()
@@ -60,7 +54,7 @@ async def publish(binding_id: str, usage_file: Path, token_file: Path) -> int:
         finally:
             components.database.close()
     finally:
-        identity.close()
+        await identity.aclose()
 
 
 def main() -> None:

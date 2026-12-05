@@ -13,6 +13,7 @@ from bootstrap.init_config import (
     DISCOVERY_SECRET_PATH,
     HYBRID_PASSWORDS,
     OAUTH_CONTAINER_PATH,
+    ROLE_SQL_INPUTS,
     SetupSpec,
     build_plan,
     example_environment,
@@ -74,7 +75,7 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
     services = model["services"]
     runtime = Path(spec.environment["ML_RUNTIME_ROOT"])
     image = spec.environment["ML_RELEASE_IMAGE"]
-    local = {"postgres", "mongo", "rabbitmq", "redis"}
+    local = {"postgres", "rabbitmq", "redis"}
     roles = {
         "migrate",
         "management",
@@ -87,7 +88,7 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
         "operator",
     }
     assert set(services) == local | roles | {"contract-export", "frontend"}
-    assert set(model["volumes"]) == {"app-db", "broker", "identity-db", "cache"}
+    assert set(model["volumes"]) == {"app-db", "broker", "cache"}
     assert model["name"] == spec.environment["ML_HYBRID_PROJECT"]
     env = env_values((spec.project / ".env.ml.hybrid").read_text())
     contracts = Path(env["ML_FRONTEND_CONTRACTS_ROOT"])
@@ -129,7 +130,8 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
             ("ML_DATABASE_URL", "postgres"),
             ("ML_RABBITMQ_URL", "rabbitmq"),
             ("ML_REDIS_URL", "redis"),
-            ("APP_MONGO_URI", "mongo"),
+            ("APP_IDENTITY_DATABASE_URL", "postgres"),
+            ("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "postgres"),
         ):
             if key in private:
                 assert urlsplit(private[key]).hostname == host
@@ -151,9 +153,8 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
             name in {"control", "operator"}
         )
         if name == "dataset-build-worker":
-            assert set(private) == {"APP_MONGO_URI", "ML_DATABASE_URL"}
-            assert private["APP_MONGO_URI"].startswith("mongodb://dataset-build:")
-            assert "@mongo:27017/" in private["APP_MONGO_URI"]
+            assert set(private) == {"APP_IDENTITY_DATABASE_URL", "ML_DATABASE_URL"}
+            assert urlsplit(private["APP_IDENTITY_DATABASE_URL"]).username == "ml_identity_builder"
             volumes = {mount["target"]: mount for mount in service["volumes"]}
             assert set(volumes) == {
                 "/app/var/" + area for area in ("datasets", "executions", "raw-snapshots")
@@ -272,7 +273,11 @@ def verify() -> None:
                     "ML_DATABASE_URL": "postgresql+psycopg://ml:dummy@postgres:5432/ml",
                     "ML_RABBITMQ_URL": "amqp://ml:dummy@rabbitmq:5672/",
                     "ML_REDIS_URL": "redis://:dummy@redis:6379/0",
-                    "APP_MONGO_URI": "mongodb://ml:dummy@mongo:27017/?authSource=admin",
+                    **{
+                        key: f"postgresql+psycopg://{role}:dummy@postgres:5432/ml"
+                        for role, (_, key) in ROLE_SQL_INPUTS.items()
+                        if role != "contract-publisher"
+                    },
                     "APP_JWT_SECRET": "j" * 64,
                     "MLFLOW_TRACKING_TOKEN": "writer-test-only",
                     "ML_SERVING_MLFLOW_TOKEN": "reader-test-only",

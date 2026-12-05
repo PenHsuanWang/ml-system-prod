@@ -66,9 +66,9 @@
 <rect x="34" y="647" width="1092" height="176" rx="8" fill="#f8f9f8" stroke="#dce1e1"/>
 <text x="48" y="670" class="group">Supporting relationships</text>
 <rect x="48" y="685" width="345" height="109" rx="5" fill="#f1ebe2" stroke="#bac5c8"/>
-<text x="60" y="709" class="name">MongoDB Identity</text>
+<text x="60" y="709" class="name">PostgreSQL Identity</text>
 <text x="60" y="732" class="body">Management, Gateway and Serving resolve</text>
-<text x="60" y="751" class="body">identity and sessions</text>
+<text x="60" y="751" class="body">identity and sessions in the application DB</text>
 <rect x="407" y="685" width="345" height="109" rx="5" fill="#ede8ef" stroke="#bac5c8"/>
 <text x="419" y="709" class="name">Governed metadata discovery</text>
 <text x="419" y="732" class="body">Dedicated Databricks discovery credential and</text>

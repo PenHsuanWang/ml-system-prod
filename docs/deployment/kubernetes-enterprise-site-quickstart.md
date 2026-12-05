@@ -33,7 +33,7 @@ through site owners.
   `ml-runtime` PVC UID. Check an active site scope and its cleanup or retention procedure
   before any live operation. Reserve capacity for Training, Dataset Build and retained
   Serving generations.
-- Approved PostgreSQL migration and runtime identities, RabbitMQ, Redis, MongoDB, MLflow
+- Approved PostgreSQL migration, runtime and per-role Identity logins, RabbitMQ, Redis, MLflow
   HTTPS, CA, writer and independent reader credentials. Verify private registry pull,
   artifact transport and the SQL, storage and admission contracts.
 - Immutable per-platform runtime and contract-export registry image references and their

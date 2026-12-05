@@ -61,6 +61,7 @@ def provision(tenant, name, permissions):
     subprocess.run(
         command,
         input=account["password"] + "\n",
+        env={**os.environ, **json.loads(Path("/run/identity-operator/runtime.json").read_text())},
         text=True,
         capture_output=True,
         check=True,
