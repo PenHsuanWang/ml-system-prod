@@ -30,6 +30,8 @@ SEPARATE_QUALIFICATIONS = {
         "Protected databricks-live job requires an approved external Warehouse fixture",
     "tests/ml/ingestion/test_ingestion_deployment.py":
         "Contracts jobs run Compose model checks on the Docker-enabled host",
+    "tests/ml/test_identity_sql.py":
+        "Contracts jobs qualify Identity SQL on SQLite and disposable PostgreSQL with psql",
 }
 
 EBM_LIVE_CASE = (

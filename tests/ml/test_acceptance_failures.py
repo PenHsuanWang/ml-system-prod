@@ -307,6 +307,7 @@ def test_acceptance_collection_keeps_backend_services_and_separates_other_gates(
     assert "test_json_contract_rejects_nonfinite_duplicate_and_deep_values" in collected
     assert ("test_live_warehouse_postgres_and_independent_worker" in collected) is not require_stack
     assert ("test_worker_and_management_share_raw_storage_with_least_privilege_mounts" in collected) is not require_stack
+    assert ("test_identity_sql.py" in collected) is not require_stack
 
 
 def test_stack_acceptance_rejects_skipped_required_case_and_compiles_readonly_source(tmp_path, monkeypatch):
