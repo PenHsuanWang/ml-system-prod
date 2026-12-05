@@ -30,10 +30,14 @@ from bootstrap.init_files import (
     read_regular,
 )
 from bootstrap.ml_config import MLSettings
+from src.domain.ml import Actor
+from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.ingestion.adapters.databricks_contract import (
     parse_connections,
     parse_templates,
 )
+from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
+from src.infrastructure.mlflow.environment import validate_production_network
 
 ROLES = tuple(role for role in REQUIRED if role != "serving")
 LOCAL_PASSWORDS = (
@@ -43,6 +47,28 @@ LOCAL_PASSWORDS = (
     "ML_MONGO_PASSWORD",
     "ML_S3_PASSWORD",
 )
+HYBRID_PASSWORDS = (
+    "ML_DB_PASSWORD",
+    "ML_MQ_PASSWORD",
+    "ML_MONGO_PASSWORD",
+    "ML_MONGO_APP_PASSWORD",
+    "ML_MONGO_LOOKUP_PASSWORD",
+    "ML_REDIS_PASSWORD",
+)
+HYBRID_KEYS = frozenset(
+    {
+        *HYBRID_PASSWORDS,
+        "ML_HYBRID_PROJECT",
+        "ML_FRONTEND_PORT",
+        "ML_FRONTEND_CONTRACTS_ROOT",
+        "ML_DATASET_BUILD_CPUS",
+        "ML_DATASET_BUILD_MEMORY",
+        "ML_CATALOG_CONNECTIONS_CONFIG",
+        "ML_CATALOG_POLICY_CONFIG",
+        "ML_DISCOVERY_CLIENT_SECRET_FILE",
+    }
+)
+DISCOVERY_SECRET_PATH = "/run/secrets/discovery_client_secret"
 OAUTH_CONTAINER_PATH = "/run/secrets/databricks_client_secret"
 DATABRICKS_ENV_KEYS = frozenset(
     {
@@ -154,6 +180,9 @@ class SetupSpec:
     private_values: dict[str, str] = field(default_factory=dict, repr=False)
     existing_roles: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     changed_private: set[str] = field(default_factory=set, repr=False)
+    discovery_connections: dict[str, Any] | None = field(default=None, repr=False)
+    discovery_policy: dict[str, Any] = field(default_factory=dict, repr=False)
+    discovery_secret: str | None = field(default=None, repr=False)
 
 
 @dataclass(repr=False)
@@ -185,6 +214,10 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
         for key, value in spec.private_values.items():
             if key in REQUIRED[role] and (key not in configuration or key in spec.changed_private):
                 configuration[key] = value
+        if spec.profile == "hybrid" and role == "dataset-build-worker":
+            configuration["APP_MONGO_URI"] = _hybrid_mongo(
+                spec.environment, "dataset-build", "ML_MONGO_LOOKUP_PASSWORD"
+            )
         if not REQUIRED[role] <= set(configuration) or not set(configuration) <= keys:
             raise SetupError("Missing or unsupported role configuration fields.")
         if keys & WRITER_KEYS:
@@ -232,10 +265,15 @@ def _validate_external(spec: SetupSpec) -> None:
     ca = absolute_path(values["ML_MLFLOW_CA_FILE"])
     read_regular(ca)
     ssl.create_default_context(cafile=str(ca))
-    for key in ("ML_MANAGEMENT_PORT", "ML_PREDICTION_PORT"):
+    port_keys = (
+        ("ML_FRONTEND_PORT",)
+        if spec.profile == "hybrid"
+        else ("ML_MANAGEMENT_PORT", "ML_PREDICTION_PORT")
+    )
+    for key in port_keys:
         if not values[key].isdigit() or not 1 <= int(values[key]) <= 65535:
             raise SetupError("Local ports must be integers in 1..65535.")
-    if values["ML_MANAGEMENT_PORT"] == values["ML_PREDICTION_PORT"]:
+    if spec.profile == "external" and values["ML_MANAGEMENT_PORT"] == values["ML_PREDICTION_PORT"]:
         raise SetupError("Management and prediction ports must differ.")
     for key, value in values.items():
         if key.endswith("_CPUS"):
@@ -283,9 +321,87 @@ def _validate_external(spec: SetupSpec) -> None:
             raise SetupError("Reserved EBM quality policy version.")
 
 
+def project_name(value: str) -> None:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", value):
+        raise SetupError("Use a unique Compose project name with lowercase letters and digits.")
+
+
+def local_password(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", value):
+        raise SetupError("Local Compose passwords must be URL-safe.")
+    return value
+
+
+def _hybrid_mongo(values: dict[str, str], username: str, password_key: str) -> str:
+    database = values["APP_MONGO_DATABASE"]
+    return (
+        f"mongodb://{username}:{values[password_key]}@mongo:27017/{database}?authSource={database}"
+    )
+
+
+def hybrid_connections(spec: SetupSpec) -> None:
+    values = spec.environment
+    for key in HYBRID_PASSWORDS:
+        local_password(values[key])
+    if len({values[key] for key in HYBRID_PASSWORDS}) != len(HYBRID_PASSWORDS):
+        raise SetupError("Local services and Mongo identities require distinct passwords.")
+    identity = values["APP_MONGO_DATABASE"]
+    if identity in {"admin", "local", "config"}:
+        raise SetupError("Use a dedicated, non-system Mongo Identity database.")
+    connections = {
+        "ML_DATABASE_URL": f"postgresql+psycopg://ml:{values['ML_DB_PASSWORD']}@postgres:5432/ml",
+        "ML_RABBITMQ_URL": f"amqp://ml:{values['ML_MQ_PASSWORD']}@rabbitmq:5672/",
+        "ML_REDIS_URL": f"redis://:{values['ML_REDIS_PASSWORD']}@redis:6379/0",
+        "APP_MONGO_URI": _hybrid_mongo(values, "ml-identity", "ML_MONGO_APP_PASSWORD"),
+    }
+    spec.private_values.update(connections)
+    spec.changed_private.update(connections)
+
+
+def hybrid_contract_root(value: str, runtime: Path) -> Path:
+    contracts = absolute_path(value)
+    if contracts.is_relative_to(runtime) or runtime.is_relative_to(contracts):
+        raise SetupError("Contract output must be outside shared runtime storage.")
+    return contracts
+
+
+def _hybrid_discovery(
+    spec: SetupSpec, environment: dict[str, str], outputs: dict[Path, bytes]
+) -> None:
+    discovery = parse_connections(spec.discovery_connections or {})
+    extraction = parse_connections(spec.connections or {})
+    if (
+        not discovery
+        or any(
+            str(connection.client_secret_file) != DISCOVERY_SECRET_PATH
+            or any(connection.client_id == worker.client_id for worker in extraction.values())
+            for connection in discovery.values()
+        )
+        or spec.discovery_secret in {spec.oauth_secret, environment.get("DATABRICKS_TOKEN")}
+    ):
+        raise SetupError("Discovery requires a separate OAuth identity and secret.")
+    credential(spec.discovery_secret or "")
+    policy = DatabricksDiscoveryPolicy(discovery, lambda: spec.discovery_policy)
+    # The existing parser validates every grant before filtering by principal.
+    policy.connections(Actor("setup-validation", "setup-validation", frozenset()))
+    for key, filename, content in (
+        (
+            "ML_CATALOG_CONNECTIONS_CONFIG",
+            "connections.json",
+            json_bytes(spec.discovery_connections or {}),
+        ),
+        ("ML_CATALOG_POLICY_CONFIG", "policy.json", json_bytes(spec.discovery_policy)),
+        ("ML_DISCOVERY_CLIENT_SECRET_FILE", "oauth-secret", (spec.discovery_secret or "").encode()),
+    ):
+        path = spec.private / "discovery" / filename
+        outputs[path] = content
+        environment[key] = str(path)
+
+
 def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
-    if spec.profile not in {"compose", "external"}:
+    if spec.profile not in {"compose", "external", "hybrid"}:
         raise SetupError("Unsupported setup profile.")
+    hybrid = spec.profile == "hybrid"
     runtime = absolute_path(spec.environment.get("ML_RUNTIME_ROOT", spec.project / "var"))
     if spec.private.is_relative_to(runtime) or runtime.is_relative_to(spec.private):
         raise SetupError("Private configuration and runtime storage must be separate trees.")
@@ -294,7 +410,11 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
     compose = (
         ["compose.ml.yaml"] if spec.profile == "compose" else ["compose.ml.external-mlflow.yaml"]
     )
-    env_paths = [".env.ml"] if spec.profile == "compose" else [".env.ml.production"]
+    env_paths = (
+        [".env.ml"]
+        if spec.profile == "compose"
+        else [".env.ml.hybrid" if hybrid else ".env.ml.production"]
+    )
     environment = dict(spec.environment)
     if (
         spec.profile == "compose"
@@ -332,7 +452,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
         environment.update({k: str(v) for k, v in paths.items()})
         if any(c.access_token_env for c in connections.values()):
             credential(environment["DATABRICKS_TOKEN"])
-            if spec.profile == "external":
+            if spec.profile != "compose":
                 environment["ML_DATABRICKS_CLIENT_SECRET_FILE"] = "/dev/null"
             else:
                 environment.pop("ML_DATABRICKS_CLIENT_SECRET_FILE", None)
@@ -353,15 +473,67 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 )
             directories.append(input_path)
             env_paths.append(".env.ml.ingestion")
-    if spec.profile == "external":
+    if spec.profile != "compose":
         if not spec.connections:
             raise SetupError(
                 "The existing external-service profile requires Databricks configuration."
             )
+        if hybrid:
+            project_name(environment["ML_HYBRID_PROJECT"])
+            validate_production_network(
+                {
+                    key: environment.get("ML_EXTERNAL_" + key, "")
+                    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+                }
+            )
+            if not environment.get("ML_EBM_QUALITY_POLICY_JSON"):
+                raise SetupError("Hybrid requires an approved EBM quality policy.")
+            hybrid_connections(spec)
+            # Validate the source grants using the execution policy's actual parser.
+            DatabricksSourceApproval(
+                connections, templates, lambda: spec.source_policy
+            ).connections(Actor("setup-validation", "setup-validation", frozenset()))
+            contracts = hybrid_contract_root(environment["ML_FRONTEND_CONTRACTS_ROOT"], runtime)
+            roots = tuple(
+                runtime / name for name in ("datasets", "executions", "raw-snapshots", "artifacts")
+            )
+            if contracts.is_relative_to(spec.private) or spec.private.is_relative_to(contracts):
+                raise SetupError("Contract output must be separate from private configuration.")
+            for path in (runtime, contracts):
+                if path.is_relative_to(spec.project) and not path.is_relative_to(
+                    spec.project / "var"
+                ):
+                    raise SetupError(
+                        "Inside the checkout, generated runtime and contracts must be under var/."
+                    )
+            environment["ML_RUNTIME_ROOT"] = str(runtime)
+            environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(contracts)
+            directories.extend((*roots, contracts))
+            if spec.discovery_connections is not None:
+                _hybrid_discovery(spec, environment, outputs)
+                compose.append("compose.ml.catalog.yaml")
+            else:
+                for key in (
+                    "ML_CATALOG_CONNECTIONS_CONFIG",
+                    "ML_CATALOG_POLICY_CONFIG",
+                    "ML_DISCOVERY_CLIENT_SECRET_FILE",
+                ):
+                    environment.pop(key, None)
+            compose.append("compose.ml.hybrid.yaml")
         _validate_external(spec)
         definitions = absolute_path(environment["ML_OPERATOR_DEFINITIONS_DIR"])
         if definitions.is_relative_to(runtime):
             raise SetupError("Operator definitions must be outside shared runtime storage.")
+        if hybrid:
+            contract_root = Path(environment["ML_FRONTEND_CONTRACTS_ROOT"])
+            if definitions.is_relative_to(contract_root) or contract_root.is_relative_to(
+                definitions
+            ):
+                raise SetupError("Keep operator definitions outside of the contract build context.")
+            if definitions.is_relative_to(spec.project) and not definitions.is_relative_to(
+                spec.project / ".local/ml-system"
+            ):
+                raise SetupError("Inside the checkout, operator definitions must be private.")
         directories.append(definitions)
         for role, configuration in role_configurations(spec).items():
             outputs[spec.private / "roles" / (role + ".json")] = json_bytes(configuration)
@@ -378,17 +550,20 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 k: v for k, v in environment.items() if k in INGESTION_ENV_KEYS
             }
     else:
-        values = {".env.ml.production": environment}
+        values = {env_paths[0]: environment}
     managed = {
         ".env.ml.ingestion": INGESTION_ENV_KEYS,
         ".env.ml.production": DATABRICKS_ENV_KEYS,
+        ".env.ml.hybrid": DATABRICKS_ENV_KEYS
+        | HYBRID_KEYS
+        | {"MLFLOW_DB_PASSWORD", "ML_S3_PASSWORD"},
     }
     for name, updates in values.items():
         path = spec.project / name
         original = files.read(path)
         obsolete = managed.get(name, frozenset()).difference(updates)
         merged = merge_env(original.decode() if original else "", updates, remove=obsolete)
-        if name == ".env.ml.production":
+        if name in {".env.ml.production", ".env.ml.hybrid"}:
             validate_production_env(env_values(merged))
         outputs[path] = merged.encode()
     for path in outputs:

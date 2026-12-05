@@ -11,6 +11,13 @@ RUN chmod -R a+rX src bootstrap migrations && chmod a+r pyproject.toml README.md
 USER mlapp
 CMD ["uvicorn", "bootstrap.ml_api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--limit-concurrency", "64"]
 
+FROM api AS contract-export
+USER root
+RUN install -d -m 0755 /app/scripts
+COPY --chmod=0644 scripts/export_openapi.py scripts/export_prefixed_compose_contracts.py ./scripts/
+USER mlapp
+CMD ["python", "-m", "scripts.export_prefixed_compose_contracts"]
+
 FROM api AS ingestion
 USER root
 RUN pip install --no-cache-dir '.[databricks]'

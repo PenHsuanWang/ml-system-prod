@@ -1,0 +1,213 @@
+# Apply after compose.ml.external-mlflow.yaml and optional compose.ml.catalog.yaml.
+name: ${ML_HYBRID_PROJECT:?set a unique project name}
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ml
+      POSTGRES_USER: ml
+      POSTGRES_PASSWORD: ${ML_DB_PASSWORD:?set local database password}
+    volumes: [app-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U ml -d ml -w -Atqc "SELECT 1"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:4.4
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+      RABBITMQ_DEFAULT_USER: ml
+      RABBITMQ_DEFAULT_PASS: ${ML_MQ_PASSWORD:?set local broker password}
+    volumes: [broker:/var/lib/rabbitmq]
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+  mongo:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${ML_MONGO_PASSWORD:?set local Mongo admin password}
+      MONGO_INITDB_DATABASE: ${APP_MONGO_DATABASE:?set Identity database}
+      ML_MONGO_APP_PASSWORD: ${ML_MONGO_APP_PASSWORD:?set local Identity account password}
+      ML_MONGO_LOOKUP_PASSWORD: ${ML_MONGO_LOOKUP_PASSWORD:?set local Dataset Build lookup password}
+    volumes:
+      - identity-db:/data/db
+      - ./scripts/fixtures/hybrid-identity.js:/docker-entrypoint-initdb.d/10-identity.js:ro
+    healthcheck:
+      test: [CMD, mongosh, --host, mongo, --quiet, --eval, 'quit(db.adminCommand({ping: 1}).ok === 1 ? 0 : 1)']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7
+    environment:
+      REDISCLI_AUTH: ${ML_REDIS_PASSWORD:?set local Redis password}
+    command: [sh, -ec, 'exec redis-server --appendonly yes --requirepass "$$REDISCLI_AUTH"']
+    volumes: [cache:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    depends_on:
+      postgres: {condition: service_healthy}
+  management:
+    # The optional reference Catalog overlay selects a dev build. Keep the inherited release image.
+    build: !reset null
+    ports: !reset []
+    command: [uvicorn, "bootstrap.ml_api:create_app", --factory, --host, 0.0.0.0, --port, "8000", --root-path, /mgmt, --limit-concurrency, "${ML_API_CONCURRENCY:?}"]
+    depends_on:
+      mongo: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  relay:
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+  supervisor:
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  control:
+    ports: !reset []
+    depends_on:
+      mongo: {condition: service_healthy}
+    environment:
+      NO_PROXY: "postgres,rabbitmq,mongo,redis,management,control,localhost,127.0.0.1,${ML_EXTERNAL_NO_PROXY:-}"
+  gateway:
+    environment:
+      ML_GATEWAY_IDENTITY_PREFIX: /mgmt/api/v1/identity
+    command: [uvicorn, "bootstrap.ml_gateway:create_app", --factory, --host, 0.0.0.0, --port, "8001", --root-path, /gateway, --limit-concurrency, "${ML_GATEWAY_CONCURRENCY:?}"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  ingestion-worker:
+    depends_on:
+      management: {condition: service_healthy}
+  dataset-build-worker:
+    image: ${ML_RELEASE_IMAGE:?set approved unified image@sha256 reference}
+    user: ${ML_UID:?}:${ML_GID:?}
+    entrypoint: [python, -m, bootstrap.deployment_entrypoint]
+    command: [python, -m, bootstrap.dataset_build_worker]
+    environment:
+      ML_RUNTIME_ROLE: dataset-build-worker
+      ML_RUNTIME_CONFIG_FILE: /run/secrets/runtime.json
+      ML_MODEL_ENVIRONMENT: prod
+      ML_TRACKER_BACKEND: mlflow
+      ML_IMAGE_DIGEST: ${ML_IMAGE_DIGEST:?}
+      ML_CODE_REVISION: ${ML_CODE_REVISION:?}
+      APP_MONGO_DATABASE: ${APP_MONGO_DATABASE:?}
+      ML_ARTIFACT_ROOT: /app/var/artifacts
+      ML_DATASET_ROOT: /app/var/datasets
+      ML_EXECUTION_ROOT: /app/var/executions
+      ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots
+      ML_LOG_LEVEL: ${ML_LOG_LEVEL:-INFO}
+      ML_LOG_HEALTH_INTERVAL_SECONDS: ${ML_LOG_HEALTH_INTERVAL_SECONDS:-60}
+    secrets: [{source: runtime_dataset_build_worker, target: runtime.json}]
+    volumes:
+      - type: bind
+        source: ${ML_RUNTIME_ROOT:?}/datasets
+        target: /app/var/datasets
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ML_RUNTIME_ROOT:?}/executions
+        target: /app/var/executions
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ML_RUNTIME_ROOT:?}/raw-snapshots
+        target: /app/var/raw-snapshots
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      mongo: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, bootstrap.deployment_entrypoint, python, -m, bootstrap.dataset_build_worker, --health]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: ${ML_DATASET_BUILD_CPUS:-1}
+    mem_limit: ${ML_DATASET_BUILD_MEMORY:-2g}
+    pids_limit: ${ML_RUNTIME_PIDS_LIMIT:?}
+    stop_grace_period: 45s
+  contract-export:
+    profiles: [contract-export]
+    build: {context: ., dockerfile: Dockerfile.ml, target: contract-export}
+    user: ${ML_UID:?}:${ML_GID:?}
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${ML_FRONTEND_CONTRACTS_ROOT:?set a writable contract parent}
+        target: /app/contracts-out
+        bind: {create_host_path: false}
+    command:
+      - python
+      - -m
+      - scripts.export_prefixed_compose_contracts
+      - --management-upstream
+      - http://management:8000
+      - --prediction-upstream
+      - http://control:8001
+      - --output-dir
+      - /app/contracts-out/bundle
+      - --profile
+      - compose-hybrid
+      - --replace
+    depends_on: &web-dependencies
+      management: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 64
+  frontend:
+    profiles: [frontend]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      additional_contexts:
+        contracts: ${ML_FRONTEND_CONTRACTS_ROOT:?}/bundle
+    environment:
+      ML_MANAGEMENT_UPSTREAM: management:8000
+      ML_PREDICTION_UPSTREAM: control:8001
+    ports:
+      - "127.0.0.1:${ML_FRONTEND_PORT:?set local Web port}:8080"
+    depends_on: *web-dependencies
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.5
+    mem_limit: 128m
+    pids_limit: 64
+
+secrets:
+  runtime_dataset_build_worker: {file: "${ML_DEPLOYMENT_CONFIG_DIR:?}/dataset-build-worker.json"}
+
+volumes:
+  app-db:
+  broker:
+  identity-db:
+  cache:

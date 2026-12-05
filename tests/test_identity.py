@@ -295,9 +295,12 @@ async def test_cancelled_password_request_keeps_capacity_until_hashing_really_fi
     assert runner.calls == 2
 
 
-async def test_http_identity_contract_register_is_controlled_and_logout_revokes(identity):
+@pytest.mark.parametrize("grants", [None, ["ml.predict"]])
+async def test_http_identity_contract_register_is_controlled_and_logout_revokes(identity, grants):
     service, _, _ = identity
-    await service.bootstrap_admin("tenant_a", "admin", PASSWORD)
+    await service.bootstrap_admin(
+        "tenant_a", "admin", PASSWORD, additional_permissions=frozenset(grants or ())
+    )
 
     @asynccontextmanager
     async def lifespan(context: ModuleContext) -> AsyncIterator[ModuleExports]:
@@ -334,6 +337,8 @@ async def test_http_identity_contract_register_is_controlled_and_logout_revokes(
             await client.post("/api/v1/identity/register", headers=headers, json=body)
         ).status_code == 422
         del body["tenant_id"]
+        if grants is not None:
+            body["permissions"] = grants
         registered = await client.post("/api/v1/identity/register", headers=headers, json=body)
         assert registered.status_code == 201
         assert registered.json()["tenant_id"] == "tenant_a"
@@ -343,6 +348,11 @@ async def test_http_identity_contract_register_is_controlled_and_logout_revokes(
             json={"tenant_id": "tenant_a", "username": "member", "password": PASSWORD},
         )
         member_headers = {"Authorization": f"Bearer {member_login.json()['access_token']}"}
+        member = await client.get("/api/v1/identity/me", headers=member_headers)
+        assert member.status_code == 200
+        assert member.json()["user_id"] == registered.json()["user_id"]
+        assert member.json()["tenant_id"] == "tenant_a"
+        assert member.json()["permissions"] == (grants or ["data.read", "kernel.read"])
         assert (
             await client.post(
                 "/api/v1/identity/register",

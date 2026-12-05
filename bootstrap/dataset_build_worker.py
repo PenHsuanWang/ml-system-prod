@@ -13,7 +13,7 @@ from bootstrap.dataset_build_wiring import build_worker
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_telemetry import configure_telemetry
 from bootstrap.runtime_logging import runtime_lifecycle
-from src.domain.ml import Unavailable
+from src.domain.ml import Forbidden, Unavailable
 from src.infrastructure.ml_identity import MongoActiveActorResolver
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
 from src.infrastructure.persistence.ml_database import Database
@@ -28,7 +28,11 @@ def _interrupt(_signum: int, _frame: object) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--once", action="store_true", help="Claim at most one job and exit")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Claim at most one job and exit")
+    mode.add_argument(
+        "--health", action="store_true", help="Check schema and find-only Identity access"
+    )
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, _interrupt)
     try:
@@ -41,6 +45,15 @@ def main() -> None:
                 os.environ["APP_MONGO_URI"], os.environ.get("APP_MONGO_DATABASE", "backend")
             )
             try:
+                if args.health:
+                    # Empty IDs cannot identify an enrolled principal. A successful lookup
+                    # with zero matches proves the worker can use its actual find privilege.
+                    try:
+                        identity.resolve_active("", "")
+                    except Forbidden:
+                        print('{"ready":true}')
+                        return
+                    raise ValueError("Invalid empty Identity principal")
                 worker = build_worker(
                     settings,
                     SQLDatasetBuildJobs(database),

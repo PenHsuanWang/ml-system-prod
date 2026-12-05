@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from bootstrap.ml_api import create_app
+from src.domain.ml import Actor
 
 
 class Identity:
@@ -13,6 +14,30 @@ class Identity:
 
     async def resolve(self, token):
         return self.actor if token == "owner" else replace(self.actor, tenant_id="other")
+
+
+@pytest.mark.asyncio
+async def test_predictor_cannot_submit_training_or_deployment(components, actor, intent):
+    predictor = Actor.from_identity(actor.tenant_id, "predictor", frozenset({"ml.predict"}))
+    app = create_app(services=components.services, identity=Identity(predictor))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app, root_path="/mgmt"),
+        base_url="http://test",
+        headers={"Authorization": "Bearer owner"},
+    ) as client:
+        training = await client.post(
+            "/mgmt/api/v1/training/jobs",
+            json={"spec": json.loads(intent)},
+            headers={"Idempotency-Key": "predictor-probe"},
+        )
+        deployment = await client.post(
+            "/mgmt/api/v1/deployments",
+            json={
+                "endpoint_id": "predictor-probe", "model_binding_id": "binding",
+                "approval_id": "approval",
+            },
+        )
+        assert training.status_code == deployment.status_code == 403
 
 
 @pytest.mark.asyncio

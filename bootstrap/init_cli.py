@@ -1,4 +1,4 @@
-"""Interactive, offline setup for the existing local and external Compose profiles."""
+"""Interactive, offline setup for bundled, external and Hybrid Compose."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ from typing import Any, NoReturn
 
 from bootstrap.init_config import (
     DATABRICKS_ENV_KEYS,
+    DISCOVERY_SECRET_PATH,
+    HYBRID_KEYS,
+    HYBRID_PASSWORDS,
     INGESTION_ENV_KEYS,
     LOCAL_PASSWORDS,
     OAUTH_CONTAINER_PATH,
@@ -29,9 +32,12 @@ from bootstrap.init_config import (
     credential,
     example_environment,
     https_uri,
+    hybrid_contract_root,
     jwt_secret,
     load_object,
     local_defaults,
+    local_password,
+    project_name,
     single_line,
     validate_production_env,
 )
@@ -283,6 +289,12 @@ def _databricks(
         spec.private / "databricks/access-policy.json",
         saved.get("ML_DATABRICKS_POLICY_CONFIG"),
     ) or {"contract": "databricks-access-v1", "grants": []}
+    if spec.profile == "hybrid":
+        approved = prompt.ask(
+            "Approved extraction access policy JSON (blank keeps current)", allow_empty=True
+        )
+        if approved:
+            spec.source_policy = load_object(read_regular(absolute_path(approved)))
     if spec.profile == "compose":
         spec.environment["ML_INGESTION_INPUT_DIR"] = str(
             absolute_path(
@@ -295,8 +307,64 @@ def _databricks(
         )
 
 
+def _discovery(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[str, str]) -> None:
+    if not prompt.yes(
+        "Enable governed Catalog discovery?", default=bool(saved.get("ML_CATALOG_POLICY_CONFIG"))
+    ):
+        return
+    for field, filename, key, label in (
+        (
+            "discovery_connections",
+            "connections.json",
+            "ML_CATALOG_CONNECTIONS_CONFIG",
+            "Approved discovery OAuth connections JSON",
+        ),
+        (
+            "discovery_policy",
+            "policy.json",
+            "ML_CATALOG_POLICY_CONFIG",
+            "Approved discovery policy JSON",
+        ),
+    ):
+        target = spec.private / "discovery" / filename
+        previous = _saved_json(files, target, saved.get(key))
+        selected = prompt.ask(
+            label,
+            allow_empty=bool(previous),
+            validate=lambda v: load_object(read_regular(absolute_path(v))),
+        )
+        setattr(
+            spec,
+            field,
+            load_object(read_regular(absolute_path(selected))) if selected else previous,
+        )
+    assert spec.discovery_connections is not None
+    if len(spec.discovery_connections) != 1:
+        raise SetupError("This wizard configures one dedicated discovery OAuth connection.")
+    connection = next(iter(spec.discovery_connections.values()))
+    if (
+        not isinstance(connection, dict)
+        or connection.get("client_secret_file") != DISCOVERY_SECRET_PATH
+    ):
+        raise SetupError(
+            "The discovery connection must reference /run/secrets/discovery_client_secret."
+        )
+    previous_secret = files.read(spec.private / "discovery/oauth-secret")
+    if previous_secret is None and saved.get("ML_DISCOVERY_CLIENT_SECRET_FILE"):
+        previous_secret = read_regular(
+            absolute_path(saved["ML_DISCOVERY_CLIENT_SECRET_FILE"]), private=True
+        )
+    spec.discovery_secret = prompt.ask(
+        "Discovery OAuth secret",
+        previous_secret.decode() if previous_secret else None,
+        secret=True,
+        validate=credential,
+    )
+
+
 def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[str, str]) -> None:
     public = spec.environment
+    hybrid = spec.profile == "hybrid"
     public["ML_RELEASE_IMAGE"] = prompt.ask(
         "Approved release image@sha256",
         saved.get("ML_RELEASE_IMAGE"),
@@ -329,7 +397,9 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         absolute_path(
             prompt.ask(
                 "Runtime storage directory",
-                saved.get("ML_RUNTIME_ROOT", str(spec.project / "var")),
+                saved.get(
+                    "ML_RUNTIME_ROOT", str(spec.project / ("var/hybrid" if hybrid else "var"))
+                ),
                 validate=absolute_path,
             )
         )
@@ -354,7 +424,33 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             or (_ for _ in ()).throw(ValueError())
         ),
     )
-    for key in ("ML_MANAGEMENT_PORT", "ML_PREDICTION_PORT"):
+    if hybrid:
+        public["ML_HYBRID_PROJECT"] = prompt.ask(
+            "Unique Compose project name",
+            saved.get("ML_HYBRID_PROJECT") or "ml-hybrid-" + secrets.token_hex(4),
+            validate=project_name,
+        )
+        runtime = Path(public["ML_RUNTIME_ROOT"])
+        contract_root = saved.get("ML_FRONTEND_CONTRACTS_ROOT")
+        if contract_root:
+            try:
+                hybrid_contract_root(contract_root, runtime)
+            except SetupError:
+                print("Choose a separate contract directory. Existing bundles stay in place.")
+                contract_root = None
+        public["ML_FRONTEND_CONTRACTS_ROOT"] = prompt.ask(
+            "Contract export parent directory (outside shared runtime storage)",
+            contract_root or str(runtime.parent / (runtime.name + "-contracts")),
+            validate=lambda value: hybrid_contract_root(value, runtime),
+        )
+        for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            key = "ML_EXTERNAL_" + proxy
+            public[key] = prompt.ask(key, saved.get(key), allow_empty=True)
+        for key in HYBRID_PASSWORDS:
+            public[key] = prompt.ask(
+                key, saved.get(key) or secrets.token_hex(24), secret=True, validate=local_password
+            )
+    for key in ("ML_FRONTEND_PORT",) if hybrid else ("ML_MANAGEMENT_PORT", "ML_PREDICTION_PORT"):
         public[key] = prompt.ask(
             key,
             public[key],
@@ -371,7 +467,11 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             }:
                 public[key] = prompt.ask(key, public[key])
     policy = prompt.ask(
-        "Approved EBM policy JSON file (blank retains current/unqualified policy)", allow_empty=True
+        "Approved EBM policy JSON file (blank keeps current policy)"
+        if hybrid
+        else "Approved EBM policy JSON file (blank retains current/unqualified policy)",
+        allow_empty=not hybrid or bool(public.get("ML_EBM_QUALITY_POLICY_JSON")),
+        validate=lambda v: load_object(read_regular(absolute_path(v))),
     )
     if policy:
         public["ML_EBM_QUALITY_POLICY_JSON"] = json.dumps(
@@ -396,6 +496,8 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         ("ML_REDIS_URL", {"redis", "rediss"}, "Redis URI"),
         ("APP_MONGO_URI", {"mongodb", "mongodb+srv"}, "Mongo Identity URI"),
     ):
+        if hybrid:
+            continue
         spec.private_values[key] = prompt.ask(
             label + " (hidden; changing updates roles)",
             previous_values.get(key),
@@ -474,6 +576,8 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         set(env_values(read_regular(project / ".env.ml.production.example").decode()))
         | DATABRICKS_ENV_KEYS
     )
+    if profile == "hybrid":
+        external_keys |= HYBRID_KEYS
     local_keys = {
         *LOCAL_PASSWORDS,
         "APP_JWT_SECRET",
@@ -483,7 +587,10 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     }
     saved = _saved_environment(
         files,
-        project / (".env.ml" if profile == "compose" else ".env.ml.production"),
+        project
+        / {"compose": ".env.ml", "external": ".env.ml.production", "hybrid": ".env.ml.hybrid"}[
+            profile
+        ],
         local_keys if profile == "compose" else external_keys,
     )
     if profile == "compose":
@@ -516,9 +623,15 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     else:
         validate_production_env(saved)
         defaults = example_environment(project)
+        if profile == "hybrid":
+            defaults.update(
+                ML_FRONTEND_PORT="18080", ML_DATASET_BUILD_CPUS="1", ML_DATASET_BUILD_MEMORY="2g"
+            )
         spec.environment = {**defaults, **{k: v for k, v in saved.items() if k in external_keys}}
         _external(spec, files, prompt, saved)
         _databricks(spec, files, prompt, saved)
+        if profile == "hybrid":
+            _discovery(spec, files, prompt, saved)
     plan = build_plan(spec, files)
     print("\nPlanned private outputs (contents hidden):")
     for path in sorted(plan.outputs):
@@ -548,6 +661,8 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     if spec.connections is not None or "ML_INGESTION_INPUT_DIR" in spec.environment:
         print("Next: register a reviewed SourceDefinition before submitting ingestion.")
     command = ["docker", "compose"]
+    if profile == "hybrid":
+        command += ["--project-name", spec.environment["ML_HYBRID_PROJECT"]]
     for name in plan.env_files:
         command += ["--env-file", name]
     if profile == "compose" and len(plan.env_files) > 1:
@@ -556,6 +671,30 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         command += ["-f", name]
     print("Next, from the selected project directory:")
     print(shlex.join([*command, "config", "--quiet"]))
+    if profile == "hybrid":
+        for step in (
+            [
+                "up",
+                "-d",
+                "--wait",
+                "--wait-timeout",
+                "180",
+                "postgres",
+                "rabbitmq",
+                "mongo",
+                "redis",
+            ],
+            ["up", "-d", "--wait", "--wait-timeout", "180"],
+            ["ps", "--all", "migrate"],
+            ["run", "--build", "--rm", "contract-export"],
+            ["up", "--build", "-d", "--wait", "--wait-timeout", "180", "frontend"],
+        ):
+            print(shlex.join([*command, *step]))
+        print(
+            "External qualification and account enrollment: "
+            "docs/deployment/hybrid-enterprise-compose-quickstart.md"
+        )
+        return plan
     print(
         "External qualification and migrations: docs/deployment/day1-deployment-runbook.md"
         if profile == "external"
@@ -566,7 +705,7 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
 
 def main(argv: list[str] | None = None) -> int:
     parser = SetupArgumentParser(description=__doc__)
-    parser.add_argument("--profile", choices=("compose", "external"))
+    parser.add_argument("--profile", choices=("compose", "external", "hybrid"))
     parser.add_argument("--project-dir", type=Path, default=Path.cwd())
     parser.add_argument("--private-dir", type=Path, help="Default: PROJECT/.local/ml-system")
     args = parser.parse_args(argv)
@@ -576,11 +715,12 @@ def main(argv: list[str] | None = None) -> int:
                 "Interactive setup requires a terminal; no credentials are accepted as arguments."
             )
         project = absolute_path(args.project_dir)
-        private = absolute_path(args.private_dir or project / ".local/ml-system")
         prompt = Prompt()
         profile = args.profile or prompt.choose(
-            "Deployment profile", ("compose", "external"), "compose"
+            "Deployment profile", ("compose", "external", "hybrid"), "compose"
         )
+        default_private = ".local/ml-system/hybrid" if profile == "hybrid" else ".local/ml-system"
+        private = absolute_path(args.private_dir or project / default_private)
         configure(project, private, profile, prompt)
         return 0
     except (Cancelled, EOFError, KeyboardInterrupt):

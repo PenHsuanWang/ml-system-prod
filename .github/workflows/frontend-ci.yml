@@ -4,6 +4,8 @@ on:
     paths:
       - frontend/**
       - compose.ml.frontend.yaml
+      - compose.ml.hybrid.yaml
+      - Dockerfile.ml
       - scripts/export_openapi.py
       - scripts/export_prefixed_compose_contracts.py
       - src/api/**
@@ -33,6 +35,11 @@ jobs:
       - name: Install frontend dependencies reproducibly
         working-directory: frontend
         run: npm ci --no-audit --no-fund
+      - name: Build and inspect the independent contract exporter image
+        run: |
+          docker build --target contract-export -f Dockerfile.ml -t ml-contract-export-ci:test .
+          docker run --rm --network none ml-contract-export-ci:test python -c 'import os; import scripts.export_prefixed_compose_contracts; assert os.geteuid() != 0 and os.access("/app/scripts", os.X_OK)'
+          docker run --rm --network none ml-contract-export-ci:test python -m scripts.export_prefixed_compose_contracts --help
       - name: Export and verify development OpenAPI bundle via prefixed bridge (test-double-backed)
         run: |
           python - <<'PY'
@@ -127,14 +134,18 @@ jobs:
               t1.start()
               t2.start()
               try:
-                  contracts_root = Path("var/contracts-out")
+                  contracts_root = Path("var/contracts-out").resolve()
                   contracts_root.mkdir(parents=True, exist_ok=True)
                   bundle_dir = contracts_root / "bundle"
-                  # Exercise module CLI invocation, initial child publication, and --replace re-export.
+                  # Use the production-shaped exporter, with test-double-backed HTTP upstreams.
                   for extra in ([], ["--replace"]):
                       subprocess.run(
                           [
-                              sys.executable,
+                              "docker", "run", "--rm", "--network", "host", "--cap-drop", "ALL",
+                              "--security-opt", "no-new-privileges:true",
+                              "--user", f"{os.getuid()}:{os.getgid()}",
+                              "--mount", f"type=bind,source={contracts_root},target=/app/contracts-out",
+                              "ml-contract-export-ci:test", "python",
                               "-m",
                               "scripts.export_prefixed_compose_contracts",
                               "--management-upstream",
@@ -142,7 +153,7 @@ jobs:
                               "--prediction-upstream",
                               f"http://127.0.0.1:{pred_port}",
                               "--output-dir",
-                              str(bundle_dir),
+                              "/app/contracts-out/bundle",
                               "--profile",
                               "ci-loopback-dev",
                               "--wait-seconds",
@@ -150,7 +161,12 @@ jobs:
                               *extra,
                           ],
                           check=True,
+                          timeout=90,
                       )
+                  subprocess.run(
+                      [sys.executable, "scripts/export_openapi.py", "--verify-only", "--output-dir", str(bundle_dir)],
+                      check=True,
+                  )
               finally:
                   mgmt_srv.should_exit = True
                   gw_srv.should_exit = True
