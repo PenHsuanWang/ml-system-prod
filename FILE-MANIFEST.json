@@ -739,8 +739,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
-      "bytes": 6937,
-      "sha256": "9d2db38365ae5ea5ef015c153ff065d50ec6eb310c3c8a9c6a283ca6042fa31a"
+      "bytes": 7528,
+      "sha256": "f7bd7a63c2167264e56ea41e501e9a56b3fe92724dbb87ca999fd0cadd774b37"
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
@@ -2114,8 +2114,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 12459,
-      "sha256": "08d1bb2b66791eab0a36ccacc60dc0538572b62e80a9f13626e62bc03e30a885"
+      "bytes": 12589,
+      "sha256": "d2c46f7dfcc36355f4a8f056d92b96f6136d71a390e63976a1ec3ce429e6906e"
     },
     {
       "path": "scripts/verify_package.py",
@@ -3264,8 +3264,8 @@
     },
     {
       "path": "src/infrastructure/persistence/identity_sql.py",
-      "bytes": 16361,
-      "sha256": "30258d22f6898a3e8d309286cf93c6e6e04b05f49839518b57e76ed0501d5812"
+      "bytes": 16465,
+      "sha256": "4a3759e64de209888d94ce25499b458a8e08d8f246d8e3ba1225a4e815ff3ebb"
     },
     {
       "path": "src/infrastructure/persistence/ml_database.py",
@@ -3944,8 +3944,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 30172,
-      "sha256": "02a5ab1ac4c06b4d817ccc682300f481dfc0e8d2d9ab05d9f8e9834f13154667"
+      "bytes": 30242,
+      "sha256": "3a6cc2e76971d8207b56f4207e3efcc10bf1fdafa15e662666d7764773fcf776"
     },
     {
       "path": "tests/ml/test_api.py",
@@ -4004,8 +4004,8 @@
     },
     {
       "path": "tests/ml/test_identity_sql.py",
-      "bytes": 35573,
-      "sha256": "48fdb3be7e9febee21929c00cd0b049e9ba57b709aa7ad62c0f972f0825546af"
+      "bytes": 35871,
+      "sha256": "25462db1d72f5bf92369db7dd49aeb4c3a6f7baf27f50e72547990215d49ca46"
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",

@@ -110,6 +110,7 @@ class IdentitySQL:
     """
 
     def __init__(self, url: str | URL, *, role: IdentityRole) -> None:
+        self.role = role
         size, self._timeout, statement, lock = _ROLE_BOUNDS[role]
         database_url = sa.make_url(url)
         self.engine = sa.create_engine(
@@ -226,7 +227,8 @@ class SQLIdentityRepository:
         self._clock = clock
 
     async def ready(self) -> bool:
-        return await self._sql.run(lambda: self._sql.ready(users, sessions, login_attempts))
+        relations = (users,) if self._sql.role == "operator" else (users, sessions, login_attempts)
+        return await self._sql.run(lambda: self._sql.ready(*relations))
 
     async def ensure_indexes(self) -> None:
         # The existing port calls this at startup. Alembic owns Identity DDL.

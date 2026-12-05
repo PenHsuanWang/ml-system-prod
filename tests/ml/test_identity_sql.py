@@ -680,9 +680,14 @@ async def test_postgres_unelevated_roles_and_lookup_plans(postgres, capsys):
     operator = IdentitySQL(postgres.logins["operator"], role="operator")
     try:
         provisioning = SQLIdentityRepository(operator)
+        await provisioning.ensure_indexes()
         new_user = replace(USER, user_id="operator-created", username="operator-user")
         await provisioning.create_user(new_user)
         assert await provisioning.get_user(TENANT, new_user.user_id) == new_user
+        with pytest.raises(IdentityUnavailable):
+            await provisioning.get_session(TENANT, SESSION.session_id)
+        with pytest.raises(IdentityUnavailable):
+            await provisioning.consume_login_attempt(TENANT, new_user.username, NOW)
         with pytest.raises(IdentityUnavailable):
             await provisioning.revoke_session(TENANT, SESSION.session_id)
     finally:

@@ -119,7 +119,16 @@ and TCP user timeout 12 s. The timeouts cover different phases. Cancelled
 async callers keep their physical slot occupied until the worker returns.
 The resource owner stops admitting work before shutdown and disposes the
 pool after its work has finished. Readiness verifies SELECT access to the
-assigned Identity relations without fetching rows.
+assigned Identity relations without fetching rows. Operator repository readiness
+checks users. Management checks users, sessions and login attempts. Gateway,
+Serving and Dataset Build check their assigned views.
+
+The existing ML Contracts matrix independently executes
+`tests/ml/test_identity_sql.py` and records its JUnit results in
+`ml-results-sqlite` and `ml-results-postgres`. The SQLite job exercises SQLite
+cases. The PostgreSQL job supplies the disposable admin URL and runs the
+PostgreSQL cases as well. Backend Stack Acceptance records Identity SQL under
+`separate_qualifications` and still requires zero skips within its own scope.
 
 From the repository root, run `python -m pytest tests/ml/test_identity_sql.py -q`.
 Set `IDENTITY_TEST_POSTGRES_ADMIN_URL` only for a dedicated, disposable
