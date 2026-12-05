@@ -123,11 +123,11 @@ for reconciliation events.
 
 ## Operator procedure and migration
 
-1. Deploy the current Alembic head `0011_training_liveness` using the approved
+1. Deploy the current Alembic head using the approved
    migration role after quiescing old roles; see the [Day-1 runbook](deployment/day1-deployment-runbook.md).
    Revision `0010_mlflow_tracking` adds the tracking table and index; 0011 adds
-   delivery and physical recovery evidence. Existing training, evaluation, approval, deployment and
-   artifact records are kept intact. The readiness check includes the
+   delivery and physical recovery evidence. Existing training, evaluation, approval,
+   deployment and artifact records are kept intact. The readiness check includes the
    ledger. Downgrade is supported on an unused ledger and intentionally
    refuses to discard retained mutation or synchronization evidence.
 2. Worker and Control must use the same approved MLflow endpoint, experiment

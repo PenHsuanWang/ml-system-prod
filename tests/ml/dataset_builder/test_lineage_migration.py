@@ -7,36 +7,19 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, insert, inspect, select
-from sqlalchemy.engine import make_url
-from sqlalchemy.schema import CreateSchema, DropSchema
 
 from src.infrastructure.persistence.ml_database import datasets
 
 
 @pytest.fixture
-def migration_url(tmp_path):
+def migration_url(tmp_path, owned_postgres_database):
     url = os.environ.get("ML_TEST_DATABASE_URL")
-    admin = None
-    schema = None
     if url:
-        admin = create_engine(url)
-        schema = "wp3_migration_" + uuid4().hex
-        with admin.begin() as connection:
-            connection.execute(CreateSchema(schema))
-        url = (
-            make_url(url)
-            .update_query_dict({"options": "-csearch_path=" + schema})
-            .render_as_string(hide_password=False)
-        )
+        # The canonical Identity schema is database-wide, independent of search_path.
+        with owned_postgres_database(url) as target:
+            yield target.render_as_string(hide_password=False)
     else:
-        url = "sqlite:///" + str(tmp_path / "migration.db")
-    try:
-        yield url
-    finally:
-        if admin is not None:
-            with admin.begin() as connection:
-                connection.execute(DropSchema(schema, cascade=True))
-            admin.dispose()
+        yield "sqlite:///" + str(tmp_path / "migration.db")
 
 
 def test_lineage_upgrade_downgrade_preserves_preexisting_versions(migration_url):

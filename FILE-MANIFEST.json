@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 23997,
-      "sha256": "dcd64fc3ec37b5480404a4e4fd2a3df7a971f4dd95d4474134f8cc1b8ed1e94c"
+      "bytes": 24146,
+      "sha256": "7fc34b126260928ee5ed542139266371886ede752812c54c9551ff4089e7e41f"
     },
     {
       "path": ".gitignore",
@@ -348,6 +348,11 @@
       "sha256": "10bbf9c35e327333a0d597cc536365bc7cf0d04d3ee386e68d4c19196b25c51e"
     },
     {
+      "path": "deploy/identity-grants.sql",
+      "bytes": 1395,
+      "sha256": "14cc137f68e2823a075b7ede9d95fb91eb68016d9a9d4807b84e88f6a168f8e2"
+    },
+    {
       "path": "deploy/k8s/README.md",
       "bytes": 4751,
       "sha256": "b8718f61e2f6278b251d59283822a2e36b1787a428eb1a4e8da5aa9baf5f1b54"
@@ -564,8 +569,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 5625,
-      "sha256": "d2fbe8821be7c0ed6203b9156485b19d5c1b29ab807ec121ea801c0d82a57c1e"
+      "bytes": 5777,
+      "sha256": "5dea650851eebbc89642e577d386f07459c5f1202d6b7c083388ece04b4e1f51"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -654,8 +659,8 @@
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 13419,
-      "sha256": "b7da8767e1bc4fcc84b6b54ea98ad9cd355b3fc0fa5a0b59c4d0a62805a25960"
+      "bytes": 13394,
+      "sha256": "68efef84fbf63039ec8dfa9c116b3bd9870b95180c0c71f610adcf6a187c2aaf"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
@@ -731,6 +736,11 @@
       "path": "docs/deployment/kubernetes-training-runtime.md",
       "bytes": 6726,
       "sha256": "d2fefedd6549777aba2cfde19df1d5a8ea746cbd46efae3a7af723c3efe32187"
+    },
+    {
+      "path": "docs/deployment/postgresql-identity-foundation.md",
+      "bytes": 6937,
+      "sha256": "9d2db38365ae5ea5ef015c153ff065d50ec6eb310c3c8a9c6a283ca6042fa31a"
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
@@ -1754,8 +1764,8 @@
     },
     {
       "path": "migrations/env.py",
-      "bytes": 1210,
-      "sha256": "cd6c5473b2d445e65ac42d5063189e71d1e1a220ed6faf17307e536c01069618"
+      "bytes": 1756,
+      "sha256": "f64ddbebd8dd0a9e8b879e66919d0a222664b603b7f8b4552efd8423bf6d6d91"
     },
     {
       "path": "migrations/schema_v1.py",
@@ -1816,6 +1826,11 @@
       "path": "migrations/versions/0011_training_liveness.py",
       "bytes": 2099,
       "sha256": "6cdb8f8a14319cd2e25cba195672cf4eedf946968e28564c31c59a1dae643af5"
+    },
+    {
+      "path": "migrations/versions/0012_identity.py",
+      "bytes": 3099,
+      "sha256": "b159c2a36ce9f9069549858f41c0cc330fedef3847b329ce5037e66fad315aeb"
     },
     {
       "path": "pyproject.toml",
@@ -3163,6 +3178,11 @@
       "sha256": "4e504c912aa802df019083ca8fb2c5e694356ed0edbea6558f82bcfc6dfb0983"
     },
     {
+      "path": "src/infrastructure/ml_identity_sql.py",
+      "bytes": 4586,
+      "sha256": "8f32a8398162ee48d0ece182b565a6de5f709649182b98dec412177bb8b1c836"
+    },
+    {
       "path": "src/infrastructure/ml_metrics.py",
       "bytes": 950,
       "sha256": "c291785711555b9846c40ec0c264769db24bea4b7bd0198bce1aee1915cb61b9"
@@ -3236,6 +3256,16 @@
       "path": "src/infrastructure/persistence/identity.py",
       "bytes": 7272,
       "sha256": "fe1cb5682e48395287d244c828c00267835e47b85b3b9847f3f2fb0e5c861dbd"
+    },
+    {
+      "path": "src/infrastructure/persistence/identity_schema.py",
+      "bytes": 5471,
+      "sha256": "59e11ae7ddabda631530d1fe751bc7673c5ad44e94e11a8bc70564f57c338244"
+    },
+    {
+      "path": "src/infrastructure/persistence/identity_sql.py",
+      "bytes": 16361,
+      "sha256": "30258d22f6898a3e8d309286cf93c6e6e04b05f49839518b57e76ed0501d5812"
     },
     {
       "path": "src/infrastructure/persistence/ml_database.py",
@@ -3599,8 +3629,8 @@
     },
     {
       "path": "tests/ml/conftest.py",
-      "bytes": 2212,
-      "sha256": "f9f233ffa5936e384df72a3a995aef56d54cc42d2079b5758cbb9a303f259aa8"
+      "bytes": 3366,
+      "sha256": "7185f69923f241ccc81a7d07ab7a2d7cb1539f918f1df1b08deae3d5ee548ec1"
     },
     {
       "path": "tests/ml/dataset_builder/__init__.py",
@@ -3634,8 +3664,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_lineage_migration.py",
-      "bytes": 21507,
-      "sha256": "65fec97b94c1e9894de0f6147ee881d5c44fadca43bf4c38ef0a0cb1d5b2c661"
+      "bytes": 21040,
+      "sha256": "402da1c5ecdf8e554fac61b6790a0b92cf80cb5ce8a823955390f0ee74e3b073"
     },
     {
       "path": "tests/ml/dataset_builder/test_native.py",
@@ -3971,6 +4001,11 @@
       "path": "tests/ml/test_governance_discovery.py",
       "bytes": 25458,
       "sha256": "9c23eb3d91e25d3a738a03eb556886aae1ae78082464b2105dc2d6a4ad43bb2e"
+    },
+    {
+      "path": "tests/ml/test_identity_sql.py",
+      "bytes": 35573,
+      "sha256": "48fdb3be7e9febee21929c00cd0b049e9ba57b709aa7ad62c0f972f0825546af"
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",

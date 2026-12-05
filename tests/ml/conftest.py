@@ -1,5 +1,6 @@
 
 import os
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -53,3 +54,33 @@ def actor():
 def intent():
     return canonical_json(TrainingIntent(recipe={"id": "nn_classifier", "version": "1.0.0"},
                                          dataset={"id": "dataset-demo", "version": "2026-10-28-v1"}).model_dump())
+
+
+@pytest.fixture
+def owned_postgres_database():
+    """Allocate an exact database name on an approved disposable test cluster."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    @contextmanager
+    def allocate(admin_url, *, owner=None):
+        admin_url = make_url(admin_url)
+        name = "ml_test_" + uuid4().hex
+        admin = create_engine(admin_url, isolation_level="AUTOCOMMIT", hide_parameters=True)
+        quote = admin.dialect.identifier_preparer.quote_identifier
+        created = False
+        try:
+            with admin.connect() as connection:
+                ownership = f" OWNER {quote(owner)}" if owner else ""
+                connection.exec_driver_sql(f"CREATE DATABASE {quote(name)}{ownership}")
+                created = True
+            yield admin_url.set(database=name)
+        finally:
+            try:
+                if created:
+                    with admin.connect() as connection:
+                        connection.exec_driver_sql(f"DROP DATABASE {quote(name)}")
+            finally:
+                admin.dispose()
+
+    return allocate
