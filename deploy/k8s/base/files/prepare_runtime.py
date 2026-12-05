@@ -50,9 +50,8 @@ def copy_site_configuration(projected_root: Path, private_root: Path) -> None:
             private = private_root / scope
             for filename in ("connections.json", "policy.json"):
                 copy_private(projected / filename, private / filename)
-            for filename in ("templates.json", "oauth-secret"):
-                if (projected / filename).exists():
-                    copy_private(projected / filename, private / filename)
+            if (projected / "oauth-secret").exists():
+                copy_private(projected / "oauth-secret", private / "oauth-secret")
 
 
 def main() -> None:

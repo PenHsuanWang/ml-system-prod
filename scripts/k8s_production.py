@@ -39,7 +39,6 @@ from src.domain.ml import Actor, MLError
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.ingestion.adapters.databricks_contract import (
     parse_connections,
-    parse_templates,
 )
 from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
 from src.plugins.evaluation.ebm_v1 import EBMQualityPolicy
@@ -117,12 +116,12 @@ def read_site_file(path: Path, maximum: int) -> bytes:
         info = os.fstat(stream.fileno())
         require(
             stat.S_ISREG(info.st_mode)
-            and info.st_nlink == 1
             and info.st_uid == os.geteuid()
             and not stat.S_IMODE(info.st_mode) & 0o077
             and 0 < info.st_size <= maximum,
             "Site inputs must be bounded private regular files owned by the operator",
         )
+        require(info.st_nlink == 1, "Site inputs must not be hard-linked")
         data = stream.read(maximum + 1)
     require(len(data) <= maximum, "Site input exceeds its size limit")
     return data
@@ -989,8 +988,6 @@ def site_enrollment(directory, raw):
             continue
         section = raw[scope]
         fields = {"connections", "policy", "credential", "approval"}
-        if scope == "source" and isinstance(section, dict) and "templates" in section:
-            fields.add("templates")
         object_keys(section, fields, scope + " enrollment")
         approval_reference(section["approval"])
         metadata = read_json(section["connections"])
@@ -1022,20 +1019,13 @@ def site_enrollment(directory, raw):
                 ).encode(),
             }
             if scope == "source":
-                templates = read_json(section["templates"]) if "templates" in section else {}
-                parsed = parse_templates(templates)
                 DatabricksSourceApproval(
-                    connections, parsed, lambda policy=policy: policy
+                    connections, {}, lambda policy=policy: policy, require_runtime_contract=True
                 ).connections(Actor("site-check", "site-check", frozenset()))
                 require(
-                    all(t.connection_ref == alias for t in parsed.values())
-                    and all(g["template"]["connection_ref"] == alias for g in policy["grants"]),
+                    all(g["template"]["connection_ref"] == alias for g in policy["grants"]),
                     "Source policy references a connection outside its enrollment",
                 )
-                if templates:
-                    files["templates.json"] = json.dumps(
-                        templates, ensure_ascii=False, separators=(",", ":")
-                    ).encode()
             else:
                 DatabricksDiscoveryPolicy(connections, lambda policy=policy: policy).connections(
                     Actor("site-check", "site-check", frozenset())
@@ -1165,11 +1155,10 @@ def project_enrollment(stages, enrollment, namespace):
         if scope == "source":
             env = {
                 "ML_DATABRICKS_ENABLED": "true",
+                "ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT": "true",
                 "ML_DATABRICKS_CONNECTIONS_FILE": root + "connections.json",
                 "ML_DATABRICKS_POLICY_FILE": root + "policy.json",
             }
-            if "templates.json" in values:
-                env["ML_DATABRICKS_SOURCES_FILE"] = root + "templates.json"
         else:
             env = {
                 "ML_CATALOG_ENABLED": "true",
@@ -1252,6 +1241,11 @@ def frontend_release(directory, contracts, site, backend_digest):
         ),
         "Contract bundle provenance does not match the enrolled backend release",
     )
+    require(
+        manifest["kubernetes"]["backend_plan_digest"] == backend_digest
+        and manifest["kubernetes"]["exporter_image"] == approval["exporter_image"],
+        "Contract export observation does not match the approved backend plan and exporter",
+    )
     for role, prefix in (("management", "/mgmt"), ("prediction", "/gateway")):
         doc = json.loads(captured[manifest["contracts"][role]["file"]], object_pairs_hook=_pairs)
         require(doc.get("servers") == [{"url": prefix}], "Runtime contract prefix differs")
@@ -1260,6 +1254,7 @@ def frontend_release(directory, contracts, site, backend_digest):
         "origin": site["enrollment"]["frontend"]["origin"],
         "source_revision": site["revision"],
         "backend_image": site["image"],
+        "contract_observation_digest": manifest["kubernetes"]["observation_digest"],
         "contract_digests": {
             role: "sha256:" + entry["sha256"] for role, entry in manifest["contracts"].items()
         },

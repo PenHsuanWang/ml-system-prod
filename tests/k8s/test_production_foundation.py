@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import stat
 import subprocess
 from pathlib import Path
@@ -24,6 +25,7 @@ from tests.ml.test_openapi_export import (
     _minimal_openapi,
     _mock_transport,
     _standard_routes,
+    _write_kubernetes_observation,
     _write_provenance,
 )
 
@@ -1031,6 +1033,10 @@ def test_enrolled_sources_project_credentials_and_egress_by_role(site_inputs, oa
                 ref = env[token]["valueFrom"]["secretKeyRef"]
                 assert ref["key"] == "access-token" and ref["name"] in secrets
         assert ("ML_EBM_QUALITY_POLICY_JSON" in env) == (role == "management")
+        assert "ML_DATABRICKS_SOURCES_FILE" not in env
+        assert ("ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT" in env) == (
+            role in {"management", "ingestion-worker"}
+        )
         assert ("ML_DATABRICKS_ENABLED" in env) == (role in {"management", "ingestion-worker"})
         assert ("ML_CATALOG_ENABLED" in env) == (catalog and role == "management")
         net = objects["NetworkPolicy", "production-" + role]["spec"]["egress"]
@@ -1071,6 +1077,7 @@ def test_enrolled_sources_project_credentials_and_egress_by_role(site_inputs, oa
     "defect",
     [
         "missing-credential",
+        "legacy-templates",
         "unknown-field",
         "duplicate-key",
         "escaped-reference",
@@ -1091,6 +1098,9 @@ def test_site_enrollment_rejects_invalid_inputs_without_output(site_inputs, defe
     enroll_sources(site_inputs)
     if defect == "missing-credential":
         (inputs / "source.secret").unlink()
+    elif defect == "legacy-templates":
+        site["enrollment"]["source"]["templates"] = "legacy-templates.json"
+        write("legacy-templates.json", "{}")
     elif defect == "unknown-field":
         site["enrollment"]["source"]["env"] = {}
     elif defect == "duplicate-key":
@@ -1147,7 +1157,7 @@ def web_candidate(site_inputs, *, provenance=True, bundle_prefix="/mgmt"):
     production.prepare(inputs, backend)
     mgmt_url = "http://loopback.test:18080/mgmt"
     gateway_url = "http://loopback.test:18080/gateway"
-    _write_provenance(
+    evidence = _write_provenance(
         inputs / "evidence.json",
         mgmt_url=mgmt_url,
         pred_url=gateway_url,
@@ -1165,6 +1175,15 @@ def web_candidate(site_inputs, *, provenance=True, bundle_prefix="/mgmt"):
             "oci_revision_label": site["revision"],
             "etc_source_revision": site["revision"],
         },
+    )
+    backend_digest = production.plan_digest(production.plan_files(backend))
+    observation = _write_kubernetes_observation(
+        inputs / "backend-observation.json",
+        evidence,
+        revision=site["revision"],
+        image=site["image"],
+        plan_digest=backend_digest,
+        exporter_image=site["enrollment"]["frontend"]["exporter_image"],
     )
     mgmt_doc = _minimal_openapi("management")
     gateway_doc = _minimal_openapi("prediction-gateway")
@@ -1185,16 +1204,16 @@ def web_candidate(site_inputs, *, provenance=True, bundle_prefix="/mgmt"):
         management_url=mgmt_url,
         prediction_url=gateway_url,
         output_dir=bundle,
-        profile="k8s-production",
-        provenance_file=inputs / "evidence.json",
+        profile="k8s-production" if provenance else "ci-loopback-dev",
+        provenance_file=evidence,
+        kubernetes_observation=observation if provenance else None,
         require_verified_provenance=provenance,
         trusted_ci_run_id="123456" if provenance else None,
         transport=transport,
     )
-    files = production.plan_files(backend)
     approval = {
         "approval": "release-review-11",
-        "backend_plan_digest": production.plan_digest(files),
+        "backend_plan_digest": backend_digest,
         "contract_manifest_digest": production.sha256((bundle / "manifest.json").read_bytes()),
         "image": "registry.example.test/ml/web@sha256:" + "c" * 64,
         "exporter_image": site["enrollment"]["frontend"]["exporter_image"],
@@ -1214,6 +1233,9 @@ def test_frontend_release_derives_a_new_complete_plan(site_inputs):
     assert old == production.plan_files(backend)
     assert files["migration.yaml"] == old["migration.yaml"]
     assert result["frontend"]["backend_plan_digest"] == approval["backend_plan_digest"]
+    assert result["frontend"]["contract_observation_digest"] == production.sha256(
+        (inputs / "backend-observation.json").read_bytes()
+    )
     assert result["frontend"]["contract_manifest_digest"] == approval["contract_manifest_digest"]
     assert production.plan_digest(files) != production.plan_digest(old)
     workloads = acceptance.prepared_workloads(files)
@@ -1289,3 +1311,77 @@ def test_frontend_release_rejects_unbound_evidence(site_inputs, defect):
     with pytest.raises(production.PreflightError):
         production.prepare(inputs, final, backend_plan=backend, contracts=bundle)
     assert not final.exists()
+
+
+@pytest.mark.parametrize("change", ["approved-ingress", "catalog-enabled"])
+def test_frontend_rejects_export_from_another_plan_of_the_same_backend_release(site_inputs, change):
+    site, inputs, backend, write = site_inputs
+    bundle, approval = web_candidate(site_inputs)
+    if change == "catalog-enabled":
+        web = site["enrollment"]["frontend"]
+        enroll_sources(site_inputs)
+        site["enrollment"] = {"frontend": web, "catalog": site["enrollment"]["catalog"]}
+        del site["egress"]["source"]
+    else:
+        site["enrollment"]["frontend"]["ingress"] = {"cidrs": ["198.51.100.16/32"]}
+    write("site.json", json.dumps(site))
+    other = backend.parent / "another-backend"
+    production.prepare(inputs, other)
+    approval["backend_plan_digest"] = production.plan_digest(production.plan_files(other))
+    write("frontend-release.json", json.dumps(approval))
+    final = backend.parent / "frontend"
+    with pytest.raises(production.PreflightError, match="Contract export observation"):
+        production.prepare(inputs, final, backend_plan=other, contracts=bundle)
+    assert not final.exists()
+
+
+@pytest.mark.parametrize("field", ["backend_plan_digest", "exporter_image", "missing"])
+def test_frontend_requires_plan_bound_manifest_even_when_approval_matches_bytes(site_inputs, field):
+    _, inputs, backend, write = site_inputs
+    bundle, approval = web_candidate(site_inputs)
+    manifest_path = bundle / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    if field == "missing":
+        del manifest["kubernetes"]
+    else:
+        manifest["kubernetes"][field] = (
+            "sha256:" + "f" * 64
+            if field == "backend_plan_digest"
+            else "registry.example.test/ml/exporter@sha256:" + "f" * 64
+        )
+    manifest_path.write_text(json.dumps(manifest))
+    approval["contract_manifest_digest"] = production.sha256(manifest_path.read_bytes())
+    write("frontend-release.json", json.dumps(approval))
+    with pytest.raises(production.PreflightError):
+        production.prepare(
+            inputs,
+            backend.parent / "frontend",
+            backend_plan=backend,
+            contracts=bundle,
+        )
+
+
+@pytest.mark.parametrize("role", ["site", "enrollment", "approval", "bundle", "backend-plan"])
+def test_preparation_rejects_hard_linked_private_inputs(site_inputs, role):
+    _, inputs, backend, _ = site_inputs
+    if role == "site":
+        first = inputs / "site.json"
+    elif role == "enrollment":
+        enroll_sources(site_inputs)
+        first = inputs / "source.secret"
+    else:
+        bundle, _ = web_candidate(site_inputs)
+        first = {
+            "approval": inputs / "frontend-release.json",
+            "bundle": bundle / "management.openapi.json",
+            "backend-plan": backend / "workloads.yaml",
+        }[role]
+    link = inputs / "hard-link"
+    os.link(first, link)
+    output = backend.parent / "rejected"
+    with pytest.raises(production.PreflightError, match="must not be hard-linked"):
+        if role in {"site", "enrollment"}:
+            production.prepare(inputs, output)
+        else:
+            production.prepare(inputs, output, backend_plan=backend, contracts=bundle)
+    assert not output.exists()

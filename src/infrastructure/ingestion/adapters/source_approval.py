@@ -57,8 +57,11 @@ class DatabricksSourceApproval:
         connections: Mapping[str, ConnectionConfig],
         templates: Mapping[str, Template],
         policy: Callable[[], dict[str, Any]],
+        *,
+        require_runtime_contract: bool = False,
     ) -> None:
         self._connections, self.templates, self.policy = connections, templates, policy
+        self.require_runtime_contract = require_runtime_contract
 
     def _grants(self) -> list[SourceAccessGrant]:
         envelope = _object(self.policy(), {"contract", "grants"})
@@ -172,15 +175,18 @@ class DatabricksSourceApproval:
             raise Forbidden("Source access is not authorized")
         self._check(source, actor.actor_id, management=True)
 
+    def _requires_policy(self, source: SourceDefinition) -> bool:
+        if source.adapter_type != "databricks-sql":
+            return False
+        has_contract = "contract" in json.loads(source.configuration_json)
+        if not has_contract and self.require_runtime_contract:
+            raise Forbidden("This deployment requires a governed Databricks source")
+        return has_contract
+
     def execution(self, source: SourceDefinition, actor_id: str) -> None:
-        # Legacy sources retain their existing operator-approved template contract.
-        if source.adapter_type == "databricks-sql" and "contract" in json.loads(
-            source.configuration_json
-        ):
+        if self._requires_policy(source):
             self._check(source, actor_id, management=False)
 
     def registration(self, actor: Actor, source: SourceDefinition) -> None:
-        if source.adapter_type == "databricks-sql" and "contract" in json.loads(
-            source.configuration_json
-        ):
+        if self._requires_policy(source):
             self.authorize(actor, source)

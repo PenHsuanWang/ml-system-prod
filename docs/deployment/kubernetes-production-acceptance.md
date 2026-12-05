@@ -27,6 +27,11 @@ The independent Compose Backend Acceptance startup correction is tracked under
 `fix/backend-acceptance-dependency-startup`. Inspect the current workflow and its run results for
 the selected revision. A Minikube pass or a host regression cannot satisfy that release gate.
 
+For Web export, the observer also supports an explicitly enrolled `--for-contract-export`
+read-only operation on the approved backend plan. It binds the plan and ready API Pods
+to a contract-export receipt. This receipt is separate from disposable D-AC qualification
+evidence. See the [enterprise site export procedure](kubernetes-enterprise-site-quickstart.md#4-export-the-ready-runtime-contracts).
+
 ## Enroll and observe a release
 
 Follow the foundation preflight. Record the approved explicitly named context, the UID of the

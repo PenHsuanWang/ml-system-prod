@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 from argparse import Namespace
 from datetime import UTC, datetime
 from uuid import UUID
@@ -49,11 +50,14 @@ def container_status(spec, key, completed):
 def release(site_inputs, request):
     site, inputs, plan, write = site_inputs
     profile = getattr(request, "param", {"management": 2, "gateway": 2})
-    if profile == "frontend":
+    if profile in ("frontend", "backend-web"):
         bundle, _ = web_candidate(site_inputs)
-        backend = plan
-        plan = plan.parent / "final"
-        preflight = production.prepare(inputs, plan, backend_plan=backend, contracts=bundle)
+        if profile == "frontend":
+            backend = plan
+            plan = plan.parent / "final"
+            preflight = production.prepare(inputs, plan, backend_plan=backend, contracts=bundle)
+        else:
+            preflight = json.loads((plan / "preflight.json").read_bytes())
     else:
         if profile == "source":
             enroll_sources(site_inputs)
@@ -71,7 +75,7 @@ def release(site_inputs, request):
         "claim_uid": uid(3),
         "approval": "fixture-approval",
         "dependency_scope": "fixture-infrastructure",
-        "operations": ["observe"],
+        "operations": ["export-observation"] if profile == "backend-web" else ["observe"],
         "output": "input/evidence",
         "level": "PRODUCTION_SHAPED",
         "release_revision": site["revision"],
@@ -88,6 +92,7 @@ def release(site_inputs, request):
         output=inputs / "evidence",
         job_uid=uid(4),
         observed_schema=preflight["migration"]["expected_schema"],
+        for_contract_export=profile == "backend-web",
     )
     return args, site, scope, write
 
@@ -644,3 +649,91 @@ def test_enrolled_release_observer_rejects_live_policy_or_secret_drift(release, 
     receipt = acceptance.private_json(args.output / "failure.json")
     assert receipt["phase"] == "policies_and_config"
     assert "unsafe" not in json.dumps(receipt)
+
+
+@pytest.mark.parametrize("release", ["backend-web"], indirect=True)
+def test_backend_observation_identifies_contract_export_plan_and_ready_pods(
+    release, live, monkeypatch
+):
+    args, site, scope, _ = release
+    objects, _ = live
+    del objects["namespace", site["namespace"]]["metadata"]["labels"]
+    with pytest.raises(production.PreflightError, match="selected operation"):
+        acceptance.enrolled(args.input, args.plan, args.context)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(production.PreflightError, match="trusted CI"):
+        acceptance.observe(args)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123456")
+    acceptance.observe(args)
+    observed = acceptance.private_json(args.output / "observation.json")
+    assert observed["purpose"] == "k8s-contract-export"
+    assert observed["ci_run_id"] == "123456"
+    assert observed["plan_digest"] == scope["plan_digest"]
+    assert observed["release_revision"] == site["revision"]
+    assert observed["exporter_image"] == site["enrollment"]["frontend"]["exporter_image"]
+    for name in ("ml-management", "ml-gateway"):
+        assert observed["services"][name]["ready_pod_uids"] == [
+            pod["uid"] for pod in observed["workloads"][name]["pods"]
+        ]
+
+
+@pytest.mark.parametrize(
+    ("name", "drift"),
+    [
+        ("ml-management", {"externalIPs": ["192.0.2.17"]}),
+        ("ml-management", {"externalName": "synthetic.example.invalid"}),
+        ("ml-gateway", {"healthCheckNodePort": 30017}),
+        ("ml-gateway", {"type": "NodePort"}),
+        ("ml-frontend", {"type": "LoadBalancer"}),
+        ("ml-frontend", {"loadBalancerSourceRanges": ["198.51.100.0/24"]}),
+        ("ml-frontend", {"clusterIP": "None"}),
+        ("ml-frontend", {"allocateLoadBalancerNodePorts": False}),
+    ],
+)
+@pytest.mark.parametrize("release", ["frontend"], indirect=True)
+def test_enrolled_observer_rejects_service_exposure_drift(release, live, name, drift):
+    args, _, _, _ = release
+    objects, _ = live
+    objects["service", name]["spec"].update(drift)
+    with pytest.raises(production.PreflightError, match="service_routing"):
+        acceptance.observe(args)
+
+
+@pytest.mark.parametrize("release", ["frontend"], indirect=True)
+def test_observer_accepts_service_defaults_and_rejects_port_and_status_drift(release, live):
+    args, _, _, _ = release
+    objects, _ = live
+    services = [objects["service", name] for name in ("ml-management", "ml-gateway", "ml-frontend")]
+    for service in services:
+        service["spec"].update(
+            clusterIP="192.0.2.4",
+            clusterIPs=["192.0.2.4"],
+            ipFamilies=["IPv4"],
+            ipFamilyPolicy="SingleStack",
+            sessionAffinity="None",
+            internalTrafficPolicy="Cluster",
+            externalTrafficPolicy="Cluster",
+        )
+        service["status"] = {"loadBalancer": {}}
+    acceptance.observe(args)
+    observed = acceptance.private_json(args.output / "observation.json")
+    common = list(yaml.safe_load_all((args.plan / "common.yaml").read_bytes()))
+    services[1]["spec"]["ports"][0]["nodePort"] = 30017
+
+    def reader(*key):
+        return objects[key]
+
+    with pytest.raises(production.PreflightError, match="unapproved external exposure"):
+        acceptance.service_evidence(reader, common, observed["workloads"])
+    del services[1]["spec"]["ports"][0]["nodePort"]
+    services[2]["status"]["loadBalancer"]["ingress"] = [{"ip": "192.0.2.8"}]
+    with pytest.raises(production.PreflightError, match="unapproved external exposure"):
+        acceptance.service_evidence(reader, common, observed["workloads"])
+
+
+def test_acceptance_rejects_hard_linked_qualification_enrollment(release):
+    args, _, _, _ = release
+    os.link(args.input / "qualification.json", args.input / "qualification-copy")
+    with pytest.raises(production.PreflightError, match="must not be hard-linked"):
+        acceptance.enrolled(args.input, args.plan, args.context)

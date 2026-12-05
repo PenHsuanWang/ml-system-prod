@@ -1,4 +1,4 @@
-"""Observe an enrolled disposable Production release and review qualification evidence."""
+"""Observe an enrolled Production release and review disposable qualification evidence."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import yaml
 
 from bootstrap.deployment_entrypoint import _pairs
 from scripts import k8s_production as production
+from scripts.export_openapi import _active_ci_run_id
 from scripts.k8s_foundation import private_write
 from src.infrastructure.deployment.kubernetes_serving import _contains
 
@@ -60,7 +61,7 @@ plan_files = production.plan_files
 plan_digest = production.plan_digest
 
 
-def enrolled(input_dir, plan_dir, context):
+def enrolled(input_dir, plan_dir, context, *, for_contract_export=False):
     input_dir = production.checked_directory(input_dir, existing=True)
     site_bytes = production.read_site_file(input_dir / "site.json", 65536)
     site = json.loads(site_bytes, object_pairs_hook=_pairs)
@@ -87,7 +88,7 @@ def enrolled(input_dir, plan_dir, context):
     require(
         context == scope["context"] == site["context"]
         and scope["namespace"] == site["namespace"]
-        and scope["operations"] == ["observe"]
+        and scope["operations"] == (["export-observation"] if for_contract_export else ["observe"])
         and scope["level"] in LEVELS
         and all(
             matches(scope[key], UID) and scope[key] != "00000000-0000-0000-0000-000000000000"
@@ -95,7 +96,7 @@ def enrolled(input_dir, plan_dir, context):
         )
         and all(matches(scope[key], REFERENCE) for key in ("approval", "dependency_scope"))
         and matches(scope["output"], rf"{REFERENCE}(?:/{REFERENCE}){{0,3}}"),
-        "Explicit disposable observation enrollment is required",
+        "Explicit observation enrollment for the selected operation is required",
     )
     files = plan_files(plan_dir)
     plan = json.loads(files["preflight.json"], object_pairs_hook=_pairs)
@@ -114,6 +115,11 @@ def enrolled(input_dir, plan_dir, context):
         and plan["namespace"] == site["namespace"],
         "Prepared bundle and enrolled release identity differ",
     )
+    if for_contract_export:
+        require(
+            "frontend" in plan.get("enrollment", {}) and "frontend" not in plan,
+            "Contract export requires the enrolled Web site's backend-only plan",
+        )
     # Bind the report to the exact operator enrollment, without publishing it.
     identity = {key: scope[key] for key in IDENTITY_KEYS - {"target_digest"}}
     identity["target_digest"] = digest(canonical(scope))
@@ -129,7 +135,7 @@ def kubernetes_reader(context, namespace):
     return get
 
 
-def check_target(get, scope):
+def check_target(get, scope, *, for_contract_export=False):
     for name, key in (("kube-system", "cluster_uid"), (scope["namespace"], "namespace_uid")):
         ns = get("namespace", name)
         meta = ns["metadata"]
@@ -138,8 +144,12 @@ def check_target(get, scope):
             and meta["uid"] == scope[key]
             and not meta.get("deletionTimestamp")
             and ns["status"]["phase"] == "Active"
-            and (key == "cluster_uid" or meta.get("labels", {}).get(DISPOSABLE) == "disposable"),
-            "The enrolled cluster or disposable namespace does not match",
+            and (
+                key == "cluster_uid"
+                or for_contract_export
+                or meta.get("labels", {}).get(DISPOSABLE) == "disposable"
+            ),
+            "The enrolled cluster or namespace does not match",
         )
     claim = get("pvc", "ml-runtime")
     require(claim["metadata"]["uid"] == scope["claim_uid"], "The enrolled claim UID does not match")
@@ -358,10 +368,32 @@ def service_evidence(get, common, workloads):
     expected_services = {doc["metadata"]["name"]: doc for doc in common if doc["kind"] == "Service"}
     for name, port in service_ports(workloads).items():
         service = get("service", name)
+        spec = service["spec"]
         require(
-            _contains(service["spec"], expected_services[name]["spec"])
-            and service["spec"]["selector"] == {production.APP_NAME: name},
+            _contains(spec, expected_services[name]["spec"])
+            and spec["selector"] == {production.APP_NAME: name},
             "Production Service boundary differs",
+        )
+        require(
+            spec.get("type", "ClusterIP") == "ClusterIP"
+            and spec.get("clusterIP") != "None"
+            and len(spec["ports"]) == len(expected_services[name]["spec"]["ports"])
+            and all(p.get("nodePort", 0) == 0 for p in spec["ports"])
+            and all(
+                not spec.get(field)
+                for field in (
+                    "externalIPs",
+                    "externalName",
+                    "loadBalancerIP",
+                    "loadBalancerClass",
+                    "loadBalancerSourceRanges",
+                    "healthCheckNodePort",
+                )
+            )
+            and "allocateLoadBalancerNodePorts" not in spec
+            and spec.get("externalTrafficPolicy", "Cluster") == "Cluster"
+            and not service.get("status", {}).get("loadBalancer", {}).get("ingress"),
+            "Production Service has unapproved external exposure",
         )
         expected = {item["uid"] for item in workloads[name]["pods"]}
         found = set()
@@ -458,7 +490,15 @@ def declaration_names(documents):
 
 
 def observe(args):
-    site, scope, identity, files = enrolled(args.input, args.plan, args.context)
+    for_contract_export = getattr(args, "for_contract_export", False)
+    ci_run_id = _active_ci_run_id() if for_contract_export else None
+    require(
+        not for_contract_export or ci_run_id is not None,
+        "Contract export observation requires a trusted CI execution",
+    )
+    site, scope, identity, files = enrolled(
+        args.input, args.plan, args.context, for_contract_export=for_contract_export
+    )
     output = production.checked_directory(args.output, existing=False)
     require(
         output.relative_to(production.PRIVATE_ROOT).as_posix() == scope["output"],
@@ -470,7 +510,7 @@ def observe(args):
     phase = "target_enrollment"
     try:
         get = kubernetes_reader(args.context, site["namespace"])
-        check_target(get, scope)
+        check_target(get, scope, for_contract_export=for_contract_export)
         phase = "storage_enrollment"
         storage = production.live_preflight(site, args.context, claim_uid=scope["claim_uid"])
         phase = "migration"
@@ -527,7 +567,7 @@ def observe(args):
         phase = "service_routing"
         services = service_evidence(get, common, workloads)
         phase = "target_recheck"
-        check_target(get, scope)
+        check_target(get, scope, for_contract_export=for_contract_export)
     except Exception as error:
         write_report(
             output / "failure.json",
@@ -563,6 +603,15 @@ def observe(args):
             "policy_declarations_matched": len(policies),
             "support_declarations_matched": declaration_names(supporting),
             **({"network_inventory_matched": True} if enrolled_site else {}),
+            **(
+                {
+                    "purpose": "k8s-contract-export",
+                    "ci_run_id": ci_run_id,
+                    "exporter_image": preflight["enrollment"]["frontend"]["exporter_image"],
+                }
+                if for_contract_export
+                else {}
+            ),
         },
     )
 
@@ -854,6 +903,11 @@ def main():
         if mode == "observe":
             command.add_argument("--job-uid", required=True)
             command.add_argument("--observed-schema", required=True)
+            command.add_argument(
+                "--for-contract-export",
+                action="store_true",
+                help="Observe the exact approved backend for a Kubernetes contract export",
+            )
     args = parser.parse_args()
     try:
         if args.mode == "fingerprint":

@@ -120,6 +120,7 @@ def export_prefixed_compose_contracts(
     replace: bool = False,
     bridge_port: int = 0,
     provenance_file: Path | None = None,
+    kubernetes_observation: Path | None = None,
     require_verified_provenance: bool = False,
 ) -> None:
     """Export and verify OpenAPI contracts from internal prefixed services.
@@ -134,6 +135,7 @@ def export_prefixed_compose_contracts(
     :param replace: Whether to pass ``--replace`` to ``scripts/export_openapi.py``.
     :param bridge_port: Optional fixed loopback port for trusted endpoint evidence.
     :param provenance_file: Structured release evidence from the trusted CI execution.
+    :param kubernetes_observation: Private Production observer receipt for Kubernetes.
     :param require_verified_provenance: Refuse to publish an unverified bundle.
     :raises ExportError: If validation, readiness, export, or verification fails.
     """
@@ -169,6 +171,8 @@ def export_prefixed_compose_contracts(
         ]
         if provenance_file is not None:
             export_cmd.extend(["--provenance-file", str(provenance_file)])
+        if kubernetes_observation is not None:
+            export_cmd.extend(["--kubernetes-observation", str(kubernetes_observation)])
         verified = ["--require-verified-provenance"] if require_verified_provenance else []
         export_cmd.extend(verified)
         if replace:
@@ -203,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait-seconds", type=float, default=60.0)
     parser.add_argument("--bridge-port", type=int, default=0)
     parser.add_argument("--provenance-file", type=Path)
+    parser.add_argument("--kubernetes-observation", type=Path)
     parser.add_argument("--require-verified-provenance", action="store_true")
     parser.add_argument("--replace", action="store_true")
     args = parser.parse_args(argv)
@@ -218,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
             replace=args.replace,
             bridge_port=args.bridge_port,
             provenance_file=args.provenance_file,
+            kubernetes_observation=args.kubernetes_observation,
             require_verified_provenance=args.require_verified_provenance,
         )
     except (ExportError, OSError, subprocess.CalledProcessError) as exc:

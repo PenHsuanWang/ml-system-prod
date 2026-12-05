@@ -78,8 +78,7 @@ the shape of all four sections. The host, review IDs and image digest are synthe
       "approval": "source-review-23",
       "connections": "source-connections.json",
       "policy": "source-policy.json",
-      "credential": "extraction.secret",
-      "templates": "source-templates.json"
+      "credential": "extraction.secret"
     },
     "catalog": {
       "approval": "catalog-review-24",
@@ -106,14 +105,18 @@ the shape of all four sections. The host, review IDs and image digest are synthe
 ~~~
 
 Omitting `enrollment` retains backend-only preparation and disabled Databricks, discovery
-and File Batch defaults. Every section requires its opaque approval reference. The
-optional `source.templates` is for existing template-based source definitions. Use the
-governed runtime registration path for newly registered sources. Preparation never
-registers a source. See the [Databricks source contracts](hybrid-enterprise-compose-quickstart.md#7-enroll-accounts-and-governed-sources).
+and File Batch defaults. Every section requires its opaque approval reference. Kubernetes
+source enrollment accepts only the governed runtime SourceDefinition contract with a pinned
+Delta version. It checks current grants at both job submission and worker execution. Empty
+grants deny access. Older template-based source versions remain available as historical
+metadata. To use the same source, register a separately approved new governed version via
+the [source-management procedure](hybrid-enterprise-compose-quickstart.md#7-enroll-accounts-and-governed-sources).
+Preparation enables `ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT` on Management and Ingestion,
+rejects legacy template input and performs no registration or migration.
 
 | Section | Files and validation | Runtime consumer |
 | --- | --- | --- |
-| Source | One approved alias mapped to existing Databricks SQL connection fields. Require `databricks-access-v1` with explicitly granted tenant, `manager_ids`, `actor_ids`, limits and a table/projection template. Use fixed `delta_version` and the existing structured predicate schema. Empty grants deny access. JSON up to 64 KiB per file. | Management receives connection metadata, policy and optional templates. Ingestion also receives the extraction credential. |
+| Source | One approved alias mapped to existing Databricks SQL connection fields. Require `databricks-access-v1` with explicitly granted tenant, `manager_ids`, `actor_ids`, limits and a table/projection template. Use fixed `delta_version` and the existing structured predicate schema. Empty grants deny access. JSON up to 64 KiB per file. | Management receives connection metadata and policy. Ingestion also receives the extraction credential. |
 | Catalog | One separate alias and identity. Require `databricks-discovery-v1` with explicit tenant, actor IDs, exact catalog/schema/table and approved columns. An empty grant list denies access. JSON up to 64 KiB per file. | Management alone receives discovery metadata, policy and its dedicated credential. Discovery does not register an executable source. |
 | EBM | Owner-approved JSON up to 8 KiB. Supply `policy_version`, `max_anchor_loss` (finite, nonnegative), `minimum_lot_correlation` (finite, −1 through 1) and `minimum_lots` (integer at least 2). The reserved `ebm-unqualified-v1` is rejected. | Management pins the effective policy in the admitted training spec. Existing evaluation consumers use that spec. |
 | Web | HTTPS DNS origin without credentials, port override or path, explicit approved ingress peers, immutable exporter image and CPU, memory and ephemeral-storage requests and limits. The ephemeral-storage limit must cover the 64 MiB writable scratch. | Network preparation and later Web release. No Web image is needed for stage one. |
@@ -200,6 +203,28 @@ running image references, OCI revision and image `/etc/ml-system-source-revision
 Use only the approved target and compare images and revisions to the reviewed backend
 plan. Do not switch Pods during export. Recheck the captured UIDs and image IDs afterward.
 
+On the authorized CI runner, enroll an export-only observation of the selected first-stage
+backend plan. Use the private [qualification input and fingerprint procedure](kubernetes-production-acceptance.md#enroll-and-observe-a-release)
+with the exact target UIDs and **`operations: ["export-observation"]`** in
+`$SITE_INPUT/qualification.json`. Use a new approved private evidence directory under
+`var/` as `$EXPORT_OBSERVATION_DIR`. Do not reuse the evidence enrollment for runtime or
+fault qualification. On an approved site this read-only observation needs no disposable
+label. Obtain the exact migration UID and independently observed schema as before.
+
+~~~sh
+python -m scripts.verify_k8s_production_acceptance observe \
+  --input "$SITE_INPUT" --plan "$BACKEND_PLAN" --context "$APPROVED_CONTEXT" \
+  --output "$EXPORT_OBSERVATION_DIR" --job-uid "$MIGRATION_JOB_UID" \
+  --observed-schema "$OBSERVED_APP_SCHEMA" --for-contract-export
+~~~
+
+Expect `observation.json` with purpose `k8s-contract-export`, the verified backend plan
+fingerprint, CI run ID, release, exporter image, and observed Deployment and ready Service Pod UIDs.
+The observer checks the selected release and endpoint inventory, configuration, migration
+and target identities before issuing the receipt. Preserve it under the CI run's private
+evidence. Select one ready Pod from the recorded EndpointSlice membership for each
+service. Use its exact name below and independently read its UID in the approved context.
+
 Start these two loopback-only forwards from the repository root in separate managed
 shells on the runner. Select exact ready Pods by their recorded names. Reserve the
 example ports locally for this execution. Stop both owned forwards afterward.
@@ -223,6 +248,7 @@ unverified declaration. Never manufacture the trusted CI environment variables.
 | `services.management.endpoint`, `services.prediction.endpoint` | `http://127.0.0.1:18080/mgmt`, `http://127.0.0.1:18080/gateway` for the bridge port below |
 | `services.*.source_revision`, `oci_revision_label`, `etc_source_revision` | Actual matching release revision |
 | `services.*.image_identity`, `built_image_identity`, `image_identity_type` | Matching observed and expected qualified registry references; type `registry_image_digest` |
+| `services.*.pod_uid` | UID of the selected ready Pod used for port-forward and present in the observation |
 | `services.*.evidence_source`, `provenance_version` | `oci-label-and-etc-revision`; top-level version `1` |
 
 From the same runner, create a mode-0700 output parent outside the PVC. Export using the
@@ -235,19 +261,27 @@ install -d -m 700 "$CONTRACTS"
 docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true \
   --user "$(id -u):$(id -g)" --env GITHUB_ACTIONS --env GITHUB_RUN_ID \
   --mount "type=bind,src=$SITE_INPUT/export-provenance.json,dst=/app/provenance.json,readonly" \
+  --mount "type=bind,src=$EXPORT_OBSERVATION_DIR/observation.json,dst=/app/observation.json,readonly" \
   --mount "type=bind,src=$CONTRACTS,dst=/app/contracts" "$EXPORTER_IMAGE" \
   python -m scripts.export_prefixed_compose_contracts \
   --management-upstream http://127.0.0.1:18000 --prediction-upstream http://127.0.0.1:18001 \
   --bridge-port 18080 --profile k8s-production --output-dir /app/contracts/bundle \
-  --provenance-file /app/provenance.json --require-verified-provenance
+  --provenance-file /app/provenance.json --kubernetes-observation /app/observation.json \
+  --require-verified-provenance
 python scripts/export_openapi.py --verify-only --output-dir "$CONTRACTS/bundle" \
   --require-verified-provenance
 ~~~
 
 Use a trusted runner with an approved identity and record the exporter manifest digest
 alongside the contract manifest. An operator-only unverified export can help diagnose
-routing. Production Preparation requires the verified bundle, exact `/mgmt` and
-`/gateway` contract prefixes, and both running backend identities.
+routing. The trusted exporter cross-checks each selected UID, release revision and image digest
+against the observer receipt from the same CI run. It records the observed backend plan fingerprint, exporter
+image and receipt digest in the manifest. Production Preparation requires the same plan
+fingerprint in the verified bundle, the stage-one plan and the Web approval. It also checks
+the exact `/mgmt` and `/gateway` prefixes and backend image identity. A different enrollment
+requires a new observation and export, even when the backend image and commit are unchanged.
+This is operator-attested evidence from a trusted CI run. It carries no cryptographic
+publisher signature.
 
 ## 5. Review the Web image and expose the approved origin
 
@@ -357,7 +391,8 @@ CLI actor as a human Source Manager.
 ## 7. Refresh, recover and qualify
 
 Review configuration replacements against a new private plan. Wait for a safe drain of
-affected ingestion and Training work. The preparer creates immutable scope-specific Secret
+affected ingestion and Training work. Changing source grants can revoke queued execution.
+The preparer creates immutable scope-specific Secret
 names based on configuration content. Recreate the affected Pods from the reviewed plan
 and verify the effective copies and egress. Applying new grants or thresholds does not
 rewrite existing snapshots, evaluations, approvals or routes. For a new release or a

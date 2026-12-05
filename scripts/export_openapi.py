@@ -27,6 +27,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -153,6 +154,7 @@ class BundleProvenance:
     ci_run_id: str | None
     services: dict[str, ServiceProvenance]
     limitations: tuple[str, ...]
+    kubernetes: dict[str, str] | None = None
 
 
 def validate_image_identity(
@@ -482,12 +484,102 @@ def _active_ci_run_id() -> str | None:
     return run_id if run_id and SAFE_TOKEN_PATTERN.fullmatch(run_id) else None
 
 
+def _validate_kubernetes_identity(value: Any) -> None:
+    if not isinstance(value, dict) or set(value) != {
+        "backend_plan_digest",
+        "exporter_image",
+        "observation_digest",
+    }:
+        raise ExportError("Kubernetes production export requires backend plan provenance")
+    for key in ("backend_plan_digest", "observation_digest"):
+        if (
+            not isinstance(value[key], str)
+            or not LOCAL_DOCKER_IMAGE_ID_PATTERN.fullmatch(value[key])
+            or value[key] == "sha256:" + "0" * 64
+        ):
+            raise ExportError(f"Kubernetes observation has an invalid {key}")
+    image, _ = validate_image_identity(
+        value["exporter_image"], "registry_image_digest", "Kubernetes exporter"
+    )
+    if image is None or image.endswith("@sha256:" + "0" * 64):
+        raise ExportError("Kubernetes observation requires an immutable exporter image")
+
+
+def _kubernetes_identity(
+    path: Path,
+    revision: str,
+    ci_run_id: str,
+    entries: dict[str, Any],
+    services: dict[str, ServiceProvenance],
+) -> dict[str, str]:
+    """Bind the trusted export to the private backend observer receipt and selected Pods."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                raise ExportError("Kubernetes backend observation must be a private regular file")
+            raw = source.read(65537)
+    except OSError:
+        raise ExportError("Unable to read Kubernetes backend observation") from None
+    if not 0 < len(raw) <= 65536:
+        raise ExportError("Invalid Kubernetes backend observation size")
+    receipt = parse_strict_json_object(raw, "Kubernetes backend observation")
+    if (
+        receipt.get("schema_version") != "production-qualification-v1"
+        or receipt.get("purpose") != "k8s-contract-export"
+        or receipt.get("ci_run_id") != ci_run_id
+        or receipt.get("release_revision") != revision
+        or receipt.get("storage") != "BOUND_CSI_CONTRACT_MATCHED"
+        or receipt.get("network_inventory_matched") is not True
+    ):
+        raise ExportError("Kubernetes backend observation does not match the exported release")
+    identity = {
+        "backend_plan_digest": receipt.get("plan_digest"),
+        "exporter_image": receipt.get("exporter_image"),
+        "observation_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+    }
+    _validate_kubernetes_identity(identity)
+    if services["management"].image_identity != services["prediction"].image_identity:
+        raise ExportError("Kubernetes services must match the same enrolled backend image")
+    for key, name in (("management", "ml-management"), ("prediction", "ml-gateway")):
+        expected_port = 8000 if key == "management" else 8001
+        uid = entries[key].get("pod_uid")
+        image = services[key].image_identity
+        try:
+            workload = receipt["workloads"][name]
+            service = receipt["services"][name]
+            ready_uids = {pod["uid"] for pod in workload["pods"]}
+            matched = (
+                service["port"] == expected_port
+                and set(service["ready_pod_uids"]) == ready_uids
+                and isinstance(uid, str)
+                and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uid)
+                and uid != "00000000-0000-0000-0000-000000000000"
+                and uid in ready_uids
+                and services[key].image_identity_type == "registry_image_digest"
+                and image is not None
+                and image.rsplit("@", 1)[1] == receipt["runtime_digest"]
+            )
+        except (KeyError, TypeError, IndexError):
+            matched = False
+        if not matched:
+            raise ExportError(f"Kubernetes {key} export does not match an observed ready Pod")
+    return identity
+
+
 def load_provenance(
     provenance_file: Path | None,
     *,
     management_url: str,
     prediction_url: str,
     trusted_ci_run_id: str | None = None,
+    kubernetes_observation: Path | None = None,
 ) -> BundleProvenance:
     """Load and validate optional deployment provenance evidence.
 
@@ -499,10 +591,13 @@ def load_provenance(
     :param management_url: Normalized Management base URL actually queried.
     :param prediction_url: Normalized Prediction Gateway base URL actually queried.
     :param trusted_ci_run_id: Trusted CI run identifier from the execution environment.
+    :param kubernetes_observation: Private Production observer receipt for backend plan binding.
     :return: Resolved :class:`BundleProvenance` marking ``VERIFIED`` or ``UNVERIFIED``.
     :raises ExportError: If a supplied provenance file is malformed or violates schema rules.
     """
     if provenance_file is None:
+        if kubernetes_observation is not None:
+            raise ExportError("Kubernetes production export requires release provenance")
         return BundleProvenance(
             status="UNVERIFIED",
             source_revision=None,
@@ -531,6 +626,8 @@ def load_provenance(
     evidence_type = data.get("evidence_type")
     if evidence_type not in ALLOWED_EVIDENCE_TYPES:
         raise ExportError("Provenance evidence_type is unsupported")
+    if kubernetes_observation is not None and evidence_type != "release-image-inspect":
+        raise ExportError("Kubernetes production export requires release-image inspection")
 
     checked_out = data.get("checked_out_revision")
     if checked_out is not None and (
@@ -649,6 +746,7 @@ def load_provenance(
     pred = parsed_services["prediction"]
     if (
         ci_context_trusted
+        and ci_run_id is not None
         and checked_out is not None
         and mgmt.revision_verified
         and pred.revision_verified
@@ -663,6 +761,13 @@ def load_provenance(
             ci_run_id=ci_run_id,
             services=parsed_services,
             limitations=tuple(dict.fromkeys(limitations)),
+            kubernetes=(
+                _kubernetes_identity(
+                    kubernetes_observation, checked_out, ci_run_id, raw_services, parsed_services
+                )
+                if kubernetes_observation is not None
+                else None
+            ),
         )
 
     if mgmt.source_revision != pred.source_revision:
@@ -786,6 +891,8 @@ def build_manifest(
         },
         "limitations": list(provenance.limitations),
     }
+    if provenance.kubernetes is not None:
+        manifest["kubernetes"] = provenance.kubernetes
     if provenance.evidence_type is not None:
         manifest["provenance_evidence_type"] = provenance.evidence_type
     if provenance.checked_out_revision is not None:
@@ -804,6 +911,22 @@ def _validate_manifest_provenance(
         raise ExportError("Invalid manifest provenance_status")
     if require_verified_provenance and status != "VERIFIED":
         raise ExportError("Contract bundle does not have VERIFIED provenance")
+
+    if manifest["deployment_profile"] == "k8s-production":
+        if (
+            status != "VERIFIED"
+            or manifest.get("provenance_evidence_type") != "release-image-inspect"
+        ):
+            raise ExportError("Kubernetes production bundle requires verified release provenance")
+        _validate_kubernetes_identity(manifest.get("kubernetes"))
+        management, prediction = (
+            manifest["contracts"][key] for key in ("management", "prediction")
+        )
+        if management.get("image_identity") != prediction.get("image_identity") or any(
+            entry.get("image_identity_type") != "registry_image_digest"
+            for entry in (management, prediction)
+        ):
+            raise ExportError("Kubernetes manifest services must match the same registry image")
 
     top_rev = manifest.get("source_revision")
     if top_rev is not None and (
@@ -1038,6 +1161,7 @@ def export_contracts(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_bytes: int = DEFAULT_MAX_BYTES,
     provenance_file: Path | None = None,
+    kubernetes_observation: Path | None = None,
     require_verified_provenance: bool = False,
     replace: bool = False,
     transport: httpx.BaseTransport | None = None,
@@ -1052,6 +1176,7 @@ def export_contracts(
     :param timeout: Bounded connect/read HTTP timeout in seconds.
     :param max_bytes: Maximum accepted byte size per HTTP response.
     :param provenance_file: Optional path to structured provenance evidence JSON.
+    :param kubernetes_observation: Private backend-plan observation for Kubernetes production.
     :param require_verified_provenance: Fail before publication unless provenance is ``VERIFIED``.
     :param replace: Allow atomic replacement of an existing contract-only bundle directory.
     :param transport: Optional ``httpx.BaseTransport`` for unit tests.
@@ -1061,6 +1186,9 @@ def export_contracts(
     """
     if not PROFILE_PATTERN.fullmatch(profile):
         raise ExportError("Deployment profile name is invalid")
+    is_kubernetes = profile == "k8s-production"
+    if is_kubernetes != (kubernetes_observation is not None):
+        raise ExportError("Kubernetes production profile requires its backend observation")
     if not 0.1 <= timeout <= 120.0:
         raise ExportError("Timeout must be between 0.1 and 120.0 seconds")
     if not MIN_MAX_BYTES <= max_bytes <= MAX_ALLOWED_BYTES:
@@ -1076,8 +1204,9 @@ def export_contracts(
         management_url=normalized_mgmt,
         prediction_url=normalized_pred,
         trusted_ci_run_id=effective_ci_run_id,
+        kubernetes_observation=kubernetes_observation,
     )
-    if require_verified_provenance and provenance.status != "VERIFIED":
+    if (require_verified_provenance or is_kubernetes) and provenance.status != "VERIFIED":
         raise ExportError("Verified deployment provenance is required but resolved to UNVERIFIED")
 
     with httpx.Client(
@@ -1163,6 +1292,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional path to allowlisted build/deployment provenance JSON.",
     )
     parser.add_argument(
+        "--kubernetes-observation",
+        type=Path,
+        help="Private Production observer receipt required for k8s-production export.",
+    )
+    parser.add_argument(
         "--require-verified-provenance",
         action="store_true",
         help="Exit nonzero unless the bundle achieves VERIFIED provenance.",
@@ -1212,6 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             max_bytes=args.max_bytes,
             provenance_file=args.provenance_file,
+            kubernetes_observation=args.kubernetes_observation,
             require_verified_provenance=args.require_verified_provenance,
             replace=args.replace,
         )
