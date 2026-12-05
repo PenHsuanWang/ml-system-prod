@@ -286,12 +286,42 @@ jobs:
             -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 acceptance python -m pytest --noconftest -p no:cacheprovider \
               tests/ml/k8s/test_acceptance.py::test_workflow_uploads_failure_receipt_and_excludes_private_capture -q
       - name: Require supported runtime and zero skipped integration cases
-        run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps acceptance
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}")
+          snapshot_role() {
+            local id
+            id="$(timeout 10s "${compose[@]}" ps -a -q "$1")" || return
+            test -n "$id" || return 1
+            timeout 10s docker inspect --format \
+              '{{.Id}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}} {{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' \
+              "$id"
+          }
+          gateway_before="$(snapshot_role gateway)" || gateway_before=""
+          control_before="$(snapshot_role control)" || control_before=""
+          status=0
+          "${compose[@]}" run --rm --no-deps acceptance || status=$?
+          gateway_after="$(snapshot_role gateway)" || gateway_after=""
+          control_after="$(snapshot_role control)" || control_after=""
+          describe() {
+            local result=unavailable
+            if [[ -n "$2" && -n "$3" ]]; then
+              if [[ "$2" == "$3" ]]; then result=unchanged; else result=changed; fi
+            fi
+            printf '::notice title=Backend %s process state::comparison=%s | before=%s | after=%s\n' \
+              "$1" "$result" "$2" "$3"
+          }
+          # Values contain only container ID, PID, start time, restart count, status, exit and OOM.
+          describe gateway "$gateway_before" "$gateway_after"
+          describe control "$control_before" "$control_after"
+          exit "$status"
       - name: Report acceptance counts and durations
         if: always()
         run: |
           if test -f "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"; then
             jq '{status,local_checks_passed,functional_backend_accepted,production_accepted,python,torch,pytest,checks:[.checks[]|{name,exit_code,elapsed_seconds}]}' \
+              "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"
+            jq -r '"::notice title=Backend acceptance test counts::" + (.pytest | tojson)' \
               "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"
           else
             echo "No acceptance result was produced. Review the preceding gates."

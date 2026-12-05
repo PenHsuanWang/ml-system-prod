@@ -215,6 +215,16 @@ async def test_live_backend_train_approve_predict_rollout_rollback_and_revoke():
         )
         assert restored["generation"] > second["generation"]
         payload = await predict(restored, first_model)
+        active = await manager.get(
+            "/api/v1/deployments",
+            headers=deployer,
+            params={"endpoint_id": endpoint, "state": "ACTIVE"},
+        )
+        assert active.status_code == 200
+        (generation,) = active.json()["items"]
+        assert generation["deployment_id"] == restored["deployment_id"]
+        assert generation["generation"] == restored["generation"]
+        assert generation["routed"] is True
         assert (
             await manager.post(info["identity"]["logout_url"], headers=predictor)
         ).status_code == 204
