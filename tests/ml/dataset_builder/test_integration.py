@@ -282,3 +282,45 @@ def test_publication_is_idempotent_conflict_safe_and_never_registers_partial_ver
     with pytest.raises(Conflict, match="immutable"):
         service.build(inputs.operator, "ebm-built", "v1", changed_references, config)
     assert catalog.resolve(inputs.operator, "ebm-built", "v1") == first.dataset
+
+
+@pytest.mark.parametrize("permitted", [True, False])
+def test_worker_health_queries_find_without_claiming(components, monkeypatch, capsys, permitted):
+    from types import SimpleNamespace
+
+    from bootstrap import dataset_build_worker
+    from src.domain.ml import Forbidden, Unavailable
+
+    queried = []
+
+    class Lookup:
+        def __init__(self, uri, database):
+            assert (uri, database) == ("mongodb://dataset-build@mongo/identity", "identity")
+
+        def resolve_active(self, tenant, user):
+            queried.append((tenant, user))
+            if permitted:
+                raise Forbidden("No empty Identity row")
+            raise Unavailable("Find denied")
+
+        def close(self):
+            pass
+
+    def forbid_claim(*args, **kwargs):
+        pytest.fail("Health must not claim a dataset job")
+
+    monkeypatch.setattr("sys.argv", ["dataset_build_worker", "--health"])
+    monkeypatch.setenv("APP_MONGO_URI", "mongodb://dataset-build@mongo/identity")
+    monkeypatch.setenv("APP_MONGO_DATABASE", "identity")
+    monkeypatch.setattr(dataset_build_worker, "MLSettings", SimpleNamespace(from_env=lambda: components.settings))
+    monkeypatch.setattr(dataset_build_worker, "configure_telemetry", lambda role: None)
+    monkeypatch.setattr(dataset_build_worker, "MongoActiveActorResolver", Lookup)
+    monkeypatch.setattr(dataset_build_worker, "build_worker", forbid_claim)
+    if permitted:
+        dataset_build_worker.main()
+        assert capsys.readouterr().out.strip() == '{"ready":true}'
+    else:
+        with pytest.raises(SystemExit, match="1"):
+            dataset_build_worker.main()
+        assert "true" not in capsys.readouterr().out
+    assert queried == [("", "")]

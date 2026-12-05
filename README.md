@@ -68,6 +68,10 @@ ml-system init
 
 Wizard 支援本地 Compose、File／Databricks，以及既有外部服務 profile；隱藏輸入憑證，
 產生相容設定，並在覆寫前提供備份或取消。詳見[互動式初始化手冊](docs/deployment/interactive-setup.md)。
+
+企業內部單機 Compose 可使用 `ml-system init --profile hybrid`，搭配本地應用依賴與
+核准的外部 Databricks／MLflow。從初始化、migration 到 Web 登入請依
+[Hybrid Enterprise Compose Quick Start](docs/deployment/hybrid-enterprise-compose-quickstart.md)。
 完成後依畫面提供的 env／Compose 組合繼續。以下保留原有的簡單憑證產生方式：
 
 ```sh

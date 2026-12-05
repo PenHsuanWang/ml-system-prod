@@ -21,6 +21,7 @@ ml-system init
 ```sh
 python -m bootstrap.init_cli --profile compose
 ml-system init --profile external
+ml-system init --profile hybrid
 ml-system init --project-dir /absolute/path/to/checkout
 ml-system init --private-dir /absolute/private/ml-setup
 ```
@@ -43,6 +44,9 @@ arguments。`--help` 可在非互動環境執行。選單不分大小寫，Enter
 | `compose`，Databricks OAuth | 另填連線與 OAuth、sources；產生 JSON／secret file／`.env.ml.ingestion` | 加 ingestion 與 `compose.ml.databricks.yaml` |
 | `compose`，Databricks Token | 同上，但 Token 寫入受保護環境檔、JSON 僅保存 env reference | 加 ingestion 與 `compose.ml.databricks-token.yaml` |
 | `external` | 外部 PostgreSQL／RabbitMQ／Redis／Mongo、JWT、MLflow writer／reader、release／CA／paths／limits，以及 Databricks | 僅 `compose.ml.external-mlflow.yaml` |
+| `hybrid` | 本地 PostgreSQL／RabbitMQ／Mongo／Redis、專用 Dataset Build lookup、外部 MLflow／Databricks、Web 與 contract 目錄，輸出 `.env.ml.hybrid` | `compose.ml.external-mlflow.yaml` → 選用 `compose.ml.catalog.yaml` → `compose.ml.hybrid.yaml` |
+
+Hybrid 預設使用 `.local/ml-system/hybrid`。實際部署與 Web 啟動請依 [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md)。
 
 本地 Compose 固定使用內建基礎服務，URL 由既有 YAML 提供，不另詢問無法生效的
 外部 MLflow URL。外部 profile 不與本地 YAML 合併；它依既有 Day-1 profile 要求

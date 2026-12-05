@@ -432,3 +432,85 @@ def test_external_wizard_retains_mixed_role_auth_unless_explicitly_replaced(
     )
     configure(external.project, external.private, "external", Prompt())
     assert {path: json.loads(path.read_text()) for path in expected} == expected
+
+
+@pytest.mark.parametrize("auth", ["oauth", "token"])
+def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
+    project, external, monkeypatch, capsys, auth
+):
+    from pathlib import Path
+
+    policy = project / "approved-policy.json"
+    policy.write_text(
+        json.dumps(
+            {
+                "policy_version": "test-hybrid",
+                "max_anchor_loss": 0.1,
+                "minimum_lot_correlation": 0.8,
+                "minimum_lots": 2,
+            }
+        )
+    )
+    private = project / ".local/ml-system/hybrid"
+    hidden = {
+        "ML_DB_PASSWORD": "custom-db-secret",
+        "MLflow writer token": "writer-hybrid-test",
+        "MLflow reader token": "reader-hybrid-test",
+        "Databricks access token": "extract-hybrid-test",
+        "OAuth client secret": "oauth-hybrid-test",
+    }
+    given = {
+        **hidden,
+        "Approved release image": external.environment["ML_RELEASE_IMAGE"],
+        "Approved image source": external.environment["ML_CODE_REVISION"],
+        "Approved MLflow CA": external.environment["ML_MLFLOW_CA_FILE"],
+        "MLflow HTTPS endpoint": external.environment["ML_EXTERNAL_MLFLOW_URI"],
+        "MLflow writer authentication": "token",
+        "MLflow reader authentication": "token",
+        "Workspace hostname": "dbc-approved.cloud.databricks.com",
+        "Warehouse HTTP path": "/sql/1.0/warehouses/0123abcd",
+        "OAuth client ID": "hybrid-extractor",
+        "Databricks authentication": auth,
+        "Unique Compose project": "hybrid-fixture",
+        "Approved EBM policy": str(policy),
+        "Write these files": "n",
+    }
+    answers(monkeypatch, given)
+    with pytest.raises(Cancelled):
+        configure(project, private, "hybrid", Prompt())
+    assert not (project / ".env.ml.hybrid").exists() and not (project / "var").exists()
+
+    answers(monkeypatch, {**given, "Write these files": "y"})
+    plan = configure(project, private, "hybrid", Prompt())
+    output = capsys.readouterr().out
+    assert all(secret not in output for secret in hidden.values())
+    assert plan.compose_files == ("compose.ml.external-mlflow.yaml", "compose.ml.hybrid.yaml")
+    rendered = project / ".env.ml.hybrid"
+    env = env_values(rendered.read_text())
+    assert env["ML_HYBRID_PROJECT"] == "hybrid-fixture"
+    assert env["ML_FRONTEND_PORT"] == "18080"
+    assert all(
+        Path(p).is_dir() for p in (env["ML_RUNTIME_ROOT"], env["ML_FRONTEND_CONTRACTS_ROOT"])
+    )
+    assert "MLFLOW_DB_PASSWORD" not in env and "ML_S3_PASSWORD" not in env
+    assert (env.get("DATABRICKS_TOKEN") == hidden["Databricks access token"]) is (auth == "token")
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in plan.outputs)
+    roles = {path.stem: json.loads(path.read_text()) for path in (private / "roles").glob("*.json")}
+    assert roles["migrate"]["ML_DATABASE_URL"].startswith(
+        "postgresql+psycopg://ml:custom-db-secret@postgres:"
+    )
+    assert "APP_JWT_SECRET" not in roles["dataset-build-worker"]
+    assert roles["dataset-build-worker"]["APP_MONGO_URI"].startswith("mongodb://dataset-build:")
+    assert roles["management"]["APP_MONGO_URI"].startswith("mongodb://ml-identity:")
+    assert roles["control"]["ML_SERVING_MLFLOW_TOKEN"] == hidden["MLflow reader token"]
+    assert roles["supervisor"]["MLFLOW_TRACKING_TOKEN"] == hidden["MLflow writer token"]
+    assert not any(key.startswith("MLFLOW_") for key in roles["gateway"])
+    assert "config --quiet" in output and "run --build --rm contract-export" in output
+
+    sentinel = Path(env["ML_RUNTIME_ROOT"]) / "datasets/export-must-not-overwrite"
+    sentinel.write_text("retained")
+    before = rendered.read_bytes()
+    answers(monkeypatch, {**given, "Existing file": "cancel"})
+    with pytest.raises(Cancelled):
+        configure(project, private, "hybrid", Prompt())
+    assert rendered.read_bytes() == before and sentinel.read_text() == "retained"

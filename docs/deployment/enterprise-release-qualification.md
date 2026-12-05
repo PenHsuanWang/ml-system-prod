@@ -112,3 +112,15 @@ Before a fault exercise, capture a healthy baseline, the exact resource, explici
 Use exact-project cleanup for each disposable Compose run. For Kubernetes use the enrolled cleanup or retention plan against the same target UIDs. Preserve migration/audit evidence and retained storage. If a fault cannot be restored or ownership is unclear, stop and preserve the scoped evidence for the owner. [Day-2 operations and recovery](kubernetes-production-operations.md)
 
 The release packet records source and image/contract digests, site and plan fingerprints, migration, D-AC results, external service checks, API/browser provenance, recovery measurements and cleanup. Classify every gate PASS, FAIL, BLOCKED or NOT_RUN. Keep credentials, target addresses, logs and private manifests in approved storage. Missing mandatory runtime evidence yields **BLOCKED — INSUFFICIENT EVIDENCE**.
+
+## Hybrid Compose qualification
+
+C4c defines the [Hybrid Enterprise Compose profile](hybrid-enterprise-compose-quickstart.md)
+for local application PostgreSQL, RabbitMQ, MongoDB, Redis and runtime storage with approved
+external Databricks and MLflow. Its effective service graph excludes bundled tracking and
+artifact infrastructure and includes Dataset Build and the prefixed Web contract flow.
+
+Profile rendering, disposable reference acceptance and actual enterprise acceptance are separate
+gates. Record the approved image identity, exact source through prediction identity chain,
+actual external TLS and access-policy checks, SQL FINISH state and post-restart evidence before
+sign-off. Maintain company Databricks, MLflow and Kubernetes site results independently.
