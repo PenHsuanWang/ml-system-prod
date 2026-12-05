@@ -769,8 +769,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
-      "bytes": 7033,
-      "sha256": "1936b2282fcaa3e987a092e53de7406ee4e15e59ae5ad9fda93e6097bd49ddec"
+      "bytes": 10584,
+      "sha256": "d648f524e62ab4520aa5b634564aea7d21e264a766d5fe73abd1553cce4ad0ba"
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",

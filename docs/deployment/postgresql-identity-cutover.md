@@ -49,32 +49,102 @@ workload mounts its reader Secret. The Control Pod has neither Identity DSN.
 
 ## Existing local application volume
 
-Make authorized backups and stop the application writers and work consumers.
-Drain or retire existing Serving generations through the governed rollout.
-Confirm you are on the approved project and retain its original volumes and
-PostgreSQL bootstrap password. Generate and review the additional credentials.
-PostgreSQL init scripts run only on a fresh volume.
+Take approved backups and record a baseline of ML records and migration history.
+Confirm the Docker context and actual Compose project name from the existing
+deployment. Drain or retire existing Serving generations through the governed
+rollout, then quiesce the application's writers and work consumers and confirm
+they are stopped. Retain the existing PostgreSQL volume and its bootstrap
+password (`ML_DB_PASSWORD`). Prepare and review the new migration, ML runtime
+and Identity credentials before the maintenance window.
 
-From the checkout, use the same Compose file order, env files and project name
-as the running site. Run these operations with the local postgres service
-available and all runtime consumers quiesced. For Hybrid, add
-`compose.ml.external-mlflow.yaml` and `compose.ml.hybrid.yaml` in its normal order
-instead of the Reference file.
+From the updated checkout in Bash, define `compose` for the deployed profile.
+Use the existing project name and keep the site's complete env-file, profile
+and overlay order. The base Reference deployment uses `.env.ml` and
+`compose.ml.yaml`. If the site enables additional Reference services, use its
+existing flags and overlays, such as the `.env.ml.ingestion` and Databricks
+combination in the [Reference setup](../../README.md#reference-development-stack).
 
 ```sh
-compose=(docker compose --env-file .env.ml -f compose.ml.yaml)
-"${compose[@]}" exec -T -e PGHOST=127.0.0.1 postgres \
+project='<existing Reference Compose project name>'
+compose=(docker compose --project-name "$project" --env-file .env.ml -f compose.ml.yaml)
+```
+
+Hybrid uses `.env.ml.hybrid` and the original `ML_HYBRID_PROJECT`. If discovery
+is enabled, put the Catalog overlay between the external base and the Hybrid
+file, as in the [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md#3-render-and-check-the-release-on-the-host).
+
+```sh
+project='<existing ML_HYBRID_PROJECT>'
+hybrid_catalog=()
+# With Catalog discovery enabled, set hybrid_catalog=(-f compose.ml.catalog.yaml).
+compose=(docker compose --project-name "$project" --env-file .env.ml.hybrid
+  -f compose.ml.external-mlflow.yaml "${hybrid_catalog[@]}" -f compose.ml.hybrid.yaml)
+```
+
+Validate the updated configuration, then identify the existing PostgreSQL
+container and record its data volume. For the stock Compose files, this is
+the project's `app-db` volume, normally `<project>_app-db`. If the site uses
+a volume override, confirm the updated configuration still selects that same
+volume. Stop if the container or volume cannot be verified.
+
+```sh
+"${compose[@]}" config --quiet
+"${compose[@]}" ps -a
+pg_mount='{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}} {{.Name}} {{.Source}}{{end}}{{end}}'
+docker inspect --format "$pg_mount" "$("${compose[@]}" ps -aq postgres)"
+```
+
+Recreate only `postgres` with the updated configuration so it receives the
+new script mounts and credential environment. Preserve all volumes and leave
+application consumers stopped. Compare the reported mount with the recorded
+volume and stop on any difference. PostgreSQL init scripts run only on a
+fresh volume, so recreation alone does not enroll roles for an existing one.
+
+```sh
+"${compose[@]}" up -d --no-deps --force-recreate --wait --wait-timeout 180 postgres
+docker inspect --format "$pg_mount" "$("${compose[@]}" ps -aq postgres)"
+```
+
+Confirm the recreated container can read the enrollment inputs and connect
+to the existing database over TCP using the retained bootstrap credential.
+These checks print no credential values. Proceed to enrollment only after
+they pass.
+
+```sh
+"${compose[@]}" exec -T --user postgres postgres sh -ec '
+  test -x /docker-entrypoint-initdb.d/15-ml-identity.sh
+  test -r /run/ml-db-enrollment/enroll.sql
+  : "${ML_DB_MIGRATOR_PASSWORD:?}" "${ML_DB_RUNTIME_PASSWORD:?}"
+  : "${ML_IDENTITY_MANAGEMENT_PASSWORD:?}" "${ML_IDENTITY_OPERATOR_PASSWORD:?}"
+  : "${ML_IDENTITY_GATEWAY_PASSWORD:?}" "${ML_IDENTITY_SERVING_PASSWORD:?}"
+  : "${ML_IDENTITY_BUILDER_PASSWORD:?}"
+  PGPASSWORD="${POSTGRES_PASSWORD:?}" psql -X -w -v ON_ERROR_STOP=1 \
+    -h 127.0.0.1 -U "${POSTGRES_USER:?}" -d "${POSTGRES_DB:?}" -Atqc "SELECT 1"
+'
+```
+
+If the probe returns `1`, explicitly run the existing enrollment script.
+
+```sh
+"${compose[@]}" exec -T --user postgres -e PGHOST=127.0.0.1 postgres \
   /docker-entrypoint-initdb.d/15-ml-identity.sh
-"${compose[@]}" run --rm --no-deps migrate
 ```
 
 The enrollment script changes only the named local roles and known ML
 migration-managed relations owned by the bootstrap account or the designated
-migration owner. Stop on unexpected ownership. Then verify the version table,
-ML record counts, role flags, ownership and actual access as each login.
-Confirm the ML runtime cannot read Identity tables and that the readers
-cannot read the password hashes. Never remove the old data volume as part of
-an upgrade.
+migration owner. Stop on unexpected ownership or any enrollment failure.
+Run the one-shot migration and grants service only after enrollment succeeds.
+For Reference, build it from the updated checkout with
+`"${compose[@]}" run --build --rm --no-deps migrate`. For Hybrid, verify the
+approved immutable release image, then run `"${compose[@]}" run --rm --no-deps migrate`.
+
+Before admitting runtime traffic, verify the migration head, compare ML
+record counts and identities with the baseline, and check role flags and
+object ownership. Connect as each scoped login to verify its allowed access
+and representative denials. Verify that ML runtime cannot read Identity
+tables, session and actor readers cannot read password hashes, and the
+Operator cannot change sessions or limiter data. Keep the consumers stopped
+on any disagreement or failed check.
 
 External PostgreSQL and Kubernetes require separate approval from the site
 DBA. Use the existing release migration Job and apply
