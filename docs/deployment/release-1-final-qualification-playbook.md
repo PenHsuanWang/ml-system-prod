@@ -67,6 +67,13 @@ for deterministic codegen, type checks, Vitest, both the ordinary Compose export
 permission-specific Kubernetes export using synthetic input, the named frontend build context,
 and read-only Nginx routing and request limits.
 
+Record startup and session authorization from the actual PostgreSQL-backed ML candidate
+without MongoDB or `APP_MONGO_URI`. The generic MongoDB integration is a separate optional
+compatibility check. For existing PostgreSQL volumes, follow the
+[cutover procedure](postgresql-identity-cutover.md#existing-local-application-volume)
+and record the volume identity, preserved ML records and scoped login checks alongside
+the cold-start evidence.
+
 With authorized GitHub Actions access, use the CLI on the host from the repository root.
 Dispatch the five existing workflows for the same candidate. The workflows use separate hosted
 runners. Each command starts a CI run and must exit 0. Use the run ID and verify its head SHA,

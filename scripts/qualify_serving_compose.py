@@ -12,16 +12,18 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from pymongo import MongoClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from bootstrap.ml_config import MLSettings
+from bootstrap.ml_identity import identity_sql
 from bootstrap.ml_wiring import build_components
 from src.api.ml_schemas import TrainingIntent
+from src.config.identity import identity_database_url
 from src.domain.ml import Actor, canonical_json
 from src.infrastructure.deployment.local_runtime import read_record
+from src.infrastructure.persistence.identity_schema import sessions, users
 from src.infrastructure.persistence.ml_database import metadata
 from src.infrastructure.persistence.ml_datasets import SQLDatasetCatalog
 from src.infrastructure.persistence.ml_outbox import SQLOutboxRepository
@@ -47,26 +49,42 @@ actor = Actor(
     "test-operator",
     frozenset({"ml:train", "ml:deploy", "ml:model:approve", "ml:model:read", "ml:predict"}),
 )
-schema = identity_db = "prb_" + run_id
+schema = "prb_" + run_id
 secret = secrets.token_hex(32)
-pg = make_url(os.environ["ML_TEST_DATABASE_URL"])
-mongo_uri = os.environ["ML_TEST_SERVING_MONGO_URI"]
+pg = make_url(
+    identity_database_url(os.environ["ML_TEST_DATABASE_URL"], setting="ML_TEST_DATABASE_URL")
+)
+writer, gateway, serving = (
+    make_url(identity_database_url(os.environ[key], setting=key))
+    for key in (
+        "ML_TEST_WRITER_IDENTITY_DATABASE_URL",
+        "ML_TEST_GATEWAY_IDENTITY_DATABASE_URL",
+        "ML_TEST_SERVING_IDENTITY_DATABASE_URL",
+    )
+)
 if (
     pg.host != "127.0.0.1"
-    or pg.get_backend_name() != "postgresql"
-    or not mongo_uri.startswith("mongodb://127.0.0.1:")
+    or any(
+        (url.host, url.port, url.database) != (pg.host, pg.port, pg.database)
+        for url in (writer, gateway, serving)
+    )
+    or len({url.username for url in (pg, writer, gateway, serving)}) != 4
 ):
-    raise ValueError("Use loopback PostgreSQL and MongoDB fixture ports")
-admin = create_engine(pg)
+    raise ValueError("Use one loopback PostgreSQL fixture with separate role logins")
+admin = create_engine(pg, hide_parameters=True)
 database_url = pg.update_query_dict({"options": "-csearch_path=" + schema})
-mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
 container_python = os.environ.get("PRB_COMPOSE_PYTHON", "python")
 env = {
     **os.environ,
     "PRB_COMPOSE_DATABASE_URL": database_url.set(host="pg", port=5432).render_as_string(
         hide_password=False
     ),
-    "PRB_COMPOSE_IDENTITY_DB": identity_db,
+    "PRB_COMPOSE_GATEWAY_IDENTITY_URL": gateway.set(host="pg", port=5432).render_as_string(
+        hide_password=False
+    ),
+    "PRB_COMPOSE_SERVING_IDENTITY_URL": serving.set(host="pg", port=5432).render_as_string(
+        hide_password=False
+    ),
     "PRB_COMPOSE_JWT_SECRET": secret,
     "PRB_COMPOSE_DATA": str(root),
     "PRB_COMPOSE_SOURCE": str(source),
@@ -183,29 +201,37 @@ def main():
         )
         now = datetime.now(UTC)
         expires = now + timedelta(minutes=10)
-        mongo[identity_db].identity_users.insert_one(
-            {
-                "_id": actor.actor_id,
-                "tenant_id": actor.tenant_id,
-                "active": True,
-                "permissions": ["ml:predict"],
-            }
-        )
-        mongo[identity_db].identity_sessions.insert_one(
-            {
-                "_id": "fixture",
-                "tenant_id": actor.tenant_id,
-                "user_id": actor.actor_id,
-                "revoked": False,
-                "jti": "fixture",
-                "expires_at": expires,
-            }
-        )
+        sql = identity_sql("management", writer.render_as_string(hide_password=False))
+        try:
+            with sql.transaction() as connection:
+                connection.execute(
+                    users.insert().values(
+                        user_id=run_id,
+                        tenant_id=actor.tenant_id,
+                        username=run_id,
+                        password_hash="unusable-test-hash",
+                        permissions=["ml:predict"],
+                        active=True,
+                        created_at=now,
+                    )
+                )
+                connection.execute(
+                    sessions.insert().values(
+                        session_id=run_id,
+                        tenant_id=actor.tenant_id,
+                        user_id=run_id,
+                        jti="fixture",
+                        expires_at=expires,
+                        revoked=False,
+                    )
+                )
+        finally:
+            sql.close()
         token = jwt.encode(
             {
-                "sub": actor.actor_id,
+                "sub": run_id,
                 "tenant": actor.tenant_id,
-                "session": "fixture",
+                "session": run_id,
                 "jti": "fixture",
                 "exp": expires,
                 "iat": now,
@@ -373,10 +399,10 @@ print(count)
         try:
             compose("down", "--timeout", "10")
         finally:
-            mongo.drop_database(identity_db)
-            mongo.close()
             runtime.database.close()
             with admin.begin() as connection:
+                connection.execute(sessions.delete().where(sessions.c.session_id == run_id))
+                connection.execute(users.delete().where(users.c.user_id == run_id))
                 connection.execute(DropSchema(schema, cascade=True))
             admin.dispose()
 

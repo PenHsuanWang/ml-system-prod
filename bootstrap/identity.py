@@ -13,9 +13,7 @@ from src.application.identity.service import IdentityService
 from src.config.settings import Settings
 from src.domain.identity.errors import IdentityUnavailable
 from src.domain.identity.ports import IdentityRepository, ThreadRunner
-from src.infrastructure.persistence.identity import MongoIdentityRepository
 from src.infrastructure.persistence.identity_sql import IdentitySQL, SQLIdentityRepository
-from src.infrastructure.persistence.mongo import MongoResource
 from src.infrastructure.security import Argon2PasswordHasher, JwtTokenCodec
 
 logger = logging.getLogger(__name__)
@@ -59,6 +57,9 @@ def build_identity_module(settings: Settings) -> ModuleDefinition:
             raise RuntimeError("Identity requires a bounded thread executor")
         typed_runner = cast(ThreadRunner, runner)
         if settings.identity_database_url is None:
+            from src.infrastructure.persistence.identity import MongoIdentityRepository
+            from src.infrastructure.persistence.mongo import MongoResource
+
             mongo = context.resources.get("mongodb")
             if not isinstance(mongo, MongoResource):
                 raise RuntimeError("Generic Identity requires MongoDB")

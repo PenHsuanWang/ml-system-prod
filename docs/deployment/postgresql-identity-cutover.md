@@ -3,7 +3,9 @@
 ML Management, Gateway, Serving, Dataset Build and Operator use the existing
 application PostgreSQL database. Keep the public Identity and JWT contracts
 described in the [foundation guide](postgresql-identity-foundation.md).
-Generic deployments can continue to use their optional MongoDB capabilities.
+The standard ML images omit PyMongo. Generic deployments can enable
+MongoDB Identity and Export with the `mongo` package extra. The generic Compose
+and validation images include it.
 
 ## Runtime credential inventory
 
@@ -176,6 +178,7 @@ the validated count to the independently reviewed inventory. Apply only when
 both authorities have been quiesced.
 
 ```sh
+python -m pip install '.[mongo]'
 python -m scripts.import_identity_accounts /private/approved-accounts.json
 python -m scripts.import_identity_accounts /private/approved-accounts.json --apply
 ```

@@ -10,8 +10,6 @@ x-runtime: &runtime
   tmpfs: ["/tmp:rw,nosuid,nodev,size=384m,mode=1777"]
   environment: &runtime_environment
     ML_DATABASE_URL: ${PRB_COMPOSE_DATABASE_URL:?isolated database URL required}
-    APP_IDENTITY_DATABASE_URL: postgresql+psycopg://id@db:5432/ml
-    APP_MONGO_DATABASE: ${PRB_COMPOSE_IDENTITY_DB:?isolated identity database required}
     APP_JWT_SECRET: ${PRB_COMPOSE_JWT_SECRET:?synthetic JWT key required}
     ML_ARTIFACT_ROOT: ${PRB_COMPOSE_DATA}/artifacts
     ML_DATASET_ROOT: ${PRB_COMPOSE_DATA}/datasets
@@ -33,6 +31,7 @@ services:
     environment:
       <<: *runtime_environment
       ML_DEPLOYMENT_ROLE: control
+      ML_LOCAL_SERVING_IDENTITY_DATABASE_URL: ${PRB_COMPOSE_SERVING_IDENTITY_URL:?scoped Serving reader required}
     command: ["${PRB_COMPOSE_PYTHON}", "-m", "bootstrap.ml_cli", "control"]
     ports: ["127.0.0.1::8001"]
   gateway:
@@ -41,8 +40,9 @@ services:
     environment:
       <<: *runtime_environment
       ML_DEPLOYMENT_ROLE: gateway
+      APP_IDENTITY_DATABASE_URL: ${PRB_COMPOSE_GATEWAY_IDENTITY_URL:?scoped Gateway reader required}
     command: ["${PRB_COMPOSE_PYTHON}", "-m", "uvicorn", "bootstrap.ml_gateway:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001"]
 networks:
   default:
-    name: ${PRB_COMPOSE_NETWORK:?Use a disposable network with pg and id aliases}
+    name: ${PRB_COMPOSE_NETWORK:?Use a disposable network with a pg alias}
     external: true

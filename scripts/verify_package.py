@@ -61,7 +61,7 @@ async def smoke():
                 assert response.status_code == 200, (path, response.status_code, response.text)
     assert app.state.runtime is None
 asyncio.run(smoke())
-print(json.dumps({"version": importlib.metadata.version("modular-fastapi-backend"),
+print(json.dumps({"version": importlib.metadata.version("ml-system-ebm"),
                   "python": sys.version.split()[0], "non_editable": True,
                   "external_network_blocked": True, "lifespan_and_health": True}))
 """
