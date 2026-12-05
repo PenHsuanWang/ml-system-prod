@@ -12,6 +12,9 @@
 Use `.env.ml.hybrid`, `compose.ml.external-mlflow.yaml`, optional `compose.ml.catalog.yaml`,
 then `compose.ml.hybrid.yaml`. The Wizard records `ML_HYBRID_PROJECT`, `ML_RUNTIME_ROOT`,
 `ML_FRONTEND_PORT`, `ML_FRONTEND_CONTRACTS_ROOT` and the approved immutable image.
+The Hybrid wizard defaults to `var/hybrid-contracts`, separate from the shared application
+runtime at `var/hybrid`. Use a separate contract output root on reinitialization; existing
+bundles stay in their original directory.
 Hybrid adds `ML_MONGO_APP_PASSWORD`, `ML_MONGO_LOOKUP_PASSWORD` and `ML_REDIS_PASSWORD`
 alongside the local database, broker and Mongo initialization passwords. It generates separate
 role JSON connection strings. Dataset Build uses `ML_DATASET_BUILD_CPUS` and

@@ -90,6 +90,8 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
     assert set(model["volumes"]) == {"app-db", "broker", "identity-db", "cache"}
     assert model["name"] == spec.environment["ML_HYBRID_PROJECT"]
     env = env_values((spec.project / ".env.ml.hybrid").read_text())
+    contracts = Path(env["ML_FRONTEND_CONTRACTS_ROOT"])
+    assert not contracts.is_relative_to(runtime) and not runtime.is_relative_to(contracts)
     assert {"MLFLOW_DB_PASSWORD", "ML_S3_PASSWORD"}.isdisjoint(env)
     for name, service in services.items():
         assert set(service.get("depends_on", {})) <= set(services)
@@ -98,6 +100,9 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
     assert services["supervisor"]["depends_on"]["redis"]["condition"] == "service_healthy"
     for name in roles:
         service = services[name]
+        for volume in service["volumes"]:
+            source = Path(volume["source"])
+            assert not source.is_relative_to(contracts) and not contracts.is_relative_to(source)
         assert service["image"] == image and not service.get("build")
         assert service["entrypoint"] == ["python", "-m", "bootstrap.deployment_entrypoint"]
         settings = service["environment"]
@@ -189,11 +194,15 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
         "ML_MANAGEMENT_UPSTREAM": "management:8000",
         "ML_PREDICTION_UPSTREAM": "control:8001",
     }
-    assert web["build"]["additional_contexts"]["contracts"] == str(
-        Path(env["ML_FRONTEND_CONTRACTS_ROOT"]) / "bundle"
-    )
+    assert web["build"]["additional_contexts"]["contracts"] == str(contracts / "bundle")
     exporter = services["contract-export"]
     assert exporter["build"]["target"] == "contract-export"
+    (contract_mount,) = exporter["volumes"]
+    assert contract_mount["type"] == "bind"
+    assert contract_mount["source"] == str(contracts)
+    assert contract_mount["target"] == "/app/contracts-out"
+    assert not contract_mount.get("read_only")
+    assert not contract_mount.get("bind", {}).get("create_host_path")
     assert {"http://management:8000", "http://control:8001", "compose-hybrid"} <= set(
         exporter["command"]
     )
@@ -289,7 +298,8 @@ def verify() -> None:
                     {key: f"test-local-{index}" for index, key in enumerate(HYBRID_PASSWORDS)},
                     ML_HYBRID_PROJECT="ml-hybrid-render",
                     ML_FRONTEND_PORT="18080",
-                    ML_FRONTEND_CONTRACTS_ROOT=str(project / "var/contracts"),
+                    ML_RUNTIME_ROOT=str(project / "var/hybrid"),
+                    ML_FRONTEND_CONTRACTS_ROOT=str(project / "var/hybrid-contracts"),
                     ML_EBM_QUALITY_POLICY_JSON=json.dumps(
                         {
                             "policy_version": "compose-render-test-only",

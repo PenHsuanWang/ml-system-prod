@@ -13,7 +13,7 @@ import pytest
 
 from bootstrap.init_cli import Cancelled, Prompt, configure, main
 from bootstrap.init_config import build_plan
-from bootstrap.init_files import SetupError, env_values
+from bootstrap.init_files import SetupError, env_values, merge_env
 
 
 def answers(monkeypatch, mapping):
@@ -489,6 +489,7 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
     env = env_values(rendered.read_text())
     assert env["ML_HYBRID_PROJECT"] == "hybrid-fixture"
     assert env["ML_FRONTEND_PORT"] == "18080"
+    assert Path(env["ML_FRONTEND_CONTRACTS_ROOT"]) == project / "var/hybrid-contracts"
     assert all(
         Path(p).is_dir() for p in (env["ML_RUNTIME_ROOT"], env["ML_FRONTEND_CONTRACTS_ROOT"])
     )
@@ -514,3 +515,24 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
     with pytest.raises(Cancelled):
         configure(project, private, "hybrid", Prompt())
     assert rendered.read_bytes() == before and sentinel.read_text() == "retained"
+
+    old_contracts = Path(env["ML_RUNTIME_ROOT"]) / "contracts"
+    (old_contracts / "bundle").mkdir(parents=True)
+    old_bundle = old_contracts / "bundle" / "previous-export.json"
+    old_bundle.write_text("retained export")
+    rendered.write_text(
+        merge_env(rendered.read_text(), {"ML_FRONTEND_CONTRACTS_ROOT": str(old_contracts)})
+    )
+    existing = rendered.read_bytes()
+    answers(monkeypatch, {**given, "Existing file": "cancel"})
+    with pytest.raises(Cancelled):
+        configure(project, private, "hybrid", Prompt())
+    assert rendered.read_bytes() == existing
+
+    answers(monkeypatch, {**given, "Existing file": "overwrite", "Write these files": "y"})
+    configure(project, private, "hybrid", Prompt())
+    assert "Existing bundles stay in place" in capsys.readouterr().out
+    assert env_values(rendered.read_text())["ML_FRONTEND_CONTRACTS_ROOT"] == str(
+        project / "var/hybrid-contracts"
+    )
+    assert old_bundle.read_text() == "retained export" and sentinel.read_text() == "retained"

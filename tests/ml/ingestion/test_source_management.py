@@ -139,7 +139,7 @@ def test_reject_invalid_or_unauthorized_configuration(runtime, change):
 
 def test_policy_revocation_disable_and_queued_execution(runtime):
     ingress, owner, body, settings, policy_data = runtime
-    register(runtime)
+    source, _ = register(runtime)
     job = ingress.service.submit(owner, "queued", IngestionRequest("trace", "v1"))
     ingress.source_management.set_enabled(owner, "trace", "v1", False)
     with pytest.raises(SourceRejected):
@@ -147,8 +147,12 @@ def test_policy_revocation_disable_and_queued_execution(runtime):
     with pytest.raises(SourceRejected):
         ingress.sources.for_execution(job)
     ingress.source_management.set_enabled(owner, "trace", "v1", True)
+    policy_path = settings.databricks_policy_file
+    approved = policy_path.read_bytes()
     policy_data["grants"] = []
-    settings.databricks_policy_file.write_text(json.dumps(policy_data))
+    replacement = policy_path.with_suffix(".new")
+    replacement.write_text(json.dumps(policy_data))
+    replacement.replace(policy_path)
     with pytest.raises(Forbidden):
         ingress.sources.for_execution(job)
     with pytest.raises(Forbidden):
@@ -156,6 +160,10 @@ def test_policy_revocation_disable_and_queued_execution(runtime):
     # Neither registration nor policy revocation touched the connection/template files.
     assert ingress.supervisor().run_once(job_id=job.job_id).state == "FAILED"
     assert not settings.databricks_sources_file
+    replacement.write_bytes(approved)
+    replacement.replace(policy_path)
+    restored = ingress.sources.resolve(owner, "trace", "v1")
+    assert restored.configuration_digest == source.configuration_digest
 
 
 def test_concurrent_versions_and_restart_resolution(runtime):
@@ -178,9 +186,16 @@ def test_concurrent_versions_and_restart_resolution(runtime):
 @pytest.mark.asyncio
 async def test_source_api_security_idempotency_queries_and_audit(runtime, components):
     ingress, owner, body, _, _ = runtime
+
+    class SourceIdentities(Identity):
+        async def resolve(self, token):
+            if token == "ungranted":
+                return replace(owner, actor_id="unapproved-manager")
+            return await super().resolve(token)
+
     app = create_app(
         services=components.services,
-        identity=Identity(owner),
+        identity=SourceIdentities(owner),
         ingestion_service=ingress.service,
         source_management=ingress.source_management,
     )
@@ -196,7 +211,19 @@ async def test_source_api_security_idempotency_queries_and_audit(runtime, compon
         first = await client.post(base + "/sources", headers=headers, json=body)
         assert first.status_code == 201, first.text
         assert first.json()["external_qualification"] == "not_verified"
+        assert first.json()["allowed_actor_ids"] == [owner.actor_id]
         assert "hostname" not in first.text and "TEST_DBX_TOKEN" not in first.text
+        ungranted = {"Authorization": "Bearer ungranted"}
+        assert (await client.get(base + "/connections", headers=ungranted)).json() == []
+        assert (
+            await client.post(base + "/sources", headers=ungranted, json=body)
+        ).status_code == 403
+        denied = await client.post(
+            base + "/jobs",
+            headers={**ungranted, "Idempotency-Key": "ungranted-ingestion"},
+            json={"source_id": body["source_id"], "source_version": body["version"]},
+        )
+        assert denied.status_code == 400 and denied.json()["code"] == "SOURCE_REJECTED"
         assert (
             await client.post(base + "/sources", headers=headers, json=body)
         ).json() == first.json()

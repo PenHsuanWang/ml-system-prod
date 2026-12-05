@@ -243,7 +243,9 @@ def test_runtime_policy_is_preserved_in_both_profiles(spec, external, files):
         assert environment["ML_DATABRICKS_POLICY_CONFIG"].endswith("/databricks/access-policy.json")
 
 
-@pytest.mark.parametrize("fault", ["policy", "project", "passwords", "output", "discovery"])
+@pytest.mark.parametrize(
+    "fault", ["policy", "project", "passwords", "nested-output", "parent-output", "discovery"]
+)
 def test_hybrid_invalid_plan_creates_no_outputs(external, files, fault):
     from bootstrap.init_config import DISCOVERY_SECRET_PATH, HYBRID_PASSWORDS
 
@@ -252,7 +254,8 @@ def test_hybrid_invalid_plan_creates_no_outputs(external, files, fault):
         {key: f"local-pass-{index}" for index, key in enumerate(HYBRID_PASSWORDS)},
         ML_HYBRID_PROJECT="verified-project",
         ML_FRONTEND_PORT="18080",
-        ML_FRONTEND_CONTRACTS_ROOT=str(external.project / "var/contracts"),
+        ML_RUNTIME_ROOT=str(external.project / "var/hybrid"),
+        ML_FRONTEND_CONTRACTS_ROOT=str(external.project / "var/hybrid-contracts"),
         ML_EBM_QUALITY_POLICY_JSON=json.dumps(
             {
                 "policy_version": "test-hybrid",
@@ -270,8 +273,12 @@ def test_hybrid_invalid_plan_creates_no_outputs(external, files, fault):
         external.environment["ML_MONGO_LOOKUP_PASSWORD"] = external.environment[
             "ML_MONGO_APP_PASSWORD"
         ]
-    elif fault == "output":
-        external.environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(external.project / "var/datasets")
+    elif fault == "nested-output":
+        external.environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(
+            external.project / "var/hybrid/contracts"
+        )
+    elif fault == "parent-output":
+        external.environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(external.project / "var")
     else:
         external.discovery_connections = {
             "catalog": {

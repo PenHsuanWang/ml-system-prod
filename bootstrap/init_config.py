@@ -358,6 +358,13 @@ def hybrid_connections(spec: SetupSpec) -> None:
     spec.changed_private.update(connections)
 
 
+def hybrid_contract_root(value: str, runtime: Path) -> Path:
+    contracts = absolute_path(value)
+    if contracts.is_relative_to(runtime) or runtime.is_relative_to(contracts):
+        raise SetupError("Contract output must be outside shared runtime storage.")
+    return contracts
+
+
 def _hybrid_discovery(
     spec: SetupSpec, environment: dict[str, str], outputs: dict[Path, bytes]
 ) -> None:
@@ -486,23 +493,12 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
             DatabricksSourceApproval(
                 connections, templates, lambda: spec.source_policy
             ).connections(Actor("setup-validation", "setup-validation", frozenset()))
-            contracts = absolute_path(environment["ML_FRONTEND_CONTRACTS_ROOT"])
+            contracts = hybrid_contract_root(environment["ML_FRONTEND_CONTRACTS_ROOT"], runtime)
             roots = tuple(
                 runtime / name for name in ("datasets", "executions", "raw-snapshots", "artifacts")
             )
-            if (
-                contracts == runtime
-                or runtime.is_relative_to(contracts)
-                or contracts.is_relative_to(spec.private)
-                or spec.private.is_relative_to(contracts)
-                or any(
-                    contracts.is_relative_to(root) or root.is_relative_to(contracts)
-                    for root in roots
-                )
-            ):
-                raise SetupError(
-                    "Contract output must be separate from business storage and secrets."
-                )
+            if contracts.is_relative_to(spec.private) or spec.private.is_relative_to(contracts):
+                raise SetupError("Contract output must be separate from private configuration.")
             for path in (runtime, contracts):
                 if path.is_relative_to(spec.project) and not path.is_relative_to(
                     spec.project / "var"

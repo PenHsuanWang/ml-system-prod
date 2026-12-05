@@ -51,7 +51,7 @@ for the checkout and Web build. Also obtain the following site inputs:
 | Input | Key, generated file and validation |
 | --- | --- |
 | Checkout and private root | `--project-dir`, `--private-dir`. The default private root is `.local/ml-system/hybrid`. A custom in-repo path must be below `.local/ml-system`. Setup checks ownership, symlinks and Git ignores. |
-| Identity and storage | `ML_HYBRID_PROJECT`, `ML_RUNTIME_ROOT`, `ML_FRONTEND_CONTRACTS_ROOT`, `ML_FRONTEND_PORT` in `.env.ml.hybrid`. Defaults include a unique project name, `var/hybrid`, its `contracts` child and port 18080. UID/GID come from the setup user. In-repo runtime and contracts must be under `var/`. |
+| Identity and storage | `ML_HYBRID_PROJECT`, `ML_RUNTIME_ROOT`, `ML_FRONTEND_CONTRACTS_ROOT`, `ML_FRONTEND_PORT` in `.env.ml.hybrid`. Defaults include a unique project name, `var/hybrid`, the separate `var/hybrid-contracts` root and port 18080. UID/GID come from the setup user. In-repo runtime and contracts must be under `var/`. |
 | Release | `ML_RELEASE_IMAGE`, `ML_IMAGE_DIGEST`, `ML_CODE_REVISION` in `.env.ml.hybrid`. Setup verifies syntax and digest agreement. Each app container checks the embedded source identity. |
 | MLflow | `ML_EXTERNAL_MLFLOW_URI` and `ML_MLFLOW_CA_FILE` in `.env.ml.hybrid`. Required approved HTTPS URL and readable PEM. Artifact service must support the same-origin `mlflow-artifacts:/` proxy. Use independent writer and reader Basic or bearer credentials. Role JSON files project them only to Supervisor, Control and Operator as needed. |
 | Network | Optional `ML_EXTERNAL_HTTP_PROXY`, `ML_EXTERNAL_HTTPS_PROXY`, `ML_EXTERNAL_ALL_PROXY`, `ML_EXTERNAL_NO_PROXY` in `.env.ml.hybrid`. Only use approved unauthenticated proxies. Control bypasses the proxy for local Compose hosts and loopback. |
@@ -91,8 +91,15 @@ Verify the files are present without reading their contents into a shared log:
   databricks/{connections.json,sources.json,access-policy.json,oauth-secret when OAuth}
   discovery/{connections.json,policy.json,oauth-secret when enabled}
   operator-definitions/
-var/hybrid/{raw-snapshots,datasets,artifacts,executions,contracts}/
+var/hybrid/{raw-snapshots,datasets,artifacts,executions}/
+var/hybrid-contracts/
 ```
+
+Only contract-export mounts the contract parent read-write. Web builds from its `bundle`
+child. Existing installations with contracts nested in the app runtime can select the separate
+path on the next initialization, after reviewing the overwrite or backup decision. No existing
+bundle is moved or removed. Verify the new Compose model and export a fresh bundle there
+before rebuilding Web. Preserve the old path until the new build has been verified.
 
 Keep private files and backups at mode 0600 or 0400 and their private tree at 0700. Back up
 the original site CA and role files separately. Leave secrets in their files and avoid copying a
@@ -173,38 +180,7 @@ Control. The gateway shares Control's network namespace; health uses its own por
 Broker ACK ownership and Control's reconciliation lanes remain application responsibilities.
 Capture specific startup failures before addressing them. Do not skip a failed migration or reset a volume.
 
-## 6. Enroll accounts and sources
-
-In an interactive host terminal run the existing Operator container, using hidden password input.
-The command below demonstrates a restricted inference account. Repeat through the approved
-account enrollment process for a source manager, Data Scientist, reviewer and deployer with
-only their approved permissions. See the [ML operations runbook](../ml-runbook.md).
-
-```sh
-hybrid --profile ops run --rm --no-deps operator python manage.py create-admin \
-  --tenant-id '<approved-tenant>' --username '<approved-predictor>' --permission ml.predict
-hybrid --profile ops run --rm --no-deps operator python -m bootstrap.ingestion_cli templates
-```
-
-Verify the template identities and digests. After Web startup and first login below, read
-`/mgmt/api/v1/identity/me` with the authorized user's short-lived token to determine actual
-`user_id` values. Update the approved access policy and source drafts with those identities,
-keeping source data and credentials out of Git. Use the exact fixed table, Delta version,
-projection, predicates, extraction bounds and source version reviewed by the owner.
-Follow the [Databricks source schema and registration](../databricks-ingestion-runbook.md#啟用註冊與執行).
-
-```sh
-hybrid --profile ops run --rm --no-deps operator \
-  python -m bootstrap.ingestion_cli register-source \
-  --definition-path /run/ml/operator-definitions/approved-source.json \
-  --tenant-id '<approved-tenant>'
-```
-
-Run registration only after reviewing the real IDs and restrictions. Expect a receipt for the
-exact immutable definition. Repeat for each approved source needed by the selected EBM builder.
-Do not substitute an arbitrary catalog object for an approved source.
-
-## 7. Export contracts, build Web and log in
+## 6. Export contracts and start Web
 
 On the host from the same checkout, export the contracts after both backends report ready.
 The one-shot exporter uses internal origins and writes atomically to the `bundle` child of the
@@ -230,9 +206,183 @@ curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' "$web_url/mgmt/unknown
 ```
 
 Both health checks should report ready and the unknown path should return 404 JSON. Open the
-loopback Web URL in a browser and sign in with the enrolled operator or scientist.
+loopback Web URL in a browser. Enroll the role-separated accounts below before signing in.
 Gateway discovery and Management authority are independent. The loopback proxy retains
 the repository's request limits and forwards each API to its own upstream.
+
+## 7. Enroll accounts and governed sources
+
+### Bootstrap one tenant administrator
+
+Run the following in a trusted interactive host terminal. `create-admin` grants the built-in
+Identity administrator permissions plus every explicit `--permission`. Use it once for the
+separate enrollment administrator. Grant only the site-approved union needed for delegation.
+The command prompts for the administrator's password.
+
+```sh
+hybrid --profile ops run --rm --no-deps operator python manage.py create-admin \
+  --tenant-id '<approved-tenant>' --username '<approved-enrollment-admin>' \
+  --permission ml.source.manage --permission ml.ingest \
+  --permission ml.dataset.manage --permission ml.dataset.read --permission ml.train \
+  --permission ml.model.read --permission ml.model.approve \
+  --permission ml.deploy --permission ml.deployment.read --permission ml.predict
+```
+
+### Enroll each principal through Identity
+
+Use the existing C2/C3 workflow. Authenticate the administrator with
+`POST /mgmt/api/v1/identity/login` using `tenant_id`, `username` and `password`. Check
+`GET /mgmt/api/v1/identity/me` for the approved tenant, `identity.users.create` and all
+permissions to be delegated. Register each account with the administrator's Bearer session
+and `POST /mgmt/api/v1/identity/register`. The request has exactly `username`, `password`
+and an explicit `permissions` array. The tenant comes from the administrator's session.
+An omitted or null permission list grants the default member set.
+
+| Principal | Exact Identity permissions for this example |
+| --- | --- |
+| Source Manager | `ml.source.manage` |
+| Data Scientist | `ml.ingest`, `ml.dataset.manage`, `ml.dataset.read`, `ml.train`, `ml.model.read` |
+| Reviewer | `ml.model.read`, `ml.model.approve` |
+| Deployer | `ml.deploy`, `ml.deployment.read`, `ml.model.read` |
+| Predictor | `ml.predict` |
+
+Optional Catalog discovery requires a separately approved `ml.catalog.read` grant plus a
+discovery-policy grant for that actor. If needed, include it in the administrator's explicitly
+approved delegable permissions and in the selected discovery user's exact permission set.
+Keep the Predictor's permission set exactly `["ml.predict"]`.
+
+Use a trusted interactive HTTP client over loopback or the site's approved HTTPS origin.
+Enter unique 12–128 character passwords in hidden prompts. Keep Bearer tokens in memory,
+disable request/response tracing, and keep authentication material out of arguments, shell
+history, Git, and tickets. For example, obtain the Predictor password through that client and
+send this shape, substituting the password in the request without persisting the template:
+
+```json
+{
+  "username": "predictor",
+  "password": "<enter in the trusted client>",
+  "permissions": ["ml.predict"]
+}
+```
+
+Require 201 for each registration. Sign in separately as each new principal, use that
+principal's own session for `GET /mgmt/api/v1/identity/me`, and compare `tenant_id`,
+`username`, `user_id` and the exact permission set against the plan and 201 receipt.
+Record only the approved identities and permissions. Log administrator and probe sessions
+out via `POST /mgmt/api/v1/identity/logout` and discard their short-lived tokens.
+
+In an approved disposable tenant, verify the Predictor's negative permissions. With the
+Predictor's token, `GET /mgmt/api/v1/identity/users` must return 403. A well-formed
+`POST /mgmt/api/v1/training/jobs` with a valid training fixture and fresh `Idempotency-Key`
+must return 403. A well-formed `POST /mgmt/api/v1/deployments` with an approved fixture's
+`endpoint_id`, `model_binding_id` and `approval_id` must also return 403. A 401 or 422
+does not establish the authenticated permission boundary; verify the token and request first.
+Treat any unexpected write success as an authorization fault and halt the acceptance run.
+
+### Refresh approved policy and connection files
+
+Use the actual Identity `user_id` from the Source Manager's `/identity/me` for the extraction
+access policy's `manager_ids`. Use the scientists' verified IDs for the same tenant grant's
+`actor_ids`. An enabled Catalog has its own OAuth connection and discovery grant. Prepare the
+site-approved Catalog and extraction files together with their scope and change approval.
+
+Take a maintenance window for affected requests. Let active ingestion finish before refreshing
+extraction connections, templates, policy or OAuth credential files. Back up the old files
+privately. Write and validate replacement files in the same directory with owner-only modes,
+then atomically rename each into its configured host path. Individual file bind mounts can
+hold the previous inode after a rename, and some configuration is loaded at startup. Recreate
+the consumers so the new files are mounted and loaded.
+
+For extraction changes, recreate Management and Ingestion Worker:
+
+```sh
+hybrid up -d --no-deps --force-recreate --wait --wait-timeout 180 management &&
+hybrid up -d --no-deps --force-recreate --wait --wait-timeout 180 ingestion-worker &&
+hybrid restart frontend
+```
+
+For Catalog-only credential, connection or policy changes, recreate Management only, keeping
+the approved Catalog overlay in `hybrid`:
+
+```sh
+hybrid up -d --no-deps --force-recreate --wait --wait-timeout 180 management &&
+hybrid restart frontend
+```
+
+The frontend restart refreshes Nginx's Management upstream address. The next one-shot
+Operator invocation mounts the current files. Relay, Supervisor, Control, Gateway, Dataset
+Build and local storage services keep running. Use the migration and readiness checks in
+section 5 before using `--no-deps`. Require healthy affected containers and successful
+`/mgmt/health/ready` and `/gateway/health/ready` via Web. For nonsecret configuration files,
+compare host and in-container fingerprints without printing contents. To add or remove
+Catalog routes, export contracts again and rebuild Web after the new Management becomes ready.
+
+Verify the configured allow and deny boundaries through authenticated APIs. The manager must
+see the approved alias and successfully register or read the approved pinned source. An
+unlisted manager must be denied. Where Catalog is enabled, confirm the allowed actor sees
+the granted scope and an actor outside its policy cannot read that scope. Verify a permitted
+bounded extraction after the refresh, and reject a valid submission from an actor outside
+the source version's allowlist. Stop on a stale fingerprint, mismatch or unexpected access.
+
+### Register pinned sources as the Source Manager
+
+Authenticate the approved Source Manager. The Identity permission `ml.source.manage`
+maps to `ml:source:manage`, which is checked together with the approved tenant grant matching
+the current `user_id` in `manager_ids`. Catalog read permission alone does not grant source
+registration. Determine the authorized `connection_ref` with
+`GET /mgmt/api/v1/ingestion/connections`. The extraction principal has `ml.ingest` (effective
+scope `ml:ingest`) and its actual `user_id` must be in both the deployment policy's
+`actor_ids` and this source version's `allowed_actor_ids`.
+
+Submit the JSON with the Source Manager's Bearer session to
+`POST /mgmt/api/v1/ingestion/sources`. No Idempotency-Key is used for this operation. This
+synthetic shape lists every request field. Replace the table, fixed Delta version, typed
+projection, structured predicates and limits with their approved values:
+
+```json
+{
+  "source_id": "approved-fdc",
+  "version": "delta-42",
+  "adapter_type": "databricks-sql",
+  "connection_ref": "warehouse-main",
+  "table": ["approved_catalog", "approved_schema", "approved_fdc"],
+  "delta_version": 42,
+  "projection": [{"name": "lot_id", "type": "string"}],
+  "predicates": [{"column": "lot_id", "operator": "eq", "value": "lot-synthetic"}],
+  "limits": {
+    "max_bytes": 1048576,
+    "max_records": 1000,
+    "max_line_bytes": 4096,
+    "timeout_seconds": 30.0
+  },
+  "allowed_actor_ids": ["<actual-approved-scientist-user-id>"]
+}
+```
+
+The API accepts the exact authorized three-part table, nonnegative Delta history version,
+ordered typed projection, structured AND predicates and capped budgets. Supported predicate
+operators are `eq`, `ge`, `gt`, `le`, `lt` and `is_null`; a predicate applies to an
+approved column and uses a typed value (omit or null for `is_null`). Credentials, raw SQL,
+hostnames and caller-supplied tenant IDs stay out of this request. The reserved CLI actor
+`ingestion-operator` would need its own explicit grant in `manager_ids`; this workflow
+registers the source with the authenticated human manager.
+
+Require 201 and record the exact `source_id`, `version`, server-computed SHA-256
+`configuration_digest`, approved configuration, limits, actor IDs and `enabled` state.
+Re-read them through `GET /mgmt/api/v1/ingestion/sources/{source_id}/versions/{version}`.
+An equivalent replay can return the original 201 receipt; changing content at the same
+version returns 409. Create a new approved version for changes. The receipt has
+`external_qualification: "not_verified"`; verify warehouse/schema/Delta availability by real
+authorized execution.
+
+With a valid manager token that has `ml.source.manage` but is absent from the matching
+`manager_ids`, equivalent registration of the already-approved version must return 403.
+An ingest-capable account outside `allowed_actor_ids` must not be able to submit that version
+through `POST /mgmt/api/v1/ingestion/jobs` using `source_id`, `source_version` and a fresh
+`Idempotency-Key`. Expect HTTP 400 with `SOURCE_REJECTED` for the unapproved source grant.
+HTTP 403 is the missing `ml:ingest` permission case. Use approved test
+principals/resources for these probes. Follow the
+[Databricks source schema and registration guide](../databricks-ingestion-runbook.md#啟用註冊與執行).
 
 ## 8. Execute and record a governed EBM run
 

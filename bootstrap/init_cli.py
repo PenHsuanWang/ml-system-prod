@@ -32,6 +32,7 @@ from bootstrap.init_config import (
     credential,
     example_environment,
     https_uri,
+    hybrid_contract_root,
     jwt_secret,
     load_object,
     local_defaults,
@@ -429,17 +430,18 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             saved.get("ML_HYBRID_PROJECT") or "ml-hybrid-" + secrets.token_hex(4),
             validate=project_name,
         )
-        public["ML_FRONTEND_CONTRACTS_ROOT"] = str(
-            absolute_path(
-                prompt.ask(
-                    "Contract export parent directory",
-                    saved.get(
-                        "ML_FRONTEND_CONTRACTS_ROOT",
-                        str(Path(public["ML_RUNTIME_ROOT"]) / "contracts"),
-                    ),
-                    validate=absolute_path,
-                )
-            )
+        runtime = Path(public["ML_RUNTIME_ROOT"])
+        contract_root = saved.get("ML_FRONTEND_CONTRACTS_ROOT")
+        if contract_root:
+            try:
+                hybrid_contract_root(contract_root, runtime)
+            except SetupError:
+                print("Choose a separate contract directory. Existing bundles stay in place.")
+                contract_root = None
+        public["ML_FRONTEND_CONTRACTS_ROOT"] = prompt.ask(
+            "Contract export parent directory (outside shared runtime storage)",
+            contract_root or str(runtime.parent / (runtime.name + "-contracts")),
+            validate=lambda value: hybrid_contract_root(value, runtime),
         )
         for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
             key = "ML_EXTERNAL_" + proxy
