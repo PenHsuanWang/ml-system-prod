@@ -3939,8 +3939,8 @@
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
-      "bytes": 27394,
-      "sha256": "5eebc97693da183d51600c7236b73443054c88935634b4ff0cfb6b96c074ea8c"
+      "bytes": 27939,
+      "sha256": "7530ba1ac3f21cdf608d57b26e852949f22406695c0aaf897bb26f79e6351a59"
     },
     {
       "path": "tests/ml/k8s/__init__.py",
@@ -3969,8 +3969,8 @@
     },
     {
       "path": "tests/ml/serving_fixture.py",
-      "bytes": 5358,
-      "sha256": "8ed02c3c6ef75bcf5d26030faa5b4ec8dcc6f5a90a9b1aa0e07e7f8083102d8b"
+      "bytes": 6894,
+      "sha256": "4b0d439ac433fa45f17edceeaabe2fb88dd56d6e6793739a480a3b9eec9f9f19"
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
@@ -4049,8 +4049,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",
-      "bytes": 37656,
-      "sha256": "17b13c16ca60466155dcf7ebb57dc88dbfb8e76b2d61d8731203d653381b7741"
+      "bytes": 37869,
+      "sha256": "0a3b878f6f842aef62228ea2b2b7714b03c8a808151374eb98f9d1fde5e763f7"
     },
     {
       "path": "tests/ml/test_model_governance.py",
