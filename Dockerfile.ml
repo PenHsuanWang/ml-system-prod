@@ -5,6 +5,7 @@ COPY pyproject.toml README.md alembic.ini server.py worker.py manage.py ./
 COPY src ./src
 COPY bootstrap ./bootstrap
 COPY migrations ./migrations
+RUN install -d -m 0755 /app/deploy
 COPY --chmod=0644 deploy/identity-grants.sql deploy/ml-compose-migrate.sh deploy/ml-compose-runtime-grants.sql deploy/ml-compose-postgres.sh deploy/ml-compose-postgres.sql ./deploy/
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 # COPY preserves host modes. Package source must be readable by the non-root runtime.

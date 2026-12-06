@@ -40,6 +40,19 @@ jobs:
           docker build -f Dockerfile.mlflow -t ml-k8s-mlflow:ci .
           docker build -f Dockerfile.minio --target server -t ml-k8s-minio:ci .
           docker build -f Dockerfile.minio --target client -t ml-k8s-mc:ci .
+      - name: Measure disk and reclaim build cache on the disposable runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          docker_root=$(docker info --format '{{.DockerRootDir}}')
+          free_before=$(df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+          df -h . "$docker_root"
+          timeout 30s docker system df
+          timeout 120s docker builder prune --all --force
+          free_after=$(df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+          df -h . "$docker_root"
+          timeout 30s docker system df
+          echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after."
       - name: Start a disposable single-node cluster and load exact images
         run: |
           minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version=v1.37.2 --cpus=2 --memory=6144
@@ -47,7 +60,10 @@ jobs:
           for image in ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci ml-k8s-minio:ci ml-k8s-mc:ci postgres:17 rabbitmq:4.4-management redis:7 nginx:1.28-alpine; do
             echo "Loading $image"
             docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
-            minikube -p minikube image load "$image"
+            if ! minikube -p minikube image load "$image"; then
+              echo "::error title=Minikube image load failed::$image"
+              exit 1
+            fi
             echo "Loaded $image"
           done
       - name: Prepare private namespace and immutable manifest locks

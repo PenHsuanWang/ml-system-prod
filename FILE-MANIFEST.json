@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 5187,
-      "sha256": "208de1c388ca443c96abce7de24992db737ecd73569a380d75fb806aca2b9351"
+      "bytes": 6007,
+      "sha256": "f2263b7dcbf64115fa0dbff5c8cc51e1f90c96dc337ebf5fe0575b9350cf73a3"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
@@ -74,8 +74,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4921,
-      "sha256": "841a90554e1957347926862e89fe3568fbe14d2062499533c0af6b05fd8fd9d3"
+      "bytes": 4956,
+      "sha256": "e4301098ab8190dc618da950a0f02bc60ff498b3d0656c7f8ad37875becc23c4"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -2094,8 +2094,8 @@
     },
     {
       "path": "scripts/verify_deployment_image.py",
-      "bytes": 9432,
-      "sha256": "b09ded97cc08b85de72eea547cbfbb232ef31e369dd90a02d4b45fdbf2103a9b"
+      "bytes": 10838,
+      "sha256": "dc6d7ef681c96080489c973ee55ea6c8d825ce41fac535135556c9edb4ed40b8"
     },
     {
       "path": "scripts/verify_docker.py",
