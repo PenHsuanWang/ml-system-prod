@@ -65,9 +65,7 @@ def test_register_after_workers_start_publish_and_restart(runtime, tmp_path):
             if remaining <= 0:
                 break
             try:
-                response = client.get(
-                    "/api/v1/ingestion/connections", timeout=min(1.0, remaining)
-                )
+                response = client.get("/api/v1/ingestion/connections", timeout=min(1.0, remaining))
                 if response.status_code == 200 and process.poll() is None:
                     return
                 last_probe = f"HTTP {response.status_code}"
@@ -87,7 +85,9 @@ def test_register_after_workers_start_publish_and_restart(runtime, tmp_path):
             ("started server process", "server process started"),
             ("traceback (most recent call last)", "startup exception"),
         )
-        stage = next((label for marker, label in milestones if marker in output), "no startup milestone")
+        stage = next(
+            (label for marker, label in milestones if marker in output), "no startup milestone"
+        )
         raise AssertionError(
             f"Fixture API {reason} after {time.monotonic() - started:.2f}s "
             f"(startup: {stage}, last probe: {last_probe})"
