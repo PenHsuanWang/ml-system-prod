@@ -56,15 +56,42 @@ def test_register_after_workers_start_publish_and_restart(runtime, tmp_path):
         processes.append(process)
         return process
 
-    def wait_api(client):
-        for _ in range(100):
+    def wait_api(client, process, log_path):
+        started = time.monotonic()
+        deadline = started + 10
+        last_probe = "no request sent"
+        while process.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                if client.get("/api/v1/ingestion/connections").status_code == 200:
+                response = client.get(
+                    "/api/v1/ingestion/connections", timeout=min(1.0, remaining)
+                )
+                if response.status_code == 200 and process.poll() is None:
                     return
-            except httpx.TransportError:
-                pass
-            time.sleep(0.05)
-        raise AssertionError("Fixture API did not become ready")
+                last_probe = f"HTTP {response.status_code}"
+            except httpx.TransportError as error:
+                last_probe = type(error).__name__
+            time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+
+        exit_code = process.poll()
+        reason = "did not become ready" if exit_code is None else f"exited with status {exit_code}"
+        # Report only recognized startup milestones, never raw child output.
+        output = log_path.read_text(errors="replace").lower()
+        milestones = (
+            ("address already in use", "socket address already in use"),
+            ("application startup failed", "application startup failed"),
+            ("uvicorn running on", "listening"),
+            ("application startup complete", "application startup complete"),
+            ("started server process", "server process started"),
+            ("traceback (most recent call last)", "startup exception"),
+        )
+        stage = next((label for marker, label in milestones if marker in output), "no startup milestone")
+        raise AssertionError(
+            f"Fixture API {reason} after {time.monotonic() - started:.2f}s "
+            f"(startup: {stage}, last probe: {last_probe})"
+        )
 
     token = jwt.encode(
         {
@@ -88,7 +115,7 @@ def test_register_after_workers_start_publish_and_restart(runtime, tmp_path):
             headers={"Authorization": "Bearer " + token},
             timeout=10,
         ) as client:
-            wait_api(client)
+            wait_api(client, api, Path(logs[-1].name))
             original_files = {
                 path: path.read_bytes()
                 for path in (settings.databricks_connections_file, settings.databricks_policy_file)
@@ -189,7 +216,7 @@ def test_register_after_workers_start_publish_and_restart(runtime, tmp_path):
             api.terminate()
             api.wait(timeout=10)
             api = start("api")
-            wait_api(client)
+            wait_api(client, api, Path(logs[-1].name))
             metadata = client.get("/api/v1/ingestion/sources/trace-second/versions/v1")
             assert metadata.json() == sources["trace-second"]
             ingest("trace-second", "worker-a", "after-all-processes-restart")

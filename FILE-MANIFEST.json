@@ -3764,8 +3764,8 @@
     },
     {
       "path": "tests/ml/ingestion/runtime_source_fixture.py",
-      "bytes": 3189,
-      "sha256": "24405f9d416906568c284d123a8e0019592deedf316cba1129aeaefff5647efc"
+      "bytes": 3253,
+      "sha256": "50f389b83fda475d2fab3445bc73eec710e7beacde159db8139b6ce13c980cf4"
     },
     {
       "path": "tests/ml/ingestion/test_adapter_contracts.py",
@@ -3884,8 +3884,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_runtime_source_processes.py",
-      "bytes": 10313,
-      "sha256": "df6d4152aaae3736065993f85bd4e857cb9b6e33e960140ee14bb18cd7aefcea"
+      "bytes": 11812,
+      "sha256": "d6559888a7e4c311a4cdab3e1cacc1a162d2d0315a6cd1b310766eb0ed5631c1"
     },
     {
       "path": "tests/ml/ingestion/test_service.py",

@@ -77,7 +77,13 @@ def main():
     app.include_router(jobs_router, prefix="/api/v1/ingestion")
     app.include_router(source_router, prefix="/api/v1/ingestion")
     install_errors(app)
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ["FIXTURE_PORT"]), log_level="error")
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=int(os.environ["FIXTURE_PORT"]),
+        log_level="info",
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":
