@@ -16,7 +16,7 @@ COPY server.py worker.py manage.py ./
 # the immutable runtime image (including their unused vendored dependencies).
 RUN python -m pip install --require-hashes -r requirements-build.lock \
     && python -m pip install --require-hashes -r requirements-runtime.lock \
-    && python -m pip install --no-deps --no-build-isolation . \
+    && python -m pip install --no-deps --no-build-isolation '.[mongo]' \
     && python -m pip check \
     && python -m pip uninstall --yes pip \
     && python -c "import importlib.util, pathlib, shutil, sysconfig; shutil.rmtree(pathlib.Path(sysconfig.get_path('stdlib')) / 'ensurepip'); assert importlib.util.find_spec('pip') is None; assert importlib.util.find_spec('ensurepip') is None"

@@ -38,7 +38,14 @@ jobs:
       - name: Build and inspect the independent contract exporter image
         run: |
           docker build --target contract-export -f Dockerfile.ml -t ml-contract-export-ci:test .
-          docker run --rm --network none ml-contract-export-ci:test python -c 'import os; import scripts.export_prefixed_compose_contracts; assert os.geteuid() != 0 and os.access("/app/scripts", os.X_OK)'
+          docker run --rm --network none ml-contract-export-ci:test python -c '
+          import os
+          from importlib.util import find_spec
+          import scripts.export_prefixed_compose_contracts
+          import bootstrap.ml_api, bootstrap.ml_gateway, bootstrap.ml_serving
+          import bootstrap.dataset_build_worker, manage
+          assert os.geteuid() != 0 and os.access("/app/scripts", os.X_OK)
+          assert find_spec("pymongo") is None and find_spec("bson") is None'
           docker run --rm --network none ml-contract-export-ci:test python -m scripts.export_prefixed_compose_contracts --help
       - name: Verify Compose export and private Kubernetes bundle publication (test-double-backed)
         run: |

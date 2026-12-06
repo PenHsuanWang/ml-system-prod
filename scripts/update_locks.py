@@ -52,6 +52,7 @@ def compile_locks(upgrade: bool) -> None:
         ["--output-file=requirements-build.lock", "requirements-build.in"],
         [
             "--output-file=requirements-runtime.lock",
+            "--extra=mongo",
             *retention,
             "pyproject.toml",
             "requirements-installer.in",
@@ -59,6 +60,7 @@ def compile_locks(upgrade: bool) -> None:
         [
             "--output-file=requirements-dev.lock",
             "--extra=dev",
+            "--extra=mongo",
             "--constraint=requirements-build.lock",
             *retention,
             "pyproject.toml",

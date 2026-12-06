@@ -1,6 +1,7 @@
 """Disposable SQL Identity and the real TCP Gateway shared by Serving qualifications."""
 
 import asyncio
+import json
 import os
 import secrets
 import socket
@@ -43,6 +44,46 @@ def disposable_sql_urls(*, required=False):
             pytest.fail(message)
         pytest.skip(message)
     return writer, reader, serving
+
+
+def local_control_environment(environment: dict[str, str], serving_reader: str) -> dict[str, str]:
+    control = {
+        **environment,
+        "ML_DEPLOYMENT_ROLE": "control",
+        "ML_SERVING_BACKEND": "local",
+        "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL": serving_reader,
+    }
+    for key in (
+        "APP_IDENTITY_DATABASE_URL",
+        "ML_TEST_WRITER_IDENTITY_DATABASE_URL",
+        "ML_TEST_GATEWAY_IDENTITY_DATABASE_URL",
+        "ML_TEST_SERVING_IDENTITY_DATABASE_URL",
+        "ML_TEST_BUILDER_IDENTITY_DATABASE_URL",
+    ):
+        control.pop(key, None)
+    return control
+
+
+def control_exit_message(returncode: int | None, stderr: bytes) -> str:
+    message = f"Local Control exited with status {returncode}"
+    for line in reversed(stderr.splitlines()):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("event") != "runtime.command.failed":
+            continue
+        if record.get("error_code") == "INVALID_RUNTIME_CONFIGURATION":
+            for key in (
+                "APP_IDENTITY_DATABASE_URL",
+                "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL",
+                "ML_DEPLOYMENT_ROLE",
+                "ML_SERVING_BACKEND",
+            ):
+                if record.get("message") == f"Invalid runtime setting {key}":
+                    return f"{message}: INVALID_RUNTIME_CONFIGURATION ({key})"
+            return f"{message}: INVALID_RUNTIME_CONFIGURATION"
+    return message
 
 
 @contextmanager

@@ -47,9 +47,15 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
 
     url = require_tracking_server()
     from bootstrap.ml_wiring import build_components
-    from tests.ml.serving_fixture import disposable_sql_urls
+    from tests.ml.serving_fixture import (
+        control_exit_message,
+        disposable_sql_urls,
+        local_control_environment,
+    )
 
-    disposable_sql_urls(required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1")
+    _, _, serving_reader = disposable_sql_urls(
+        required=os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1"
+    )
     settings = replace(components.settings, tracker_backend="mlflow", tracking_uri=url)
     runtime = build_components(settings)
     supervisor = runtime.supervisor()
@@ -168,12 +174,12 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
         started = time.monotonic()
         child = subprocess.run(
             [sys.executable, "-m", "bootstrap.ml_cli", "control", "--once"],
-            env=state,
+            env=local_control_environment(state, serving_reader),
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             timeout=50,
         )
-        assert child.returncode == 0
+        assert child.returncode == 0, control_exit_message(child.returncode, child.stderr)
         assert remote.get_run(binding.run_id).info.status == "FINISHED"
         with runtime.database.transaction() as connection:
             assert row(connection, job.attempt_id, "FINISH")["state"] == "DONE"

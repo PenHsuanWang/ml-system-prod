@@ -65,7 +65,7 @@ python -m bootstrap.prediction_contract_cli \
 }
 ```
 
-The CLI resolves the token through current Mongo Identity sessions. It derives tenant/actor from
+The CLI resolves the token through the scoped PostgreSQL Identity session view. It derives tenant/actor from
 that session, verifies the exact model bundle/member hashes and approved runtime/golden contract,
 then stores allowlisted technical metadata and the reviewed description atomically. Reviewer
 text is bounded plain text and must be appropriate for public prediction clients. Technical

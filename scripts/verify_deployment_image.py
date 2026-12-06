@@ -54,6 +54,50 @@ def main() -> None:
     )
     if os.getuid() == 0:
         raise SystemExit("Run image entrypoint qualification as a non-root operator")
+    migration_permissions = {
+        user: json.loads(
+            docker(
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                *options,
+                "--entrypoint",
+                "python",
+                args.image,
+                "-c",
+                """
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+directory = Path('/app/deploy')
+directory_mode = stat.S_IMODE(directory.stat().st_mode)
+assert os.geteuid() != 0
+assert directory_mode == 0o755 and os.access(directory, os.X_OK)
+files = {}
+for name in ('ml-compose-migrate.sh', 'identity-grants.sql', 'ml-compose-runtime-grants.sql'):
+    path = directory / name
+    mode = path.stat().st_mode
+    assert stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o644
+    with path.open('rb') as script:
+        assert script.read(1), name
+    files[name] = format(stat.S_IMODE(mode), '04o')
+subprocess.run(['sh', '-n', str(directory / 'ml-compose-migrate.sh')], check=True)
+print(json.dumps({
+    'uid': os.geteuid(), 'gid': os.getegid(),
+    'directory': format(directory_mode, '04o'), 'files': files,
+}))
+""",
+            )
+        )
+        for user, options in (
+            ("image_default", ()),
+            ("compose_runtime", ("--user", f"{os.getuid()}:{os.getgid()}")),
+        )
+    }
     with tempfile.TemporaryDirectory(prefix="deployment-image-smoke-") as temporary:
         root = Path(temporary)
         configuration = root / "migrate.json"
@@ -229,6 +273,7 @@ print("NON_ROOT_ROLE_STORAGE_PASSED")
         "status": "UNIFIED_IMAGE_SMOKE_PASSED",
         "packages": packages,
         "entrypoint": output,
+        "non_root_migration_permissions": migration_permissions,
         "revision_mismatch_rejected": True,
         "unsafe_private_mode_rejected": True,
         "unwritable_execution_root_rejected": True,

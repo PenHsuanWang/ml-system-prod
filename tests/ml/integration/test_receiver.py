@@ -193,6 +193,11 @@ async def test_real_deferred_finalization_allows_next_fit_and_replays_exact_comm
     from src.application.training.outbox import OutboxRelay
     from src.infrastructure.persistence.ml_database import attempts, outbox
     from src.infrastructure.persistence.tracking_operations import row
+    from tests.ml.serving_fixture import (
+        control_exit_message,
+        disposable_sql_urls,
+        local_control_environment,
+    )
 
     broker_url = os.getenv("ML_TEST_AMQP_URL")
     redis_url = os.getenv("ML_TEST_REDIS_URL")
@@ -201,6 +206,7 @@ async def test_real_deferred_finalization_allows_next_fit_and_replays_exact_comm
         if os.getenv("ML_REQUIRE_TRACKING_RECOVERY") == "1":
             pytest.fail("Required delivery liveness needs disposable RabbitMQ, Redis and MLflow")
         pytest.skip("Disposable RabbitMQ, Redis and MLflow are required")
+    _, _, serving_reader = disposable_sql_urls(required=True)
     dlq_fixture = os.getenv("ML_TEST_DEAD_LETTER_AMQP_URL")
     if dlq_fixture:
         # This vhost is empty and reserved for this qualification. Normal tests use the main fixture.
@@ -250,6 +256,7 @@ MLflowTransport.call = call
         "TEST_ATTEMPT": a.attempt_id,
         "TEST_FAULT": str(fault),
     }
+    control_environment = local_control_environment(configuration, serving_reader)
 
     async def until(condition, seconds=70):
         deadline = time.monotonic() + seconds
@@ -384,13 +391,15 @@ main()
         )
         recovery = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "liveness_control", "control",
-            env={**configuration, "ML_DEPLOYMENT_ROLE": "control",
-                 "TEST_RECOVERY_LOOKUP": str(on_lookup)},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={**control_environment, "TEST_RECOVERY_LOOKUP": str(on_lookup)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
+        recovery_output = asyncio.create_task(recovery.communicate())
         try:
             async def observing():
-                assert recovery.returncode is None
+                assert recovery.returncode is None, control_exit_message(
+                    recovery.returncode, (await recovery_output)[1]
+                )
                 return on_lookup.exists()
 
             await until(observing, seconds=25)
@@ -405,8 +414,8 @@ main()
         finally:
             if recovery.returncode is None:
                 recovery.kill()
-                await asyncio.wait_for(recovery.wait(), 8)
-        assert recovery.returncode == -9
+            _, stderr = await asyncio.wait_for(recovery_output, 8)
+        assert recovery.returncode == -9, control_exit_message(recovery.returncode, stderr)
         with components.database.transaction() as connection:
             current = connection.execute(select(attempts).where(
                 attempts.c.id == a.attempt_id
@@ -427,10 +436,11 @@ main()
         ):
             control = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "bootstrap.ml_cli", "control", "--once",
-                env={**configuration, "ML_DEPLOYMENT_ROLE": "control"},
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=control_environment,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             )
-            assert await asyncio.wait_for(control.wait(), 30) == 0
+            _, stderr = await asyncio.wait_for(control.communicate(), 30)
+            assert control.returncode == 0, control_exit_message(control.returncode, stderr)
             await asyncio.sleep(0.25)
         recovered_at = time.monotonic()
         completed = components.training.get(a.job_id)

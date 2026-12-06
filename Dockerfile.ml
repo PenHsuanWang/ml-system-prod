@@ -5,6 +5,7 @@ COPY pyproject.toml README.md alembic.ini server.py worker.py manage.py ./
 COPY src ./src
 COPY bootstrap ./bootstrap
 COPY migrations ./migrations
+RUN install -d -m 0755 /app/deploy
 COPY --chmod=0644 deploy/identity-grants.sql deploy/ml-compose-migrate.sh deploy/ml-compose-runtime-grants.sql deploy/ml-compose-postgres.sh deploy/ml-compose-postgres.sql ./deploy/
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
 # COPY preserves host modes. Package source must be readable by the non-root runtime.
@@ -52,7 +53,7 @@ COPY --chmod=0644 .github/workflows/k8s-acceptance.yml ./.github/workflows/k8s-a
 COPY .gitignore .env.ml.production.example compose.ml*.yaml ./
 # COPY --chmod can also set the mode on newly created parent directories.
 RUN chmod 0755 .github .github/workflows \
-    && pip install --no-cache-dir '.[dev,training,ebm,observability]'
+    && pip install --no-cache-dir '.[dev,mongo,training,ebm,observability]'
 USER mlapp
 CMD ["python", "scripts/verify_ml_acceptance.py", "--require-stack", "--output-dir", "/app/var/acceptance"]
 

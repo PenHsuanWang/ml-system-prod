@@ -11,7 +11,7 @@ dependencies = [
   "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.8,<3",
   "pydantic-settings>=2.6,<3", "httpx>=0.27,<1", "SQLAlchemy>=2.0.44,<2.1",
   "alembic>=1.17,<2", "psycopg[binary]>=3.2,<4", "PyJWT[crypto]>=2.10,<3",
-  "pymongo>=4.13,<5", "pwdlib[argon2]>=0.2,<1", "redis>=5,<9",
+  "pwdlib[argon2]>=0.2,<1", "redis>=5,<9",
   "taskiq>=0.12.6,<0.13", "taskiq-aio-pika>=0.6.1,<0.7",
   "aio-pika>=9.5,<10",
   "opentelemetry-api>=1.28,<2",
@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mongo = ["pymongo>=4.13,<5"]
 training = ["torch>=2.6,<3", "numpy>=1.26,<3", "mlflow>=3.6,<4"]
 serving = ["torch>=2.6,<3", "numpy>=1.26,<3", "mlflow>=3.6,<4"]
 ebm = ["torch>=2.6,<3", "numpy>=1.26,<3", "scipy>=1.13,<2"]

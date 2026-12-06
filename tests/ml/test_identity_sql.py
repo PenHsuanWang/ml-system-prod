@@ -843,10 +843,12 @@ async def test_postgres_role_timeouts_connection_loss_and_recovery(postgres, cap
         admin.dispose()
 
 
+@pytest.mark.parametrize("mongo_configured", [False, True])
 async def test_postgres_runtime_management_gateway_and_operator_without_mongo(
     postgres,
     monkeypatch,
     tmp_path,
+    mongo_configured,
 ):
     from fastapi.testclient import TestClient
 
@@ -874,8 +876,12 @@ async def test_postgres_runtime_management_gateway_and_operator_without_mongo(
     monkeypatch.setenv("APP_IDENTITY_ENABLED", "true")
     monkeypatch.setenv("APP_TASK_BACKEND", "disabled")
     monkeypatch.setenv("APP_JWT_SECRET", SECRET)
-    monkeypatch.setenv("APP_MONGO_ENABLED", "true")
-    monkeypatch.setenv("APP_MONGO_URI", "mongodb://127.0.0.1:1")
+    if mongo_configured:
+        monkeypatch.setenv("APP_MONGO_ENABLED", "true")
+        monkeypatch.setenv("APP_MONGO_URI", "mongodb://127.0.0.1:1")
+    else:
+        monkeypatch.delenv("APP_MONGO_ENABLED", raising=False)
+        monkeypatch.delenv("APP_MONGO_URI", raising=False)
     monkeypatch.setenv(
         "ML_DATABASE_URL", postgres.logins["control"].render_as_string(hide_password=False)
     )

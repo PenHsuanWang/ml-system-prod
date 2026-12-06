@@ -13,9 +13,7 @@ from bootstrap.identity import build_identity_services
 from bootstrap.ml_identity import identity_sql
 from src.domain.identity.errors import IdentityError
 from src.domain.identity.ports import IdentityRepository
-from src.infrastructure.persistence.identity import MongoIdentityRepository
 from src.infrastructure.persistence.identity_sql import SQLIdentityRepository
-from src.infrastructure.persistence.mongo import MongoResource
 from src.services.concurrency import BoundedThreadExecutor
 
 
@@ -38,6 +36,9 @@ async def create_admin(
         else:
             if os.environ.get("ML_RUNTIME_ROLE") or os.environ.get("ML_DEPLOYMENT_ROLE"):
                 raise ValueError("ML Operator requires APP_IDENTITY_DATABASE_URL")
+            from src.infrastructure.persistence.identity import MongoIdentityRepository
+            from src.infrastructure.persistence.mongo import MongoResource
+
             mongo = MongoResource(settings)
             stack.push_async_callback(mongo.aclose)
             await mongo.start()

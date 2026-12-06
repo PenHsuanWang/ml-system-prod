@@ -19,7 +19,7 @@ docker compose version
 Runner 本身使用 Python 標準函式庫；專案支援 Python 3.11 以上。完整驗證需在已安裝開發依賴的 Python 環境執行，因為 `--host-tests` 會使用同一個 Python 執行 pytest：
 
 ```bash
-python -m pip install -c requirements.lock -e '.[dev]'
+python -m pip install -c requirements.lock -e '.[dev,mongo]'
 python scripts/verify_docker.py --host-tests
 ```
 

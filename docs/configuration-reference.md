@@ -107,8 +107,9 @@ The Gateway keeps its configured ASGI root path for its own docs and prediction 
 | 鍵／常數 | 現行值／來源 |
 | --- | --- |
 | `ML_REDIS_URL` | Worker Python 預設 `redis://localhost:6379/0`；production private file；僅 technical ACK snapshot |
-| `APP_MONGO_URI`、`APP_JWT_SECRET` | Gateway／Serving 必須提供；production private file；JWT secret 至少 32 bytes；授權仍查 current sessions／users |
-| `APP_MONGO_DATABASE`、`APP_JWT_ISSUER`、`APP_JWT_AUDIENCE` | Gateway／Serving 預設 `backend`、`backend`、`backend-api`；須與 Identity 相符 |
+| `APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | ML Gateway／Serving 各自使用受限 PostgreSQL session view 登入；production private file；JWT secret 至少 32 bytes。各角色見 [切換手冊](deployment/postgresql-identity-cutover.md#runtime-credential-inventory) |
+| `APP_JWT_ISSUER`、`APP_JWT_AUDIENCE` | 預設 `backend`、`backend-api`；須與 Identity 相符 |
+| `APP_MONGO_URI`、`APP_MONGO_DATABASE` | 僅通用 MongoDB 功能使用，須安裝 `mongo` extra；預設資料庫 `backend` |
 | `ML_DEPLOYMENT_SPEC_PATH`、`ML_DEPLOYMENT_SPEC_DIGEST` | Controller 提供，Serving 啟動必需；不是 client 可指定的模型位置 |
 | `ML_SERVING_EXECUTION_DIRECTORY`、`ML_SERVING_POD_UID` | 分別由 local executor／K8s Downward API 提供實體身份 |
 | `ML_WAIT_FOR_SCHEMA` | K8s init 在值為 `true` 時最長等待 240 秒、每 2 秒查 schema；migrate／Serving 不使用此等待來建立資料表 |

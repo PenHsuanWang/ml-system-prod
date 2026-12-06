@@ -857,7 +857,7 @@ async def submit_item_read(
 
 先完成①～⑧並建立 `tests/test_items.py`。只需要同步 HTTP 時跳過⑨；需要背景讀取時，⑨列為「完整替換」的檔案使用該版本，schemas 則依指示追加，不要同時保留兩套 router 或 bootstrap。
 
-1. 從專案根目錄啟用 `.venv`，依 [README](../README.md) 安裝 `.[dev]` 的鎖定依賴。此範例不新增第三方套件。
+1. 從專案根目錄啟用 `.venv`，用 `python -m pip install -c requirements.lock -e '.[dev,mongo]'` 安裝此範例的開發與 MongoDB 依賴。
 2. 若尚無 `.env`，複製 `.env.example`；依 README 產生獨立的 JWT secret 與 MongoDB 密碼。不要覆寫既有 `.env`。在自己的 `.env` 加入 `ITEMS_ENABLED=true`；採用⑨時再設定 `APP_EXPOSE_JOB_API=true`。
 3. Compose **不會自動把 `.env` 中所有能力設定傳進容器**。建立範例專用的 `compose.items.yaml`，將開關明確傳給 API 與 worker：
 

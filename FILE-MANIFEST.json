@@ -29,13 +29,13 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 22833,
-      "sha256": "e4c45b21462e3a7956226bc5859c8172b57e089a661555b960335b20af72691f"
+      "bytes": 23119,
+      "sha256": "5b9cef7c12e6eedd5c27dd4b787ef6f0ea596a29d96783a819c9f64dc46b7fee"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 5187,
-      "sha256": "208de1c388ca443c96abce7de24992db737ecd73569a380d75fb806aca2b9351"
+      "bytes": 6007,
+      "sha256": "f2263b7dcbf64115fa0dbff5c8cc51e1f90c96dc337ebf5fe0575b9350cf73a3"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 24494,
-      "sha256": "b35b233eec970603962a682c560e1cd5161ce67bf4b95b625b04ad3e282f81f0"
+      "bytes": 24500,
+      "sha256": "5bfbf1bcefeee198317dbe617018da4580a778b36b7054887c95836262f43f33"
     },
     {
       "path": ".gitignore",
@@ -64,8 +64,8 @@
     },
     {
       "path": "Dockerfile",
-      "bytes": 1208,
-      "sha256": "3f2a38f40e5c319c9db7d916ab7c16426d410ce51de0945a36dbe6610c9ffde9"
+      "bytes": 1217,
+      "sha256": "100b17a42282785ee9584cc3140b732a951d500581b307ed9372918670f9b3fa"
     },
     {
       "path": "Dockerfile.minio",
@@ -74,8 +74,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4915,
-      "sha256": "c3b9dc0a1ff315ad14082fa07f7944d96882bd74a4fbfec79fe9f04d5d951744"
+      "bytes": 4956,
+      "sha256": "e4301098ab8190dc618da950a0f02bc60ff498b3d0656c7f8ad37875becc23c4"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -84,8 +84,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 15595,
-      "sha256": "49e3bb789dd284ff081915c3bfb9a42349d639162e6709f41e1bc1deb63bf263"
+      "bytes": 15952,
+      "sha256": "5f127fcc6f05077a057550667e8788819d8eb62a156c77e12924033f063e2be3"
     },
     {
       "path": "alembic.ini",
@@ -154,8 +154,8 @@
     },
     {
       "path": "bootstrap/identity.py",
-      "bytes": 3597,
-      "sha256": "3f62d19dbb871e77d888b02bc6d21258b5c801c77677a16bf165f3f5e24d6ee4"
+      "bytes": 3622,
+      "sha256": "eedd13bd4f2f58536a4ebb9372fa05f53ab0cce1d0363c994df7c3ecd6b180ef"
     },
     {
       "path": "bootstrap/ingestion_cli.py",
@@ -503,11 +503,6 @@
       "sha256": "64f925d02e7422d1c2ecebd86129646f6ee43c1ca0256fb31ec57e7a05816a4a"
     },
     {
-      "path": "deploy/k8s/infrastructure/minikube/mongodb.yaml",
-      "bytes": 1898,
-      "sha256": "850a620899010775adcec83131b9183b5fd360f1a75316e94fb1f2540689dbac"
-    },
-    {
       "path": "deploy/k8s/infrastructure/minikube/postgres.yaml",
       "bytes": 2421,
       "sha256": "9e39e41a3f58ac0c5a9e898616786de0fc760fd18e60eda867110f37ce5269f9"
@@ -521,11 +516,6 @@
       "path": "deploy/k8s/infrastructure/minikube/redis.yaml",
       "bytes": 1853,
       "sha256": "dfc0bfadf51ba21f189e94034c880dd5cd25bcf9477b77782f6bb1c037784e61"
-    },
-    {
-      "path": "deploy/k8s/overlays/minikube-acceptance/dataset-build-identity.yaml",
-      "bytes": 424,
-      "sha256": "d83257cd00fd7eb578ae906bb0d5b69d0fdb850585a334f8ec1eefc5ed2b2901"
     },
     {
       "path": "deploy/k8s/overlays/minikube-acceptance/kustomization.yaml",
@@ -674,8 +664,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 24990,
-      "sha256": "4cd1605990043607d9a7682e0b0e4a9364542388973273095168da849268cea5"
+      "bytes": 25181,
+      "sha256": "24ac19bc8eb42ecf25ff59620bc30fda8e89e8c2afc310a4e459913c9d9589ea"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -699,8 +689,8 @@
     },
     {
       "path": "docs/deployment/enterprise-release-qualification.md",
-      "bytes": 14053,
-      "sha256": "a4b1db163521c9e3aa6e77525bad1812bf21f213c0637a2d8001089c2831e506"
+      "bytes": 14160,
+      "sha256": "4622688480b8d55a064359e51dc05c0c426e80102f4469dbe683be32c85410ce"
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
@@ -769,8 +759,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
-      "bytes": 10584,
-      "sha256": "d648f524e62ab4520aa5b634564aea7d21e264a766d5fe73abd1553cce4ad0ba"
+      "bytes": 10722,
+      "sha256": "121fc5928946d74bfa1482b7222a5f65601640e1147c6c876dd6b84fa6829072"
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
@@ -779,13 +769,13 @@
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
-      "bytes": 14588,
-      "sha256": "805dc104cd5646130bf1812a71002f75f71a999c134a23f64b08712b2ca2f5ed"
+      "bytes": 15031,
+      "sha256": "d0309316a175f43e99c48df3cf743a5906e01a2ca353bc7b707f038cfdb1fa20"
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 60046,
-      "sha256": "7684eb625b01bf7fafefa0efad274c1237b1c6feac10f2593c52ab839330361f"
+      "bytes": 60061,
+      "sha256": "b43cc5debb6470ac287c5ebc524535324b5b0274523224c00f1c18ab3a2abf6c"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -869,8 +859,8 @@
     },
     {
       "path": "docs/docker-validation.md",
-      "bytes": 8799,
-      "sha256": "65e03251685a265c661151fa1c05d41e411a7ae3b787c94ae7f2735862dc357b"
+      "bytes": 8805,
+      "sha256": "fe909c6f375b9eec3d121d4ac681964d98e94c14d94915392cb9a85c40245f55"
     },
     {
       "path": "docs/ebm-public-api-acceptance.md",
@@ -969,8 +959,8 @@
     },
     {
       "path": "docs/prediction-contract.md",
-      "bytes": 9327,
-      "sha256": "d41dd93d3d4ac0c8394cd9ee57ebfb273772a2c1f6ab7a373ce2d0597c42e213"
+      "bytes": 9339,
+      "sha256": "7681a9946d645c64df16e51c2aa5a4592fea949184d0f79db5647569b046c2b9"
     },
     {
       "path": "docs/pytorch-ml-system-hld.md",
@@ -994,8 +984,8 @@
     },
     {
       "path": "docs/serving-runtime-recovery.md",
-      "bytes": 12232,
-      "sha256": "3b5d06ae65e70f99719683463dde31759a9d91509ae9da35e4711b54b08a0557"
+      "bytes": 12288,
+      "sha256": "838ae5ac4eb6608cbb892c074dca8eae4142e2fffcaa2941603fb3e5357f3091"
     },
     {
       "path": "docs/software-design.md",
@@ -1789,8 +1779,8 @@
     },
     {
       "path": "manage.py",
-      "bytes": 3769,
-      "sha256": "cf82a132979be83635fad9b99e2c66d9e9dc763a3df5b40294203196ba50cfe1"
+      "bytes": 3794,
+      "sha256": "c57cf5ae5a33b1cef79080af240a911ca34a7cb3a48988197e594d51b797e373"
     },
     {
       "path": "migrations/__init__.py",
@@ -1869,8 +1859,8 @@
     },
     {
       "path": "pyproject.toml",
-      "bytes": 2229,
-      "sha256": "f5e8f2c9b9ae60ff758b5acbffa85d65e7625d6e00fe58b52ecf5662bcbce67d"
+      "bytes": 2238,
+      "sha256": "0f1bc29c2bd91392aabc001da9749a7646527aa56acf25861d82e96196c976e9"
     },
     {
       "path": "requirements-build.in",
@@ -1884,8 +1874,8 @@
     },
     {
       "path": "requirements-dev.lock",
-      "bytes": 224770,
-      "sha256": "acca84088cfe7dc6622eb6e4f208736eb330d3a6b9c4841ac21d364713b8118f"
+      "bytes": 163802,
+      "sha256": "2aef6205846fae99d4d3f3084f5148ccaf6afe7985de86144ef73e41076dfb5c"
     },
     {
       "path": "requirements-installer.in",
@@ -1894,13 +1884,13 @@
     },
     {
       "path": "requirements-runtime.lock",
-      "bytes": 140557,
-      "sha256": "d865033b66e462d62077f1fef93fcfe52c47e12ab6860b2371395fd35f4e60a3"
+      "bytes": 139269,
+      "sha256": "62dc3d4c3e072304804843042ad99a000b20337a13af0a7fd55c37a58132345f"
     },
     {
       "path": "requirements.lock",
-      "bytes": 2310,
-      "sha256": "0a29501d739aed94c1fa34afe76153873d8d92b8594e61c8b1dc23f8f3310710"
+      "bytes": 1340,
+      "sha256": "633e5280b368d372496ed1be6db2942506f9a6a5f7a56309ef203e4a90a2e959"
     },
     {
       "path": "scripts/__init__.py",
@@ -1998,24 +1988,19 @@
       "sha256": "cb5fe133ee5925692f2f5a8ad255b530272548fa039c7f751e2dbaf8fd2ee7cf"
     },
     {
-      "path": "scripts/fixtures/hybrid-identity.js",
-      "bytes": 665,
-      "sha256": "31fdaa9ef29958b48a5b9007d3fd946633d47f79f8e135d094dff93652d21af7"
-    },
-    {
       "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
       "bytes": 532,
       "sha256": "604931f7a74758ee5565c696f415c5cecbe7d6fa4fcc8e150bba8841f657694b"
     },
     {
       "path": "scripts/fixtures/serving-recovery/README.md",
-      "bytes": 3569,
-      "sha256": "2ea8f0d6c913892b2c21bd9cd16e659af90cd39932cfe8078c49474a5a3689cc"
+      "bytes": 2972,
+      "sha256": "3ca8080536ae5c2621d8cc637c753438d0ab6c0db2ab74956319d8a5892cc434"
     },
     {
       "path": "scripts/fixtures/serving-recovery/compose.yaml",
-      "bytes": 1778,
-      "sha256": "90110d13a957fb6c37601aa47e7ccb2b0f59827ea4fc56a633e76ea020c94c31"
+      "bytes": 1832,
+      "sha256": "90e751c8bdfd3f6a5fd8982f00e9a0eb603604d5b95ddfaeb95553b2d2506617"
     },
     {
       "path": "scripts/import_identity_accounts.py",
@@ -2074,8 +2059,8 @@
     },
     {
       "path": "scripts/qualify_serving_compose.py",
-      "bytes": 15445,
-      "sha256": "7390497842e21f10fbff1492ee7554b792a8b066eebd9af88d2dcad379cb0439"
+      "bytes": 16670,
+      "sha256": "74dfb28f5534a4fc88f4ada0bda279f63ee3995c272d090f09410adc93d52bb8"
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
@@ -2099,8 +2084,8 @@
     },
     {
       "path": "scripts/update_locks.py",
-      "bytes": 4603,
-      "sha256": "b7c05b3705042ae202e0d6f1e986738a8bb8eae89dab4862a0730f565107f96d"
+      "bytes": 4661,
+      "sha256": "bcabf18e8bc71e816145678f6937f71f249abecc707b6de7700ded4383493b1a"
     },
     {
       "path": "scripts/update_manifest.py",
@@ -2109,8 +2094,8 @@
     },
     {
       "path": "scripts/verify_deployment_image.py",
-      "bytes": 9432,
-      "sha256": "b09ded97cc08b85de72eea547cbfbb232ef31e369dd90a02d4b45fdbf2103a9b"
+      "bytes": 10838,
+      "sha256": "dc6d7ef681c96080489c973ee55ea6c8d825ce41fac535135556c9edb4ed40b8"
     },
     {
       "path": "scripts/verify_docker.py",
@@ -2159,8 +2144,8 @@
     },
     {
       "path": "scripts/verify_package.py",
-      "bytes": 6708,
-      "sha256": "d2fb2f8f32d38e53a8ded0f1674c8ae22abd80db81205d3b750a393bd6389da6"
+      "bytes": 6698,
+      "sha256": "d6221374b90eb120942c9e8b688e286145513478ec6e75c46d9d8fb2cace62da"
     },
     {
       "path": "server.py",
@@ -3519,8 +3504,8 @@
     },
     {
       "path": "src/services/health.py",
-      "bytes": 957,
-      "sha256": "86a183e15f9d0592788eb47fb9f75d58a62e66ac99f41dd7dd5b3dd94ff65f96"
+      "bytes": 1159,
+      "sha256": "836e7fc79bbaa1a6e09c2ac49b410a4c17616709e8729d730e5cacd1f9e4e5b5"
     },
     {
       "path": "src/services/lifecycle.py",
@@ -3534,8 +3519,8 @@
     },
     {
       "path": "src/services/resource_manager.py",
-      "bytes": 1405,
-      "sha256": "e54e90e9bf347e1649b35a43788529495184ae4aea76282d47ab7804c3b4ca8d"
+      "bytes": 1414,
+      "sha256": "fd25646add3f3aa13d106c8593f0584fc0ee003d68f7de06f6089df99df916be"
     },
     {
       "path": "src/shared_models/__init__.py",
@@ -3779,8 +3764,8 @@
     },
     {
       "path": "tests/ml/ingestion/runtime_source_fixture.py",
-      "bytes": 3189,
-      "sha256": "24405f9d416906568c284d123a8e0019592deedf316cba1129aeaefff5647efc"
+      "bytes": 3253,
+      "sha256": "50f389b83fda475d2fab3445bc73eec710e7beacde159db8139b6ce13c980cf4"
     },
     {
       "path": "tests/ml/ingestion/test_adapter_contracts.py",
@@ -3899,8 +3884,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_runtime_source_processes.py",
-      "bytes": 10313,
-      "sha256": "df6d4152aaae3736065993f85bd4e857cb9b6e33e960140ee14bb18cd7aefcea"
+      "bytes": 11796,
+      "sha256": "f33468b1e2c3f4f698ecca7282391f37fa938167383a0bd02005ab31c066c972"
     },
     {
       "path": "tests/ml/ingestion/test_service.py",
@@ -3954,8 +3939,8 @@
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
-      "bytes": 27394,
-      "sha256": "5eebc97693da183d51600c7236b73443054c88935634b4ff0cfb6b96c074ea8c"
+      "bytes": 27939,
+      "sha256": "7530ba1ac3f21cdf608d57b26e852949f22406695c0aaf897bb26f79e6351a59"
     },
     {
       "path": "tests/ml/k8s/__init__.py",
@@ -3984,8 +3969,8 @@
     },
     {
       "path": "tests/ml/serving_fixture.py",
-      "bytes": 5358,
-      "sha256": "8ed02c3c6ef75bcf5d26030faa5b4ec8dcc6f5a90a9b1aa0e07e7f8083102d8b"
+      "bytes": 6894,
+      "sha256": "4b0d439ac433fa45f17edceeaabe2fb88dd56d6e6793739a480a3b9eec9f9f19"
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
@@ -4049,8 +4034,8 @@
     },
     {
       "path": "tests/ml/test_identity_sql.py",
-      "bytes": 41843,
-      "sha256": "7cc0e1bee5421b3853394ef47df65184e52cc1912f03b0a325f75ae480465d43"
+      "bytes": 42090,
+      "sha256": "5177788ac4eeaf1cbd810900c98125fa1f7dd7eaf35b14017bed53df66e86f02"
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
@@ -4064,8 +4049,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",
-      "bytes": 37656,
-      "sha256": "17b13c16ca60466155dcf7ebb57dc88dbfb8e76b2d61d8731203d653381b7741"
+      "bytes": 37869,
+      "sha256": "0a3b878f6f842aef62228ea2b2b7714b03c8a808151374eb98f9d1fde5e763f7"
     },
     {
       "path": "tests/ml/test_model_governance.py",
