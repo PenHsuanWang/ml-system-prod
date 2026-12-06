@@ -108,6 +108,31 @@ checker 不驗證 capability ownership、facade 公開範圍、查詢的 tenant�
 - domain 模型直接依賴儲存 SDK 或自行執行 `save()`／`find()` 等外部 I/O。
 - 由 HTTP、資料庫或 queue 提供任意 import 字串，再自動掃描／載入未明確選入的能力。
 
+### 2.3 實作前設計決策檢查
+
+依據 [工程憲章 Principle VIII](../specs/constitution.md#principle-viii-simplicity-cohesion-and-reuse)，實作新能力、修改流程或規劃重構前，先回答下列問題：
+
+1. 本次變更對應哪一項已核准需求、已確認缺陷或明確維運需要？
+2. 該行為的責任歸屬應位於哪一個模組與分層？
+3. 現有程式碼中已有哪一些元件、服務、hook、adapter 或政策可以直接重用？
+4. 若需要新增元件或抽象，具體理由為何（架構邊界、已證實共用需求、必要替換點或有意義重複）？
+5. 會影響哪些模組依賴、資料所有權或公開契約？
+6. 在維持既有行為與保證的前提下，最小且正確的實作方案是什麼？
+7. 驗收需要哪些回歸測試、契約驗證或執行期證據？
+
+### 2.4 實務工程範例
+
+下表以合成情境示範如何落實簡潔、內聚與重用原則：
+
+| 情境 | 建議作法 | 應避免 |
+| --- | --- | --- |
+| 新增非同步工作檢視頁 | 重用既有 observation primitive，並搭配領域專屬 policy（狀態、終態與結果條件）。 | 另建一套獨立的輪詢框架。 |
+| 新增需授權的寫入／變更操作 | 在語意相容時重用既有 mutation 安全機制與 session fencing。 | 自行重寫通用重試、鎖定與 session 隔離邏輯。 |
+| 新增外部基礎設施 adapter | 實作既有的窄 port，並於 `bootstrap/` 明確組裝。 | 為了特定 adapter 細節修改核心 domain 邏輯。 |
+| 共用 URL 或識別字驗證 | 抽為高內聚、無反向依賴的底層純函式供各處重用。 | 讓共用工具依賴 application 層組裝或 router。 |
+| 大型 API Client 維護 | 僅在獨立領域責任已明確分化且有助維護時切分。 | 僅為縮短單檔行數而建立多層 client 繼承階層。 |
+| 部署與維運工具 | 保留既有維運契約，只針對已證實的重複邏輯做精簡。 | 建立推測性的通用部署編排框架。 |
+
 ---
 
 ## 3. 逐步範例：新增 `items` 能力
@@ -1085,9 +1110,20 @@ async def test_routes_map_domain_errors() -> None:
 
 ## 8. Pull Request 檢查清單
 
-複製到 PR 描述中逐項勾選：
+一般 PR 請直接使用預設的 [GitHub Pull Request 範本](../.github/pull_request_template.md) 記錄目標、重用評估、驗證證據與風險；下方為對應工程審查與 Backend 能力的補充核對要點。
+
+> [!NOTE]
+> 自動化 lint 與靜態邊界檢查（`scripts/check_boundaries.py`、`ruff`、`mypy`）只能驗證語法、型別與靜態 import 方向，**無法獨立證明**設計符合 SOLID、高內聚、適當重用或沒有過度設計。審查以責任歸屬、依賴方向與實際證據為準，不設任意檔案行數、繼承深度或抽象數量門檻。
 
 ```markdown
+### 設計、重用與變更範圍（Principle VIII）
+- [ ] 已盤點既有能力與實作，優先重用或做相容小幅擴充；若另建機制已說明理由
+- [ ] 新增抽象與依賴均有具體依據（實際架構邊界、共用需求、替換點或有意義重複），無推測性設計
+- [ ] 模組責任高內聚、依賴方向正確；未引入重複狀態機或平行執行機制，且保留領域專屬政策
+- [ ] 變更嚴守已核准範圍，無無關重整、更名、依賴升級或格式化雜訊
+- [ ] 公開契約與既有行為維持相容（或已有明確核准）；若屬重構已附行為不變的回歸證據
+- [ ] 已明確記錄延後處理事項與剩餘風險
+
 ### 架構
 - [ ] 新檔案只位於 domain / application / api / infrastructure / plugins / config / bootstrap / tests
 - [ ] domain／application 無第三方套件，內部 import 符合各層允許矩陣
@@ -1109,11 +1145,10 @@ async def test_routes_map_domain_errors() -> None:
 - [ ] submit 時同時傳入 tenant_id 與 owner_id
 - [ ] 提交前及執行時均驗權；若有副作用已驗持久冪等；未吞掉 CancelledError
 
-### 品質閘門
+### 品質閘門與證據
 - [ ] python scripts/check_boundaries.py
-- [ ] ruff check . && ruff format --check .
-- [ ] mypy src bootstrap scripts server.py worker.py manage.py
-- [ ] pytest（含跨 tenant、403、422、503 測試）
+- [ ] python scripts/check_docs.py（文件或契約受影響時）
+- [ ] 依實作狀態與受影響範圍執行適用的 lint／typing／測試，並分別回報通過、失敗、受阻與未執行項目
 ```
 
 ---
@@ -1136,6 +1171,8 @@ async def test_routes_map_domain_errors() -> None:
 
 ## 10. 相關文件
 
+- [工程憲章](../specs/constitution.md)：權威工程原則、架構邊界與簡潔／內聚／重用規範
+- [Pull Request 範本](../.github/pull_request_template.md)：PR 變更摘要、重用評估、驗證證據與審查清單
 - [ML System LLD](pytorch-ml-system-lld.md)：訓練、MLflow、核准、部署與推論的實作契約
 - [模組功能規範](module-spec.md)：各層與 `ModuleDefinition`／`ModuleExports` 的規範性定義
 - [Runtime 介面契約](microservice-contracts.md)：HTTP、command、所有權與相容性

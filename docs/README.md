@@ -36,7 +36,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 ## 設計與開發參考
 
-- [Engineering constitution](../specs/constitution.md), [software design](software-design.md), [module boundaries](module-spec.md), [developer guide](developer-guide.md), [interface contracts](microservice-contracts.md), [glossary](glossary.md).
+- [Engineering constitution](../specs/constitution.md), [software design](software-design.md), [module boundaries](module-spec.md), [developer guide](developer-guide.md), [PR template](../.github/pull_request_template.md), [interface contracts](microservice-contracts.md), [glossary](glossary.md).
 - [C4 diagrams](diagrams/ml-system-c4/): the architecture index links each diagram to source.
 - [Documentation standard](standards/documentation-standard.md). Synchronize affected documents and diagrams in the same PR as behavior changes.
 
