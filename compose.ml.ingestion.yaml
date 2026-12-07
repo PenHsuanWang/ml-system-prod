@@ -8,7 +8,18 @@ services:
       ML_INGESTION_FILE_ROOTS_JSON: '{"inbox":"/app/ingestion-input"}'
   ingestion-worker:
     profiles: [ingestion]
-    build: {context: ., dockerfile: Dockerfile.ml, target: ingestion}
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+      target: ingestion
+      args:
+        PYTHON_BASE_IMAGE: ${ML_PYTHON_BASE_IMAGE:-python:3.12-slim}
+        HTTP_PROXY:
+        HTTPS_PROXY:
+        NO_PROXY:
+        http_proxy:
+        https_proxy:
+        no_proxy:
     user: ${ML_UID:-1000}:${ML_GID:-1000}
     command: [python, -m, bootstrap.ingestion_cli, work]
     environment:

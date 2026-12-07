@@ -22,6 +22,8 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 ## 部署、回歸與維運
 
+- [Enterprise build portability](deployment/enterprise-build-portability.md) covers default and restricted-network builds, approved mirrors and prebuilt releases.
+
 - [Day-1](deployment/day1-deployment-runbook.md), [interactive setup](deployment/interactive-setup.md), [runtime operations](ml-runbook.md), [observability](runtime-observability.md).
 - [PostgreSQL Identity cutover](deployment/postgresql-identity-cutover.md) for runtime credentials, upgrades and account migration.
 - [PostgreSQL Identity persistence foundation](deployment/postgresql-identity-foundation.md) for the additive schema, database grants and verification.

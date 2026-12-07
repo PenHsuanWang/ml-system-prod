@@ -1171,6 +1171,8 @@ async def test_routes_map_domain_errors() -> None:
 
 ## 10. 相關文件
 
+- [Enterprise build portability](deployment/enterprise-build-portability.md) 說明預設建置、受限網路，以及前端契約產生流程。
+
 - [工程憲章](../specs/constitution.md)：權威工程原則、架構邊界與簡潔／內聚／重用規範
 - [Pull Request 範本](../.github/pull_request_template.md)：PR 變更摘要、重用評估、驗證證據與審查清單
 - [ML System LLD](pytorch-ml-system-lld.md)：訓練、MLflow、核准、部署與推論的實作契約

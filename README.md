@@ -66,6 +66,8 @@ Additional approved workload profiles reuse the governed training and serving li
 
 ## Reference development stack
 
+See [Enterprise build portability](docs/deployment/enterprise-build-portability.md) for approved base images, build proxies, and private CA trust.
+
 首次設定可先安裝 base package，執行互動式引導：
 
 ```sh

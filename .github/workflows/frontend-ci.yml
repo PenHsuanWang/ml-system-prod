@@ -6,6 +6,10 @@ on:
       - compose.ml.frontend.yaml
       - compose.ml.hybrid.yaml
       - Dockerfile.ml
+      - Dockerfile.minio
+      - compose.ml.yaml
+      - scripts/check_build_ca.go
+      - scripts/build_python_with_ca.sh
       - scripts/export_openapi.py
       - scripts/export_prefixed_compose_contracts.py
       - src/api/**
@@ -18,6 +22,78 @@ permissions:
   contents: read
 
 jobs:
+  compose-build-ca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create synthetic certificate-only and invalid build inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          CA_FIXTURES="$RUNNER_TEMP/irh-build-ca"
+          printf 'CA_FIXTURES=%s\n' "$CA_FIXTURES" >> "$GITHUB_ENV"
+          mkdir "$CA_FIXTURES"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=IRH build fixture' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$CA_FIXTURES/private.key" -out "$CA_FIXTURES/synthetic.pem" \
+            2> "$CA_FIXTURES/openssl.log"
+          cat /etc/ssl/certs/ca-certificates.crt "$CA_FIXTURES/synthetic.pem" > "$CA_FIXTURES/valid.pem"
+          printf '%s\n' '-----BEGIN CERTIFICATE-----' 'bm90LWRlcg==' '-----END CERTIFICATE-----' \
+            > "$CA_FIXTURES/malformed.pem"
+          cat "$CA_FIXTURES/synthetic.pem" >> "$CA_FIXTURES/malformed.pem"
+          cat "$CA_FIXTURES/synthetic.pem" "$CA_FIXTURES/private.key" > "$CA_FIXTURES/mixed.pem"
+      - name: Reject malformed certificates and private keys before package downloads
+        run: |
+          set -euo pipefail
+          node frontend/scripts/check-build-ca.mjs "$CA_FIXTURES/valid.pem"
+          for input in malformed mixed; do
+            if node frontend/scripts/check-build-ca.mjs "$CA_FIXTURES/$input.pem"; then
+              echo "Node accepted the $input fixture" >&2
+              exit 1
+            fi
+            for stage in build runtime api; do
+              dockerfile=Dockerfile.minio
+              if [[ "$stage" == api ]]; then dockerfile=Dockerfile.ml; fi
+              if docker build --network=none --no-cache-filter "$stage" --target "$stage" \
+                  --secret "id=ml_build_ca,src=$CA_FIXTURES/$input.pem" \
+                  -f "$dockerfile" . > "$CA_FIXTURES/$stage-$input.log" 2>&1; then
+                echo "$dockerfile $stage accepted the $input fixture" >&2
+                exit 1
+              fi
+              grep -Fq 'ml_build_ca must be a PEM CA bundle' "$CA_FIXTURES/$stage-$input.log" \
+                || { tail -n 18 "$CA_FIXTURES/$stage-$input.log" >&2; exit 1; }
+              echo "$dockerfile $stage rejected the $input fixture"
+            done
+          done
+          docker build --target runtime -f Dockerfile.minio -t irh-minio-default-ca:ci .
+      - name: Bake Reference images with the private CA and start the artifact services without building
+        run: |
+          set -euo pipefail
+          python scripts/create_ml_env.py
+          project="irh-build-ca-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          compose=(docker compose -p "$project" --env-file .env.ml -f compose.ml.yaml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" build --print migrate minio minio-init |
+            docker buildx bake -f - --no-cache --load \
+              --set "*.secret=type=file,id=ml_build_ca,src=$CA_FIXTURES/valid.pem"
+          for service in migrate minio minio-init; do
+            tag="$project-$service"
+            id=$(docker image inspect --format '{{.Id}}' "$tag")
+            echo "::notice title=Portable Compose image::$service $tag $id"
+          done
+          "${compose[@]}" up --no-build -d minio minio-init
+          timeout 90s "${compose[@]}" wait minio-init
+          for service in minio minio-init; do
+            tag="$project-$service"
+            container=$("${compose[@]}" ps --all --quiet "$service")
+            expected=$(docker image inspect --format '{{.Id}}' "$tag")
+            test "$(docker inspect --format '{{.Config.Image}} {{.Image}}' "$container")" = "$tag $expected"
+            docker run --rm --network none --entrypoint sh "$tag" \
+              -ec 'test ! -e /etc/apk/ca.pem; test ! -e /tmp/check-build-ca'
+            echo "::notice title=Compose image verified::$service $tag $expected"
+          done
+
   frontend-foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -237,6 +313,31 @@ jobs:
         run: npm run build
       - name: Build frontend Web image from the private Kubernetes fixture
         run: docker build --build-context contracts=var/contracts-out/k8s-permissions-fixture -f frontend/Dockerfile -t ml-frontend-ci:test frontend
+      - name: Build Web with explicit base images and ephemeral CA trust
+        run: |
+          set -euo pipefail
+          build=(docker build --build-context contracts=var/contracts-out/k8s-permissions-fixture
+            -f frontend/Dockerfile --build-arg NODE_BASE_IMAGE=docker.io/library/node:22-alpine
+            --build-arg NGINX_BASE_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.27-alpine)
+          printf 'invalid fixture certificate\n' > "$RUNNER_TEMP/invalid-build-ca.pem"
+          if "${build[@]}" --no-cache-filter build --secret "id=ml_build_ca,src=$RUNNER_TEMP/invalid-build-ca.pem" \
+              frontend > "$RUNNER_TEMP/invalid-build-ca.log" 2>&1; then
+            echo 'The build accepted an invalid explicit CA input' >&2
+            exit 1
+          fi
+          grep -Fq 'ml_build_ca must be a PEM CA bundle' "$RUNNER_TEMP/invalid-build-ca.log"
+          marker=irh-build-only-ci.example.invalid
+          "${build[@]}" --no-cache-filter build --secret id=ml_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+            --build-arg "NO_PROXY=$marker" -t ml-frontend-ci:test frontend
+          docker image inspect ml-frontend-ci:test --format '{{.Config.User}}' | grep -Fx 101
+          docker image inspect ml-frontend-ci:test > "$RUNNER_TEMP/web-image-inspect.log"
+          docker image history --no-trunc ml-frontend-ci:test > "$RUNNER_TEMP/web-image-history.log"
+          if grep -Fq "$marker" "$RUNNER_TEMP/web-image-inspect.log" "$RUNNER_TEMP/web-image-history.log"; then
+            echo 'A transient proxy argument was recorded on the Web image' >&2
+            exit 1
+          fi
+          docker run --rm --read-only --entrypoint sh --network none ml-frontend-ci:test -ec \
+            'test "$(id -u)" = 101; test ! -e /run/secrets/ml_build_ca; test -z "${NODE_EXTRA_CA_CERTS:-}"'
       - name: Verify read-only Nginx Web container HTTP routing and limits (test-double-backed smoke test)
         run: |
           python - <<'PY'

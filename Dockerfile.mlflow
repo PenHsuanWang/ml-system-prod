@@ -1,5 +1,7 @@
-FROM python:3.12-slim
-RUN pip install --no-cache-dir 'mlflow[auth]==3.6.0' 'SQLAlchemy>=2.0.44,<2.1' 'psycopg2-binary>=2.9,<3' 'psycopg[binary]>=3.2,<4' boto3
+ARG PYTHON_BASE_IMAGE=python:3.12-slim
+FROM ${PYTHON_BASE_IMAGE}
+RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
+    sh /tmp/build-python-with-ca.sh pip install --no-cache-dir 'mlflow[auth]==3.6.0' 'SQLAlchemy>=2.0.44,<2.1' 'psycopg2-binary>=2.9,<3' 'psycopg[binary]>=3.2,<4' boto3
 RUN python -c 'import psycopg2, sqlalchemy; from mlflow.store.tracking.sqlalchemy_store import SqlAlchemyStore as TrackingStore; from mlflow.store.model_registry.sqlalchemy_store import SqlAlchemyStore as RegistryStore; print({"sqlalchemy": sqlalchemy.__version__, "psycopg2": psycopg2.__version__, "tracking_store": TrackingStore.__module__, "registry_store": RegistryStore.__module__})'
 RUN useradd --uid 10001 --create-home mlflow
 USER mlflow

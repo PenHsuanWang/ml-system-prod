@@ -126,7 +126,10 @@ hybrid --profile '*' config --services
 hybrid pull postgres rabbitmq redis migrate management relay supervisor control gateway ingestion-worker dataset-build-worker
 ```
 
-Expect four local infrastructure services, nine application roles (including migration and
+Use [Enterprise build portability](enterprise-build-portability.md) for approved base mirrors and
+private build CA trust when building the independent exporter and Web images.
+
+Expect three local infrastructure services, nine application roles (including migration and
 Operator) plus exporter and Web. A service named `mlflow`, `mlflow-db`, `minio` or
 `minio-init` indicates the wrong files. Check `docker image inspect` with the immutable
 approved image reference from `.env.ml.hybrid`. Verify its recorded `RepoDigests` includes

@@ -27,6 +27,8 @@ for the complete input inventory and credential consumers.
 
 ## Profile 與設定層
 
+[Enterprise build portability](deployment/enterprise-build-portability.md) 記錄 Compose 的建置映像覆寫、proxy 及 BuildKit CA secret。這些輸入在建置階段使用。
+
 | 場景 | 設定來源與執行邊界 |
 | --- | --- |
 | 本機 demo | `MLSettings` 的 dev 預設；SQLite／local tracker；不是 release 資格 |
