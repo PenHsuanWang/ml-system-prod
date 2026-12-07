@@ -317,7 +317,24 @@ jobs:
         run: npm run typecheck
       - name: Run frontend unit tests
         working-directory: frontend
-        run: npm test
+        env:
+          ML_PYTHON_BIN: python
+          REQUIRE_PYTHON_SCHEMA_VERIFICATION: "1"
+        run: |
+          set -euo pipefail
+          if ! npm test -- --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/frontend-tests.json" \
+              2>&1 | tee "$RUNNER_TEMP/frontend-tests.log"; then
+            if test -f "$RUNNER_TEMP/frontend-tests.json"; then
+              jq -c '{passed: .numPassedTests, failed: .numFailedTests, skipped: .numPendingTests}' "$RUNNER_TEMP/frontend-tests.json" |
+                while IFS= read -r summary; do echo "::error title=Frontend test counts::$summary"; done
+            fi
+            if grep -Fq "Cannot read properties of undefined (reading 'event')" "$RUNNER_TEMP/frontend-tests.log"; then
+              echo "::error title=Frontend test teardown::REACT_EVENT_AFTER_DOM_RESTORE"
+            fi
+            exit 1
+          fi
+          jq -c '{passed: .numPassedTests, failed: .numFailedTests, skipped: .numPendingTests}' "$RUNNER_TEMP/frontend-tests.json" |
+            while IFS= read -r summary; do echo "::notice title=Frontend test counts::$summary"; done
       - name: Build frontend production assets
         working-directory: frontend
         run: npm run build
