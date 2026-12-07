@@ -884,8 +884,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 23317,
-      "sha256": "0363b7fbaa90d1cc74d1a9405d6db58c00c412d6dd0aa802c152a1cb0c1e2784"
+      "bytes": 23509,
+      "sha256": "1e23ebb4f112ac8cdeeb70a18784fc8782aa29761b64de3641c6e8aae4c836f1"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -919,8 +919,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 36822,
-      "sha256": "ded027e1ad05fcae7ce71daddf5ea7ef286ea2fd11de76f79ab320f20d3f31cd"
+      "bytes": 37709,
+      "sha256": "f24b708fbbb3abe0738a45479a53538e8b3d13a5508c68017c57dcc1bb3593a1"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -1154,8 +1154,13 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 63638,
-      "sha256": "7cae6d94a2c3a02e67ea11b55714a0790307830234c1c66be219ca56778350fd"
+      "bytes": 51306,
+      "sha256": "c36a89fa796ce7fb7b265a942cacf196fbd6fbd696003dfcda5797c6a5ef64b5"
+    },
+    {
+      "path": "frontend/src/api/management/resourceValidation.ts",
+      "bytes": 14355,
+      "sha256": "fcba16f230dced99c49de6d8061e4197fe772ab33d08bbe11b76ebeef2bfc60c"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1696,6 +1701,11 @@
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
       "bytes": 42805,
       "sha256": "317436e92dd1d66844b4ba40f3e96aeeaea1bb1671555d1dd8f0cec36e1486c0"
+    },
+    {
+      "path": "frontend/tests/managementResourceValidation.test.ts",
+      "bytes": 19110,
+      "sha256": "97b27b430e29e88938379660361110f4739fabf42a1f68850f0df11c5c30761c"
     },
     {
       "path": "frontend/tests/modelGovernanceDomain.test.ts",
