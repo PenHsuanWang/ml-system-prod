@@ -6,6 +6,7 @@ on:
       - compose.ml.frontend.yaml
       - compose.ml.hybrid.yaml
       - Dockerfile.ml
+      - scripts/build_python_with_ca.sh
       - scripts/export_openapi.py
       - scripts/export_prefixed_compose_contracts.py
       - src/api/**
@@ -237,6 +238,31 @@ jobs:
         run: npm run build
       - name: Build frontend Web image from the private Kubernetes fixture
         run: docker build --build-context contracts=var/contracts-out/k8s-permissions-fixture -f frontend/Dockerfile -t ml-frontend-ci:test frontend
+      - name: Build Web with explicit base images and ephemeral CA trust
+        run: |
+          set -euo pipefail
+          build=(docker build --build-context contracts=var/contracts-out/k8s-permissions-fixture
+            -f frontend/Dockerfile --build-arg NODE_BASE_IMAGE=docker.io/library/node:22-alpine
+            --build-arg NGINX_BASE_IMAGE=docker.io/nginxinc/nginx-unprivileged:1.27-alpine)
+          printf 'invalid fixture certificate\n' > "$RUNNER_TEMP/invalid-build-ca.pem"
+          if "${build[@]}" --no-cache-filter build --secret "id=ml_build_ca,src=$RUNNER_TEMP/invalid-build-ca.pem" \
+              frontend > "$RUNNER_TEMP/invalid-build-ca.log" 2>&1; then
+            echo 'The build accepted an invalid explicit CA input' >&2
+            exit 1
+          fi
+          grep -Fq 'ml_build_ca must be a PEM CA bundle' "$RUNNER_TEMP/invalid-build-ca.log"
+          marker=irh-build-only-ci.example.invalid
+          "${build[@]}" --no-cache-filter build --secret id=ml_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+            --build-arg "NO_PROXY=$marker" -t ml-frontend-ci:test frontend
+          docker image inspect ml-frontend-ci:test --format '{{.Config.User}}' | grep -Fx 101
+          docker image inspect ml-frontend-ci:test > "$RUNNER_TEMP/web-image-inspect.log"
+          docker image history --no-trunc ml-frontend-ci:test > "$RUNNER_TEMP/web-image-history.log"
+          if grep -Fq "$marker" "$RUNNER_TEMP/web-image-inspect.log" "$RUNNER_TEMP/web-image-history.log"; then
+            echo 'A transient proxy argument was recorded on the Web image' >&2
+            exit 1
+          fi
+          docker run --rm --read-only --entrypoint sh --network none ml-frontend-ci:test -ec \
+            'test "$(id -u)" = 101; test ! -e /run/secrets/ml_build_ca; test -z "${NODE_EXTRA_CA_CERTS:-}"'
       - name: Verify read-only Nginx Web container HTTP routing and limits (test-double-backed smoke test)
         run: |
           python - <<'PY'

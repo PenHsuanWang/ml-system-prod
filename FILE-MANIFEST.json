@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 23119,
-      "sha256": "5b9cef7c12e6eedd5c27dd4b787ef6f0ea596a29d96783a819c9f64dc46b7fee"
+      "bytes": 24984,
+      "sha256": "d4b310821c54c6fb74c938bd29edab5b1856e3bb75b91a97051efb9fe10670fc"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -49,8 +49,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 24500,
-      "sha256": "5bfbf1bcefeee198317dbe617018da4580a778b36b7054887c95836262f43f33"
+      "bytes": 24954,
+      "sha256": "907969c18dc0eb59a90e1ea5ef5720fc3f7797dc62af89e237c51a8b6c65abe4"
     },
     {
       "path": ".gitignore",
@@ -74,23 +74,23 @@
     },
     {
       "path": "Dockerfile.minio",
-      "bytes": 2682,
-      "sha256": "273f04ad165e085c97553658834c5a88a33156f6dce4b076f1e156fd27c3c513"
+      "bytes": 3660,
+      "sha256": "5d65586ae78796e74acc62c3beed8690c389b89c49d501357b1d30878ca9b612"
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 4956,
-      "sha256": "e4301098ab8190dc618da950a0f02bc60ff498b3d0656c7f8ad37875becc23c4"
+      "bytes": 7155,
+      "sha256": "12dab3d7f325de9079c368539ff71863a17619f818e260f52d402b035dcf2f5f"
     },
     {
       "path": "Dockerfile.mlflow",
-      "bytes": 821,
-      "sha256": "c118ebeaf2aebc8f37249650e3cae36aa4335cea3f447694d704c19adead4dea"
+      "bytes": 1030,
+      "sha256": "b81a2638d416602ca7b05714511f5f92043ff8b01ebd34558225fab5c073bcc0"
     },
     {
       "path": "README.md",
-      "bytes": 15952,
-      "sha256": "5f127fcc6f05077a057550667e8788819d8eb62a156c77e12924033f063e2be3"
+      "bytes": 16100,
+      "sha256": "4b2ae3abcf4a40503927c9abc36c96569d6d0ff42c5d939e909708571f170b81"
     },
     {
       "path": "alembic.ini",
@@ -304,8 +304,8 @@
     },
     {
       "path": "compose.ml.acceptance.yaml",
-      "bytes": 3632,
-      "sha256": "cadc1761834340f64731273e09d0b3bf1a8c5bc38d25ec64e77bef7bfdbcd359"
+      "bytes": 3845,
+      "sha256": "3281bf46020255e31993bcb2159f7df9adf3ec6c34b6cafe71fb5f97766d8cd0"
     },
     {
       "path": "compose.ml.catalog.yaml",
@@ -324,8 +324,8 @@
     },
     {
       "path": "compose.ml.dataset-build.yaml",
-      "bytes": 1227,
-      "sha256": "e9adcc1b3a4219752ea7881f12bbac342054c0cb763d2ebb24ca748465a1964d"
+      "bytes": 1440,
+      "sha256": "2e5d6bf839c5541b21fc6f3a55df666a370dac5051551d107542550410c21945"
     },
     {
       "path": "compose.ml.external-mlflow.yaml",
@@ -334,23 +334,23 @@
     },
     {
       "path": "compose.ml.frontend.yaml",
-      "bytes": 4065,
-      "sha256": "a643fe54e4fba0a7e1c227965877cd2f3544a93f1cd85dd806a38f775d171493"
+      "bytes": 4561,
+      "sha256": "73ce22d9ab3e4b4e917f28360d99936570cbb88ebf66061229d1f87ff9dfd239"
     },
     {
       "path": "compose.ml.hybrid.yaml",
-      "bytes": 7214,
-      "sha256": "eba6dc53802b7254e2f42734736753d163054716dbd6aabf29ffd74816284bf9"
+      "bytes": 7773,
+      "sha256": "b06eceb7b704d7761746447fca2c22d5805484617edd6d4033bd643159c4095f"
     },
     {
       "path": "compose.ml.ingestion.yaml",
-      "bytes": 1565,
-      "sha256": "1be003a4cccafd73de5f90a9d4a344500b931c5ae847dae59967511dd636e720"
+      "bytes": 1778,
+      "sha256": "6c029b33d23f994dea36d50342fb23cdfe2e8b54b1da82cdebcb713cb99fe9c6"
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 6873,
-      "sha256": "757384894692524d9ed2453e914da1f8e0421eaa92c1cb5280f4e77d078d48d3"
+      "bytes": 7663,
+      "sha256": "6c0dac6a885a2f722e3ef6653dbb4121e78fa13c1a1f55713b12a507251ed8a7"
     },
     {
       "path": "compose.validation.yaml",
@@ -594,8 +594,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 5961,
-      "sha256": "69b7c9f8ff8f7d81ded0df139f9cdba6050dfbbd8e24d7b8a19268aaf75cd550"
+      "bytes": 6125,
+      "sha256": "6d5d187ba4d14ccd12c18e69946ffd0246103eb6c8143edbd3f608b7f000d63d"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -669,8 +669,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 25181,
-      "sha256": "24ac19bc8eb42ecf25ff59620bc30fda8e89e8c2afc310a4e459913c9d9589ea"
+      "bytes": 25364,
+      "sha256": "ab3872b42cb94e30db2c37ebae56a1412fc9801f86c57318d43cf49a7b6e7729"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -693,14 +693,19 @@
       "sha256": "8d128cd30f7fff7507b153a4b8073a986ada4e9e228afe800225a49acbbe43c8"
     },
     {
+      "path": "docs/deployment/enterprise-build-portability.md",
+      "bytes": 10872,
+      "sha256": "f1c7fb7bfa4ab77780aab09cea6ca14754b6e908932a8fba055ff550b5d70c43"
+    },
+    {
       "path": "docs/deployment/enterprise-release-qualification.md",
       "bytes": 14160,
       "sha256": "4622688480b8d55a064359e51dc05c0c426e80102f4469dbe683be32c85410ce"
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 29373,
-      "sha256": "8df8a0b2c681d40c1b9c95c59448b1d8d48512f950c58b83d3b079d12e6cfde7"
+      "bytes": 29551,
+      "sha256": "0b156dc6cb80a24a4121224ea54557ee5479ffbcf3efd0da417433b4aa499379"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -779,8 +784,8 @@
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 63607,
-      "sha256": "1a13fdc67400c11d7b1e4ed39c0a607d02b782045ce10a74f0b7d9ff0b394ae8"
+      "bytes": 63755,
+      "sha256": "4ff5329f601705236ed0e6972452cd7009f7f81f4d92883843b89cd5fc64e83e"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -909,8 +914,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 36281,
-      "sha256": "dd7c7b72b1102cf8d22f28c11d3e4c069c77446d3aac4029c7c5d7eceb46b3da"
+      "bytes": 36519,
+      "sha256": "9666a3cb917e93b57689aaea45b67f2b4df0442919cec07fc5040015f055ea71"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -1029,8 +1034,8 @@
     },
     {
       "path": "frontend/Dockerfile",
-      "bytes": 1787,
-      "sha256": "6292248df9e292309fe352e61175bacfdbac346975178fc3a417f87846f792b5"
+      "bytes": 2163,
+      "sha256": "dac4919801c78a7b51e2ab3863ffa0f77aa2c64092b0949eed53932abae16e5a"
     },
     {
       "path": "frontend/auth-client.ts",
@@ -1121,6 +1126,11 @@
       "path": "frontend/playwright.config.ts",
       "bytes": 5991,
       "sha256": "4eb8a835b306b5a3c6e9142732c691db377d4b1a4d371a222df6b520267de786"
+    },
+    {
+      "path": "frontend/scripts/check-build-ca.mjs",
+      "bytes": 559,
+      "sha256": "07c41b3f19b329bf4666b38f4effab3619727598fe66638520aea496b852e3da"
     },
     {
       "path": "frontend/scripts/generate-api.mjs",
@@ -1903,6 +1913,11 @@
       "sha256": "dbcbed8643c46ae28f7879a7dc76bc40d7eb7f4c25689b300b49267ee181ba38"
     },
     {
+      "path": "scripts/build_python_with_ca.sh",
+      "bytes": 531,
+      "sha256": "6122e4a2605bcbaec31f8e6071d8c51a406d29cb18eea1565160c56b7ea94cec"
+    },
+    {
       "path": "scripts/check_boundaries.py",
       "bytes": 9058,
       "sha256": "fed0cf908f329a6ee3850fd1b274d00165edff3aa35faeb0c614bd90cde11419"
@@ -2114,8 +2129,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 17303,
-      "sha256": "5a2d29704ca499c6c0588d23c078a828830ba9ebed25266ca12f2fbf6af05c1a"
+      "bytes": 24004,
+      "sha256": "b54a9f0418ca615182adf151d56d56005a13de789c4968f774b4e3c7a7482aee"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",

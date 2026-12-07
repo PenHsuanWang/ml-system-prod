@@ -58,7 +58,18 @@ services:
       - "64"
   contract-export:
     profiles: [contract-export]
-    build: {context: ., dockerfile: Dockerfile.ml, target: acceptance}
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+      target: acceptance
+      args:
+        PYTHON_BASE_IMAGE: ${ML_PYTHON_BASE_IMAGE:-python:3.12-slim}
+        HTTP_PROXY:
+        HTTPS_PROXY:
+        NO_PROXY:
+        http_proxy:
+        https_proxy:
+        no_proxy:
     user: ${ML_UID:-1000}:${ML_GID:-1000}
     init: true
     cap_drop: [ALL]
@@ -86,6 +97,15 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NODE_BASE_IMAGE: ${ML_NODE_BASE_IMAGE:-node:22-alpine}
+        NGINX_BASE_IMAGE: ${ML_NGINX_BASE_IMAGE:-nginxinc/nginx-unprivileged:1.27-alpine}
+        HTTP_PROXY:
+        HTTPS_PROXY:
+        NO_PROXY:
+        http_proxy:
+        https_proxy:
+        no_proxy:
       additional_contexts:
         contracts: "${ML_FRONTEND_CONTRACTS_ROOT:?set isolated writable ML_FRONTEND_CONTRACTS_ROOT}/bundle"
     environment:

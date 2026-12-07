@@ -22,6 +22,19 @@ from bootstrap.init_config import (
 from bootstrap.init_files import PrivateFiles, env_values, merge_env
 
 ROOT = Path(__file__).resolve().parents[1]
+PROXY_ARGS = {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+BASE_ARGS = {
+    "Dockerfile.ml": {"PYTHON_BASE_IMAGE": "python:3.12-slim"},
+    "Dockerfile.mlflow": {"PYTHON_BASE_IMAGE": "python:3.12-slim"},
+    "Dockerfile.minio": {
+        "GO_BASE_IMAGE": "golang:1.26.10-alpine",
+        "ALPINE_BASE_IMAGE": "alpine:3.23",
+    },
+    "Dockerfile": {
+        "NODE_BASE_IMAGE": "node:22-alpine",
+        "NGINX_BASE_IMAGE": "nginxinc/nginx-unprivileged:1.27-alpine",
+    },
+}
 
 
 def compose_command() -> list[str]:
@@ -39,7 +52,13 @@ def compose_command() -> list[str]:
 
 
 def render(
-    program: list[str], directory: Path, environments: tuple[str, ...], manifests: tuple[str, ...]
+    program: list[str],
+    directory: Path,
+    environments: tuple[str, ...],
+    manifests: tuple[str, ...],
+    *,
+    inputs: dict[str, str] | None = None,
+    build_plan_only: bool = False,
 ) -> dict:
     hybrid = "compose.ml.hybrid.yaml" in manifests
     arguments = (
@@ -47,6 +66,8 @@ def render(
         if hybrid
         else [*program, "--project-name", "ml-init-render-check"]
     )
+    if inputs is not None and not hybrid:
+        arguments.extend(["--profile", "*"])
     if "compose.ml.ingestion.yaml" in manifests:
         arguments.extend(["--profile", "ingestion"])
     for filename in environments:
@@ -58,9 +79,12 @@ def render(
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("COMPOSE_", "ML_", "MLFLOW_", "APP_", "DATABRICKS_", "OTEL_"))
+        and k not in PROXY_ARGS
     }
+    env.update(inputs or {})
+    operation = ("build", "--print") if build_plan_only else ("config", "--format", "json")
     result = subprocess.run(
-        [*arguments, "config", "--format", "json"],
+        [*arguments, *operation],
         env=env,
         capture_output=True,
         text=True,
@@ -211,6 +235,110 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
     assert all(dep["condition"] == "service_healthy" for dep in exporter["depends_on"].values())
 
 
+def verify_build_model(program, project, env_files, manifests, mode):
+    inputs = {}
+    if "compose.ml.frontend.yaml" in manifests:
+        inputs.update(
+            ML_FRONTEND_VAR_DIR=str(project / "frontend-var"),
+            ML_FRONTEND_CONTRACTS_ROOT=str(project / "frontend-contracts"),
+        )
+    if "compose.ml.catalog.yaml" in manifests:
+        inputs.update(
+            ML_CATALOG_CONNECTIONS_CONFIG=str(project / "discovery-connections.json"),
+            ML_CATALOG_POLICY_CONFIG=str(project / "discovery-policy.json"),
+        )
+    if "compose.ml.acceptance.yaml" in manifests:
+        inputs.update(
+            ML_ACCEPTANCE_SQL_PASSWORD="acceptance-test-only",
+            ML_ACCEPTANCE_VAR_DIR=str(project / "acceptance-var"),
+        )
+    default = render(program, project, env_files, manifests, inputs=inputs)
+    hybrid = "compose.ml.hybrid.yaml" in manifests
+    defaults = {"postgres": "postgres:17", "redis": "redis:7"}
+    defaults["rabbitmq"] = "rabbitmq:4.4" if hybrid else "rabbitmq:4.4-management"
+    mirror = "registry.example.invalid/mirror/"
+    custom_base = {
+        "ML_" + key: mirror + value for args in BASE_ARGS.values() for key, value in args.items()
+    }
+    image_overrides = {
+        "ML_" + name.upper() + "_IMAGE": mirror + image for name, image in defaults.items()
+    }
+    proxies = {
+        key: "localhost,127.0.0.1"
+        if key.lower() == "no_proxy"
+        else "http://proxy.example.invalid:3128"
+        for key in PROXY_ARGS
+    }
+    custom_inputs = {**inputs, **custom_base, **image_overrides, **proxies}
+    custom = render(program, project, env_files, manifests, inputs=custom_inputs)
+    bake = render(
+        program, project, env_files, manifests, inputs=custom_inputs, build_plan_only=True
+    )
+
+    expected = (
+        {"contract-export": ("Dockerfile.ml", "contract-export"), "frontend": ("Dockerfile", None)}
+        if hybrid
+        else {
+            **dict.fromkeys(
+                ("migrate", "management", "relay", "gateway"), ("Dockerfile.ml", "api")
+            ),
+            **dict.fromkeys(("supervisor", "control"), ("Dockerfile.ml", "training")),
+            "minio": ("Dockerfile.minio", "server"),
+            "minio-init": ("Dockerfile.minio", "client"),
+            "mlflow": ("Dockerfile.mlflow", None),
+        }
+    )
+    if "compose.ml.ingestion.yaml" in manifests:
+        expected["ingestion-worker"] = ("Dockerfile.ml", "ingestion")
+    if "compose.ml.catalog.yaml" in manifests and not hybrid:
+        expected["management"] = ("Dockerfile.ml", "ingestion")
+    if "compose.ml.dataset-build.yaml" in manifests:
+        expected["dataset-build-worker"] = ("Dockerfile.ml", "ebm")
+    if "compose.ml.frontend.yaml" in manifests:
+        expected.update(
+            {"contract-export": ("Dockerfile.ml", "acceptance"), "frontend": ("Dockerfile", None)}
+        )
+    if "compose.ml.acceptance.yaml" in manifests:
+        expected["acceptance"] = ("Dockerfile.ml", "acceptance")
+    assert set(expected) == {
+        name for name, service in default["services"].items() if service.get("build")
+    }
+    assert set(expected) == set(bake["target"])
+    for name, (dockerfile, target) in expected.items():
+        service = default["services"][name]
+        build = service["build"]
+        override = custom["services"][name]["build"]
+        assert (build["dockerfile"], build.get("target")) == (dockerfile, target)
+        assert "host" != build.get("network")
+        assert PROXY_ARGS.isdisjoint(service.get("environment", {}))
+        base_args = BASE_ARGS[dockerfile]
+        actual = build.pop("args")
+        assert {key: value for key, value in actual.items() if key not in PROXY_ARGS} == base_args
+        assert all(actual.get(key) is None for key in PROXY_ARGS)
+        expected_args = {key: custom_base["ML_" + key] for key in base_args} | proxies
+        assert override.pop("args") == expected_args
+        assert expected_args.items() <= bake["target"][name]["args"].items()
+        if name == "frontend":
+            assert service["read_only"] and "contracts" in build["additional_contexts"]
+            assert (
+                bake["target"][name]["contexts"]["contracts"]
+                == build["additional_contexts"]["contracts"]
+            )
+    if not hybrid:
+        defaults["mlflow-db"] = defaults["postgres"]
+    for name, image in defaults.items():
+        assert default["services"][name]["image"] == image
+        image_key = "ML_POSTGRES_IMAGE" if name == "mlflow-db" else "ML_" + name.upper() + "_IMAGE"
+        service = custom["services"][name]
+        assert service["image"] == image_overrides[image_key]
+        service["image"] = image
+    runtime = {key for key in default if not key.startswith("x-")}
+    assert {key: default[key] for key in runtime} == {key: custom[key] for key in runtime}, (
+        "Build overrides altered the runtime model"
+    )
+    print("Default and restricted Compose build models verified:", mode)
+
+
 def verify() -> None:
     program = compose_command()
     with tempfile.TemporaryDirectory(prefix="ml-init-compose-") as temporary:
@@ -241,6 +369,9 @@ def verify() -> None:
                 "compose.ml.external-mlflow.yaml",
                 "compose.ml.hybrid.yaml",
                 "compose.ml.catalog.yaml",
+                "compose.ml.dataset-build.yaml",
+                "compose.ml.frontend.yaml",
+                "compose.ml.acceptance.yaml",
             ):
                 shutil.copyfile(ROOT / name, project / name)
             hybrid = mode.startswith("hybrid-")
@@ -359,6 +490,27 @@ def verify() -> None:
                     assert resolved["MLFLOW_TRACKING_INSECURE_TLS"] == "false"
                 assert model["services"]["control"]["secrets"]
             print("Generated Compose profile verified:", mode)
+            if mode in {
+                "local",
+                "file",
+                "oauth",
+                "token",
+                "hybrid-oauth",
+                "hybrid-discovery-oauth",
+            }:
+                verify_build_model(program, project, plan.env_files, plan.compose_files, mode)
+            extra = {
+                "local": ("dataset-build", "frontend", "acceptance"),
+                "oauth": ("catalog",),
+            }
+            for suffix in extra.get(mode, ()):
+                verify_build_model(
+                    program,
+                    project,
+                    plan.env_files,
+                    (*plan.compose_files, f"compose.ml.{suffix}.yaml"),
+                    suffix,
+                )
         literal = root / "literal"
         literal.mkdir()
         (literal / "compose.yaml").write_text(

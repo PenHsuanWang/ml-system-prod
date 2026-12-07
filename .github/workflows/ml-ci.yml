@@ -150,6 +150,12 @@ jobs:
         with: {python-version: '3.12'}
       - name: Build the unified production candidate
         run: docker build --target production --build-arg "ML_RELEASE_CODE_REVISION=${GITHUB_SHA}" --tag ml-production-ci:test --file Dockerfile.ml .
+      - name: Build the independent Serving stage with an explicit Python base
+        run: |
+          docker build --target serving --build-arg PYTHON_BASE_IMAGE=docker.io/library/python:3.12-slim \
+            --tag ml-serving-ci:test --file Dockerfile.ml .
+          docker run --rm --network none --entrypoint python ml-serving-ci:test -c \
+            'import os, torch; assert os.geteuid() == 10001 and torch.__version__.split("+")[0] == "2.6.0"'
       - name: Verify the real image and private non-root entrypoint
         run: python scripts/verify_deployment_image.py --image ml-production-ci:test --code-revision "$GITHUB_SHA" --output-dir "$RUNNER_TEMP/deployment-image-evidence"
       - uses: actions/upload-artifact@v4

@@ -19,8 +19,27 @@ x-ml-environment: &ml-environment
   MLFLOW_HTTP_REQUEST_MAX_RETRIES: "1"
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
 
+x-ml-build-proxy: &ml-build-proxy
+  HTTP_PROXY:
+  HTTPS_PROXY:
+  NO_PROXY:
+  http_proxy:
+  https_proxy:
+  no_proxy:
+x-ml-python-build-args: &ml-python-build-args
+  PYTHON_BASE_IMAGE: ${ML_PYTHON_BASE_IMAGE:-python:3.12-slim}
+  <<: *ml-build-proxy
+x-ml-minio-build-args: &ml-minio-build-args
+  GO_BASE_IMAGE: ${ML_GO_BASE_IMAGE:-golang:1.26.10-alpine}
+  ALPINE_BASE_IMAGE: ${ML_ALPINE_BASE_IMAGE:-alpine:3.23}
+  <<: *ml-build-proxy
+
 x-ml-app: &ml-app
-  build: {context: ., dockerfile: Dockerfile.ml, target: api}
+  build:
+    context: .
+    dockerfile: Dockerfile.ml
+    target: api
+    args: *ml-python-build-args
   user: ${ML_UID:-1000}:${ML_GID:-1000}
   environment: *ml-environment
   volumes: [./var:/app/var]
@@ -31,7 +50,7 @@ x-ml-app: &ml-app
 
 services:
   postgres:
-    image: postgres:17
+    image: ${ML_POSTGRES_IMAGE:-postgres:17}
     environment:
       POSTGRES_DB: ml
       POSTGRES_USER: ml
@@ -49,32 +68,43 @@ services:
       - ./deploy/ml-compose-postgres.sql:/run/ml-db-enrollment/enroll.sql:ro
     healthcheck: {test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U ml -d ml"], interval: 5s, timeout: 3s, retries: 20}
   mlflow-db:
-    image: postgres:17
+    image: ${ML_POSTGRES_IMAGE:-postgres:17}
     environment: {POSTGRES_DB: mlflow, POSTGRES_USER: mlflow, POSTGRES_PASSWORD: "${MLFLOW_DB_PASSWORD:?}"}
     volumes: [mlflow-db:/var/lib/postgresql/data]
     healthcheck: {test: [CMD-SHELL, "pg_isready -U mlflow -d mlflow"], interval: 5s, timeout: 3s, retries: 20}
   rabbitmq:
-    image: rabbitmq:4.4-management
+    image: ${ML_RABBITMQ_IMAGE:-rabbitmq:4.4-management}
     environment: {RABBITMQ_DEFAULT_USER: ml, RABBITMQ_DEFAULT_PASS: "${ML_MQ_PASSWORD:?}"}
     volumes: [broker:/var/lib/rabbitmq]
     healthcheck: {test: [CMD, rabbitmq-diagnostics, -q, ping], interval: 5s, timeout: 5s, retries: 20}
   redis:
-    image: redis:7
+    image: ${ML_REDIS_IMAGE:-redis:7}
     command: [redis-server, --appendonly, "yes"]
   minio:
-    build: {context: ., dockerfile: Dockerfile.minio, target: server}
+    build:
+      context: .
+      dockerfile: Dockerfile.minio
+      target: server
+      args: *ml-minio-build-args
     command: [server, /data]
     environment: {MINIO_ROOT_USER: ml-artifacts, MINIO_ROOT_PASSWORD: "${ML_S3_PASSWORD:?}"}
     volumes: [artifacts:/data]
   minio-init:
-    build: {context: ., dockerfile: Dockerfile.minio, target: client}
+    build:
+      context: .
+      dockerfile: Dockerfile.minio
+      target: client
+      args: *ml-minio-build-args
     depends_on: [minio]
     environment: {MINIO_ROOT_USER: ml-artifacts, MINIO_ROOT_PASSWORD: "${ML_S3_PASSWORD:?}"}
     entrypoint: [/bin/sh, -c]
     command:
       - 'for attempt in $$(seq 1 30); do mc alias set internal http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing internal/ml-artifacts && exit 0; sleep 1; done; exit 1'
   mlflow:
-    build: {context: ., dockerfile: Dockerfile.mlflow}
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+      args: *ml-python-build-args
     environment:
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://mlflow:${MLFLOW_DB_PASSWORD:?}@mlflow-db:5432/mlflow
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -117,7 +147,11 @@ services:
     mem_limit: 256m
   supervisor:
     <<: *ml-app
-    build: {context: ., dockerfile: Dockerfile.ml, target: training}
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+      target: training
+      args: *ml-python-build-args
     environment: {<<: *ml-environment, ML_DEPLOYMENT_ROLE: supervisor}
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -129,7 +163,11 @@ services:
     command: [taskiq, worker, "bootstrap.ml_worker:broker", --workers, "1", --max-async-tasks, "1", --ack-type, manual, --wait-tasks-timeout, "330"]
   control:
     <<: *ml-app
-    build: {context: ., dockerfile: Dockerfile.ml, target: training}
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+      target: training
+      args: *ml-python-build-args
     environment:
       <<: *ml-environment
       ML_DEPLOYMENT_ROLE: control
