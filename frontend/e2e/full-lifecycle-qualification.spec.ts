@@ -380,10 +380,25 @@ async function train(page: Page, directory: string, input: Awaited<ReturnType<ty
     await operatorEvidence(directory, "resume-supervisor", "supervisor-resumed", { job_id: job.job_id }, "job_id", job.job_id, 45_000);
   }
   await capture(`trained-${n}`);
-  await observeState(page, page.getByTestId("training-job-state"), "SUCCEEDED", 360_000);
-  const finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
-  const final: TrainingJobDetailResponse = await finalResponse.json();
-  expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
+  const trainingState = page.getByTestId("training-job-state");
+  let assertion = "terminal_state";
+  let finalResponse: Response;
+  let final: TrainingJobDetailResponse;
+  try {
+    await observeState(page, trainingState, "SUCCEEDED", 360_000);
+    assertion = "terminal_readback";
+    finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
+    final = await finalResponse.json();
+    expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
+  } catch (error) {
+    const displayed = (await trainingState.allTextContents())[0]?.trim();
+    await capture(`training-diagnostic-${n}`, {
+      job_id: job.job_id, assertion, expected_state: "SUCCEEDED",
+      displayed_state: displayed && /^(ACCEPTED|QUEUED|RUNNING|RETRY_WAIT|NEEDS_RECONCILIATION|CANCEL_REQUESTED|SUCCEEDED|FAILED|CANCELLED)$/.test(displayed)
+        ? displayed : "absent_or_unrecognized",
+    });
+    throw error;
+  }
   await capture(`trained-${n}`, { job_id: job.job_id, state: final.state }, finalResponse);
   if (n === 1) await capture("stop-observation", { job_id: job.job_id, state: final.state });
   await capture(`training-record-${n}`);

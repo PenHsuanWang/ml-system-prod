@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 34022,
-      "sha256": "c52dca3f15550cde4f749ba035638779569c182501e895af231f4dc515c492c5"
+      "bytes": 34278,
+      "sha256": "d871938c7b8c13bb6cf4fc9946810942942e28ed26a01d8ba2d9e81283e243b6"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -1084,8 +1084,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 44547,
-      "sha256": "6c483ef24c79e0c341f6b2976d04e8be0259e31c5948942fe39fd0ea50eb653c"
+      "bytes": 45150,
+      "sha256": "d6980ffda5d10e6a42e7d31c480ecc523f1b3f6a0af3690c483086254efe21f7"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -2169,8 +2169,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 63437,
-      "sha256": "6abdda7f78c0e7b9addf8e68453e70c36e3fca143d90d72c744aebd1dc7528c6"
+      "bytes": 64782,
+      "sha256": "bc2b80d3454dc2788b1e2bf95bfff8237aad7b4d253bca92c33f44e8e6bad4cd"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4274,8 +4274,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 20541,
-      "sha256": "6dd5edd89ac80d21b7408642ddfe343b9065de2397365ff122a264a2773494e4"
+      "bytes": 21458,
+      "sha256": "c4aa726181b90c1e945a7b7abecb14348237051f83c2b74decd35621b955cfdc"
     },
     {
       "path": "tests/test_execution.py",

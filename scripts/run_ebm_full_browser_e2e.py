@@ -52,6 +52,7 @@ from scripts.run_ebm_public_api_e2e import (
     interrupted,
 )
 from scripts.run_frontend_compose_e2e import ALLOWED_PLAYWRIGHT_HOST_ENV, _collect_playwright_tests
+from src.domain.training.models import JobState
 
 BASELINE = "0eac5339f5c4d5a511b5875e00b1f0a415c86d95"
 PROFILE = "full-lifecycle-mvp"
@@ -85,6 +86,7 @@ BROWSER_SCENARIOS = {
     "recipe-1": 28,
     "training-1": 29,
     "trained-1": 30,
+    "training-diagnostic-1": 30,
     "training-record-1": 31,
     "verify-model-1": 32,
     "binding-handoff-1": 33,
@@ -110,6 +112,7 @@ BROWSER_SCENARIOS = {
             "recipe",
             "training",
             "trained",
+            "training-diagnostic",
             "training-record",
             "binding-handoff",
             "binding-lineage",
@@ -1002,6 +1005,29 @@ def diagnose_failed_dataset_build(report: dict[str, Any], producer: httpx.Client
         report.setdefault("diagnostic_errors", []).append("failed_dataset_build_unavailable")
 
 
+def diagnose_failed_training(report: dict[str, Any], producer: httpx.Client) -> None:
+    browser = report.get("browser", {})
+    stage = browser.get("stage")
+    if stage not in {"trained-1", "trained-2", "training-diagnostic-1", "training-diagnostic-2"}:
+        return
+    admitted = browser.get("evidence", {}).get("training-" + stage[-1], {})
+    try:
+        job_id = safe(admitted["job_id"])
+        response = producer.get(f"{WEB}/training/jobs/{job_id}", timeout=5.0)
+        details: dict[str, Any] = {"job_id": job_id, "http_status": response.status_code}
+        if response.status_code == 200:
+            job = response.json()
+            match(job, {"job_id": job_id}, "FAILED_TRAINING_WRONG_JOB")
+            details["state"] = JobState(job["state"]).value
+            code = job["error_code"]
+            details["error_code"] = (
+                None if code is None else safe(code, re.compile(r"[A-Z][A-Z0-9_]{0,63}"))
+            )
+        report["failed_training"] = details
+    except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError):
+        report.setdefault("diagnostic_errors", []).append("failed_training_unavailable")
+
+
 def run_browser(
     stack: Stack,
     settings: dict[str, Any],
@@ -1134,6 +1160,7 @@ def run_browser(
         stack.report["browser_exit_code"] = process.returncode
         if process.returncode:
             diagnose_failed_dataset_build(stack.report, roles["producer"])
+            diagnose_failed_training(stack.report, roles["producer"])
     require(process.returncode == 0, "C3_BROWSER_FAILED")
     stack.report["active_scenario"] = 68
     require(

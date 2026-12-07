@@ -493,6 +493,36 @@ def test_failed_browser_dataset_build_reads_only_the_admitted_job(state, code):
     }
 
 
+def test_failed_browser_training_reads_only_the_admitted_job():
+    report = {
+        "browser": {
+            "stage": "training-diagnostic-1",
+            "evidence": {"training-1": {"job_id": "job-1"}},
+        }
+    }
+
+    def read(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/training/jobs/job-1"
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "job-1",
+                "state": "SUCCEEDED",
+                "error_code": None,
+                "diagnostics": "private fixture detail",
+            },
+        )
+
+    with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(read)) as client:
+        runner.diagnose_failed_training(report, client)
+    assert report["failed_training"] == {
+        "job_id": "job-1",
+        "http_status": 200,
+        "state": "SUCCEEDED",
+        "error_code": None,
+    }
+
+
 def test_acceptance_overlay_requires_a_canonical_runtime_before_compose_start():
     from bootstrap.init_config import local_defaults
 
