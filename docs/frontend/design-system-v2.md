@@ -2,7 +2,7 @@
 
 This document is the authoritative visual, presentation, and accessibility standard for the Enterprise ML Platform frontend redesign milestone (`UX-PR01` and subsequent `UX-PR02`–`UX-PR09` work packages).
 
-For application shell routing, workspace boundaries, and capability guards, see [architecture.md](architecture.md). For shared workflow primitives, bounded job observation, configuration schemas, and mutation safety, see [resource-workflow-foundation.md](resource-workflow-foundation.md). For transport, same-origin proxy boundaries, OpenAPI generation, and session security, see [integration-contract.md](integration-contract.md).
+For application shell routing, workspace boundaries, and capability guards, see [architecture.md](architecture.md). For the UX-PR02 Application Shell, Account Menu, collapsible Sidebar, Login Page, and default post-login workspace policy, see [application-shell-and-login.md](application-shell-and-login.md). For shared workflow primitives, bounded job observation, configuration schemas, and mutation safety, see [resource-workflow-foundation.md](resource-workflow-foundation.md). For transport, same-origin proxy boundaries, OpenAPI generation, and session security, see [integration-contract.md](integration-contract.md).
 
 ---
 

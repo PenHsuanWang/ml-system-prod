@@ -173,6 +173,7 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     await expect(page.getByTestId("pending-return-to")).toHaveText(
       `/spike?endpoint=${COMPLETE_ENDPOINT_ID}`,
     );
+    await page.getByTestId("login-diagnostics-toggle").click();
     await expect(page.getByTestId("identity-management")).toHaveText("management");
     await expect(page.getByTestId("identity-prediction-gateway")).toHaveText("prediction-gateway");
     await assertZeroPersistentStorage(page);
@@ -187,7 +188,10 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
 
     // Management datasets list returns 403 -> displayed as Restricted while preserving session
     await expect(page.getByTestId("datasets-error")).toContainText("HTTP 403");
+    await page.getByTestId("account-menu-trigger").click();
+    await page.getByTestId("account-session-details-toggle").click();
     await expect(page.getByTestId("session-status")).toContainText("authenticated");
+    await page.keyboard.press("Escape");
 
     // S05: Endpoint list shows both complete and incomplete contracts with readiness=unknown
     await expect(page.getByTestId("endpoints-list")).toContainText(COMPLETE_ENDPOINT_ID);
@@ -249,7 +253,10 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
     await assertZeroPersistentStorage(page);
 
     // S08: Sign out (HTTP 204) clears workspace and capabilities
+    await page.getByTestId("account-menu-trigger").click();
     await page.getByTestId("sign-out-button").click();
+    await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
+    await page.getByTestId("login-diagnostics-toggle").click();
     await expect(page.getByTestId("session-status")).toContainText("anonymous");
     await expect(page.getByTestId("session-logout-outcome")).toHaveText("revoked");
     await expect(page.getByTestId("integration-spike-workspace")).toHaveCount(0);
@@ -264,8 +271,9 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
 
     // S08 / FE03-V38: Full page reload loses volatile memory-only session
     await page.reload();
-    await expect(page.getByTestId("session-status")).toContainText("anonymous");
     await expect(page.getByTestId("login-form")).toBeVisible();
+    await page.getByTestId("login-diagnostics-toggle").click();
+    await expect(page.getByTestId("session-status")).toContainText("anonymous");
     await assertZeroPersistentStorage(page);
 
     expect(unapprovedOrigins).toEqual([]);

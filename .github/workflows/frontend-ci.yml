@@ -307,7 +307,13 @@ jobs:
         run: npm run typecheck
       - name: Run frontend unit tests
         working-directory: frontend
-        run: npm test
+        env:
+          REQUIRE_BROWSER_COMPUTED_STYLE_CHECK: "1"
+        run: |
+          if [ ! -x /usr/bin/google-chrome ] && [ ! -x /usr/bin/chromium ] && [ ! -x /usr/bin/chromium-browser ]; then
+            npx playwright install chromium
+          fi
+          npm test
       - name: Build frontend production assets
         working-directory: frontend
         run: npm run build

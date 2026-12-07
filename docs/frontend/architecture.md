@@ -79,7 +79,7 @@ Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesCont
 
 ## 4. Shared Presentation Components & Design Tokens
 
-Desktop-first bright light-theme Design System 2.0 tokens and shared presentation styles live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies; authoritative standard in [design-system-v2.md](design-system-v2.md)). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
+Desktop-first bright light-theme Design System 2.0 tokens and shared presentation styles live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies; authoritative standard in [design-system-v2.md](design-system-v2.md)). For the UX-PR02 Application Shell, Account Menu, collapsible workflow-oriented Sidebar, redesigned Login experience, and capability-aware default post-login workspace selection, see [application-shell-and-login.md](application-shell-and-login.md). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
 
 - **Shell & Navigation:** `AppShell`, `Breadcrumb`, `PageHeader`.
 - **Interactive & Form:** `Button`, `FieldPrimitive`, `ConfirmDialog` (ARIA `role="dialog" aria-modal="true"`, Tab/Shift+Tab modal focus containment, Escape handling decoupled from `busy`/callback updates so focus never resets mid-open, focus restoration on close).

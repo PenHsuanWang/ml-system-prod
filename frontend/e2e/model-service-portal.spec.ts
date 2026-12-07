@@ -99,6 +99,7 @@ test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance (MLP Profile)",
     await expect(page.getByTestId("submit-prediction-button")).toHaveCount(0);
 
     // 7. Sign out & sign in as Management-only trainer -> restricted from Portal Playground
+    await page.getByTestId("account-menu-trigger").click();
     await page.getByTestId("sign-out-button").click();
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
 

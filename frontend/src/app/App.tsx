@@ -60,9 +60,7 @@ import { hasCapabilityGrant } from "../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../shared/errors/apiFailure";
 import {
   AppShell,
-  Button,
   ErrorState,
-  FieldPrimitive,
   ForbiddenState,
   LoadingState,
   NotFoundState,
@@ -70,10 +68,12 @@ import {
   PlannedFeatureNotice,
   UnavailableState,
 } from "../shared/ui";
+import { LoginView } from "../shared/ui/LoginView";
+import { buildShellBreadcrumbs } from "../shared/ui/shellNavigation";
 import { CapabilitiesProvider, useCapabilities } from "./CapabilitiesContext";
+import { resolveDefaultWorkspaceDestination } from "./defaultWorkspace";
 import { evaluateRouteAccess, type DualCapabilityState } from "./routeGuard";
 import {
-  buildBreadcrumbs,
   matchApplicationRoute,
   type WorkspaceId,
 } from "./routeRegistry";
@@ -124,12 +124,22 @@ function toErrorState(error: unknown): ServiceProbeState {
   };
 }
 
+interface PendingDefaultLanding {
+  readonly epoch: number;
+  readonly actionSeq: number;
+}
+
 function AuthenticatedShellView(props: {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly management: ServiceProbeState;
   readonly prediction: ServiceProbeState;
   readonly restoredRoute: string | null;
+  readonly pendingDefaultLanding: PendingDefaultLanding | null;
+  readonly onConsumeDefaultLanding: () => void;
+  readonly sessionActionBusy: boolean;
+  readonly sessionActionError: ApiFailure | null;
+  readonly onDismissSessionError: () => void;
   readonly onRefreshDiagnostics: () => void;
   readonly onRefreshSession: () => void;
   readonly onSignOut: () => void;
@@ -140,12 +150,18 @@ function AuthenticatedShellView(props: {
     management,
     prediction,
     restoredRoute,
+    pendingDefaultLanding,
+    onConsumeDefaultLanding,
+    sessionActionBusy,
+    sessionActionError,
+    onDismissSessionError,
     onRefreshDiagnostics,
     onRefreshSession,
     onSignOut,
   } = props;
 
   const location = useLocation();
+  const navigate = useNavigate();
   const capabilities = useCapabilities();
   const buildAdmission = useDatasetBuildAdmission({
     runtime, session, canBuild: capabilities.hasCapability("management", "dataset-build") &&
@@ -163,12 +179,54 @@ function AuthenticatedShellView(props: {
   });
   const canDiscoverPrediction = capabilities.hasCapability("prediction", "prediction-discovery") &&
     !!session.principal?.permissions.some(permission => permission === "ml:predict" || permission === "ml.predict");
+
+  const isDefaultLandingEligible =
+    pendingDefaultLanding !== null &&
+    pendingDefaultLanding.epoch === session.epoch &&
+    location.pathname === "/";
+
+  const defaultLandingDecision = isDefaultLandingEligible
+    ? resolveDefaultWorkspaceDestination(capabilities)
+    : null;
+
+  // One-time capability-aware default workspace transition for root-entry sign-ins (UX02-T07).
+  // Cancels immediately if the user navigates elsewhere, session epoch changes, or once consumed.
+  useEffect(() => {
+    if (pendingDefaultLanding === null) {
+      return;
+    }
+    if (pendingDefaultLanding.epoch !== session.epoch || location.pathname !== "/") {
+      onConsumeDefaultLanding();
+      return;
+    }
+    if (defaultLandingDecision?.status === "resolved") {
+      onConsumeDefaultLanding();
+      navigate(defaultLandingDecision.target, { replace: true });
+    }
+  }, [
+    pendingDefaultLanding,
+    session.epoch,
+    location.pathname,
+    defaultLandingDecision,
+    onConsumeDefaultLanding,
+    navigate,
+  ]);
+
   const match = matchApplicationRoute(location.pathname);
-  const breadcrumbs = buildBreadcrumbs(match);
+  const breadcrumbs = buildShellBreadcrumbs(match);
   const activeWorkspace: WorkspaceId =
     match.kind === "not_found" ? "studio" : match.route.workspace;
 
   const renderContent = () => {
+    if (isDefaultLandingEligible && defaultLandingDecision?.status === "waiting") {
+      return (
+        <LoadingState
+          message="Checking authorized workspace access..."
+          testId="default-workspace-loading"
+        />
+      );
+    }
+
     if (match.kind === "not_found") {
       return <NotFoundState pathname={match.pathname} />;
     }
@@ -443,10 +501,14 @@ function AuthenticatedShellView(props: {
     <AppShell
       activeWorkspace={activeWorkspace}
       activePathname={location.pathname}
+      activeMatch={match}
       breadcrumbs={breadcrumbs}
       session={session}
       capabilities={capabilities}
       restoredRoute={restoredRoute}
+      sessionActionBusy={sessionActionBusy}
+      sessionActionError={sessionActionError}
+      onDismissSessionError={onDismissSessionError}
       onRefreshSession={onRefreshSession}
       onSignOut={onSignOut}
     >
@@ -508,6 +570,9 @@ function AppContent(props: AppProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<ApiFailure | null>(null);
+  const [sessionActionBusy, setSessionActionBusy] = useState(false);
+  const [pendingDefaultLanding, setPendingDefaultLanding] =
+    useState<PendingDefaultLanding | null>(null);
   const authNavRef = useRef<AuthNavigationController | null>(null);
   if (authNavRef.current === null) {
     const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
@@ -537,10 +602,17 @@ function AppContent(props: AppProps) {
   const abortRef = useRef<AbortController | null>(null);
 
   // Keep return-to capture consistent across anonymous navigation, in-flight auth Back/Forward,
-  // session expiry, and explicit logout.
+  // session expiry, and explicit logout. Clear stale default-landing intent if session leaves authenticated.
   useEffect(() => {
     syncAuthNavSnapshot(authNav.sync(location.fullPath, session.status));
+    if (session.status !== "authenticated") {
+      setPendingDefaultLanding(null);
+    }
   }, [authNav, session.status, location.fullPath, syncAuthNavSnapshot]);
+
+  const consumeDefaultLanding = useCallback(() => {
+    setPendingDefaultLanding(null);
+  }, []);
 
   const runDiagnostics = useCallback(() => {
     abortRef.current?.abort();
@@ -631,6 +703,7 @@ function AppContent(props: AppProps) {
   const handleSignIn = async (event: FormEvent) => {
     event.preventDefault();
     const actionSeq = authNav.beginSignIn();
+    setPendingDefaultLanding(null);
     setAuthError(null);
     const submittedPassword = password;
     setPassword("");
@@ -655,6 +728,11 @@ function AppContent(props: AppProps) {
       if (resolution.shouldNavigate) {
         navigate(resolution.target, { replace: true });
       }
+      if (resolution.target === "/" && resolution.restoredRoute === null) {
+        setPendingDefaultLanding({ epoch: postLogin.epoch, actionSeq });
+      } else {
+        setPendingDefaultLanding(null);
+      }
       syncAuthNavSnapshot(authNav.getSnapshot());
     } catch (error) {
       if (!authNav.isCurrentAction(actionSeq)) {
@@ -667,7 +745,11 @@ function AppContent(props: AppProps) {
   };
 
   const handleRefreshSession = async () => {
+    if (sessionActionBusy) {
+      return;
+    }
     const initiatingEpoch = runtime.sessionManager.getSnapshot().epoch;
+    setSessionActionBusy(true);
     setAuthError(null);
     try {
       await runtime.sessionManager.refreshPrincipal();
@@ -678,19 +760,30 @@ function AppContent(props: AppProps) {
       if (runtime.sessionManager.getSnapshot().epoch === initiatingEpoch) {
         setAuthError(normalizeApiFailure(error, { service: "management", operationKind: "read" }));
       }
+    } finally {
+      setSessionActionBusy(false);
     }
   };
 
   const handleSignOut = async () => {
+    if (sessionActionBusy) {
+      return;
+    }
+    setPendingDefaultLanding(null);
+    setSessionActionBusy(true);
     const plan = authNav.beginSignOut(location.pathname, location.fullPath);
     setAuthError(null);
     syncAuthNavSnapshot(authNav.getSnapshot());
     if (plan.shouldNavigate) {
       navigate(plan.postLogoutPath, { replace: true });
     }
-    await runtime.sessionManager.logout();
-    if (!authNav.isCurrentAction(plan.actionSeq)) {
-      return;
+    try {
+      await runtime.sessionManager.logout();
+      if (!authNav.isCurrentAction(plan.actionSeq)) {
+        return;
+      }
+    } finally {
+      setSessionActionBusy(false);
     }
   };
 
@@ -725,6 +818,11 @@ function AppContent(props: AppProps) {
             management={management}
             prediction={prediction}
             restoredRoute={restoredRoute}
+            pendingDefaultLanding={pendingDefaultLanding}
+            onConsumeDefaultLanding={consumeDefaultLanding}
+            sessionActionBusy={sessionActionBusy}
+            sessionActionError={authError}
+            onDismissSessionError={() => setAuthError(null)}
             onRefreshDiagnostics={runDiagnostics}
             onRefreshSession={() => void handleRefreshSession()}
             onSignOut={() => void handleSignOut()}
@@ -735,129 +833,23 @@ function AppContent(props: AppProps) {
   }
 
   return (
-    <div className="ml-shell" data-testid="unauthenticated-shell">
-      <header className="ml-header">
-        <div className="ml-header-left">
-          <span className="ml-brand">Enterprise ML Platform</span>
-        </div>
-        <div className="ml-header-right">
-          <Button size="sm" onClick={runDiagnostics}>
-            Refresh Discovery
-          </Button>
-        </div>
-      </header>
-
-      <main className="ml-main" style={{ maxWidth: 920, margin: "0 auto", width: "100%" }}>
-        <PageHeader
-          title="Sign In"
-          subtitle="Shared volatile memory-only authentication across Management Studio, Model Service Portal, and Platform Operations."
-        />
-
-        <section className="ml-card" data-testid="auth-session-panel">
-          <h2 className="ml-card-title">Authentication & Session</h2>
-          <dl className="ml-dl" style={{ marginBottom: 14 }}>
-            <dt>Session Status</dt>
-            <dd data-testid="session-status">
-              <code>{session.status}</code> (epoch <code>{session.epoch}</code>)
-            </dd>
-            {session.lastInvalidationReason && (
-              <>
-                <dt>Last Invalidation</dt>
-                <dd data-testid="session-invalidation-reason">
-                  <code>{session.lastInvalidationReason}</code>
-                </dd>
-              </>
-            )}
-            {session.lastLogoutOutcome && (
-              <>
-                <dt>Last Logout Outcome</dt>
-                <dd data-testid="session-logout-outcome">
-                  <code>{session.lastLogoutOutcome}</code>
-                </dd>
-              </>
-            )}
-            {pendingReturnTo && (
-              <>
-                <dt>Pending Return Route</dt>
-                <dd data-testid="pending-return-to">
-                  <code>{pendingReturnTo}</code>
-                </dd>
-              </>
-            )}
-            {session.identityDiscoveryError && (
-              <>
-                <dt>Identity Discovery</dt>
-                <dd style={{ color: "var(--ml-status-danger-fg)" }}>
-                  {session.identityDiscoveryError}
-                </dd>
-              </>
-            )}
-          </dl>
-
-          <form onSubmit={(e) => void handleSignIn(e)} data-testid="login-form" style={{ maxWidth: 420 }}>
-            <FieldPrimitive id="tenant-input" label="Tenant ID" required>
-              <input
-                id="tenant-input"
-                className="ml-input"
-                data-testid="tenant-input"
-                type="text"
-                autoComplete="organization"
-                value={tenantId}
-                onChange={(e) => setTenantId(e.target.value)}
-                required
-              />
-            </FieldPrimitive>
-            <FieldPrimitive id="username-input" label="Username" required>
-              <input
-                id="username-input"
-                className="ml-input"
-                data-testid="username-input"
-                type="text"
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-              />
-            </FieldPrimitive>
-            <FieldPrimitive id="password-input" label="Password" required>
-              <input
-                id="password-input"
-                className="ml-input"
-                data-testid="password-input"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </FieldPrimitive>
-
-            <Button
-              type="submit"
-              variant="primary"
-              data-testid="sign-in-button"
-              disabled={!canSubmitLogin}
-            >
-              {session.status === "authenticating"
-                ? "Signing in..."
-                : session.identityLinks === null
-                  ? "Identity Discovery Required"
-                  : "Sign In"}
-            </Button>
-          </form>
-
-          {authError && (
-            <div style={{ marginTop: 12 }} data-testid="auth-error">
-              <ErrorState
-                title={`Auth Error (${authError.outcome}${authError.code ? ` / ${authError.code}` : ""})`}
-                message={authError.message}
-                failure={authError}
-              />
-            </div>
-          )}
-        </section>
-
-        <div className="ml-grid-2">
+    <LoginView
+      session={session}
+      managementDiscoveryState={management.state}
+      predictionDiscoveryState={prediction.state}
+      pendingReturnTo={pendingReturnTo}
+      tenantId={tenantId}
+      username={username}
+      password={password}
+      authError={authError}
+      canSubmitLogin={canSubmitLogin}
+      onTenantIdChange={setTenantId}
+      onUsernameChange={setUsername}
+      onPasswordChange={setPassword}
+      onSubmit={(e) => void handleSignIn(e)}
+      onRetryDiscovery={runDiagnostics}
+      diagnosticsContent={
+        <div className="ml-grid-2 ml-login-diagnostics-grid">
           <ServiceDiscoveryCard
             title="Management API"
             prefix={DEFAULT_PUBLIC_SERVICES_CONFIG.management.prefix}
@@ -871,8 +863,8 @@ function AppContent(props: AppProps) {
             probe={prediction}
           />
         </div>
-      </main>
-    </div>
+      }
+    />
   );
 }
 
