@@ -9,54 +9,18 @@ import {
   DEFAULT_PUBLIC_SERVICES_CONFIG,
   type PublicServicesConfig,
 } from "../../api/config";
+import {
+  matchReturnToRoute,
+  RETURN_TO_STATIC_ROUTES,
+} from "../navigation/routeContract";
 
 export const DEFAULT_UI_FALLBACK_ROUTE = "/";
 
-/** Explicitly allowlisted static UI routes for implemented features only. */
-export const ALLOWED_UI_ROUTES = Object.freeze([
-  "/",
-  "/studio",
-  "/studio/catalog",
-  "/studio/sources",
-  "/studio/ingestion/jobs",
-  "/studio/snapshots",
-  "/studio/datasets",
-  "/studio/builders",
-  "/studio/dataset-builds",
-  "/studio/training/recipes",
-  "/studio/training/jobs",
-  "/studio/models",
-  "/studio/deployments",
-  "/studio/deployments/new",
-  "/studio/deployments/endpoints",
-  "/portal",
-  "/operations",
-  "/diagnostics",
-  "/spike",
-] as const);
-
-/** Allowlisted parameterized UI routes with strict resource-ID segment validation. */
-const ALLOWED_PARAM_UI_ROUTES: readonly RegExp[] = Object.freeze([
-  /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
-  /^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}\/playground$/,
-  /^\/studio\/ingestion\/jobs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
-  /^\/studio\/snapshots\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,
-  /^\/studio\/datasets\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/versions(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$/,
-  /^\/studio\/builders\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\/versions\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/dataset-builds\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/training\/recipes\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\/versions\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/training\/jobs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/models\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/deployments\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
-  /^\/studio\/deployments\/endpoints\/[a-z][a-z0-9-]{0,63}$/,
-]);
-
-function isAllowedUiPathname(pathname: string): boolean {
-  if ((ALLOWED_UI_ROUTES as readonly string[]).includes(pathname)) {
-    return true;
-  }
-  return ALLOWED_PARAM_UI_ROUTES.some((pattern) => pattern.test(pathname));
-}
+/**
+ * Derived static UI routes eligible for ReturnTo and post-logout retention.
+ * Sourced from the authoritative route contract (`shared/navigation/routeContract.ts`).
+ */
+export const ALLOWED_UI_ROUTES: readonly string[] = RETURN_TO_STATIC_ROUTES;
 
 /** Allowlisted non-sensitive query parameters permitted on restored UI routes (Map avoids prototype lookups). */
 const ALLOWED_QUERY_PARAMS: ReadonlyMap<string, RegExp> = new Map<string, RegExp>([
@@ -161,7 +125,8 @@ export function validateReturnTo(
     return null;
   }
 
-  if (!isAllowedUiPathname(parsed.pathname)) {
+  const matchedRoute = matchReturnToRoute(parsed.pathname);
+  if (matchedRoute === null) {
     return null;
   }
 
@@ -170,9 +135,15 @@ export function validateReturnTo(
   }
 
   if (parsed.searchParams.has("deployment") || parsed.searchParams.has("generation")) {
-    if (!/^\/portal\/endpoints\/[a-z][a-z0-9-]{0,63}(?:\/playground)?$/.test(parsed.pathname) ||
-        parsed.searchParams.getAll("deployment").length !== 1 || parsed.searchParams.getAll("generation").length !== 1 ||
-        !Number.isSafeInteger(Number(parsed.searchParams.get("generation")))) return null;
+    if (
+      (matchedRoute.id !== "portal-endpoint-detail" &&
+        matchedRoute.id !== "portal-endpoint-playground") ||
+      parsed.searchParams.getAll("deployment").length !== 1 ||
+      parsed.searchParams.getAll("generation").length !== 1 ||
+      !Number.isSafeInteger(Number(parsed.searchParams.get("generation")))
+    ) {
+      return null;
+    }
   }
 
   // Validate every query parameter strictly against the non-sensitive allowlist (own entries only).
@@ -265,7 +236,7 @@ export function resolvePostLoginDestination(
  * for a subsequent user while keeping static workspace entry points (e.g. `/spike`) intact.
  */
 export function resolvePostLogoutDestination(currentPathname: string): string {
-  if ((ALLOWED_UI_ROUTES as readonly string[]).includes(currentPathname)) {
+  if (ALLOWED_UI_ROUTES.includes(currentPathname)) {
     return currentPathname;
   }
   return DEFAULT_UI_FALLBACK_ROUTE;

@@ -879,8 +879,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 22216,
-      "sha256": "c79dbb09a1435197d3f125423022c09adf2f5a2e6f43c40d74cd3b1c746cc3c4"
+      "bytes": 23221,
+      "sha256": "a8a4113606d27449fc6e4664fb2bea23d3eba0c9f736cd7bbe08e57b318722a6"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -909,8 +909,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 36281,
-      "sha256": "dd7c7b72b1102cf8d22f28c11d3e4c069c77446d3aac4029c7c5d7eceb46b3da"
+      "bytes": 36584,
+      "sha256": "fdbed32266b791ec829e2704a9133a30c56b6fef912210a4a6e450431b7db5f0"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -924,8 +924,8 @@
     },
     {
       "path": "docs/frontend/resource-workflow-foundation.md",
-      "bytes": 31852,
-      "sha256": "b8b0dde192d31764bf8f6d36aef98c91d69e36772769406946e4ad9a33aa474b"
+      "bytes": 32439,
+      "sha256": "8323eca7802ebb36295bf5ef3bdaa18c65ae652ce39d1576aa053e4b8b8bf244"
     },
     {
       "path": "docs/frontend/training-experiment-studio.md",
@@ -1174,13 +1174,13 @@
     },
     {
       "path": "frontend/src/app/routeRegistry.ts",
-      "bytes": 25139,
-      "sha256": "1d8a81c3c7693346b8261af0083dd8da5d1eb6395ee3f9696c9ceae8110074da"
+      "bytes": 784,
+      "sha256": "335cda02388df1405cfe1b264fa1c8b6df90f8635218806a46907f7de7fd3214"
     },
     {
       "path": "frontend/src/app/router.tsx",
-      "bytes": 8232,
-      "sha256": "34906f3f8740427d9c4bc7099a990d540ff9ccb6823f1e4b2802d92477e29c6a"
+      "bytes": 4834,
+      "sha256": "3eb893ca5b949ca461be98629ea3aa71a8336c62d4d44088292e1365c856094e"
     },
     {
       "path": "frontend/src/app/sessionRuntime.ts",
@@ -1444,8 +1444,8 @@
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
-      "bytes": 9623,
-      "sha256": "da958f593b48ee6359f040a8b16899956bb68571eda4411306fba4e9f3f37b6b"
+      "bytes": 8233,
+      "sha256": "145ee527f13d6773ce25bfed96b14726cf4b06edf119bc09553159db9b3ce6ac"
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
@@ -1476,6 +1476,16 @@
       "path": "frontend/src/shared/mutation/useSafeMutation.ts",
       "bytes": 24744,
       "sha256": "a324a5d82098b42cf6ed47aa4fdb2d169db50427affff9d6e91d096f6a00ad5a"
+    },
+    {
+      "path": "frontend/src/shared/navigation/internalLocation.ts",
+      "bytes": 3905,
+      "sha256": "e05a795521384db852273efd1cf3d03d21229f3ced52e2b8e4bc2c78e5659330"
+    },
+    {
+      "path": "frontend/src/shared/navigation/routeContract.ts",
+      "bytes": 26102,
+      "sha256": "88d7f3eb78bd7e3554dd8fff734ef6e485d37b2c9bc10d892c532338aabaf5fe"
     },
     {
       "path": "frontend/src/shared/observation/jobObservation.ts",
@@ -1614,8 +1624,8 @@
     },
     {
       "path": "frontend/src/shared/workflow/contextHandoff.ts",
-      "bytes": 31034,
-      "sha256": "fa54da14dd4f572a25a8d72ebf6f675f7e7d9d3a22e3e42270701e523de3e9f0"
+      "bytes": 31048,
+      "sha256": "3e317029e36b3266237192291940304d934e040fd6eabc865fa7ce046efd8497"
     },
     {
       "path": "frontend/tests/authNavigationRace.test.ts",
@@ -1693,6 +1703,11 @@
       "sha256": "ded2c3baeea67477a4c43564fdb1dacea59a5923a14af04758b596d97eb3cd05"
     },
     {
+      "path": "frontend/tests/navigationBoundaries.test.ts",
+      "bytes": 7282,
+      "sha256": "231f49f5a5399cd7469b05d26ab7d03777e87d029a79e150b9f55695dbbb90f2"
+    },
+    {
       "path": "frontend/tests/paginationAndRetry.test.ts",
       "bytes": 18636,
       "sha256": "e8e35eabb0f096419e5df32e12f2c5df324ec88a85ed0a8e39cf98d20cc2dec0"
@@ -1739,8 +1754,8 @@
     },
     {
       "path": "frontend/tests/routeRegistryAndGuard.test.ts",
-      "bytes": 25496,
-      "sha256": "d3f06971b39ed489746cefae08ee49aeda9b15650c18dcb38bae67a8bc52ebc9"
+      "bytes": 37819,
+      "sha256": "4209f824d1dd27334da59d75b7755c5119a41939e72efdb62d40473dd1f047fd"
     },
     {
       "path": "frontend/tests/session.test.ts",
