@@ -30,8 +30,10 @@ def test_worker_and_management_share_raw_storage_with_least_privilege_mounts(tmp
     secret.write_text(secret_value)
     approved = tmp_path / "approved"
     approved.mkdir()
-    connections = tmp_path / "connections.json"
-    sources = tmp_path / "sources.json"
+    config = tmp_path / "config"
+    config.mkdir()
+    connections = config / "connections.json"
+    sources = config / "sources.json"
     connections.write_text("{}")
     sources.write_text("{}")
     environment = {
@@ -48,8 +50,7 @@ def test_worker_and_management_share_raw_storage_with_least_privilege_mounts(tmp
             )
         },
         "ML_INGESTION_INPUT_DIR": str(approved),
-        "ML_DATABRICKS_CONNECTIONS_CONFIG": str(connections),
-        "ML_DATABRICKS_SOURCES_CONFIG": str(sources),
+        "ML_DATABRICKS_CONFIG_DIR": str(config),
         "ML_DATABRICKS_CLIENT_SECRET_FILE": str(secret),
     }
     command = [
@@ -119,12 +120,10 @@ def test_worker_and_management_share_raw_storage_with_least_privilege_mounts(tmp
                 for volume in service["volumes"]
                 if volume["target"].startswith("/app/config/")
             ]
-            assert len(configs) == 3 and all(volume["read_only"] for volume in configs)
-            assert {v["target"] for v in configs} == {
-                "/app/config/databricks-connections.json",
-                "/app/config/databricks-sources.json",
-                "/app/config/databricks-policy.json",
-            }
+            assert len(configs) == 1
+            assert configs[0]["type"] == "bind" and configs[0]["read_only"]
+            assert configs[0]["target"] == "/app/config/databricks"
+            assert not configs[0].get("bind", {}).get("create_host_path", False)
     else:
         assert worker["environment"]["ML_DATABRICKS_ENABLED"] == "false"
         assert not worker.get("secrets")
@@ -135,8 +134,7 @@ def test_databricks_token_overlay_reads_env_file_and_exposes_token_only_to_worke
     env_file = tmp_path / "ingestion.env"
     env_file.write_text(
         f"DATABRICKS_TOKEN={marker}\n"
-        "ML_DATABRICKS_CONNECTIONS_CONFIG=/tmp/connections.json\n"
-        "ML_DATABRICKS_SOURCES_CONFIG=/tmp/sources.json\n"
+        "ML_DATABRICKS_CONFIG_DIR=/tmp/config\n"
         "ML_INGESTION_INPUT_DIR=/tmp/approved-input\n"
         + "".join(
             f"{key}=compose-test-only\n"
@@ -215,13 +213,16 @@ def external_production_environment(tmp_path):
         source.chmod(0o600)
     for key, filename, body in (
         ("ML_MLFLOW_CA_FILE", "ca.pem", "test-only-ca"),
-        ("ML_DATABRICKS_CONNECTIONS_CONFIG", "connections.json", "{}"),
-        ("ML_DATABRICKS_SOURCES_CONFIG", "sources.json", "{}"),
         ("ML_DATABRICKS_CLIENT_SECRET_FILE", "oauth-secret", marker),
     ):
         path = tmp_path / filename
         path.write_text(body)
         values[key] = str(path)
+    config = tmp_path / "config"
+    config.mkdir()
+    for name in ("connections.json", "sources.json"):
+        (config / name).write_text("{}")
+    values["ML_DATABRICKS_CONFIG_DIR"] = str(config)
     values.update(
         ML_RELEASE_IMAGE="registry.example.internal/ml-system@sha256:" + "a" * 64,
         ML_IMAGE_DIGEST="sha256:" + "a" * 64,
@@ -330,12 +331,10 @@ def test_external_production_mounts_role_secrets_and_operator_inputs_without_oau
     for role in ("management", "ingestion-worker", "operator"):
         service = model["services"][role]
         approved = [v for v in service["volumes"] if v["target"].startswith("/app/config/")]
-        assert len(approved) == 3 and all(v["read_only"] for v in approved)
-        assert {v["target"] for v in approved} == {
-            "/app/config/databricks-connections.json",
-            "/app/config/databricks-sources.json",
-            "/app/config/databricks-policy.json",
-        }
+        assert len(approved) == 1
+        assert approved[0]["type"] == "bind" and approved[0]["read_only"]
+        assert approved[0]["target"] == "/app/config/databricks"
+        assert not approved[0].get("bind", {}).get("create_host_path", False)
         assert service["environment"]["ML_DATABRICKS_ENABLED"] == "true"
     operator = model["services"]["operator"]
     definitions = next(

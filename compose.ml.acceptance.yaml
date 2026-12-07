@@ -4,23 +4,14 @@ services:
   postgres:
     environment:
       ML_ACCEPTANCE_SQL_PASSWORD: ${ML_ACCEPTANCE_SQL_PASSWORD:?}
-  migrate:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?set isolated ML_ACCEPTANCE_VAR_DIR}:/app/var"]
   management:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
     environment:
       ML_EBM_QUALITY_POLICY_JSON: '{"policy_version":"engineering-test-only-v1","max_anchor_loss":1000000.0,"minimum_lot_correlation":-1.0,"minimum_lots":2}'
-  relay:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
   supervisor:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
     environment:
       ML_EBM_QUALITY_POLICY_JSON: '{"policy_version":"engineering-test-only-v1","max_anchor_loss":1000000.0,"minimum_lot_correlation":-1.0,"minimum_lots":2}'
-  control:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
-  gateway:
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
   acceptance:
+    volumes: ["${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}:/app/var"]
     profiles: [acceptance]
     build:
       context: .
@@ -38,7 +29,6 @@ services:
     init: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    volumes: ["${ML_ACCEPTANCE_VAR_DIR:?}:/app/var"]
     environment:
       ML_DATABASE_URL: postgresql+psycopg://ml_db_runtime:${ML_DB_RUNTIME_PASSWORD:?}@postgres:5432/ml
       ML_TRACKER_BACKEND: mlflow

@@ -1,5 +1,7 @@
 # 現行 Runtime 設定參考
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](deployment/compose-configuration-mounts.md).
+
 以 [MLSettings](../bootstrap/ml_config.py)、[IngestionSettings](../bootstrap/ingestion_wiring.py)
 及實際部署宣告為準。表中是 Python 預設值；Compose／K8s 可明確覆寫，production
 必須提供核准值。`.env` 不會被所有 Python entrypoint 自動載入；Compose 使用

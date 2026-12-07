@@ -1,5 +1,7 @@
 # Databricks Batch Ingestion 操作手冊
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](deployment/compose-configuration-mounts.md).
+
 Live SQL Warehouse qualification requires an approved isolated environment.
 設計決策見 [ADR-016](adr/016-databricks-batch-ingestion.md)，目前工程驗收見
 [實作狀態](implementation-status.md)。

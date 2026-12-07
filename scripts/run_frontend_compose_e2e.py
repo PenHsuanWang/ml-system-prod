@@ -109,7 +109,7 @@ def build_compose_env(
     env = {key: host_env[key] for key in ALLOWED_COMPOSE_HOST_ENV if key in host_env}
     env.update(
         {
-            "ML_FRONTEND_VAR_DIR": str(var_dir),
+            "ML_RUNTIME_ROOT": str(var_dir),
             "ML_FRONTEND_CONTRACTS_ROOT": str(contracts_root),
             "ML_FRONTEND_PORT": str(port),
             "ML_UID": str(uid),
@@ -821,7 +821,7 @@ def format_manual_cleanup_command(
 ) -> str:
     """Format an executable, shell-quoted exact-project Compose teardown command without secrets."""
     safe_env_keys = (
-        "ML_FRONTEND_VAR_DIR",
+        "ML_RUNTIME_ROOT",
         "ML_FRONTEND_CONTRACTS_ROOT",
         "ML_FRONTEND_PORT",
         "ML_UID",

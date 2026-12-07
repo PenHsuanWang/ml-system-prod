@@ -273,7 +273,7 @@ def configure(stack: Stack, port: int, tracking_port: int) -> None:
     contracts = stack.work / "contracts"
     contracts.mkdir()
     stack.env.update(
-        ML_FRONTEND_VAR_DIR=str(stack.runtime),
+        ML_RUNTIME_ROOT=str(stack.runtime),
         ML_FRONTEND_CONTRACTS_ROOT=str(contracts),
         ML_FRONTEND_PORT=str(port),
         ML_UID=str(os.getuid()),
@@ -1159,6 +1159,16 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     tracking = f"http://127.0.0.1:{tracking_port}"
     stack.report["active_scenario"] = 5
     stack.startup()
+    stack.command(
+        "C3_RAW_SNAPSHOT_MOUNT_READ_ONLY",
+        "exec",
+        "-T",
+        "dataset-build-worker",
+        "python",
+        "-c",
+        "import os; assert os.statvfs('/app/var/raw-snapshots').f_flag & os.ST_RDONLY",
+    )
+    stack.report["dataset_builder_raw_snapshots_read_only"] = True
     stack.report["backend_ready"] = True
     stack.report["active_scenario"] = 6
     stack.command(

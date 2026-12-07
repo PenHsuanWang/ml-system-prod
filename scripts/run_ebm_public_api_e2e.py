@@ -127,7 +127,7 @@ class Stack:
             if not key.startswith(("ML_", "MLFLOW_", "APP_", "COMPOSE_", "OTEL_", "C2_"))
         }
         self.env.update(
-            C2_RUNTIME_DIR=str(self.runtime),
+            ML_RUNTIME_ROOT=str(self.runtime),
             C2_MANAGEMENT_PORT=str(ports[0]),
             C2_GATEWAY_PORT=str(ports[1]),
             C2_MLFLOW_PORT=str(ports[2]),

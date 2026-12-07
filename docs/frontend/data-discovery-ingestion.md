@@ -1,5 +1,7 @@
 # Data Discovery and Ingestion (FE-PR07)
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](../deployment/compose-configuration-mounts.md).
+
 This document describes the implemented **FE-PR07 Data Discovery and Ingestion** workflows in Management Studio (Data Engineering). For Application Shell navigation and capability guards, see [architecture.md](architecture.md). For transport, same-origin proxy boundaries, OpenAPI generation, and volatile session guarantees, see [integration-contract.md](integration-contract.md). For backend ingress, catalog, and source governance semantics, see [data-ingress-implementation.md](../data-ingress-implementation.md), [runtime-source-management.md](../runtime-source-management.md), [ADR-022](../adr/022-runtime-data-source-management.md), and [ADR-023](../adr/023-governed-metadata-discovery.md).
 
 > **Qualification Status Note:** FE-PR07 is implemented on feature branch `feature/frontend-data-discovery-ingestion` from the post-PR-#48 `master` checkpoint (`bd8e405bcbe26cea6c742e6052334f4d6b746c17`) as **`FE_PR07_UNQUALIFIED_IMPLEMENTATION`** while real Compose browser qualification (`PLAYWRIGHT_E2E_PROFILE=ingestion-mvp`), a `VERIFIED` Management + Prediction Gateway OpenAPI contract bundle, and optional live Databricks metadata infrastructure qualification remain pending Agent C execution.

@@ -4,6 +4,11 @@ on:
     paths:
       - frontend/**
       - compose.ml.frontend.yaml
+      - compose.ml.catalog.yaml
+      - compose.ml.databricks*.yaml
+      - compose.ml.ingestion.yaml
+      - bootstrap/init_*.py
+      - scripts/verify_compose_policy_reload.py
       - compose.ml.hybrid.yaml
       - Dockerfile.ml
       - Dockerfile.minio
@@ -17,6 +22,11 @@ on:
       - bootstrap/ml_gateway.py
       - .github/workflows/frontend-ci.yml
   workflow_dispatch:
+    inputs:
+      qualify_shared_runtime:
+        description: Run the full browser lifecycle against isolated shared runtime storage
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -519,3 +529,55 @@ jobs:
                   t2.join(timeout=5)
                   components.database.close()
           PY
+
+
+  compose-policy-reload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - name: Install existing acceptance-runner dependencies
+        run: python -m pip install -e '.[dev]' 'PyYAML>=6,<7'
+      - name: Verify atomic policy reload and credential isolation on running Compose services
+        run: python -m scripts.verify_compose_policy_reload
+
+  shared-runtime-browser:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install existing browser and verification dependencies
+        run: |
+          python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
+          npm --prefix frontend ci --no-audit --no-fund
+          cd frontend
+          npx playwright install --with-deps chromium
+      - name: Run the real browser lifecycle against an isolated shared runtime
+        run: |
+          set -euo pipefail
+          mkdir -p var
+          find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-before"
+          status=0
+          python -m scripts.run_ebm_full_browser_e2e --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
+          jq '{status, cleanup, failure, dataset_builder_raw_snapshots_read_only, scenarios}' \
+            "$RUNNER_TEMP/shared-runtime.json"
+          find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
+          diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-shared-runtime
+          path: ${{ runner.temp }}/shared-runtime.json
+          if-no-files-found: ignore

@@ -42,7 +42,7 @@ x-ml-app: &ml-app
     args: *ml-python-build-args
   user: ${ML_UID:-1000}:${ML_GID:-1000}
   environment: *ml-environment
-  volumes: [./var:/app/var]
+  volumes: ["${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}:/app/var"]
   init: true
   restart: unless-stopped
   cap_drop: [ALL]
