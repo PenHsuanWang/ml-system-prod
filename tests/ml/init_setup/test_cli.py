@@ -720,3 +720,52 @@ def test_reinitialize_legacy_file_mounts_preserves_approved_configuration(
         )
         with pytest.raises(SetupError, match="conflicting legacy"):
             configure(project, private, "compose", Prompt())
+
+
+@pytest.mark.parametrize(
+    ("base_entries", "ingestion_entries", "expected"),
+    [
+        ({}, {}, "var"),
+        ({"ML_RUNTIME_ROOT": "configured"}, {}, "configured"),
+        ({"ML_FRONTEND_VAR_DIR": "frontend"}, {}, "frontend"),
+        ({"ML_ACCEPTANCE_VAR_DIR": "acceptance"}, {}, "acceptance"),
+        (
+            {"ML_RUNTIME_ROOT": "configured", "ML_FRONTEND_VAR_DIR": "frontend"},
+            {},
+            "configured",
+        ),
+        (
+            {"ML_RUNTIME_ROOT": "base"},
+            {"ML_RUNTIME_ROOT": "existing-ingestion"},
+            "existing-ingestion",
+        ),
+    ],
+)
+def test_reference_initializer_preserves_the_root_selected_by_its_env_files(
+    project, monkeypatch, base_entries, ingestion_entries, expected
+):
+    authoritative = project / expected
+    authoritative.mkdir(mode=0o700)
+    existing = authoritative / "existing-artifact"
+    existing.write_bytes(b"retained")
+    base = project / ".env.ml"
+    base.write_text(merge_env("", {**base_entries, "UNRELATED": "retained"}))
+    base.chmod(0o600)
+    if ingestion_entries:
+        ingestion = project / ".env.ml.ingestion"
+        ingestion.write_text(
+            merge_env("", {**ingestion_entries, "ML_INGESTION_INPUT_DIR": str(project / "inbox")})
+        )
+        ingestion.chmod(0o600)
+    monkeypatch.chdir(project.parent)
+    answers(monkeypatch, {"Existing file": "overwrite", "Write these files": "y"})
+    plan = configure(project, project / ".local/ml-system", "compose", Prompt())
+    assert plan.directories[0] == authoritative
+    assert existing.read_bytes() == b"retained"
+    resolved = {}
+    for name in plan.env_files:
+        resolved.update(env_values((project / name).read_text()))
+    assert all(
+        resolved[key] == value for key, value in {**base_entries, **ingestion_entries}.items()
+    )
+    assert resolved["UNRELATED"] == "retained"

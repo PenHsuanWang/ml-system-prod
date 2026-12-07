@@ -79,6 +79,7 @@ BROWSER_SCENARIOS = {
     "build-inputs": 22,
     "build": 23,
     "build-complete": 24,
+    "build-diagnostic": 24,
     "dataset": 25,
     "dataset-handoff": 27,
     "recipe-1": 28,
@@ -173,7 +174,9 @@ BROWSER_FIELDS = set(
     generation
     endpoint_id resources_released route_revision contract_digest readiness request_id
     input_schema_version
-    instances explicit_requests
+    instances explicit_requests assertion expected_state observed_state displayed_state
+    build_status_http_status build_result_http_status dataset_metadata_http_status
+    dataset_lineage_http_status build_error_code
 """.split()
 )
 
@@ -972,7 +975,7 @@ def collect_browser_evidence(stack: Stack, evidence: Path, raw: Path) -> None:
 def diagnose_failed_dataset_build(report: dict[str, Any], producer: httpx.Client) -> None:
     """Read the admitted job after a failed browser checkpoint without mutating it."""
     browser = report.get("browser", {})
-    if browser.get("stage") not in {"build-complete", "dataset"}:
+    if browser.get("stage") not in {"build-complete", "build-diagnostic", "dataset"}:
         return
     admitted = browser.get("evidence", {}).get("build", {})
     try:

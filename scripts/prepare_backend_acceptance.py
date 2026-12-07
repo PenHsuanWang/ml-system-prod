@@ -252,10 +252,15 @@ def main() -> int:
         )
         if (value := os.environ.get(key))
     }
-    if len(roots) != 1:
+    if not os.environ.get("ML_RUNTIME_ROOT") or len(roots) != 1:
         parser.error("Set one isolated runtime root for acceptance and its evidence")
     output = roots.pop()
-    if not output.is_absolute():
+    checkout = Path(__file__).resolve().parents[1]
+    if not output.is_absolute() or output.resolve() in {
+        checkout,
+        checkout / "var",
+        *checkout.parents,
+    }:
         parser.error("Set ML_RUNTIME_ROOT to an absolute, dedicated evidence directory")
     return prepare(args.project, output / "acceptance", check_only=args.check_only)
 

@@ -405,9 +405,9 @@ set -euo pipefail
 umask 077
 python scripts/create_ml_env.py
 PROJECT="ml-acceptance-$(python -c 'import secrets; print(secrets.token_hex(8))')"
-export ML_ACCEPTANCE_VAR_DIR="$PWD/var/$PROJECT"
+export ML_RUNTIME_ROOT="$PWD/var/$PROJECT"
 export ML_E2E_SOURCE_COMMIT="$(git rev-parse HEAD)"
-mkdir "$ML_ACCEPTANCE_VAR_DIR"
+mkdir "$ML_RUNTIME_ROOT"
 compose=(docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "$PROJECT")
 "${compose[@]}" --profile acceptance build \
   migrate management relay supervisor control gateway acceptance mlflow minio minio-init
@@ -424,7 +424,7 @@ Readiness helper 透過原本的 Compose graph 啟動 MLflow 和應用角色。�
 RabbitMQ 與 MLflow 為 healthy，MinIO、Redis 與各應用角色為 running，
 `minio-init` 與 `migrate` 已退出且 exit code 為零。一次性的 Acceptance 容器會從同一個網路
 測試 MLflow `/health`、Management `/health/ready`、以及 Control 網路命名空間上的 Gateway
-`/health/ready`。啟動或探測失敗時先看 `$ML_ACCEPTANCE_VAR_DIR/acceptance/startup.json`，
+`/health/ready`。啟動或探測失敗時先看 `$ML_RUNTIME_ROOT/acceptance/startup.json`，
 停止驗收並保留證據。正式驗收容器使用 `--no-deps`，因此上述檢查必須先通過。
 
 `verify_ml_acceptance.py --require-stack` 缺少端點、runtime 不符、必要案例跳過或任一檢查失敗均

@@ -472,7 +472,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
     if spec.profile not in {"compose", "external", "hybrid"}:
         raise SetupError("Unsupported setup profile.")
     hybrid = spec.profile == "hybrid"
-    runtime = absolute_path(spec.environment.get("ML_RUNTIME_ROOT", spec.project / "var"))
+    runtime = absolute_path(spec.project / spec.environment.get("ML_RUNTIME_ROOT", "var"))
     if spec.private.is_relative_to(runtime) or runtime.is_relative_to(spec.private):
         raise SetupError("Private configuration and runtime storage must be separate trees.")
     outputs: dict[Path, bytes] = {}

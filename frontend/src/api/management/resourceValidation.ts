@@ -11,6 +11,7 @@ import type {
   components as ManagementComponents,
   paths as ManagementPaths,
 } from "../generated/management";
+import type { CatalogMetadataPageResponse } from "./catalogTypes";
 import { TransportError, type JsonResponse } from "../transport/httpClient";
 import {
   assertValidDatasetKey,
@@ -26,8 +27,6 @@ import {
 type DatasetBuildJob = ManagementComponents["schemas"]["BuildJobView"];
 type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
-type CatalogMetadataPageResponse =
-  ManagementPaths["/api/v1/catalog/{connection_ref}/catalogs"]["get"]["responses"][200]["content"]["application/json"];
 type IngestionJobMetadataResponse = ManagementComponents["schemas"]["IngestionJobMetadata"];
 type RawSnapshotMetadataResponse = ManagementComponents["schemas"]["RawSnapshotMetadata"];
 

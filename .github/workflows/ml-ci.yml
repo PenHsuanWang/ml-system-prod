@@ -278,7 +278,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
-      ML_ACCEPTANCE_VAR_DIR: ${{ github.workspace }}/var/acceptance-stack-data
+      ML_RUNTIME_ROOT: ${{ github.workspace }}/var/acceptance-stack-data
       ML_E2E_SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -287,7 +287,7 @@ jobs:
       - name: Generate private disposable credentials
         run: |
           python scripts/create_ml_env.py
-          mkdir -p "$ML_ACCEPTANCE_VAR_DIR"
+          mkdir -p "$ML_RUNTIME_ROOT"
       - name: Build isolated Backend images and record expected image IDs
         run: |
           set -euo pipefail
@@ -304,7 +304,7 @@ jobs:
           import json, os
           from pathlib import Path
 
-          out = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"]) / "expected-build-images.json"
+          out = Path(os.environ["ML_RUNTIME_ROOT"]) / "expected-build-images.json"
           out.write_text(
               json.dumps(
                   {
@@ -364,20 +364,20 @@ jobs:
       - name: Report acceptance counts and durations
         if: always()
         run: |
-          if test -f "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"; then
+          if test -f "$ML_RUNTIME_ROOT/acceptance/result.json"; then
             jq '{status,local_checks_passed,functional_backend_accepted,production_accepted,python,torch,pytest,checks:[.checks[]|{name,exit_code,elapsed_seconds}]}' \
-              "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"
+              "$ML_RUNTIME_ROOT/acceptance/result.json"
             jq -r '"::notice title=Backend acceptance test counts::" + (.pytest | tojson)' \
-              "$ML_ACCEPTANCE_VAR_DIR/acceptance/result.json"
+              "$ML_RUNTIME_ROOT/acceptance/result.json"
           else
             echo "No acceptance result was produced. Review the preceding gates."
           fi
       - name: Capture disposable stack diagnostics
         if: failure()
         run: |
-          mkdir -p "$ML_ACCEPTANCE_VAR_DIR/acceptance"
-          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -a > "$ML_ACCEPTANCE_VAR_DIR/acceptance/stack-status.log" 2>&1 || true
-          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" logs --no-color --tail 200 > "$ML_ACCEPTANCE_VAR_DIR/acceptance/stack-services.log" 2>&1 || true
+          mkdir -p "$ML_RUNTIME_ROOT/acceptance"
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" ps -a > "$ML_RUNTIME_ROOT/acceptance/stack-status.log" 2>&1 || true
+          docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" logs --no-color --tail 200 > "$ML_RUNTIME_ROOT/acceptance/stack-services.log" 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -409,7 +409,7 @@ jobs:
           import json, os
           from pathlib import Path
 
-          var_dir = Path(os.environ["ML_ACCEPTANCE_VAR_DIR"])
+          var_dir = Path(os.environ["ML_RUNTIME_ROOT"])
           expected = json.loads((var_dir / "expected-build-images.json").read_text(encoding="utf-8"))
           rev = os.environ["CHECKED_OUT_REV"]
           if expected["checked_out_revision"] != rev:

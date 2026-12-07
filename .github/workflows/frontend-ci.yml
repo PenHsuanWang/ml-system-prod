@@ -551,6 +551,10 @@ jobs:
 
   shared-runtime-browser:
     if: github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        catalog: [disabled, empty]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -570,24 +574,28 @@ jobs:
           cd frontend
           npx playwright install --with-deps chromium
       - name: Run the real browser lifecycle against an isolated shared runtime
+        env:
+          CATALOG_MODE: ${{ matrix.catalog }}
         run: |
           set -euo pipefail
           mkdir -p var
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-before"
           status=0
-          python -m scripts.run_ebm_full_browser_e2e --empty-catalog --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
+          args=()
+          if [[ "$CATALOG_MODE" == "empty" ]]; then args+=(--empty-catalog); fi
+          python -m scripts.run_ebm_full_browser_e2e "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
           jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
             "$RUNNER_TEMP/shared-runtime.json"
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
           if [[ "$status" != 0 ]]; then
-            failure=$(jq -c '{phase: .failure.phase, scenario: .failure.scenario, code: .failure.code, cleanup, empty_catalog, dataset_builder_raw_snapshots_read_only, dataset_build: .scenarios["C3-V24"].status, failed_dataset_build, training: .scenarios["C3-V30"].status}' "$RUNNER_TEMP/shared-runtime.json")
+            failure=$(jq -c '{phase: .failure.phase, scenario: .failure.scenario, code: .failure.code, cleanup, empty_catalog, dataset_builder_raw_snapshots_read_only, dataset_build: .scenarios["C3-V24"].status, failed_dataset_build, browser_build: .browser.evidence["build-diagnostic"], training: .scenarios["C3-V30"].status}' "$RUNNER_TEMP/shared-runtime.json")
             echo "::error title=C3 shared runtime::$failure"
           fi
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: isolated-shared-runtime
+          name: isolated-shared-runtime-${{ matrix.catalog }}
           path: ${{ runner.temp }}/shared-runtime.json
           if-no-files-found: ignore

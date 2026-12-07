@@ -105,3 +105,47 @@ def test_compose_mlflow_server_uses_psycopg2_while_application_keeps_psycopg():
     app_uri = compose["x-ml-environment"]["ML_DATABASE_URL"]
     assert mlflow_uri.startswith("postgresql+psycopg2://")
     assert app_uri.startswith("postgresql+psycopg://")
+
+
+def test_acceptance_overlay_requires_a_canonical_runtime_before_compose_start():
+    import os
+    import shutil
+    from pathlib import Path
+
+    from bootstrap.init_config import local_defaults
+
+    if shutil.which("docker") is None:
+        pytest.skip("Docker Compose CLI unavailable")
+    root = Path(__file__).resolve().parents[2]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("ML_", "COMPOSE_", "C2_", "APP_JWT_"))
+    }
+    env.update(local_defaults({}), ML_ACCEPTANCE_SQL_PASSWORD="test-only")
+    args = [
+        "docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-f",
+        "compose.ml.yaml",
+        "-f",
+        "compose.ml.acceptance.yaml",
+        "config",
+        "--quiet",
+    ]
+    for inputs in ({}, {"ML_ACCEPTANCE_VAR_DIR": "/tmp/legacy-test-root"}):
+        outcome = subprocess.run(
+            args, cwd=root, env={**env, **inputs}, capture_output=True, text=True, timeout=10
+        )
+        assert outcome.returncode != 0
+        assert "set an isolated acceptance runtime directory" in outcome.stderr
+    subprocess.run(
+        args,
+        cwd=root,
+        env={**env, "ML_RUNTIME_ROOT": "/tmp/isolated-test-root"},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )

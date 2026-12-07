@@ -667,7 +667,14 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     )
     if profile == "hybrid":
         external_keys |= HYBRID_KEYS
+    runtime_keys = (
+        "ML_RUNTIME_ROOT",
+        "ML_FRONTEND_VAR_DIR",
+        "ML_ACCEPTANCE_VAR_DIR",
+        "C2_RUNTIME_DIR",
+    )
     local_keys = {
+        *runtime_keys,
         *LOCAL_PASSWORDS,
         "APP_JWT_SECRET",
         "ML_UID",
@@ -684,15 +691,6 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     )
     if profile == "compose":
         spec.environment = local_defaults(saved)
-        for key in (
-            "ML_RUNTIME_ROOT",
-            "ML_FRONTEND_VAR_DIR",
-            "ML_ACCEPTANCE_VAR_DIR",
-            "C2_RUNTIME_DIR",
-        ):
-            if saved.get(key):
-                spec.environment["ML_RUNTIME_ROOT"] = saved[key]
-                break
         otlp = prompt.ask(
             "Optional OTLP HTTP collector URL",
             saved.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
@@ -700,7 +698,9 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
             validate=lambda v: connection_uri(v, {"http", "https"}),
         )
         spec.environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = otlp
-        ingestion = _saved_environment(files, project / ".env.ml.ingestion", INGESTION_ENV_KEYS)
+        ingestion = _saved_environment(
+            files, project / ".env.ml.ingestion", INGESTION_ENV_KEYS | set(runtime_keys)
+        )
         if prompt.yes(
             "Configure Databricks ingestion?",
             default=bool(
@@ -721,6 +721,14 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
                     )
                 )
             )
+        # Compose applies the ingestion dotenv last when that overlay is selected.
+        effective = (
+            {**saved, **ingestion} if "ML_INGESTION_INPUT_DIR" in spec.environment else saved
+        )
+        for key in runtime_keys:
+            if effective.get(key):
+                spec.environment["ML_RUNTIME_ROOT"] = effective[key]
+                break
     else:
         validate_production_env(saved)
         defaults = example_environment(project)

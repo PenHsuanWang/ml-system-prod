@@ -219,18 +219,69 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   expect(job.job_id).toMatch(identity);
   await capture("build", { job_id: job.job_id, dataset_id: settings.dataset, builder_id: builder.id, version: "v1" }, accepted);
   await capture("build-complete");
-  const [resultHttp, dataHttp, lineageHttp] = await Promise.all([
-    observe(page, "GET", `${path}/${job.job_id}/result`, 210_000),
-    observe(page, "GET", datasetPath, 210_000),
-    observe(page, "GET", datasetPath + "/lineage", 210_000),
-    (async () => {
-      await link(page, "Open admitted build job").click();
-      await expect(button(page, "Start observing")).toBeVisible();
-      await observeState(page, "dataset-build-job-state", "SUCCEEDED", 185_000);
-      await capture("build-complete", { state: "SUCCEEDED" });
-      await capture("dataset");
-    })(),
+  const operations = new Map([
+    [`${path}/${job.job_id}`, "build_status"],
+    [`${path}/${job.job_id}/result`, "build_result"],
+    [datasetPath, "dataset_metadata"],
+    [datasetPath + "/lineage", "dataset_lineage"],
   ]);
+  const reads = new Map<string, Response>();
+  function noteRead(response: Response) {
+    const url = new URL(response.url());
+    const operation = operations.get(url.pathname);
+    if (operation && url.origin === new URL(page.url()).origin && response.request().method() === "GET") {
+      reads.set(operation, response);
+    }
+  }
+
+  let assertion = "open_build_job";
+  let resultHttp: Response, dataHttp: Response, lineageHttp: Response;
+  page.on("response", noteRead);
+  try {
+    [resultHttp, dataHttp, lineageHttp] = await Promise.all([
+      observe(page, "GET", `${path}/${job.job_id}/result`, 210_000),
+      observe(page, "GET", datasetPath, 210_000),
+      observe(page, "GET", datasetPath + "/lineage", 210_000),
+      (async () => {
+        await link(page, "Open admitted build job").click();
+        assertion = "observation_control";
+        await expect(button(page, "Start observing")).toBeVisible();
+        assertion = "terminal_state";
+        await observeState(page, "dataset-build-job-state", "SUCCEEDED", 185_000);
+        await capture("build-complete", { state: "SUCCEEDED" });
+        await capture("dataset");
+        assertion = "result_metadata_lineage";
+      })(),
+    ]);
+  } catch (error) {
+    const details: Evidence = { job_id: job.job_id, assertion, expected_state: "SUCCEEDED" };
+    for (const operation of operations.values()) {
+      const response = reads.get(operation);
+      details[operation + "_http_status"] = response?.status() ?? 0;
+    }
+    const status = reads.get("build_status");
+    if (status) {
+      const body = await status.json().catch(() => null);
+      if (["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"].includes(body?.state)) {
+        details.observed_state = body.state;
+      }
+      if (typeof body?.error_code === "string" && /^BUILD_[A-Z_]{1,40}$/.test(body.error_code)) {
+        details.build_error_code = body.error_code;
+      }
+    }
+    const displayed = (await page.getByTestId("dataset-build-job-state").allTextContents())[0]?.trim();
+    if (displayed && ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"].includes(displayed)) {
+      details.displayed_state = displayed;
+    } else if (await page.getByText("Invalid build status response", { exact: true }).isVisible()) {
+      details.displayed_state = "invalid_status";
+    } else {
+      details.displayed_state = "absent";
+    }
+    await capture("build-diagnostic", details);
+    throw error;
+  } finally {
+    page.off("response", noteRead);
+  }
   for (const response of [resultHttp, dataHttp, lineageHttp]) expect(response.status()).toBe(200);
   const result: DatasetBuildResult = await resultHttp.json();
   const dataset: DatasetMetadata = await dataHttp.json();
