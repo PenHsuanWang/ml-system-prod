@@ -12,10 +12,10 @@
 
 import type { PublicServicesConfig } from "../../api/config";
 import { assertValidEndpointId, assertValidJobId } from "../../api/transport/urlResolver";
-import { parseInternalLocation } from "../../app/router";
 import { validateReturnTo } from "../auth/returnTo";
 import { buildSanitizedDiagnosticSummary } from "../diagnostics/diagnostics";
 import type { ApiFailure } from "../errors/apiFailure";
+import { parseInternalLocation } from "../navigation/internalLocation";
 
 export const SAFE_RESOURCE_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const SAFE_KEY128_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;

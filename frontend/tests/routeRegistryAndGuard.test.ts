@@ -11,10 +11,17 @@ import {
   IMPLEMENTED_ROUTES,
   matchApplicationRoute,
   matchPathPattern,
+  matchReturnToRoute,
   PLANNED_FEATURE_ROUTES,
+  RETURN_TO_STATIC_ROUTES,
   ROUTE_PARAM_VALIDATORS,
 } from "../src/app/routeRegistry";
 import { parseInternalLocation } from "../src/app/router";
+import { parseInternalLocation as sharedParseInternalLocation } from "../src/shared/navigation/internalLocation";
+import {
+  IMPLEMENTED_ROUTES as SHARED_IMPLEMENTED_ROUTES,
+  matchReturnToRoute as sharedMatchReturnToRoute,
+} from "../src/shared/navigation/routeContract";
 import {
   ALLOWED_UI_ROUTES,
   capturePendingReturnTo,
@@ -592,6 +599,242 @@ describe("FE04-T01 / T03 / T05: Route inventory, breadcrumbs, capability guards,
     ]) {
       expect(validateReturnTo(unsafe, undefined, ORIGIN)).toBeNull();
       expect(buildValidatedHandoffUrl({ destinationPath: unsafe, origin: ORIGIN })).toBeNull();
+    }
+  });
+
+  it("AH-PR02 characterization: preserves independent route inventory, reserved static precedence, and exact ReturnTo trailing-slash policy", () => {
+    const expectedImplemented: ReadonlyArray<readonly [string, string, string]> = [
+      ["root", "/", "studio"],
+      ["studio-overview", "/studio", "studio"],
+      ["studio-catalog", "/studio/catalog", "studio"],
+      ["studio-sources", "/studio/sources", "studio"],
+      ["studio-ingestion-jobs", "/studio/ingestion/jobs", "studio"],
+      ["studio-ingestion-job-detail", "/studio/ingestion/jobs/:jobId", "studio"],
+      ["studio-snapshots", "/studio/snapshots", "studio"],
+      ["studio-snapshot-detail", "/studio/snapshots/:snapshotId", "studio"],
+      ["studio-datasets", "/studio/datasets", "studio"],
+      ["studio-dataset-versions", "/studio/datasets/:datasetId/versions", "studio"],
+      ["studio-dataset-version", "/studio/datasets/:datasetId/versions/:datasetVersion", "studio"],
+      ["studio-builders", "/studio/builders", "studio"],
+      ["studio-builder-version", "/studio/builders/:builderId/versions/:builderVersion", "studio"],
+      ["studio-dataset-builds", "/studio/dataset-builds", "studio"],
+      ["studio-dataset-build", "/studio/dataset-builds/:buildJobId", "studio"],
+      ["studio-training-recipes", "/studio/training/recipes", "studio"],
+      ["studio-training-recipe", "/studio/training/recipes/:recipeId/versions/:recipeVersion", "studio"],
+      ["studio-training-jobs", "/studio/training/jobs", "studio"],
+      ["studio-training-job", "/studio/training/jobs/:trainingJobId", "studio"],
+      ["studio-models", "/studio/models", "studio"],
+      ["studio-model-binding", "/studio/models/:bindingId", "studio"],
+      ["studio-deployments", "/studio/deployments", "studio"],
+      ["studio-deployment-new", "/studio/deployments/new", "studio"],
+      ["studio-deployment-endpoints", "/studio/deployments/endpoints", "studio"],
+      ["studio-deployment-endpoint", "/studio/deployments/endpoints/:endpointId", "studio"],
+      ["studio-deployment", "/studio/deployments/:deploymentId", "studio"],
+      ["portal-catalog", "/portal", "portal"],
+      ["portal-endpoint-detail", "/portal/endpoints/:endpointId", "portal"],
+      ["portal-endpoint-playground", "/portal/endpoints/:endpointId/playground", "portal"],
+      ["operations-status", "/operations", "operations"],
+      ["diagnostics", "/diagnostics", "operations"],
+      ["spike", "/spike", "operations"],
+    ];
+    expect(IMPLEMENTED_ROUTES.map((r) => [r.id, r.pathPattern, r.workspace])).toEqual(
+      expectedImplemented,
+    );
+    expect(PLANNED_FEATURE_ROUTES.map((r) => [r.id, r.pathPattern, r.workspace])).toEqual([
+      ["operations-audit", "/operations/audit", "operations"],
+      ["operations-identity", "/operations/identity", "operations"],
+    ]);
+
+    // Reserved static deployment routes must take precedence over :deploymentId
+    const newRollout = matchApplicationRoute("/studio/deployments/new");
+    expect(newRollout.kind).toBe("implemented");
+    if (newRollout.kind === "implemented") {
+      expect(newRollout.route.id).toBe("studio-deployment-new");
+      expect(newRollout.params).toEqual({});
+    }
+    const endpointsList = matchApplicationRoute("/studio/deployments/endpoints");
+    expect(endpointsList.kind).toBe("implemented");
+    if (endpointsList.kind === "implemented") {
+      expect(endpointsList.route.id).toBe("studio-deployment-endpoints");
+      expect(endpointsList.params).toEqual({});
+    }
+    expect(matchPathPattern("/studio/deployments/:deploymentId", "/studio/deployments/new")).toBeNull();
+    expect(
+      matchPathPattern("/studio/deployments/:deploymentId", "/studio/deployments/endpoints"),
+    ).toBeNull();
+
+    // Exact trailing-slash policy difference: router/matcher normalize one trailing slash,
+    // while validateReturnTo strictly rejects trailing slashes on non-root routes.
+    expect(matchApplicationRoute("/studio/").kind).toBe("implemented");
+    expect(parseInternalLocation("/studio/", ORIGIN)).toEqual({
+      location: { pathname: "/studio", search: "", fullPath: "/studio" },
+      rejected: false,
+    });
+    expect(validateReturnTo("/studio/", undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo("/portal/endpoints/synthetic-mlp/", undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo("/", undefined, ORIGIN)).toBe("/");
+
+    // Ordinary internal navigation accepts syntactically safe unknown routes (for NotFoundState),
+    // while validateReturnTo rejects them.
+    expect(parseInternalLocation("/unknown/route", ORIGIN)).toEqual({
+      location: { pathname: "/unknown/route", search: "", fullPath: "/unknown/route" },
+      rejected: false,
+    });
+    expect(validateReturnTo("/unknown/route", undefined, ORIGIN)).toBeNull();
+
+    // Authoritative contract identity & compatibility re-exports
+    expect(IMPLEMENTED_ROUTES).toBe(SHARED_IMPLEMENTED_ROUTES);
+    expect(ALLOWED_UI_ROUTES).toBe(RETURN_TO_STATIC_ROUTES);
+    expect(parseInternalLocation).toBe(sharedParseInternalLocation);
+    expect(matchReturnToRoute).toBe(sharedMatchReturnToRoute);
+    expect(matchReturnToRoute("/portal/endpoints/synthetic-mlp")?.id).toBe("portal-endpoint-detail");
+    expect(matchReturnToRoute("/operations/audit")).toBeNull();
+    expect(matchReturnToRoute("/studio/")).toBeNull();
+  });
+
+  it("AH-PR02 characterization: preserves parameter length bounds, configured prefixes, query allowlist, and deployment/generation pairing", () => {
+    // Max-length parameter boundaries: 64-char keys vs 128-char identifiers
+    const ok64 = "a" + "b".repeat(63);
+    const bad65 = "a" + "b".repeat(64);
+    const ok128 = "a" + "b".repeat(127);
+    const bad129 = "a" + "b".repeat(128);
+
+    expect(validateReturnTo(`/portal/endpoints/${ok64}`, undefined, ORIGIN)).toBe(
+      `/portal/endpoints/${ok64}`,
+    );
+    expect(validateReturnTo(`/portal/endpoints/${bad65}`, undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo(`/studio/deployments/${ok64}`, undefined, ORIGIN)).toBe(
+      `/studio/deployments/${ok64}`,
+    );
+    expect(validateReturnTo(`/studio/deployments/${bad65}`, undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo(`/studio/ingestion/jobs/${ok128}`, undefined, ORIGIN)).toBe(
+      `/studio/ingestion/jobs/${ok128}`,
+    );
+    expect(validateReturnTo(`/studio/ingestion/jobs/${bad129}`, undefined, ORIGIN)).toBeNull();
+    expect(validateReturnTo(`/studio/snapshots/${ok128}`, undefined, ORIGIN)).toBe(
+      `/studio/snapshots/${ok128}`,
+    );
+    expect(validateReturnTo(`/studio/snapshots/${bad129}`, undefined, ORIGIN)).toBeNull();
+    expect(
+      validateReturnTo(`/studio/builders/${ok128}/versions/${ok64}`, undefined, ORIGIN),
+    ).toBe(`/studio/builders/${ok128}/versions/${ok64}`);
+    expect(
+      validateReturnTo(`/studio/builders/${bad129}/versions/${ok64}`, undefined, ORIGIN),
+    ).toBeNull();
+
+    // Configured service prefixes (non-default PublicServicesConfig)
+    const customConfig = {
+      management: { key: "management", prefix: "/studio", expectedRole: "management" },
+      prediction: { key: "prediction", prefix: "/portal", expectedRole: "prediction-gateway" },
+    } as const;
+    expect(validateReturnTo("/studio", customConfig, ORIGIN)).toBeNull();
+    expect(validateReturnTo("/portal", customConfig, ORIGIN)).toBeNull();
+    expect(validateReturnTo("/operations", customConfig, ORIGIN)).toBe("/operations");
+
+    // Unsafe URL patterns including login, schemes, whitespace, malformed percent, backslashes
+    for (const unsafe of [
+      "javascript:alert(1)",
+      "http://example.invalid/",
+      "https://example.invalid/",
+      "//example.invalid/",
+      " /studio",
+      "/studio ",
+      "/studio\\portal",
+      "/studio/%2fportal",
+      "/studio/%5cportal",
+      "/studio/%252fportal",
+      "/studio/%ZZ",
+      "/login",
+      "/login/callback",
+      "/portal#fragment",
+    ]) {
+      expect(validateReturnTo(unsafe, undefined, ORIGIN)).toBeNull();
+    }
+
+    // 512-char ReturnTo length boundary
+    const baseQuery = "/studio?source=" + "s".repeat(128) + "&version=" + "v".repeat(128) + "&snapshot=" + "n".repeat(128) + "&connection=";
+    const exact512 = baseQuery + "c".repeat(512 - baseQuery.length);
+    expect(exact512.length).toBe(512);
+    expect(validateReturnTo(exact512, undefined, ORIGIN)).toBe(exact512);
+    const over513 = exact512 + "c";
+    expect(over513.length).toBe(513);
+    expect(validateReturnTo(over513, undefined, ORIGIN)).toBeNull();
+
+    // Allowlisted query parameters + repeated parameter preservation
+    expect(
+      validateReturnTo(
+        "/studio?section=overview&tab=management&endpoint=ep-1&job=j-1&dataset=d-1&binding=b-1&source=s-1&version=v1&snapshot=sn-1&connection=c-1",
+        undefined,
+        ORIGIN,
+      ),
+    ).toBe(
+      "/studio?section=overview&tab=management&endpoint=ep-1&job=j-1&dataset=d-1&binding=b-1&source=s-1&version=v1&snapshot=sn-1&connection=c-1",
+    );
+    expect(
+      validateReturnTo("/studio?section=overview&section=session", undefined, ORIGIN),
+    ).toBe("/studio?section=overview&section=session");
+
+    // deployment & generation pairing: allowed only on portal endpoint detail/playground,
+    // both required exactly once, generation must be positive safe integer
+    expect(
+      validateReturnTo(
+        "/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=3",
+        undefined,
+        ORIGIN,
+      ),
+    ).toBe("/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=3");
+    expect(
+      validateReturnTo(
+        "/portal/endpoints/synthetic-mlp/playground?deployment=dep-1&generation=9007199254740991",
+        undefined,
+        ORIGIN,
+      ),
+    ).toBe(
+      "/portal/endpoints/synthetic-mlp/playground?deployment=dep-1&generation=9007199254740991",
+    );
+    for (const invalidPair of [
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1",
+      "/portal/endpoints/synthetic-mlp?generation=3",
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1&deployment=dep-2&generation=3",
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=3&generation=4",
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=0",
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=-1",
+      "/portal/endpoints/synthetic-mlp?deployment=dep-1&generation=9007199254740992",
+      "/portal?deployment=dep-1&generation=3",
+      "/studio/deployments?deployment=dep-1&generation=3",
+    ]) {
+      expect(validateReturnTo(invalidPair, undefined, ORIGIN)).toBeNull();
+    }
+
+    // Context handoff: rejects unexpected destination query string & mutable dataset=latest;
+    // accepts representative cross-stage handoff URLs
+    expect(
+      buildValidatedHandoffUrl({
+        destinationPath: "/studio?dataset=d1",
+        origin: ORIGIN,
+      }),
+    ).toBeNull();
+    expect(
+      buildValidatedHandoffUrl({
+        destinationPath: "/studio/training/recipes",
+        query: { dataset: "latest" },
+        origin: ORIGIN,
+      }),
+    ).toBeNull();
+    for (const handoff of [
+      { destinationPath: "/studio/builders", query: { section: "resources" as const }, expected: "/studio/builders?section=resources" },
+      { destinationPath: "/studio/training/recipes", query: { dataset: "dataset-demo" }, expected: "/studio/training/recipes?dataset=dataset-demo" },
+      { destinationPath: "/studio/models/bind-123", query: { job: "train-1" }, expected: "/studio/models/bind-123?job=train-1" },
+      { destinationPath: "/studio/deployments/new", query: { binding: "bind-123" }, expected: "/studio/deployments/new?binding=bind-123" },
+      { destinationPath: "/portal/endpoints/synthetic-mlp", query: { tab: "contract" as const }, expected: "/portal/endpoints/synthetic-mlp?tab=contract" },
+    ]) {
+      expect(
+        buildValidatedHandoffUrl({
+          destinationPath: handoff.destinationPath,
+          query: handoff.query,
+          origin: ORIGIN,
+        }),
+      ).toBe(handoff.expected);
     }
   });
 });

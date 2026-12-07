@@ -175,10 +175,10 @@ Implemented in [frontend/src/shared/auth/sessionManager.ts](../../frontend/src/s
 
 ## 11. Safe `returnTo` Route Validation
 
-Implemented in [frontend/src/shared/auth/returnTo.ts](../../frontend/src/shared/auth/returnTo.ts):
+Implemented in [frontend/src/shared/auth/returnTo.ts](../../frontend/src/shared/auth/returnTo.ts), deriving implemented ReturnTo path eligibility from the single authoritative route contract in [frontend/src/shared/navigation/routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts):
 
 - Unauthenticated navigation to an allowlisted internal SPA route captures `returnTo` and restores it via `window.history.replaceState` after sign-in.
-- Only explicitly allowlisted UI routes (`/`, `/diagnostics`, and `/spike`, with allowlisted non-sensitive query parameters `section`, `tab`, `endpoint`, and `job`) are accepted. Restored deep links trigger read-only authorized GET fetches and never auto-submit predictions or mutations.
+- Only implemented UI routes explicitly marked `allowReturnTo: true` in [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) (plus allowlisted non-sensitive query parameters validated in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts)) are accepted. Restored deep links trigger read-only authorized GET fetches and never auto-submit predictions or mutations.
 - Any absolute URL, cross-origin URL, protocol-relative URL (`//...`), unsupported scheme (`javascript:`, `data:`, `file:`), embedded credentials, API prefix (`/mgmt`, `/gateway`, `/api`), path traversal (`..`, `%2e%2e`), backslash, encoded separator (`%2f`, `%5c`), double-encoded payload, or fragment (`#...`) is rejected and safely falls back to `/`.
 
 ## 12. Session-Scoped TanStack Query Cache & Request Cancellation
