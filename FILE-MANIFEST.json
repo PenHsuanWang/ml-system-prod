@@ -894,8 +894,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 16091,
-      "sha256": "8e4440d06477813a22b67bc2bd98e3cc0939d47300b6ad090022742d1873acc7"
+      "bytes": 17862,
+      "sha256": "41174d570b6b9f0af07852249a7f49a10ca878b1aba9c398c2464fcaecf1a057"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -934,8 +934,8 @@
     },
     {
       "path": "docs/frontend/resource-workflow-foundation.md",
-      "bytes": 32439,
-      "sha256": "8323eca7802ebb36295bf5ef3bdaa18c65ae652ce39d1576aa053e4b8b8bf244"
+      "bytes": 34335,
+      "sha256": "3980f485fbc3c8a0f369738dafc78c9edddfb326b5158f37e8adfce1d31a4399"
     },
     {
       "path": "docs/frontend/training-experiment-studio.md",
@@ -1274,8 +1274,8 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobDetail.tsx",
-      "bytes": 38019,
-      "sha256": "322cabc01078a09852f6b1c1c962b51333032fa32d93af8aa8a87efb370f3789"
+      "bytes": 33953,
+      "sha256": "3c0638cb02770360e2efa1c4dc760600e7822e8b036a30dff5deb0d127e7f341"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobsPage.tsx",
@@ -1284,13 +1284,13 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionSubmitForm.tsx",
-      "bytes": 34133,
-      "sha256": "2213335bebe26f83a6789f4341d251755f7f3f91c70da1d4244785dcac0055bd"
+      "bytes": 34685,
+      "sha256": "a3fdcb49a2162df93ad98c5fca0a490a7fcf7891d86a6ad856c6cc4052bfce1b"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionDomain.ts",
-      "bytes": 16614,
-      "sha256": "52140d4583e2ce010c8d50f6f825c16c721dd1cd59fd4b569c92d81f98d1b7ab"
+      "bytes": 15399,
+      "sha256": "2bf7ab3616a48fbec70221f464647252b8f0c5b6bba425a0d919613b2df17d91"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionRecoveryStore.ts",
@@ -1484,8 +1484,8 @@
     },
     {
       "path": "frontend/src/shared/mutation/mutationSafety.ts",
-      "bytes": 22596,
-      "sha256": "1f0353c8b0edcbdf9fd256a8087270af33dbe634db553036baa11f6ee0641109"
+      "bytes": 22752,
+      "sha256": "eff8f6ac26795e7a956050b4735927b7dc99b556ffed749fda37fa14f1790d87"
     },
     {
       "path": "frontend/src/shared/mutation/useSafeMutation.ts",
@@ -1509,8 +1509,8 @@
     },
     {
       "path": "frontend/src/shared/observation/useBoundedJobObservation.ts",
-      "bytes": 24232,
-      "sha256": "7d7b474b26d7e20033199378f3c06a0a5305c79a42fff08e87c233c4f4aacce5"
+      "bytes": 33155,
+      "sha256": "befeb66d557c56ec3119f0626869736eac49547dc0c1241d7f57e0e8eeaa2984"
     },
     {
       "path": "frontend/src/shared/pagination/pagination.ts",
@@ -1664,13 +1664,13 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 31732,
-      "sha256": "3f1742e2251038f63d007596e0aaac8e19d589c5a4994330185231e2eae63b53"
+      "bytes": 33226,
+      "sha256": "4bad6480c8c32deb6d60779647bdd69763b44464f76519c95a22df501498e074"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 85470,
-      "sha256": "1a8abd8f5057b82cae9c2fb5a9677bf4ff67e8b596a8b949caadceadcc71b103"
+      "bytes": 94259,
+      "sha256": "6d81f599db2fa0bda3100158d1a7c9ccdc11c745f2e3a90d2fd3ad33b1294551"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
@@ -1694,8 +1694,8 @@
     },
     {
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
-      "bytes": 26735,
-      "sha256": "2fb65a29169d9adf2a852b4c92d9399f53e73be796bdd856c95c2e323c2bfb93"
+      "bytes": 42805,
+      "sha256": "317436e92dd1d66844b4ba40f3e96aeeaea1bb1671555d1dd8f0cec36e1486c0"
     },
     {
       "path": "frontend/tests/modelGovernanceDomain.test.ts",

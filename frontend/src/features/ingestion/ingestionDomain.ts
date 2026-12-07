@@ -1,11 +1,10 @@
 /**
  * Feature-local Ingestion domain helpers: authoritative state classification, bounded job polling
- * policy, submission limit narrowing validation, UTC filter parsing, and cancel permission checks
- * (FE07-T04 / FE07-T05 / FE07-T06).
+ * delegation, submission limit narrowing validation, UTC filter parsing, and cancel permission
+ * checks (FE07-T04 / FE07-T05 / FE07-T06; consolidated onto shared workflow primitives in AH-PR03).
  *
- * Reuses shared observation timing constants and error sentinels from `shared/training/jobPolling.ts`
- * without introducing a competing FE-PR05 polling framework. Candidate for future FE-PR05 consolidation
- * once Agent A merges shared resource workflow primitives.
+ * Delegates bounded observation policy and idempotency key generation to shared modules
+ * (`shared/observation/jobObservation.ts` and `shared/mutation/mutationSafety.ts`).
  */
 
 import type {
@@ -15,28 +14,21 @@ import type {
 } from "../../api/management/client";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
 import type { ApiFailure } from "../../shared/errors/apiFailure";
+import { generateIdempotencyKey } from "../../shared/mutation/mutationSafety";
 import {
-  DEFAULT_JOB_OBSERVATION_BUDGET_MS,
-  DEFAULT_JOB_POLL_INTERVAL_MS,
-  type PollingDecision,
-  type PollingPolicyOptions,
-} from "../../shared/training/jobPolling";
+  evaluateBoundedObservationDecision,
+  INGESTION_JOB_OBSERVATION_POLICY,
+  INGESTION_NONTERMINAL_STATES,
+  INGESTION_TERMINAL_STATES,
+} from "../../shared/observation/jobObservation";
+import type { PollingDecision, PollingPolicyOptions } from "../../shared/training/jobPolling";
 import type { StatusTone } from "../../shared/ui";
 
-export const TERMINAL_INGESTION_JOB_STATES = Object.freeze([
-  "PUBLISHED",
-  "FAILED",
-  "CANCELLED",
-] as const satisfies readonly IngestionJobState[]);
+export const TERMINAL_INGESTION_JOB_STATES =
+  INGESTION_TERMINAL_STATES satisfies readonly IngestionJobState[];
 
-export const NONTERMINAL_INGESTION_JOB_STATES = Object.freeze([
-  "QUEUED",
-  "ACQUIRING",
-  "VALIDATING",
-  "PUBLISHING",
-  "RETRY_WAIT",
-  "NEEDS_RECONCILIATION",
-] as const satisfies readonly IngestionJobState[]);
+export const NONTERMINAL_INGESTION_JOB_STATES =
+  INGESTION_NONTERMINAL_STATES satisfies readonly IngestionJobState[];
 
 export const ALL_INGESTION_JOB_STATES: readonly IngestionJobState[] = Object.freeze([
   ...NONTERMINAL_INGESTION_JOB_STATES,
@@ -101,8 +93,10 @@ export function ingestionStateSummary(state: string): string {
 
 /**
  * Evaluate whether a non-overlapping Ingestion Job status polling cycle should schedule another read.
- * Stops cleanly on terminal state (`PUBLISHED`, `FAILED`, `CANCELLED`), session end, user stop,
- * 401/403, 404, or local observation budget exhaustion (respecting Retry-After).
+ * Delegates to the shared domain-parameterized bounded observation evaluator (`jobObservation.ts`)
+ * with `INGESTION_JOB_OBSERVATION_POLICY` so 401/403/404, terminal states (`PUBLISHED`, `FAILED`,
+ * `CANCELLED`), unknown states (fail-closed), session end, user stop, and local observation budget
+ * exhaustion (respecting Retry-After) share a single authoritative implementation.
  */
 export function evaluateIngestionPollDecision(params: {
   readonly observing: boolean;
@@ -112,43 +106,15 @@ export function evaluateIngestionPollDecision(params: {
   readonly elapsedObservationMs: number;
   readonly options?: PollingPolicyOptions;
 }): PollingDecision {
-  if (!params.sessionActive) {
-    return { continuePolling: false, reason: "session_ended" };
-  }
-  if (!params.observing) {
-    return { continuePolling: false, reason: "user_stopped" };
-  }
-  if (params.latestState !== null && isTerminalIngestionJobState(params.latestState)) {
-    return { continuePolling: false, reason: "terminal_state" };
-  }
-  if (params.latestFailure !== null) {
-    if (params.latestFailure.status === 401 || params.latestFailure.status === 403) {
-      return { continuePolling: false, reason: "auth_or_access_denied" };
-    }
-    if (params.latestFailure.status === 404) {
-      return { continuePolling: false, reason: "not_found" };
-    }
-  }
-
-  const intervalMs = params.options?.intervalMs ?? DEFAULT_JOB_POLL_INTERVAL_MS;
-  const maxObservationMs = params.options?.maxObservationMs ?? DEFAULT_JOB_OBSERVATION_BUDGET_MS;
-  if (params.elapsedObservationMs >= maxObservationMs) {
-    return { continuePolling: false, reason: "observation_budget_elapsed" };
-  }
-
-  const remaining = maxObservationMs - params.elapsedObservationMs;
-  const retryAfterMs =
-    params.latestFailure?.retryAfterSeconds !== null &&
-    params.latestFailure?.retryAfterSeconds !== undefined
-      ? params.latestFailure.retryAfterSeconds * 1000
-      : 0;
-  const desiredDelayMs = Math.max(intervalMs, retryAfterMs);
-
-  if (desiredDelayMs >= remaining) {
-    return { continuePolling: false, reason: "observation_budget_elapsed" };
-  }
-
-  return { continuePolling: true, nextDelayMs: desiredDelayMs };
+  return evaluateBoundedObservationDecision({
+    policy: INGESTION_JOB_OBSERVATION_POLICY,
+    observing: params.observing,
+    sessionActive: params.sessionActive,
+    latestState: params.latestState,
+    latestFailure: params.latestFailure,
+    elapsedObservationMs: params.elapsedObservationMs,
+    options: params.options,
+  });
 }
 
 /** Hard backend ingestion extraction bounds (`src/api/ingestion/schemas.py`). */
@@ -319,23 +285,12 @@ export function validateIngestionSubmitDraft(
   };
 }
 
-let fallbackKeyCounter = 0;
-
 /**
  * Generate a visible-ASCII `Idempotency-Key` (1–128 chars, 0x21–0x7E) for a distinct intentional
- * ingestion submission.
+ * ingestion submission using the shared mutation safety key generator.
  */
 export function generateIngestionIdempotencyKey(): string {
-  let suffix: string;
-  if (typeof globalThis.crypto?.randomUUID === "function") {
-    suffix = globalThis.crypto.randomUUID();
-  } else {
-    fallbackKeyCounter += 1;
-    suffix = `${Date.now().toString(36)}-${fallbackKeyCounter.toString(36)}-${Math.random()
-      .toString(36)
-      .slice(2, 10)}`;
-  }
-  const key = `ingest-${suffix}`.slice(0, 128);
+  const key = generateIdempotencyKey("ingestion.submit").slice(0, 128);
   if (!/^[\x21-\x7e]{1,128}$/.test(key)) {
     throw new Error("Generated Idempotency-Key did not satisfy visible ASCII 1-128 constraint");
   }

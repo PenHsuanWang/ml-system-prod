@@ -48,6 +48,8 @@ export function isAsyncAdmissionOperation(operation: MutationOperation): boolean
   return ASYNC_ADMISSION_OPERATIONS.has(operation);
 }
 
+let fallbackIdempotencyCounter = 0;
+
 /**
  * Generate a caller-supplied Idempotency-Key matching backend visible-ASCII contract
  * (`1-128` bytes in `0x21-0x7E`).
@@ -55,10 +57,14 @@ export function isAsyncAdmissionOperation(operation: MutationOperation): boolean
 export function generateIdempotencyKey(operation: IdempotentSubmissionOperation): string {
   const prefix = operation.replace(/[^a-z0-9]/gi, "-").slice(0, 24);
   if (typeof globalThis.crypto?.randomUUID === "function") {
-    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+    return `${prefix}-${globalThis.crypto.randomUUID()}`.slice(0, 128);
   }
+  fallbackIdempotencyCounter += 1;
   const randomPart = Math.random().toString(36).slice(2, 12);
-  return `${prefix}-${Date.now().toString(36)}-${randomPart}`;
+  return `${prefix}-${Date.now().toString(36)}-${fallbackIdempotencyCounter.toString(36)}-${randomPart}`.slice(
+    0,
+    128,
+  );
 }
 
 /**

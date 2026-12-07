@@ -1971,4 +1971,190 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       ),
     ).toBeUndefined();
   });
+
+  it("AH-PR03: post-admission cancel readback supersedes pre-admission GET, status 403 evicts published result/handoff, and post-admission invalidation/callback failure preserves HTTP 202", async () => {
+    activeDom = installMiniDom();
+
+    let statusCallCount = 0;
+    let holdNextStatusGet = false;
+    let releasePreAdmissionGet: ((res: Response) => void) | null = null;
+    let preAdmissionSignalAborted = false;
+    let statusMode: "acquiring" | "cancelled" | "published" | "forbidden403" = "acquiring";
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.includes("/api/v1/ingestion/available-sources")) {
+        return jsonRes({ items: SYNTHETIC_SOURCES, limit: 50, next_offset: null, has_more: false });
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs") && init?.method === "POST") {
+        return jsonRes(makeJob({ job_id: "job-admit-isolated", state: "QUEUED" }), 202, "r-admit-202");
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-race/cancel") && init?.method === "POST") {
+        statusMode = "cancelled";
+        return jsonRes(
+          makeJob({ job_id: "job-race", state: "CANCELLED", cancel_requested: true }),
+          202,
+          "r-cancel-race-202",
+        );
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-race/result")) {
+        return jsonRes(makeSnapshot({ job_id: "job-race", snapshot_id: "snap-race-pub" }), 200, "r-res-race");
+      }
+      if (url.endsWith("/api/v1/ingestion/jobs/job-race")) {
+        statusCallCount += 1;
+        if (holdNextStatusGet) {
+          holdNextStatusGet = false;
+          return await new Promise<Response>((resolve, reject) => {
+            releasePreAdmissionGet = resolve;
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                preAdmissionSignalAborted = true;
+                const err = new Error("Aborted");
+                err.name = "AbortError";
+                reject(err);
+              },
+              { once: true },
+            );
+          });
+        }
+        if (statusMode === "forbidden403") {
+          return jsonRes(
+            { code: "FORBIDDEN", message: "Status revoked", request_id: "r-race-403", retryable: false },
+            403,
+            "r-race-403",
+          );
+        }
+        if (statusMode === "published") {
+          return jsonRes(makeJob({ job_id: "job-race", state: "PUBLISHED", snapshot_id: "snap-race-pub" }));
+        }
+        if (statusMode === "cancelled") {
+          return jsonRes(
+            makeJob({ job_id: "job-race", state: "CANCELLED", revision: 3, cancel_requested: true }),
+            200,
+            "r-race-cancelled",
+          );
+        }
+        return jsonRes(makeJob({ job_id: "job-race", state: "ACQUIRING", revision: 1 }));
+      }
+      return jsonRes({});
+    });
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    const queryClient = activeRuntime.queryCache.getSnapshot().client;
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+
+    // 1. Post-admission cancellation readback MUST supersede an in-flight pre-admission poll GET
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/ingestion/jobs/job-race">
+            <QueryClientProvider client={queryClient}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={session}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["snapshot-read", "ingestion-submit"])}
+              >
+                <IngestionJobDetail
+                  runtime={activeRuntime!}
+                  session={session}
+                  jobId="job-race"
+                  pollOptions={{ intervalMs: 20, maxObservationMs: 10_000 }}
+                />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-start-observing") !== null);
+    // Initial status GET completed under autoObserve=false, and zero automatic polls fire afterward
+    const callsAfterInitialLoad = statusCallCount;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60));
+    });
+    expect(statusCallCount).toBe(callsAfterInitialLoad);
+
+    // Start observing; hold the pre-admission poll GET in flight while confirming cancellation
+    holdNextStatusGet = true;
+    await clickNode(findByTestId(activeDom!.container, "ingestion-start-observing")!);
+    await waitForCondition(() => releasePreAdmissionGet !== null);
+
+    await clickNode(findByTestId(activeDom!.container, "ingestion-cancel-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
+    await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
+
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-cancel-accepted") !== null);
+    expect(preAdmissionSignalAborted).toBe(true);
+    expect(statusCallCount).toBeGreaterThanOrEqual(callsAfterInitialLoad + 2);
+    expect(findByTestId(activeDom!.container, "job-cancel-accepted")!.textContent).toContain(
+      "confirmed state CANCELLED",
+    );
+    // Late settlement of pre-admission GET cannot overwrite confirmed CANCELLED state
+    await act(async () => {
+      releasePreAdmissionGet?.(jsonRes(makeJob({ job_id: "job-race", state: "ACQUIRING", revision: 1 })));
+    });
+    expect(findByTestId(activeDom!.container, "job-detail-state-badge")!.textContent).toContain("CANCELLED");
+
+    // 2. Status-level 403 after PUBLISHED evicts cached result & suppresses publication handoff (AH03-AC12)
+    statusMode = "published";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-result-published") !== null);
+    const resultKey = buildProtectedQueryKeyFromPrincipal(
+      CONTRACT_BUILD_METADATA.deployment_profile,
+      session.epoch,
+      session.principal!,
+      "management",
+      "ingestion-job-result",
+      ["job-race"],
+    );
+    expect(queryClient.getQueryData(resultKey)).toBeDefined();
+
+    statusMode = "forbidden403";
+    await clickNode(findByTestId(activeDom!.container, "job-detail-refresh")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "job-detail-error") !== null);
+    expect(findByTestId(activeDom!.container, "job-result-published")).toBeNull();
+    expect(findByTestId(activeDom!.container, "job-result-open-snapshot-link")).toBeNull();
+    expect(queryClient.getQueryData(resultKey)).toBeUndefined();
+
+    // 3. IngestionSubmitForm uses single scoped invalidation and preserves HTTP 202 if invalidation fails
+    let invalidateCalls = 0;
+    const origInvalidate = queryClient.invalidateQueries.bind(queryClient);
+    queryClient.invalidateQueries = ((..._args: Parameters<typeof origInvalidate>) => {
+      invalidateCalls += 1;
+      return Promise.reject(new Error("Simulated local cache invalidation failure"));
+    }) as typeof queryClient.invalidateQueries;
+
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/sources">
+            <QueryClientProvider client={queryClient}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={session}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["ingestion-submit", "snapshot-read"])}
+              >
+                <ApprovedSourcesPage runtime={activeRuntime!} session={session} />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-submit-form") !== null);
+    await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
+    expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-admit-isolated");
+    expect(findByTestId(activeDom!.container, "ingestion-submit-error")).toBeNull();
+    // Single authoritative epoch-fenced invalidation call (no duplicate unfenced invalidation)
+    expect(invalidateCalls).toBe(1);
+  });
 });
