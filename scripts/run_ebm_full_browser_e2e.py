@@ -969,6 +969,36 @@ def collect_browser_evidence(stack: Stack, evidence: Path, raw: Path) -> None:
                 stack.report.setdefault("diagnostic_errors", []).append(key + "_unavailable")
 
 
+def diagnose_failed_dataset_build(report: dict[str, Any], producer: httpx.Client) -> None:
+    """Read the admitted job after a failed browser checkpoint without mutating it."""
+    browser = report.get("browser", {})
+    if browser.get("stage") not in {"build-complete", "dataset"}:
+        return
+    admitted = browser.get("evidence", {}).get("build", {})
+    try:
+        job_id = safe(admitted["job_id"])
+        response = producer.get(f"{WEB}/datasets/build-jobs/{job_id}", timeout=5.0)
+        details: dict[str, Any] = {"job_id": job_id, "http_status": response.status_code}
+        if response.status_code == 200:
+            body = response.json()
+            match(body, {"job_id": job_id}, "FAILED_BUILD_WRONG_JOB")
+            require(
+                body["state"] in {"QUEUED", "RUNNING", "SUCCEEDED", "FAILED"}
+                and type(body["attempt_count"]) is int
+                and 0 <= body["attempt_count"] <= 3,
+                "FAILED_BUILD_INVALID_STATE",
+            )
+            code = body["error_code"]
+            details.update(
+                state=body["state"],
+                attempt_count=body["attempt_count"],
+                error_code=None if code is None else safe(code, re.compile(r"BUILD_[A-Z_]{1,40}")),
+            )
+        report["failed_dataset_build"] = details
+    except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError):
+        report.setdefault("diagnostic_errors", []).append("failed_dataset_build_unavailable")
+
+
 def run_browser(
     stack: Stack,
     settings: dict[str, Any],
@@ -1099,6 +1129,8 @@ def run_browser(
             stack.report.setdefault("diagnostic_errors", []).append(failure_code(error))
         collect_browser_evidence(stack, evidence, raw)
         stack.report["browser_exit_code"] = process.returncode
+        if process.returncode:
+            diagnose_failed_dataset_build(stack.report, roles["producer"])
     require(process.returncode == 0, "C3_BROWSER_FAILED")
     stack.report["active_scenario"] = 68
     require(

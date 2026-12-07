@@ -460,3 +460,33 @@ def test_cleanup_after_stack_initialization_failure_preserves_original_report(
     assert "cleanup_project" not in result
     assert "cleanup_compose_arguments" not in result
     assert "private-owned-path" not in report.read_text()
+
+
+@pytest.mark.parametrize(
+    "state, code", [("FAILED", "BUILD_INPUT_ACCESS_DENIED"), ("SUCCEEDED", None)]
+)
+def test_failed_browser_dataset_build_reads_only_the_admitted_job(state, code):
+    report = {"browser": {"stage": "build-complete", "evidence": {"build": {"job_id": "job-1"}}}}
+
+    def read(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/datasets/build-jobs/job-1"
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "job-1",
+                "state": state,
+                "attempt_count": 1,
+                "error_code": code,
+                "diagnostics": "private fixture detail",
+            },
+        )
+
+    with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(read)) as client:
+        runner.diagnose_failed_dataset_build(report, client)
+    assert report["failed_dataset_build"] == {
+        "job_id": "job-1",
+        "http_status": 200,
+        "state": state,
+        "attempt_count": 1,
+        "error_code": code,
+    }

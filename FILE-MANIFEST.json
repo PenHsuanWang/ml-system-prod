@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 32351,
-      "sha256": "8f56b4ec0255053a1a8621375fe71334951e552f6ef5d5afd678290f1ad92a73"
+      "bytes": 32373,
+      "sha256": "46c1ab9cb5aacc5e5cd53c27d06cc466128f82ee50c21e7dd6a0d04b52ef7eaf"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -2094,8 +2094,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 60988,
-      "sha256": "4764796ca94483b388e2a5254a3dc27134c428e4a6b9e682016aef9086663dc6"
+      "bytes": 62577,
+      "sha256": "ccdfbde9b984a3840645c461d1cf0e17f9159f2b6c59e1f4faefc6185541c47d"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4199,8 +4199,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 18237,
-      "sha256": "24867a769d8e44f8002f436af3d26ffb2813103b47384d12891b75524cc5a085"
+      "bytes": 19287,
+      "sha256": "581085639db7df9f0205b4475b65c09ff31dc304107ea97afcbcd542cb117b3b"
     },
     {
       "path": "tests/test_execution.py",

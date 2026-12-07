@@ -581,7 +581,7 @@ jobs:
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
           if [[ "$status" != 0 ]]; then
-            failure=$(jq -c '{phase: .failure.phase, scenario: .failure.scenario, code: .failure.code, cleanup, empty_catalog, dataset_builder_raw_snapshots_read_only, dataset_build: .scenarios["C3-V24"].status, training: .scenarios["C3-V30"].status}' "$RUNNER_TEMP/shared-runtime.json")
+            failure=$(jq -c '{phase: .failure.phase, scenario: .failure.scenario, code: .failure.code, cleanup, empty_catalog, dataset_builder_raw_snapshots_read_only, dataset_build: .scenarios["C3-V24"].status, failed_dataset_build, training: .scenarios["C3-V30"].status}' "$RUNNER_TEMP/shared-runtime.json")
             echo "::error title=C3 shared runtime::$failure"
           fi
           exit "$status"
