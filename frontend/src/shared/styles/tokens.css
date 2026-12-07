@@ -1,70 +1,130 @@
 /**
- * Restraint-first Morandi-inspired light visual tokens for Enterprise ML Platform (FE04-T04).
+ * Design System 2.0 — Modern Data & AI Workspace light-theme tokens (UX-PR01).
  *
- * Reversible visual baseline pending final human wireframe sign-off.
- * All text/background pairs target WCAG AA >= 4.5:1 contrast and never rely on color alone.
+ * Single authoritative token source for the Enterprise ML Platform frontend.
+ * Always light-themed regardless of OS color-scheme preference.
+ *
+ * Contrast notes (measured against WCAG 2.2 AA):
+ * - Primary ink (#0F172A) on #FFFFFF (17.85:1), #F8FAFC (17.06:1), #F1F5F9 (16.30:1).
+ * - Secondary ink (#475569) on #FFFFFF (7.58:1), #F8FAFC (7.24:1), #F1F5F9 (6.92:1).
+ * - Muted ink darkened from candidate #64748B (4.34:1 on #F1F5F9) to #556377 so it passes
+ *   >= 4.5:1 across all three light surfaces (#FFFFFF 6.11:1, #F8FAFC 5.84:1, #F1F5F9 5.58:1).
+ * - Danger text darkened from candidate #DC2626 (4.41:1 on #FEF2F2) to #B91C1C (5.91:1).
+ * - Neutral status text darkened from candidate #64748B (4.34:1 on #F1F5F9) to #475569 (6.92:1).
+ * - Selected text uses #1D4ED8 on #DBEAFE (5.49:1) and #EFF6FF (6.16:1) instead of #2563EB on
+ *   #DBEAFE (4.24:1).
+ * - Control border (#7B8A9E) provides >= 3.0:1 non-text contrast against #FFFFFF (3.52:1),
+ *   #F8FAFC (3.36:1), and #F1F5F9 (3.21:1) for inputs and secondary buttons.
  */
 
 :root {
-  /* Surfaces */
-  --ml-bg-canvas: #f5f4f0;
+  color-scheme: light;
+
+  /* Foundation Surfaces */
+  --ml-bg-canvas: #f8fafc;
   --ml-bg-surface: #ffffff;
-  --ml-bg-subtle: #efeee9;
-  --ml-bg-sidebar: #fbfaf7;
+  --ml-bg-sidebar: #ffffff;
   --ml-bg-header: #ffffff;
+  --ml-bg-subtle: #f1f5f9;
+  --ml-bg-hover: #f8fafc;
 
   /* Borders */
-  --ml-border-subtle: #e2dfd7;
-  --ml-border-strong: #c7c3b8;
+  --ml-border-subtle: #e2e8f0;
+  --ml-border-strong: #cbd5e1;
+  --ml-border-control: #7b8a9e;
 
   /* Typography & Ink */
-  --ml-ink-primary: #1f262a;
-  --ml-ink-secondary: #4c565c;
-  --ml-ink-muted: #626b70;
+  --ml-ink-primary: #0f172a;
+  --ml-ink-secondary: #475569;
+  --ml-ink-muted: #556377;
   --ml-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --ml-font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 
-  /* Morandi Accents (AA-compliant ink variants) */
-  --ml-accent-sage: #456057;
-  --ml-accent-sage-hover: #374f47;
-  --ml-accent-sage-soft: #e9f0ed;
-  --ml-accent-slate: #445d72;
-  --ml-accent-slate-soft: #e8eef3;
+  /* Typography Scale */
+  --ml-text-page-title: 1.75rem; /* 28px */
+  --ml-text-section-title: 1.125rem; /* 18px */
+  --ml-text-card-title: 1rem; /* 16px */
+  --ml-text-body: 0.875rem; /* 14px */
+  --ml-text-label: 0.8125rem; /* 13px */
+  --ml-text-secondary: 0.8125rem; /* 13px */
+  --ml-text-caption: 0.75rem; /* 12px */
 
-  /* Semantic Status (always paired with text + symbol) */
-  --ml-status-ok-fg: #2f5a47;
-  --ml-status-ok-bg: #e7f2ec;
-  --ml-status-ok-border: #bdd6c8;
+  /* Primary Action, Links & Selected States (distinct from Success green) */
+  --ml-action-primary: #2563eb;
+  --ml-action-primary-hover: #1d4ed8;
+  --ml-action-primary-active: #1e40af;
+  --ml-action-primary-soft: #eff6ff;
+  --ml-action-selected-bg: #dbeafe;
+  --ml-action-selected-fg: #1d4ed8;
+  --ml-action-selected-border: #93c5fd;
 
-  --ml-status-info-fg: #345269;
-  --ml-status-info-bg: #e8f0f6;
-  --ml-status-info-border: #bfd2e0;
+  --ml-link-fg: #2563eb;
+  --ml-link-hover-fg: #1d4ed8;
 
-  --ml-status-warn-fg: #75531a;
-  --ml-status-warn-bg: #f8f1e2;
-  --ml-status-warn-border: #e2cda2;
+  /* Destructive Action */
+  --ml-action-danger: #dc2626;
+  --ml-action-danger-hover: #b91c1c;
+  --ml-action-danger-active: #991b1b;
+  --ml-action-danger-soft-hover: #fee2e2;
+  --ml-action-danger-soft-active: #fecaca;
 
-  --ml-status-danger-fg: #8c342e;
-  --ml-status-danger-bg: #faecea;
-  --ml-status-danger-border: #e4bbb7;
+  /* Semantic Status Palette (always paired with explicit text + non-color symbol) */
+  --ml-status-ok-fg: #15803d;
+  --ml-status-ok-bg: #f0fdf4;
+  --ml-status-ok-border: #bbf7d0;
 
-  --ml-status-neutral-fg: #4a4f52;
-  --ml-status-neutral-bg: #eeede8;
-  --ml-status-neutral-border: #d4d1c8;
+  --ml-status-info-fg: #2563eb;
+  --ml-status-info-bg: #eff6ff;
+  --ml-status-info-border: #bfdbfe;
 
-  /* Focus ring */
-  --ml-focus-ring: 2px solid #3c5d78;
+  --ml-status-warn-fg: #a16207;
+  --ml-status-warn-bg: #fefce8;
+  --ml-status-warn-border: #fde68a;
+
+  --ml-status-danger-fg: #b91c1c;
+  --ml-status-danger-bg: #fef2f2;
+  --ml-status-danger-border: #fecaca;
+
+  --ml-status-neutral-fg: #475569;
+  --ml-status-neutral-bg: #f1f5f9;
+  --ml-status-neutral-border: #cbd5e1;
+
+  /* Legacy Morandi Token Compatibility Aliases (prefer purpose-oriented tokens above) */
+  --ml-accent-sage: var(--ml-action-primary);
+  --ml-accent-sage-hover: var(--ml-action-primary-hover);
+  --ml-accent-sage-soft: var(--ml-action-primary-soft);
+  --ml-accent-slate: var(--ml-link-fg);
+  --ml-accent-slate-soft: var(--ml-status-info-bg);
+
+  /* Focus Indicators */
+  --ml-focus-ring-color: #2563eb;
+  --ml-focus-ring: 2px solid var(--ml-focus-ring-color);
+  --ml-focus-ring-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
   --ml-focus-offset: 2px;
 
-  /* Layout & Spacing */
+  /* Spacing (4px / 8px scale) */
   --ml-space-1: 4px;
   --ml-space-2: 8px;
   --ml-space-3: 12px;
   --ml-space-4: 16px;
   --ml-space-5: 20px;
   --ml-space-6: 24px;
-  --ml-radius-sm: 4px;
-  --ml-radius-md: 6px;
+  --ml-space-8: 32px;
+
+  /* Geometry & Elevation */
+  --ml-radius-sm: 6px;
+  --ml-radius-md: 8px;
+  --ml-radius-lg: 12px;
+  --ml-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ml-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
+  --ml-shadow-dialog: 0 20px 40px rgba(15, 23, 42, 0.18);
+
+  /* Iconography Sizes */
+  --ml-icon-sm: 16px;
+  --ml-icon-md: 20px;
+  --ml-icon-lg: 24px;
+
+  /* Shell Dimensions */
   --ml-header-height: 56px;
   --ml-sidebar-width: 244px;
 }
@@ -75,6 +135,10 @@
   box-sizing: border-box;
 }
 
+html {
+  color-scheme: light;
+}
+
 html,
 body {
   margin: 0;
@@ -82,9 +146,10 @@ body {
   background-color: var(--ml-bg-canvas);
   color: var(--ml-ink-primary);
   font-family: var(--ml-font-sans);
-  font-size: 14px;
+  font-size: var(--ml-text-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 code,
@@ -92,8 +157,23 @@ pre {
   font-family: var(--ml-font-mono);
 }
 
+code {
+  font-size: 0.92em;
+  overflow-wrap: break-word;
+}
+
+pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
 a {
-  color: var(--ml-accent-slate);
+  color: var(--ml-link-fg);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: var(--ml-link-hover-fg);
 }
 
 a:focus-visible,
@@ -101,6 +181,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+summary:focus-visible,
 [tabindex]:focus-visible {
   outline: var(--ml-focus-ring);
   outline-offset: var(--ml-focus-offset);

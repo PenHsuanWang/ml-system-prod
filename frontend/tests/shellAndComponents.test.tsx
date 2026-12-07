@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -5,6 +8,7 @@ import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
 import { TransportError } from "../src/api/transport/httpClient";
 import { App } from "../src/app/App";
 import type { DualCapabilityState } from "../src/app/routeGuard";
+import { AppLink, RouterProvider } from "../src/app/router";
 import { createFrontendRuntime } from "../src/app/sessionRuntime";
 import {
   buildUpdatedJobSelectionUrl,
@@ -13,12 +17,22 @@ import {
 import { createGatewayCursorState, interpretGatewayCursorPage } from "../src/shared/pagination/pagination";
 import { buildProtectedQueryKeyFromPrincipal } from "../src/shared/query/sessionQueryCache";
 import {
+  Button,
   ConfirmDialog,
   DiagnosticReference,
+  EmptyState,
+  ErrorState,
   FieldPrimitive,
+  ForbiddenState,
+  LoadingState,
+  NotFoundState,
+  PageHeader,
+  PlannedFeatureNotice,
   ResourceDetailLayout,
   ResourceTable,
+  RoleHandoffCard,
   StatusIndicator,
+  UnavailableState,
 } from "../src/shared/ui";
 import {
   attachConfirmDialogFocusTrap,
@@ -688,5 +702,169 @@ describe("FE04-T02 / T04 / T07: Application Shell SSR rendering, capability rout
     expect(keydownListener).toBeNull();
     expect(doc.activeElement).toBe(openerBtn);
     expect(openerBtn.focusCount).toBe(1);
+  });
+});
+
+describe("UX-PR01: Design System 2.0 tokens and shared presentation regressions (DS-01..DS-14)", () => {
+  it("DS-01 / DS-02 / DS-03: preserves Button variants, sizes, disabled state, default button type, and link-styled button semantics", () => {
+    const html = renderToStaticMarkup(
+      <RouterProvider initialPath="/studio">
+        <div>
+          <Button variant="primary">Primary Action</Button>
+          <Button variant="secondary">Secondary Action</Button>
+          <Button variant="danger" size="sm">
+            Delete
+          </Button>
+          <Button variant="ghost" disabled>
+            Disabled Ghost
+          </Button>
+          <AppLink to="/portal" className="ml-btn ml-btn-primary">
+            Open Portal Link
+          </AppLink>
+        </div>
+      </RouterProvider>,
+    );
+
+    expect(html).toContain('type="button" class="ml-btn ml-btn-primary"');
+    expect(html).toContain('type="button" class="ml-btn"');
+    expect(html).toContain('type="button" class="ml-btn ml-btn-danger ml-btn-sm"');
+    expect(html).toContain('type="button" class="ml-btn ml-btn-ghost" disabled=""');
+    expect(html).toContain('href="/portal"');
+    expect(html).toContain('class="ml-btn ml-btn-primary"');
+  });
+
+  it("DS-04 / DS-07 / DS-08 / DS-12: renders accessible form fields, distinct shared state views with decorative icons, status tones, and long identifiers", () => {
+    const longDigest = "a".repeat(64);
+    const html = renderToStaticMarkup(
+      <RouterProvider initialPath="/studio">
+        <div>
+          <PageHeader
+            workspaceLabel="Management Studio"
+            title="Synthetic Resources"
+            subtitle="Authoritative governance table"
+            actions={<Button variant="primary">Primary</Button>}
+          />
+          <FieldPrimitive id="field-invalid" label="Dataset ID" required hint="Immutable key" error="Required field">
+            <input id="field-invalid" className="ml-input" aria-invalid="true" disabled />
+          </FieldPrimitive>
+          <StatusIndicator label="SUCCEEDED" tone="ok" />
+          <StatusIndicator label="RUNNING" tone="info" />
+          <StatusIndicator label="RETRY_WAIT" tone="warn" />
+          <StatusIndicator label="FAILED" tone="danger" />
+          <StatusIndicator label="readiness: unknown" tone="neutral" />
+          <LoadingState message="Loading synthetic jobs..." />
+          <EmptyState title="No approved sources" description="No sources are assigned to this principal." />
+          <ErrorState message="Backend request failed." />
+          <ForbiddenState message="Missing capability." />
+          <UnavailableState message="Optional module disabled." />
+          <NotFoundState pathname="/missing-path" />
+          <PlannedFeatureNotice
+            label="Audit Log"
+            pathPattern="/operations/audit"
+            targetWorkPackage="FE-PR12"
+            summary="Reserved route."
+          />
+          <ResourceDetailLayout
+            title="Immutable Resource"
+            metadata={[{ label: "Manifest Digest", value: <code>{longDigest}</code> }]}
+          />
+        </div>
+      </RouterProvider>,
+    );
+
+    expect(html).toContain('class="ml-page-title"');
+    expect(html).toContain('class="ml-field ml-field-invalid"');
+    expect(html).toContain('class="ml-field-required"');
+    expect(html).toContain('role="alert" class="ml-field-error"');
+    expect(html).toContain("SUCCEEDED");
+    expect(html).toContain("RUNNING");
+    expect(html).toContain("RETRY_WAIT");
+    expect(html).toContain("FAILED");
+    expect(html).toContain("readiness: unknown");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('data-testid="loading-state"');
+    expect(html).toContain('data-testid="empty-state"');
+    expect(html).not.toContain(">Retry<");
+    expect(html).toContain('data-testid="error-state"');
+    expect(html).toContain('data-testid="forbidden-state"');
+    expect(html).toContain('data-testid="unavailable-state"');
+    expect(html).toContain('data-testid="not-found-state"');
+    expect(html).toContain('data-testid="planned-feature-state"');
+    expect(html).toContain(longDigest);
+  });
+
+  it("DS-10 / DS-11: RoleHandoffCard preserves validated navigation, rejects unsafe destinations, and never exposes a fake browser action for CLI-only steps", () => {
+    const validRef = {
+      kind: "model_binding" as const,
+      binding_id: "binding-synth-01",
+      manifest_digest: "b".repeat(64),
+    };
+    const invalidRef = {
+      kind: "model_binding" as const,
+      binding_id: "binding-synth-01",
+      manifest_digest: "not-a-sha256",
+    };
+
+    const html = renderToStaticMarkup(
+      <RouterProvider initialPath="/studio/models/binding-synth-01">
+        <div>
+          <RoleHandoffCard
+            title="Deployment Handoff"
+            targetRoleLabel="Deployment Operator"
+            nextStepDescription="Open deployment creation with verified approval."
+            resources={[validRef]}
+            destinationUrl="/studio/deployments/new?binding=binding-synth-01"
+            testId="handoff-safe"
+          />
+          <RoleHandoffCard
+            title="Unsafe Destination Handoff"
+            targetRoleLabel="Operator"
+            nextStepDescription="Unsafe URL must be stripped."
+            resources={[invalidRef]}
+            destinationUrl="https://evil.example/phish"
+            testId="handoff-unsafe"
+          />
+          <RoleHandoffCard
+            title="Technical Contract Publication"
+            targetRoleLabel="Platform Operator"
+            nextStepDescription="Publish prediction contract via CLI."
+            resources={[validRef]}
+            destinationUrl="/studio/deployments/new"
+            operatorCliOnly
+            testId="handoff-cli"
+          />
+        </div>
+      </RouterProvider>,
+    );
+
+    expect(html).toContain('data-testid="handoff-safe-link"');
+    expect(html).not.toContain('data-testid="handoff-unsafe-link"');
+    expect(html).toContain('data-testid="handoff-unsafe-invalid-ref-notice"');
+    expect(html).toContain('data-testid="handoff-cli-operator-cli-notice"');
+    expect(html).not.toContain('data-testid="handoff-cli-link"');
+  });
+
+  it("DS-14: enforces bright light-theme tokens, separates Primary Action from Success, and defines visible focus rings", () => {
+    const tokensCss = readFileSync(
+      path.resolve(process.cwd(), "src/shared/styles/tokens.css"),
+      "utf-8",
+    );
+    const shellCss = readFileSync(
+      path.resolve(process.cwd(), "src/shared/styles/shell.css"),
+      "utf-8",
+    );
+
+    expect(tokensCss).toContain("color-scheme: light;");
+    expect(tokensCss).toContain("--ml-bg-canvas: #f8fafc;");
+    expect(tokensCss).toContain("--ml-bg-surface: #ffffff;");
+    expect(tokensCss).toContain("--ml-action-primary: #2563eb;");
+    expect(tokensCss).toContain("--ml-status-ok-fg: #15803d;");
+    expect(tokensCss).toContain("--ml-status-danger-fg: #b91c1c;");
+    expect(tokensCss).toContain("--ml-status-neutral-fg: #475569;");
+    expect(tokensCss).toContain("--ml-border-control: #7b8a9e;");
+    expect(tokensCss).toContain(":focus-visible");
+    expect(shellCss).toContain("background: var(--ml-action-primary);");
+    expect(shellCss).not.toContain("var(--ml-accent-sage)");
+    expect(shellCss).not.toContain("#faf9f6");
   });
 });

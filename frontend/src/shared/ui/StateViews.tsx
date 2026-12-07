@@ -1,6 +1,6 @@
 /**
  * Shared presentation states (Loading, Empty, Error, Forbidden, Unavailable, NotFound,
- * PlannedFeatureNotice) and sanitized DiagnosticReference (FE04-T04).
+ * PlannedFeatureNotice) and sanitized DiagnosticReference (FE04-T04 / UX-PR01).
  *
  * Preserves semantic distinction between Empty, Forbidden (403), Unavailable (502/503/504/404-profile),
  * and Invalid responses. Never displays raw bearer tokens or unredacted sensitive payloads.
@@ -12,6 +12,81 @@ import { AppLink } from "../../app/router";
 import { buildSanitizedDiagnosticSummary } from "../diagnostics/diagnostics";
 import type { ApiFailure } from "../errors/apiFailure";
 import { Button } from "./Button";
+
+type StateIconKind = "loading" | "empty" | "error" | "forbidden" | "unavailable" | "not_found" | "planned";
+
+function StateIcon(props: { readonly kind: StateIconKind; readonly size?: "sm" | "md" }) {
+  const { kind, size = "sm" } = props;
+  const cls = size === "md" ? "ml-icon ml-icon-md" : "ml-icon";
+  const shared = {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.75,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true as const,
+    focusable: "false" as const,
+    className: cls,
+  };
+
+  if (kind === "loading") {
+    return (
+      <svg {...shared}>
+        <circle cx="12" cy="12" r="9" strokeOpacity="0.28" />
+        <path d="M12 3a9 9 0 0 1 9 9" />
+      </svg>
+    );
+  }
+  if (kind === "empty") {
+    return (
+      <svg {...shared}>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 13h5l2 3h4l2-3h5" />
+      </svg>
+    );
+  }
+  if (kind === "error") {
+    return (
+      <svg {...shared}>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v5" />
+        <path d="M12 16.5h.01" />
+      </svg>
+    );
+  }
+  if (kind === "forbidden") {
+    return (
+      <svg {...shared}>
+        <rect x="5" y="11" width="14" height="9" rx="2" />
+        <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+      </svg>
+    );
+  }
+  if (kind === "unavailable") {
+    return (
+      <svg {...shared}>
+        <path d="M10.3 3.9 2.6 17.3A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.7L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+        <path d="M12 9v4" />
+        <path d="M12 16.5h.01" />
+      </svg>
+    );
+  }
+  if (kind === "not_found") {
+    return (
+      <svg {...shared}>
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...shared}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
 
 export interface DiagnosticReferenceProps {
   readonly requestId: string | null | undefined;
@@ -37,7 +112,7 @@ export function DiagnosticReference(props: DiagnosticReferenceProps) {
     observedAtIso,
     recoveryGuidance,
   } = props;
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
 
   const safeSummary = buildSanitizedDiagnosticSummary({
     service,
@@ -53,30 +128,32 @@ export function DiagnosticReference(props: DiagnosticReferenceProps) {
 
   const handleCopy = () => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(safeSummary).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1_500);
-      });
+      void navigator.clipboard
+        .writeText(safeSummary)
+        .then(() => {
+          setCopyStatus("copied");
+          setTimeout(() => setCopyStatus("idle"), 1_500);
+        })
+        .catch(() => {
+          setCopyStatus("failed");
+          setTimeout(() => setCopyStatus("idle"), 2_000);
+        });
+    } else {
+      setCopyStatus("failed");
+      setTimeout(() => setCopyStatus("idle"), 2_000);
     }
   };
 
   return (
-    <div
-      data-testid="diagnostic-reference"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 8,
-        marginTop: 6,
-        fontSize: 12,
-        color: "var(--ml-ink-secondary)",
-        flexWrap: "wrap",
-      }}
-    >
+    <div data-testid="diagnostic-reference" className="ml-diagnostic-ref">
       <code>{safeSummary}</code>
       {requestId && (
         <Button size="sm" variant="ghost" onClick={handleCopy} aria-label="Copy diagnostic reference">
-          {copied ? "Copied" : "Copy Reference"}
+          {copyStatus === "copied"
+            ? "Copied"
+            : copyStatus === "failed"
+              ? "Copy Failed"
+              : "Copy Reference"}
         </Button>
       )}
     </div>
@@ -90,7 +167,12 @@ export function LoadingState(props: {
   const { message = "Loading...", testId = "loading-state" } = props;
   return (
     <div role="status" aria-live="polite" className="ml-notice ml-notice-info" data-testid={testId}>
-      {message}
+      <div className="ml-state-row">
+        <span className="ml-state-icon">
+          <StateIcon kind="loading" />
+        </span>
+        <div className="ml-state-body">{message}</div>
+      </div>
     </div>
   );
 }
@@ -103,10 +185,13 @@ export function EmptyState(props: {
 }) {
   const { title, description, action, testId = "empty-state" } = props;
   return (
-    <div role="status" className="ml-notice" data-testid={testId}>
-      <strong>{title}</strong>
-      {description && <p style={{ margin: "4px 0 0 0", color: "var(--ml-ink-secondary)" }}>{description}</p>}
-      {action && <div style={{ marginTop: 8 }}>{action}</div>}
+    <div role="status" className="ml-empty-state" data-testid={testId}>
+      <span className="ml-empty-state-icon">
+        <StateIcon kind="empty" size="md" />
+      </span>
+      <strong className="ml-empty-state-title">{title}</strong>
+      {description && <p className="ml-empty-state-description">{description}</p>}
+      {action && <div className="ml-state-actions">{action}</div>}
     </div>
   );
 }
@@ -121,28 +206,35 @@ export function ErrorState(props: {
   const { title = "Request Error", message, failure, onRetry, testId = "error-state" } = props;
   return (
     <div role="alert" className="ml-notice ml-notice-danger" data-testid={testId}>
-      <div>
-        <strong>
-          {title}
-          {failure?.status ? ` (HTTP ${failure.status})` : ""}:
-        </strong>{" "}
-        {message}
-      </div>
-      {failure && (
-        <DiagnosticReference
-          requestId={failure.requestId}
-          code={failure.code}
-          status={failure.status}
-          service={failure.service}
-        />
-      )}
-      {onRetry && (
-        <div style={{ marginTop: 8 }}>
-          <Button size="sm" onClick={onRetry}>
-            Retry
-          </Button>
+      <div className="ml-state-row">
+        <span className="ml-state-icon">
+          <StateIcon kind="error" size="md" />
+        </span>
+        <div className="ml-state-body">
+          <div className="ml-state-message">
+            <strong>
+              {title}
+              {failure?.status ? ` (HTTP ${failure.status})` : ""}:
+            </strong>{" "}
+            {message}
+          </div>
+          {failure && (
+            <DiagnosticReference
+              requestId={failure.requestId}
+              code={failure.code}
+              status={failure.status}
+              service={failure.service}
+            />
+          )}
+          {onRetry && (
+            <div className="ml-state-actions">
+              <Button size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -165,23 +257,30 @@ export function ForbiddenState(props: {
   } = props;
   return (
     <section role="alert" className="ml-notice ml-notice-warn" data-testid={testId}>
-      <h2 style={{ margin: "0 0 6px 0", fontSize: 16 }}>{title}</h2>
-      <p style={{ margin: "0 0 8px 0" }}>{message}</p>
-      <p style={{ margin: "0 0 8px 0", fontSize: 12 }}>
-        Backend authorization remains authoritative; your current session remains active.
-      </p>
-      {failure && (
-        <DiagnosticReference
-          requestId={failure.requestId}
-          code={failure.code}
-          status={failure.status}
-          service={failure.service}
-        />
-      )}
-      <div style={{ marginTop: 10 }}>
-        <AppLink to={fallbackTo} className="ml-btn ml-btn-sm">
-          {fallbackLabel}
-        </AppLink>
+      <div className="ml-state-row">
+        <span className="ml-state-icon">
+          <StateIcon kind="forbidden" size="md" />
+        </span>
+        <div className="ml-state-body">
+          <h2 className="ml-state-title">{title}</h2>
+          <p className="ml-state-message">{message}</p>
+          <p className="ml-state-meta">
+            Backend authorization remains authoritative; your current session remains active.
+          </p>
+          {failure && (
+            <DiagnosticReference
+              requestId={failure.requestId}
+              code={failure.code}
+              status={failure.status}
+              service={failure.service}
+            />
+          )}
+          <div className="ml-state-actions">
+            <AppLink to={fallbackTo} className="ml-btn ml-btn-sm">
+              {fallbackLabel}
+            </AppLink>
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -203,23 +302,30 @@ export function UnavailableState(props: {
   } = props;
   return (
     <section role="alert" className="ml-notice ml-notice-warn" data-testid={testId}>
-      <h2 style={{ margin: "0 0 6px 0", fontSize: 16 }}>{title}</h2>
-      <p style={{ margin: "0 0 8px 0" }}>{message}</p>
-      {failure && (
-        <DiagnosticReference
-          requestId={failure.requestId}
-          code={failure.code}
-          status={failure.status}
-          service={failure.service}
-        />
-      )}
-      {onRetry && (
-        <div style={{ marginTop: 8 }}>
-          <Button size="sm" onClick={onRetry}>
-            Retry Check
-          </Button>
+      <div className="ml-state-row">
+        <span className="ml-state-icon">
+          <StateIcon kind="unavailable" size="md" />
+        </span>
+        <div className="ml-state-body">
+          <h2 className="ml-state-title">{title}</h2>
+          <p className="ml-state-message">{message}</p>
+          {failure && (
+            <DiagnosticReference
+              requestId={failure.requestId}
+              code={failure.code}
+              status={failure.status}
+              service={failure.service}
+            />
+          )}
+          {onRetry && (
+            <div className="ml-state-actions">
+              <Button size="sm" onClick={onRetry}>
+                Retry Check
+              </Button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -238,20 +344,27 @@ export function NotFoundState(props: {
   } = props;
   return (
     <section className="ml-card" data-testid={testId}>
-      <h2 className="ml-card-title">{title}</h2>
-      <p style={{ margin: "0 0 10px 0", color: "var(--ml-ink-secondary)" }}>
-        {message} (Path: <code>{pathname}</code>)
-      </p>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <AppLink to="/studio" className="ml-btn ml-btn-sm">
-          Management Studio Overview
-        </AppLink>
-        <AppLink to="/portal" className="ml-btn ml-btn-sm">
-          Model Service Portal
-        </AppLink>
-        <AppLink to="/operations" className="ml-btn ml-btn-sm">
-          Platform Operations
-        </AppLink>
+      <div className="ml-state-row">
+        <span className="ml-state-icon ml-muted">
+          <StateIcon kind="not_found" size="md" />
+        </span>
+        <div className="ml-state-body">
+          <h2 className="ml-card-title">{title}</h2>
+          <p className="ml-state-message" style={{ color: "var(--ml-ink-secondary)" }}>
+            {message} (Path: <code>{pathname}</code>)
+          </p>
+          <div className="ml-state-actions">
+            <AppLink to="/studio" className="ml-btn ml-btn-sm">
+              Management Studio Overview
+            </AppLink>
+            <AppLink to="/portal" className="ml-btn ml-btn-sm">
+              Model Service Portal
+            </AppLink>
+            <AppLink to="/operations" className="ml-btn ml-btn-sm">
+              Platform Operations
+            </AppLink>
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -266,16 +379,27 @@ export function PlannedFeatureNotice(props: {
   const { label, pathPattern, targetWorkPackage, summary } = props;
   return (
     <section className="ml-card" data-testid="planned-feature-state">
-      <h2 className="ml-card-title">{label} — Not Yet Implemented</h2>
-      <p style={{ margin: "0 0 8px 0", color: "var(--ml-ink-secondary)" }}>{summary}</p>
-      <p style={{ margin: "0 0 12px 0", fontSize: 12, color: "var(--ml-ink-muted)" }}>
-        Route <code>{pathPattern}</code> is reserved in the application route inventory for{" "}
-        <code>{targetWorkPackage}</code> (Business Feature Integration) and is intentionally not
-        presented as a functional page in FE-PR04.
-      </p>
-      <AppLink to="/studio" className="ml-btn ml-btn-sm">
-        Return to Management Studio Overview
-      </AppLink>
+      <div className="ml-state-row">
+        <span className="ml-state-icon ml-muted">
+          <StateIcon kind="planned" size="md" />
+        </span>
+        <div className="ml-state-body">
+          <h2 className="ml-card-title">{label} — Not Yet Implemented</h2>
+          <p className="ml-state-message" style={{ color: "var(--ml-ink-secondary)" }}>
+            {summary}
+          </p>
+          <p className="ml-state-meta">
+            Route <code>{pathPattern}</code> is reserved in the application route inventory for{" "}
+            <code>{targetWorkPackage}</code> (Business Feature Integration) and is intentionally not
+            presented as a functional page in FE-PR04.
+          </p>
+          <div className="ml-state-actions">
+            <AppLink to="/studio" className="ml-btn ml-btn-sm">
+              Return to Management Studio Overview
+            </AppLink>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }

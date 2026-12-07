@@ -202,13 +202,13 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         className="ml-dialog"
         data-testid="confirm-dialog"
       >
-        <h2 id={titleId} className="ml-card-title">
+        <h2 id={titleId} className="ml-dialog-title">
           {title}
         </h2>
-        <p id={descId} style={{ margin: "0 0 16px 0", color: "var(--ml-ink-secondary)" }}>
+        <p id={descId} className="ml-dialog-description">
           {description}
         </p>
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className="ml-dialog-actions">
           <Button
             ref={cancelBtnRef}
             onClick={() => {
