@@ -1494,8 +1494,8 @@
     },
     {
       "path": "frontend/src/shared/navigation/routeContract.ts",
-      "bytes": 26102,
-      "sha256": "88d7f3eb78bd7e3554dd8fff734ef6e485d37b2c9bc10d892c532338aabaf5fe"
+      "bytes": 26283,
+      "sha256": "2e9514053ba69ed385e98c8d316254181ed2a0377937321adbf3c2a4482ae1a0"
     },
     {
       "path": "frontend/src/shared/observation/jobObservation.ts",

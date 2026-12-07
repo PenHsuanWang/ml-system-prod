@@ -692,16 +692,16 @@ export const RETURN_TO_STATIC_ROUTES: readonly string[] = Object.freeze(
 );
 
 /**
- * Match an exact (non-normalized) pathname against implemented routes with `allowReturnTo: true`.
- * Preserves strict ReturnTo trailing-slash rejection and excludes planned or unknown routes.
+ * Match an exact (non-normalized) pathname against `IMPLEMENTED_ROUTES` in authoritative
+ * route-precedence order, then enforce its explicit `allowReturnTo` policy.
+ * Matching first ensures a higher-precedence route with `allowReturnTo: false` cannot fall
+ * through to a broader parameterized pattern, while preserving strict trailing-slash rejection
+ * and excluding planned or unknown routes.
  */
 export function matchReturnToRoute(exactPathname: string): ImplementedRouteDef | null {
   for (const route of IMPLEMENTED_ROUTES) {
-    if (!route.allowReturnTo) {
-      continue;
-    }
     if (matchPathPattern(route.pathPattern, exactPathname) !== null) {
-      return route;
+      return route.allowReturnTo ? route : null;
     }
   }
   return null;
