@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 import pytest
@@ -255,3 +256,37 @@ def test_cli_reports_success(tmp_path: Path, capsys: pytest.CaptureFixture[str])
 
 def test_missing_production_tree_is_a_failure(tmp_path: Path) -> None:
     assert main([str(tmp_path)]) == 1
+
+
+def test_sql_identity_adapter_boundaries_and_canonical_error() -> None:
+    from src.domain.identity.errors import AuthenticationFailed
+    from src.domain.ml import AuthenticationRequired, MLError
+    from src.infrastructure import ml_identity as legacy_ml_identity
+
+    assert issubclass(AuthenticationRequired, MLError)
+    assert AuthenticationRequired.code == "UNAUTHENTICATED"
+    assert AuthenticationRequired.status == 401
+    assert AuthenticationRequired.retryable is False
+    assert not issubclass(AuthenticationRequired, AuthenticationFailed)
+    assert legacy_ml_identity.AuthenticationRequired is AuthenticationRequired
+
+    root = Path(__file__).resolve().parents[1]
+    sql_resolver_ast = ast.parse(
+        (root / "src/infrastructure/ml_identity_sql.py").read_text(encoding="utf-8")
+    )
+    for node in ast.walk(sql_resolver_ast):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "src.infrastructure.ml_identity"
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module != "src.infrastructure.ml_identity"
+            if node.module == "src.infrastructure.persistence.identity_sql":
+                assert all(not alias.name.startswith("_") for alias in node.names)
+
+    gateway_ast = ast.parse((root / "bootstrap/ml_gateway.py").read_text(encoding="utf-8"))
+    for node in ast.walk(gateway_ast):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "src.infrastructure.ml_identity"
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module != "src.infrastructure.ml_identity"
