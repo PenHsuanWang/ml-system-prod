@@ -6,6 +6,9 @@ on:
       - compose.ml.frontend.yaml
       - compose.ml.hybrid.yaml
       - Dockerfile.ml
+      - Dockerfile.minio
+      - compose.ml.yaml
+      - scripts/check_build_ca.go
       - scripts/build_python_with_ca.sh
       - scripts/export_openapi.py
       - scripts/export_prefixed_compose_contracts.py
@@ -19,6 +22,78 @@ permissions:
   contents: read
 
 jobs:
+  compose-build-ca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      CA_FIXTURES: ${{ runner.temp }}/irh-build-ca
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create synthetic certificate-only and invalid build inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$CA_FIXTURES"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=IRH build fixture' \
+            -addext 'basicConstraints=critical,CA:TRUE' \
+            -keyout "$CA_FIXTURES/private.key" -out "$CA_FIXTURES/synthetic.pem" \
+            2> "$CA_FIXTURES/openssl.log"
+          cat /etc/ssl/certs/ca-certificates.crt "$CA_FIXTURES/synthetic.pem" > "$CA_FIXTURES/valid.pem"
+          printf '%s\n' '-----BEGIN CERTIFICATE-----' 'bm90LWRlcg==' '-----END CERTIFICATE-----' \
+            > "$CA_FIXTURES/malformed.pem"
+          cat "$CA_FIXTURES/synthetic.pem" >> "$CA_FIXTURES/malformed.pem"
+          cat "$CA_FIXTURES/synthetic.pem" "$CA_FIXTURES/private.key" > "$CA_FIXTURES/mixed.pem"
+      - name: Reject malformed certificates and private keys before package downloads
+        run: |
+          set -euo pipefail
+          node frontend/scripts/check-build-ca.mjs "$CA_FIXTURES/valid.pem"
+          for input in malformed mixed; do
+            if node frontend/scripts/check-build-ca.mjs "$CA_FIXTURES/$input.pem"; then
+              echo "Node accepted the $input fixture" >&2
+              exit 1
+            fi
+            for stage in build runtime api; do
+              dockerfile=Dockerfile.minio
+              if [[ "$stage" == api ]]; then dockerfile=Dockerfile.ml; fi
+              if docker build --network=none --no-cache-filter "$stage" --target "$stage" \
+                  --secret "id=ml_build_ca,src=$CA_FIXTURES/$input.pem" \
+                  -f "$dockerfile" . > "$CA_FIXTURES/$stage-$input.log" 2>&1; then
+                echo "$dockerfile $stage accepted the $input fixture" >&2
+                exit 1
+              fi
+              grep -Fq 'ml_build_ca must be a PEM CA bundle' "$CA_FIXTURES/$stage-$input.log" \
+                || { tail -n 18 "$CA_FIXTURES/$stage-$input.log" >&2; exit 1; }
+              echo "$dockerfile $stage rejected the $input fixture"
+            done
+          done
+          docker build --target runtime -f Dockerfile.minio -t irh-minio-default-ca:ci .
+      - name: Bake Reference images with the private CA and start the artifact services without building
+        run: |
+          set -euo pipefail
+          python scripts/create_ml_env.py
+          project="irh-build-ca-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          compose=(docker compose -p "$project" --env-file .env.ml -f compose.ml.yaml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" build --print migrate minio minio-init |
+            docker buildx bake -f - --no-cache --load \
+              --set "*.secret=type=file,id=ml_build_ca,src=$CA_FIXTURES/valid.pem"
+          for service in migrate minio minio-init; do
+            tag="$project-$service"
+            id=$(docker image inspect --format '{{.Id}}' "$tag")
+            echo "::notice title=Portable Compose image::$service $tag $id"
+          done
+          "${compose[@]}" up --no-build -d minio minio-init
+          timeout 90s "${compose[@]}" wait minio-init
+          for service in minio minio-init; do
+            tag="$project-$service"
+            container=$("${compose[@]}" ps --all --quiet "$service")
+            expected=$(docker image inspect --format '{{.Id}}' "$tag")
+            test "$(docker inspect --format '{{.Config.Image}} {{.Image}}' "$container")" = "$tag $expected"
+            docker run --rm --network none --entrypoint sh "$tag" \
+              -ec 'test ! -e /etc/apk/ca.pem; test ! -e /tmp/check-build-ca'
+            echo "::notice title=Compose image verified::$service $tag $expected"
+          done
+
   frontend-foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 15

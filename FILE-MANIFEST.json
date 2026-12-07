@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 24984,
-      "sha256": "d4b310821c54c6fb74c938bd29edab5b1856e3bb75b91a97051efb9fe10670fc"
+      "bytes": 28967,
+      "sha256": "02470717a6e43ea8a36c74d83d507e814a1b71c5cc85f1e8a32ef56f8f9a06b2"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -74,8 +74,8 @@
     },
     {
       "path": "Dockerfile.minio",
-      "bytes": 3660,
-      "sha256": "5d65586ae78796e74acc62c3beed8690c389b89c49d501357b1d30878ca9b612"
+      "bytes": 4267,
+      "sha256": "1d7c9a61aeb866dee45695d74877e50567719525c53a012f2bb7a36138aab598"
     },
     {
       "path": "Dockerfile.ml",
@@ -694,8 +694,8 @@
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
-      "bytes": 10872,
-      "sha256": "f1c7fb7bfa4ab77780aab09cea6ca14754b6e908932a8fba055ff550b5d70c43"
+      "bytes": 11315,
+      "sha256": "a8521ce3a77dee2c1060efd3a78603ae938064ad4066ddc3538019381dbfb45d"
     },
     {
       "path": "docs/deployment/enterprise-release-qualification.md",
@@ -1129,8 +1129,8 @@
     },
     {
       "path": "frontend/scripts/check-build-ca.mjs",
-      "bytes": 559,
-      "sha256": "07c41b3f19b329bf4666b38f4effab3619727598fe66638520aea496b852e3da"
+      "bytes": 597,
+      "sha256": "a53e33f6c36d60b1af54734ed455d1684ea8a8175cf52a0b3baa0cc884c95b2c"
     },
     {
       "path": "frontend/scripts/generate-api.mjs",
@@ -1914,13 +1914,18 @@
     },
     {
       "path": "scripts/build_python_with_ca.sh",
-      "bytes": 531,
-      "sha256": "6122e4a2605bcbaec31f8e6071d8c51a406d29cb18eea1565160c56b7ea94cec"
+      "bytes": 920,
+      "sha256": "35c56675b1552a6adf3b605acd04971d4a1f9f4d5212e5ad4508327f739a388f"
     },
     {
       "path": "scripts/check_boundaries.py",
       "bytes": 9058,
       "sha256": "fed0cf908f329a6ee3850fd1b274d00165edff3aa35faeb0c614bd90cde11419"
+    },
+    {
+      "path": "scripts/check_build_ca.go",
+      "bytes": 1078,
+      "sha256": "a616cda4dfce3c1904d81b5afab1513ed05ea11fcc55d06fd19dc4b7daadb049"
     },
     {
       "path": "scripts/check_deployment.py",

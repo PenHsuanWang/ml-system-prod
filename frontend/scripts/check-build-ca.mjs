@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 
 try {
   const bundle = readFileSync(process.argv[2], 'utf8');
-  const certificates = bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
-  if (!certificates || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(bundle)) {
+  const pattern = /^-----BEGIN CERTIFICATE-----\r?\n[ \t\r\nA-Za-z0-9+/=]+^-----END CERTIFICATE-----\r?$/gm;
+  const certificates = bundle.match(pattern);
+  if (!certificates || bundle.replace(pattern, '').trim()) {
     throw new Error('Expected a certificate-only bundle');
   }
   for (const certificate of certificates) new X509Certificate(certificate);

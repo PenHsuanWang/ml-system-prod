@@ -4,11 +4,16 @@
 # https://github.com/minio/mc/releases/tag/RELEASE.2025-08-13T08-35-41Z
 ARG GO_BASE_IMAGE=golang:1.26.10-alpine
 ARG ALPINE_BASE_IMAGE=alpine:3.23
+# Reuse the Go base to validate PEM before the first APK download.
+FROM ${GO_BASE_IMAGE} AS ca-validator
+RUN --network=none --mount=type=bind,source=scripts/check_build_ca.go,target=/check_build_ca.go \
+    CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /check-build-ca /check_build_ca.go
+
 FROM ${GO_BASE_IMAGE} AS build
 RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
+    --mount=type=bind,from=ca-validator,source=/check-build-ca,target=/tmp/check-build-ca \
     if [ -e /etc/apk/ca.pem ]; then \
-        grep -q '^-----BEGIN CERTIFICATE-----' /etc/apk/ca.pem \
-            || { echo 'ml_build_ca must be a PEM CA bundle' >&2; exit 1; }; \
+        /tmp/check-build-ca /etc/apk/ca.pem || exit 1; \
     fi \
     && apk add --no-cache git ca-certificates
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -18,7 +23,9 @@ ARG MC_COMMIT=7394ce0dd2a80935aded936b09fa12cbb3cb8096
 # Git is required when a cold proxy lookup falls back to the source repository.
 # Both binaries share the module cache; no unversioned source or vendor image.
 RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
+    --mount=type=bind,from=ca-validator,source=/check-build-ca,target=/tmp/check-build-ca \
     if [ -e /etc/apk/ca.pem ]; then \
+        /tmp/check-build-ca /etc/apk/ca.pem || exit 1; \
         export SSL_CERT_FILE=/etc/apk/ca.pem GIT_SSL_CAINFO=/etc/apk/ca.pem; \
     fi \
     && go install -trimpath -ldflags="-s -w -X github.com/minio/minio/cmd.Version=2025-10-15T17:29:55Z -X github.com/minio/minio/cmd.ReleaseTag=RELEASE.2025-10-15T17-29-55Z -X github.com/minio/minio/cmd.CommitID=${MINIO_COMMIT} -X github.com/minio/minio/cmd.ShortCommitID=9e49d5e7a648 -X github.com/minio/minio/cmd.CopyrightYear=2025" "github.com/minio/minio@${MINIO_COMMIT}" \
@@ -27,7 +34,9 @@ RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
     && test -n "$source_dir" \
     && cp "$source_dir/LICENSE" /licenses/minio/LICENSE
 RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
+    --mount=type=bind,from=ca-validator,source=/check-build-ca,target=/tmp/check-build-ca \
     if [ -e /etc/apk/ca.pem ]; then \
+        /tmp/check-build-ca /etc/apk/ca.pem || exit 1; \
         export SSL_CERT_FILE=/etc/apk/ca.pem GIT_SSL_CAINFO=/etc/apk/ca.pem; \
     fi \
     && go install -trimpath -ldflags="-s -w -X github.com/minio/mc/cmd.Version=2025-08-13T08:35:41Z -X github.com/minio/mc/cmd.ReleaseTag=RELEASE.2025-08-13T08-35-41Z -X github.com/minio/mc/cmd.CommitID=${MC_COMMIT} -X github.com/minio/mc/cmd.CopyrightYear=2025" "github.com/minio/mc@${MC_COMMIT}" \
@@ -38,9 +47,9 @@ RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
 
 FROM ${ALPINE_BASE_IMAGE} AS runtime
 RUN --mount=type=secret,id=ml_build_ca,target=/etc/apk/ca.pem \
+    --mount=type=bind,from=ca-validator,source=/check-build-ca,target=/tmp/check-build-ca \
     if [ -e /etc/apk/ca.pem ]; then \
-        grep -q '^-----BEGIN CERTIFICATE-----' /etc/apk/ca.pem \
-            || { echo 'ml_build_ca must be a PEM CA bundle' >&2; exit 1; }; \
+        /tmp/check-build-ca /etc/apk/ca.pem || exit 1; \
     fi \
     && apk add --no-cache ca-certificates
 
