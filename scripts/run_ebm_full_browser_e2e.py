@@ -1262,6 +1262,18 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
                 and "text/html" not in missing.headers.get("content-type", ""),
                 "API_PATH_BECAME_SPA_HTML",
             )
+        catalog_path = WEB + "/catalog/connections"
+        management_contract = read_capped(
+            stack.work / "contracts/bundle/management.openapi.json", 2_000_000
+        )
+        catalog_enabled = stack.report["empty_catalog"]
+        require(
+            (catalog_path in management_contract["paths"]) == catalog_enabled,
+            "C3_CATALOG_CONTRACT_PROFILE",
+        )
+        catalog_http = local.get("/mgmt" + catalog_path).status_code
+        require(catalog_http == (401 if catalog_enabled else 404), "C3_CATALOG_ROUTE_PROFILE")
+        stack.report["catalog_route_http_without_auth"] = catalog_http
         stack.report["same_origin_routing"] = "PASS"
         stack.report["active_scenario"] = 11
         manager = client(clients, origin + "/mgmt")

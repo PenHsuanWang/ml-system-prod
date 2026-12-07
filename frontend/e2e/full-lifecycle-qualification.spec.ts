@@ -1,6 +1,6 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test, type Browser, type Page, type Response } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page, type Response } from "@playwright/test";
 
 import type {
   DatasetBuildJob, DatasetBuildResult, DatasetLineage, DatasetMetadata, DeploymentAccepted,
@@ -101,7 +101,7 @@ async function copy(page: Page, id: string) {
 }
 
 async function observeState(
-  page: Page, testId: string, success: string, budget: number,
+  page: Page, state: Locator, success: string, budget: number,
 ) {
   const start = button(page, "Start observing");
   const resume = button(page, "Resume observation");
@@ -111,7 +111,7 @@ async function observeState(
   let resumes = 0;
   let last: string | undefined;
   await expect.poll(async () => {
-    last = (await page.getByTestId(testId).allTextContents())[0]?.trim();
+    last = (await state.allTextContents())[0]?.trim();
     if (last && [success, "FAILED", "CANCELLED", "RETIRED"].includes(last)) return true;
     if (resumes < 3 && await resume.isVisible()) {
       resumes += 1;
@@ -234,6 +234,9 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
     }
   }
 
+  // The detail row also contains an aria-hidden presentation symbol. Poll its exact state label.
+  const buildState = page.getByTestId("dataset-build-job-state")
+    .getByText(/^(QUEUED|RUNNING|SUCCEEDED|FAILED)$/);
   let assertion = "open_build_job";
   let resultHttp: Response, dataHttp: Response, lineageHttp: Response;
   page.on("response", noteRead);
@@ -247,7 +250,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
         assertion = "observation_control";
         await expect(button(page, "Start observing")).toBeVisible();
         assertion = "terminal_state";
-        await observeState(page, "dataset-build-job-state", "SUCCEEDED", 185_000);
+        await observeState(page, buildState, "SUCCEEDED", 185_000);
         await capture("build-complete", { state: "SUCCEEDED" });
         await capture("dataset");
         assertion = "result_metadata_lineage";
@@ -269,7 +272,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
         details.build_error_code = body.error_code;
       }
     }
-    const displayed = (await page.getByTestId("dataset-build-job-state").allTextContents())[0]?.trim();
+    const displayed = (await buildState.allTextContents())[0]?.trim();
     if (displayed && ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"].includes(displayed)) {
       details.displayed_state = displayed;
     } else if (await page.getByText("Invalid build status response", { exact: true }).isVisible()) {
@@ -377,7 +380,7 @@ async function train(page: Page, directory: string, input: Awaited<ReturnType<ty
     await operatorEvidence(directory, "resume-supervisor", "supervisor-resumed", { job_id: job.job_id }, "job_id", job.job_id, 45_000);
   }
   await capture(`trained-${n}`);
-  await observeState(page, "training-job-state", "SUCCEEDED", 360_000);
+  await observeState(page, page.getByTestId("training-job-state"), "SUCCEEDED", 360_000);
   const finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
   const final: TrainingJobDetailResponse = await finalResponse.json();
   expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
@@ -586,7 +589,7 @@ async function deploy(
   await capture(`active-${n}`);
   await link(page, "Observe admitted generation").click();
   await expect(button(page, "Start observing")).toBeVisible();
-  await observeState(page, "deployment-state", "ACTIVE", 270_000);
+  await observeState(page, page.getByTestId("deployment-state"), "ACTIVE", 270_000);
   await capture(`active-${n}`, { state: "ACTIVE" });
   await capture(`route-${n}`);
   await expect(page.getByTestId("deployment-route-verification")).toHaveText("Matching active SQL route");

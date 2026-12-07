@@ -919,13 +919,13 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 10077,
-      "sha256": "c3fbd13a8bfcd9583887a771c36ea316919431675bad13d83ab3148bd8894489"
+      "bytes": 10092,
+      "sha256": "4f4221188f95c0b3beb7e5492c2a9da3de8d5cb8b1326e2b1b31ab1de2c94579"
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 37697,
-      "sha256": "a4229bf3d48d4e59beb43049f505521f873ee00082f9a03f9d7ffd4aaa1e44b0"
+      "bytes": 38027,
+      "sha256": "51d1bd11737047e6e055daa6d7fb814b4b3bf275aab8cdc1b739e0ad4c86ca8f"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -1079,8 +1079,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 43873,
-      "sha256": "b78587e0e1e90aa31061905b281e4eb9a68ba778ece0a71c0f5fc8fdd5467035"
+      "bytes": 44074,
+      "sha256": "f1113a90221690d078cfb62977ea19585a255de58e82305fe38ad4fe527a50db"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -1689,8 +1689,8 @@
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
-      "bytes": 28761,
-      "sha256": "b74a75c4459c4669bfb818b396fb4167da4beeb68b6adcad7d87c0941a98a383"
+      "bytes": 28997,
+      "sha256": "57de9ee85b46ef66ae57aa08560f498ed2f254909a9933a71f1fec3a78f65e58"
     },
     {
       "path": "frontend/tests/deploymentWorkspace.test.tsx",
@@ -2129,8 +2129,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 62813,
-      "sha256": "d9b1724462487681f9c3f8554975322c78183a9f70c4681d45b55762444c3380"
+      "bytes": 63437,
+      "sha256": "e9fc906ab812c164915aa1fb4754d234ac5d321757987f93c7b5ae9f1095f36d"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -3709,8 +3709,8 @@
     },
     {
       "path": "tests/ml/catalog/test_catalog_api.py",
-      "bytes": 6246,
-      "sha256": "fe53fa641982421904ed7a5cdef9c12a450c197308cbdce5fe0afa022bba3bf2"
+      "bytes": 7252,
+      "sha256": "53d9f3f4cc0d1dcb5677f0843953ef1ba3c9afdae472d6149fda91fa8c27cd8a"
     },
     {
       "path": "tests/ml/catalog/test_catalog_authorization.py",
