@@ -15,10 +15,12 @@ import type {
   TrainingJobSummary,
 } from "../../api/management/client";
 import type { PredictionEndpointPageResponse } from "../../api/prediction/client";
+import { assertValidDatasetKey, assertValidEndpointId } from "../../api/transport/urlResolver";
 import type { DualCapabilityState } from "../../app/routeGuard";
 import { AppLink } from "../../app/router";
 import { validateReturnTo } from "../../shared/auth/returnTo";
 import type { ApiFailure } from "../../shared/errors/apiFailure";
+import { matchApplicationRoute } from "../../shared/navigation/routeContract";
 import {
   Button,
   EmptyState,
@@ -30,7 +32,6 @@ import {
   UnavailableState,
   type StatusTone,
 } from "../../shared/ui";
-import { SAFE_RESOURCE_KEY_PATTERN } from "../../shared/workflow/contextHandoff";
 import { formatOverviewUtcTimestamp } from "./overviewActions";
 
 export type ActivityCategoryView = "all" | "jobs" | "datasets" | "endpoints";
@@ -109,8 +110,61 @@ function jobStateTone(state: string): StatusTone {
   return "info";
 }
 
-function isSafeDatasetId(id: string): boolean {
-  return SAFE_RESOURCE_KEY_PATTERN.test(id) && id !== "latest";
+/**
+ * Validate a returned dataset identifier via authoritative `assertValidDatasetKey()` before
+ * constructing `/studio/datasets/:datasetId/versions`, then confirm the destination matches the
+ * exact `studio-dataset-versions` route contract.
+ */
+export function resolveSafeDatasetVersionsPath(datasetId: string): string | null {
+  if (datasetId === "latest") {
+    return null;
+  }
+  let validatedId: string;
+  try {
+    validatedId = assertValidDatasetKey(datasetId);
+  } catch {
+    return null;
+  }
+  const safePath = validateReturnTo(`/studio/datasets/${validatedId}/versions`);
+  if (!safePath) {
+    return null;
+  }
+  const matched = matchApplicationRoute(safePath);
+  if (
+    matched.kind !== "implemented" ||
+    matched.route.id !== "studio-dataset-versions" ||
+    matched.params["datasetId"] !== validatedId
+  ) {
+    return null;
+  }
+  return safePath;
+}
+
+/**
+ * Validate a returned endpoint identifier via authoritative `assertValidEndpointId()` before
+ * constructing `/portal/endpoints/:endpointId`, then confirm the destination matches the exact
+ * `portal-endpoint-detail` route contract (preventing injected segments such as `ep-1/playground`).
+ */
+export function resolveSafeEndpointDetailPath(endpointId: string): string | null {
+  let validatedId: string;
+  try {
+    validatedId = assertValidEndpointId(endpointId);
+  } catch {
+    return null;
+  }
+  const safePath = validateReturnTo(`/portal/endpoints/${validatedId}`);
+  if (!safePath) {
+    return null;
+  }
+  const matched = matchApplicationRoute(safePath);
+  if (
+    matched.kind !== "implemented" ||
+    matched.route.id !== "portal-endpoint-detail" ||
+    matched.params["endpointId"] !== validatedId
+  ) {
+    return null;
+  }
+  return safePath;
 }
 
 export function OverviewActivity(props: OverviewActivityProps) {
@@ -174,7 +228,11 @@ export function OverviewActivity(props: OverviewActivityProps) {
       return (
         <UnavailableState
           title="Training Jobs Unavailable"
-          message="Management API capability discovery is temporarily unavailable."
+          message={
+            mgmtStatus === "unsupported"
+              ? "Management API capability discovery is not supported on this deployment profile."
+              : "Management API capability discovery is temporarily unavailable."
+          }
           failure={capabilities.management.failure}
           onRetry={onRetryCapabilities}
           testId="jobs-unavailable"
@@ -282,7 +340,11 @@ export function OverviewActivity(props: OverviewActivityProps) {
       return (
         <UnavailableState
           title="Management Capability Unavailable"
-          message="Management capability discovery is unavailable; dataset preview is paused."
+          message={
+            mgmtStatus === "unsupported"
+              ? "Management capability discovery is not supported on this deployment profile; dataset preview is paused."
+              : "Management capability discovery is unavailable; dataset preview is paused."
+          }
           failure={capabilities.management.failure}
           onRetry={onRetryCapabilities}
           testId="datasets-unavailable"
@@ -343,17 +405,19 @@ export function OverviewActivity(props: OverviewActivityProps) {
             {
               key: "dataset_id",
               header: "Dataset ID",
-              render: (row) =>
-                isSafeDatasetId(row.dataset_id) ? (
-                  <AppLink
-                    to={`/studio/datasets/${row.dataset_id}/versions`}
-                    className="ml-home-id-link"
-                  >
+              render: (row) => {
+                const safeRoute = resolveSafeDatasetVersionsPath(row.dataset_id);
+                return safeRoute ? (
+                  <AppLink to={safeRoute} className="ml-home-id-link">
                     <code>{row.dataset_id}</code>
                   </AppLink>
                 ) : (
-                  <code className="ml-home-id">{row.dataset_id}</code>
-                ),
+                  <span data-testid="invalid-dataset-link">
+                    <code className="ml-home-id">{row.dataset_id}</code>{" "}
+                    <span className="ml-muted">(Invalid ID)</span>
+                  </span>
+                );
+              },
             },
             {
               key: "versions",
@@ -395,7 +459,11 @@ export function OverviewActivity(props: OverviewActivityProps) {
       return (
         <UnavailableState
           title="Prediction Endpoint Discovery Unavailable"
-          message="Prediction Gateway capability discovery is temporarily unavailable."
+          message={
+            predStatus === "unsupported"
+              ? "Prediction Gateway capability discovery is not supported on this deployment profile."
+              : "Prediction Gateway capability discovery is temporarily unavailable."
+          }
           failure={capabilities.prediction.failure}
           onRetry={onRetryCapabilities}
           testId="overview-endpoints-unavailable"
@@ -486,13 +554,15 @@ export function OverviewActivity(props: OverviewActivityProps) {
               key: "open",
               header: "Portal",
               render: (row) => {
-                const safeRoute = validateReturnTo(`/portal/endpoints/${row.endpoint_id}`);
+                const safeRoute = resolveSafeEndpointDetailPath(row.endpoint_id);
                 return safeRoute ? (
                   <AppLink to={safeRoute} className="ml-btn ml-btn-sm">
                     Inspect
                   </AppLink>
                 ) : (
-                  <span className="ml-muted">Invalid ID</span>
+                  <span className="ml-muted" data-testid="invalid-endpoint-link">
+                    Invalid ID
+                  </span>
                 );
               },
             },

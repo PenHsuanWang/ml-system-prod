@@ -71,7 +71,11 @@ The guide presents the exact governed lifecycle sequence:
 7. **Deploy** — Verify approved evidence and request a deployment generation (`Deployment Operator`).
 8. **Predict** — Discover an assigned endpoint and execute authorized inference (`Model Service Consumer`).
 
-Stages render subtle navigation links only when `evaluateRouteAccess()` returns `"allow"` for an existing implemented destination.
+Stages render subtle navigation links only when `resolveLifecycleStagePresentation()` confirms verified service availability and `evaluateRouteAccess()` returns `"allow"` for an existing implemented destination:
+
+- **Capability-gated stages** (`Discover`, `Ingest`, `Prepare`, `Train` with `training`, `Review`, `Deploy`, `Predict`) link with `accessMode="authorized"` only when their owning service capability discovery is `"available"` and advertises the required capability.
+- **Owner-visible observation fallback (`Train` without `training`):** When Management capability discovery is healthy (`available` or `empty`) without `training`, `Train` remains visible in the 8-stage educational guide and may link to `/studio/training/jobs` as `accessMode="observe-only"` (`"Observe owner-visible training jobs (training submission is not advertised)"`).
+- **Degraded / blocked / loading Management states (`loading`, `unavailable`, `unsupported`, `forbidden`, `invalid`):** Management stages (including `Train`) remain visible as non-linked educational text (`accessMode="reference-only"`) and are never highlighted as operationally available, while `Predict` remains independently evaluated against Prediction Gateway capabilities.
 
 ---
 
@@ -90,8 +94,12 @@ Implemented as a pure deterministic helper (`selectOverviewQuickActions`) in [ov
   1. **Data discovery:** `Explore data` (`studio-catalog`) → fallback `Browse approved sources` (`studio-sources`) → `Browse ingestion jobs` (`studio-ingestion-jobs`).
   2. **Datasets:** `Prepare datasets` (`studio-builders`) → read-only `Browse datasets` (`studio-datasets`) → `Browse build jobs` (`studio-dataset-builds`, only when snapshot access is also present).
   3. **Model development:** `Train a model` (`studio-training-recipes`) → read-only owner-visible `Observe training jobs` (`studio-training-jobs`).
-  4. **Governance, delivery, services & operations:** `Review models` (`studio-models`), `Manage deployments` (`studio-deployments`), `Browse services` (`portal-catalog`), and `Platform status` (`operations-status`, included when degraded or fewer than three task actions exist).
-- Never forces four cards when fewer legitimate destinations exist, never renders fake or disabled placeholder cards, never labels read-only routes with submission verbs, and never triggers any mutation on click.
+  4. **Governance, delivery, services & operations** (distinguishing read access from mutation/execution authority):
+     - **Model Registry (`studio-models`):** `Review models` (with approval guidance) only when the authenticated principal holds `ml:model:approve` / `ml.model.approve` (matching `hasModelApprovalPermission` in `modelGovernanceDomain.ts`); otherwise read-only `Browse models` with zero approval-recording claim.
+     - **Deployments (`studio-deployments`):** `Manage deployments` only when Management advertises `deployment-submit`; otherwise read-only `Browse deployments` (`deployment-read` only) with zero rollout-management claim.
+     - **Prediction Services (`portal-catalog`):** `Browse services` (with inference guidance) only when Prediction Gateway advertises both `prediction-discovery` and `prediction`; otherwise `Browse assigned endpoints` (`prediction-discovery` only) with zero inference-execution claim.
+     - **Operations (`operations-status`):** `Platform status` included when fewer than four actions exist and either service discovery is blocked/degraded (`unavailable`, `unsupported`, `invalid`, `forbidden`) or fewer than three task actions are available.
+- Never forces four cards when fewer legitimate destinations exist, never renders fake or disabled placeholder cards, never labels read-only routes with submission or approval verbs, and never triggers any mutation on click.
 
 ---
 
@@ -105,17 +113,19 @@ Implemented as a pure deterministic helper (`selectOverviewQuickActions`) in [ov
 
 ## 9. Optional Catalog Entry and Approved Sources Fallback
 
-| Capability / Profile Evidence | Quick Action Presentation | Extra Homepage API Calls |
+| Authoritative Capability State | Quick Action & Notice Presentation | Extra Homepage API Calls |
 | --- | --- | ---: |
-| `catalog` advertised & `studio-catalog` allowed | `Explore data` → `/studio/catalog` | 0 |
-| `catalog` unadvertised, `studio-sources` allowed | `Browse approved sources` → `/studio/sources` with `"Data Catalog is not currently advertised..."` | 0 |
-| `management.status === "unsupported"`, `studio-sources` allowed | `Browse approved sources` → `/studio/sources` with optional-profile note | 0 |
-| `catalog` denied (`403`) or unadvertised, `studio-sources` allowed | Offers Approved Sources without claiming `"Catalog is disabled"` | 0 |
-| `catalog` unavailable due to Management service failure | Truthful unavailable notice; independently authorized Services/Operations actions retained | 0 |
-| Capabilities still loading | `Checking authorized workspace actions...` | 0 |
-| Neither Catalog nor Approved Sources authorized | No enabled exploration action | 0 |
+| Management `available`, `catalog` advertised & `studio-catalog` allowed | `Explore data` → `/studio/catalog` | 0 |
+| Management `available`, `catalog` unadvertised, `studio-sources` allowed | `Browse approved sources` → `/studio/sources` with `"Data Catalog is not currently advertised..."` (never `"Catalog is disabled"`) | 0 |
+| Management `available`, `catalog` unadvertised, `studio-sources` not allowed, `catalog` grant present | No Catalog/Sources action; contextual notice directs user to `/studio/catalog` for direct verification | 0 |
+| Management `forbidden` | No Catalog, Sources, or Management actions; notice states Management denied capability discovery; independent Services/Operations retained | 0 |
+| Management `unsupported` | No Catalog, Sources, or Management actions; notice states capability discovery is not supported on this deployment profile; independent Services/Operations retained | 0 |
+| Management `unavailable` | No Catalog, Sources, or Management actions; notice states capability discovery is temporarily unavailable; independent Services/Operations retained | 0 |
+| Management `invalid` | Fail-closed; no Management actions; notice states invalid capability response (blocked fail-closed); independent Services/Operations retained | 0 |
+| Management `loading` (and Prediction `loading`) | `Checking authorized workspace actions...` | 0 |
+| Prediction independently `available` | Legitimate `Browse services` or `Browse assigned endpoints` entry preserved | 0 |
 
-Homepage rendering **never** executes automatic `GET /mgmt/api/v1/catalog/connections` prefetching; direct optional-profile verification remains owned by `CatalogExplorerPage` (`/studio/catalog`).
+Homepage rendering **never** executes automatic `GET /mgmt/api/v1/catalog/connections` prefetching and never infers an unmounted optional deployment profile solely from homepage capability absence or static `optionalProfile` route metadata. Authoritative optional-profile confirmation (`404`/`503` vs `403`) occurs exclusively on `/studio/catalog` (`CatalogExplorerPage`).
 
 ---
 
@@ -133,9 +143,9 @@ Zero recursive pagination, zero N+1 fan-out queries, and zero automatic backgrou
 
 ## 11. Resource Timestamp and Ordering Semantics
 
-- **Datasets (`DatasetFamily`):** Backend SQL orders by `dataset_id` ascending (not chronological activity). Displays `dataset_id` (validated link to `/studio/datasets/:datasetId/versions`), `version_count`, and `last_published_at` (recorded publication time, Unix seconds → UTC ISO-8601).
+- **Datasets (`DatasetFamily`):** Backend SQL orders by `dataset_id` ascending (not chronological activity). Displays `dataset_id` (pre-validated via authoritative `assertValidDatasetKey()`, excluding `"latest"`, then verified with `validateReturnTo()` and `matchApplicationRoute()` against `studio-dataset-versions`; invalid identifiers render non-navigable text), `version_count`, and `last_published_at` (recorded publication time, Unix seconds → UTC ISO-8601).
 - **Training jobs (`JobSummary`):** Displays `job_id`, exact backend `state` (preserving `CANCEL_REQUESTED`, `RETRY_WAIT`, `NEEDS_RECONCILIATION`, etc. without collapsing states or inventing completion percentages), `created_at` (admission/creation time, Unix seconds → UTC ISO-8601), and `Observe` action.
-- **Assigned endpoints (`EndpointSummary`):** Represents assigned routes, not recent inference usage. Displays `endpoint_id`, `registered_model@model_version`, `contract_status`, exact backend `readiness` (`unknown` remains `unknown`), validated `Inspect` link, and page `observed_at` UTC timestamp.
+- **Assigned endpoints (`EndpointSummary`):** Represents assigned routes, not recent inference usage. Displays `endpoint_id`, `registered_model@model_version`, `contract_status`, exact backend `readiness` (`unknown` remains `unknown`), `Inspect` link (pre-validated via authoritative `assertValidEndpointId()` before path interpolation, then verified with `validateReturnTo()` and `matchApplicationRoute()` against `portal-endpoint-detail` so injected segments like `ep-1/playground` never produce a Playground or unintended link; invalid identifiers render non-navigable `Invalid ID`), and page `observed_at` UTC timestamp.
 - **Timestamp honesty (`formatOverviewUtcTimestamp`):** Preserves valid unusual values including Unix epoch `0` (`1970-01-01T00:00:00.000Z`) and renders `"Unavailable"` for missing, `NaN`, or invalid inputs.
 
 ---
@@ -207,10 +217,11 @@ Verified in Chromium (`1366×768` and `1440×900`, expanded Sidebar, expanded Li
 
 ---
 
-## 20. Runtime Qualification Limitations
+## 20. Regression Coverage and Runtime Qualification Limitations
 
-- Local host verification uses synthetic mocked-HTTP Chromium fixtures for visual/layout/keyboard qualification and Vitest `<StrictMode>` suites (`lifecycleHomeUX03.test.tsx`, `shellAndComponents.test.tsx`, `shellAndLoginUX02.test.tsx`, `shellAndLoginReviewFixes.test.tsx`).
-- Live Docker Compose C1/C3 qualification (`m1`, `ebm-mvp`, `full-lifecycle-mvp`) requires a Docker-enabled host and remains explicitly tracked as **BLOCKED** when Docker is unavailable; local Python `3.10.12` (missing `datetime.UTC` / `PyJWT`) blocks backend Python identity SQL tests and `F07-R1`.
+- **Executable Vitest `<StrictMode>` coverage (`frontend/tests/lifecycleHomeUX03.test.tsx`):** Covers read-vs-mutation Quick Actions (`Browse models` vs `Review models`, `Browse deployments` vs `Manage deployments`, `Browse assigned endpoints` vs `Browse services`), valid Optional Catalog / Management discovery states (`available`, `unsupported`, `forbidden`, `invalid`, `unavailable`, `loading`, 0 `/catalog/connections` calls), pre-interpolation resource identifier validation (`assertValidEndpointId` / `assertValidDatasetKey` blocking `ep-1/playground`, traversal, query injection, `latest`), Lifecycle Guide availability alignment with Management health, mounted Quick Action navigation with zero unintended mutations, actual `TrainingJobPollingPanel` controller state (`stopped (user_stopped)`) preservation across guide toggles and activity filter switches, partial failures, empty-page continuation, mid-session capability revocation, `403` stale-cache suppression, and logout/principal-epoch isolation.
+- **Synthetic Chromium visual/layout evidence:** Verifies desktop (`1366×768`, `1440×900`) first-viewport metrics, read-only vs reviewer/deployer cards, Optional Catalog fallback, Management `unsupported`/`unavailable`/`invalid` states, Lifecycle Guide availability, invalid and long resource identifiers, and shell recovery banner composition against built production bundles with mocked HTTP fixtures.
+- **Blocked live runtime qualification:** Live Docker Compose C1/C3 qualification (`m1`, `ebm-mvp`, `full-lifecycle-mvp`) requires a Docker-enabled host and remains explicitly tracked as **BLOCKED** when Docker is unavailable; local Python `3.10.12` (missing `datetime.UTC` / `PyJWT`) blocks backend Python identity SQL tests and `F07-R1`.
 
 ---
 

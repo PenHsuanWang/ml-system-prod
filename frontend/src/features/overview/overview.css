@@ -192,6 +192,11 @@
   border-color: var(--ml-action-selected-border);
 }
 
+.ml-lifecycle-step-observe {
+  background: var(--ml-bg-surface);
+  border-color: var(--ml-border-subtle);
+}
+
 .ml-lifecycle-step-cli {
   background: var(--ml-status-warn-bg);
   border-color: var(--ml-border-subtle);

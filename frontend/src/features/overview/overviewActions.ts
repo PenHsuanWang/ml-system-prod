@@ -6,8 +6,15 @@
  * Never infers user roles or claims optional Data Catalog is disabled solely from missing capability.
  */
 
-import { evaluateRouteAccess, type DualCapabilityState } from "../../app/routeGuard";
-import { hasCapabilityGrant } from "../../shared/capabilities/capabilities";
+import {
+  evaluateRouteAccess,
+  hasServiceCapability,
+  type DualCapabilityState,
+} from "../../app/routeGuard";
+import {
+  hasCapabilityGrant,
+  type CapabilityLoadState,
+} from "../../shared/capabilities/capabilities";
 import {
   IMPLEMENTED_ROUTES,
   type ImplementedRouteDef,
@@ -43,6 +50,63 @@ function getRoute(id: ImplementedRouteId): ImplementedRouteDef {
 
 function isRouteAllowed(id: ImplementedRouteId, capabilities: DualCapabilityState): boolean {
   return evaluateRouteAccess(getRoute(id), capabilities).decision === "allow";
+}
+
+/**
+ * Matches the authoritative feature-page approval predicate (`hasModelApprovalPermission` in
+ * `features/model-registry/modelGovernanceDomain.ts`): `model-registry` capability grants read
+ * access (`ml:model:read`) only, whereas recording approvals requires `ml:model:approve` /
+ * `ml.model.approve`.
+ */
+function hasModelApprovalGrant(permissions: readonly string[]): boolean {
+  return permissions.includes("ml.model.approve") || permissions.includes("ml:model:approve");
+}
+
+function isServiceDiscoveryBlocked(status: CapabilityLoadState["status"]): boolean {
+  return (
+    status === "unavailable" ||
+    status === "unsupported" ||
+    status === "invalid" ||
+    status === "forbidden"
+  );
+}
+
+function describeSingleServiceDiscoveryNotice(
+  serviceLabel: "Management API" | "Prediction Gateway",
+  status: CapabilityLoadState["status"],
+  fallbackAccessClause: string,
+): string | null {
+  const capitalizedFallback =
+    fallbackAccessClause.charAt(0).toUpperCase() + fallbackAccessClause.slice(1);
+  if (status === "invalid") {
+    return `${serviceLabel} returned an invalid capability response; ${serviceLabel} actions are blocked fail-closed. ${capitalizedFallback}`;
+  }
+  if (status === "unsupported") {
+    return `${serviceLabel} capability discovery is not supported on this deployment profile; ${fallbackAccessClause}`;
+  }
+  if (status === "unavailable") {
+    return `${serviceLabel} capability discovery is temporarily unavailable; ${fallbackAccessClause}`;
+  }
+  if (status === "forbidden") {
+    return `${serviceLabel} denied capability discovery for this account; ${fallbackAccessClause}`;
+  }
+  return null;
+}
+
+function describeServiceDiscoveryFragment(
+  serviceLabel: "Management API" | "Prediction Gateway",
+  status: CapabilityLoadState["status"],
+): string {
+  if (status === "invalid") {
+    return `${serviceLabel} returned an invalid capability response (blocked fail-closed)`;
+  }
+  if (status === "unsupported") {
+    return `${serviceLabel} capability discovery is not supported on this deployment profile`;
+  }
+  if (status === "forbidden") {
+    return `${serviceLabel} denied capability discovery`;
+  }
+  return `${serviceLabel} capability discovery is temporarily unavailable`;
 }
 
 function buildAction(
@@ -105,10 +169,8 @@ export function selectOverviewQuickActions(
   }
 
   const mgmtHealthy = mgmtStatus === "available" || mgmtStatus === "empty";
-  const mgmtDegraded =
-    mgmtStatus === "unavailable" || mgmtStatus === "unsupported" || mgmtStatus === "invalid";
-  const predDegraded =
-    predStatus === "unavailable" || predStatus === "unsupported" || predStatus === "invalid";
+  const mgmtBlocked = isServiceDiscoveryBlocked(mgmtStatus);
+  const predBlocked = isServiceDiscoveryBlocked(predStatus);
 
   // Domain 1: Data exploration / Optional Catalog entry & Approved Sources fallback (UX03-T04)
   let domain1: OverviewQuickAction | null = null;
@@ -125,23 +187,17 @@ export function selectOverviewQuickActions(
       "database",
     );
   } else if (sourcesAllowed) {
-    let fallbackDescription = "Inspect approved data sources and ingestion versions.";
-    let fallbackNote: string | undefined;
-    if (mgmtStatus === "available") {
-      fallbackNote = hasCapabilityGrant("catalog", permissions)
-        ? "Data Catalog is not currently advertised for this workspace."
-        : "Data Catalog is not currently advertised for this account.";
-    } else if (catalogDecision.decision === "unavailable" && catalogDecision.optionalProfile) {
-      fallbackNote = "Optional Data Catalog profile is not mounted on this deployment.";
-    }
-    if (fallbackNote) {
-      fallbackDescription = `${fallbackNote} Inspect approved sources instead.`;
-    }
+    // `studio-sources` requires Management `ingestion-submit`, so `mgmtStatus === "available"`
+    // whenever `sourcesAllowed` is true. Authoritative optional-profile confirmation occurs only
+    // on `/studio/catalog`, never from homepage capability absence alone.
+    const fallbackNote = hasCapabilityGrant("catalog", permissions)
+      ? "Data Catalog is not currently advertised for this workspace."
+      : "Data Catalog is not currently advertised for this account.";
     domain1 = buildAction(
       "browse-sources",
       "studio-sources",
       "Browse approved sources",
-      fallbackDescription,
+      `${fallbackNote} Inspect approved sources instead.`,
       "source",
       fallbackNote,
     );
@@ -207,39 +263,76 @@ export function selectOverviewQuickActions(
   }
 
   // Domain 4: Governance, delivery, assigned services, and operations
+  // Distinguish read-only discovery from mutation/execution authority truthfully.
   const deliveryCandidates: OverviewQuickAction[] = [];
   if (isRouteAllowed("studio-models", capabilities)) {
-    deliveryCandidates.push(
-      buildAction(
-        "review-models",
-        "studio-models",
-        "Review models",
-        "Inspect evaluation evidence, contracts, and record approvals.",
-        "model",
-      ),
-    );
+    if (hasModelApprovalGrant(permissions)) {
+      deliveryCandidates.push(
+        buildAction(
+          "review-models",
+          "studio-models",
+          "Review models",
+          "Inspect evaluation evidence, contracts, and record authorized approvals.",
+          "model",
+        ),
+      );
+    } else {
+      deliveryCandidates.push(
+        buildAction(
+          "browse-models",
+          "studio-models",
+          "Browse models",
+          "Inspect registered model bindings, contracts, and evaluation evidence.",
+          "model",
+        ),
+      );
+    }
   }
   if (isRouteAllowed("studio-deployments", capabilities)) {
-    deliveryCandidates.push(
-      buildAction(
-        "manage-deployments",
-        "studio-deployments",
-        "Manage deployments",
-        "Verify approved bindings and manage fixed-generation rollouts.",
-        "deployment",
-      ),
-    );
+    if (hasServiceCapability(capabilities.management, "deployment-submit")) {
+      deliveryCandidates.push(
+        buildAction(
+          "manage-deployments",
+          "studio-deployments",
+          "Manage deployments",
+          "Verify approved bindings and manage fixed-generation rollouts.",
+          "deployment",
+        ),
+      );
+    } else {
+      deliveryCandidates.push(
+        buildAction(
+          "browse-deployments",
+          "studio-deployments",
+          "Browse deployments",
+          "Inspect fixed-generation deployments, SQL routes, and rollout history.",
+          "deployment",
+        ),
+      );
+    }
   }
   if (isRouteAllowed("portal-catalog", capabilities)) {
-    deliveryCandidates.push(
-      buildAction(
-        "browse-services",
-        "portal-catalog",
-        "Browse services",
-        "Open Model Service Portal endpoints, contracts, and inference.",
-        "service",
-      ),
-    );
+    if (hasServiceCapability(capabilities.prediction, "prediction")) {
+      deliveryCandidates.push(
+        buildAction(
+          "browse-services",
+          "portal-catalog",
+          "Browse services",
+          "Open Model Service Portal endpoints, contracts, and authorized inference.",
+          "service",
+        ),
+      );
+    } else {
+      deliveryCandidates.push(
+        buildAction(
+          "browse-assigned-endpoints",
+          "portal-catalog",
+          "Browse assigned endpoints",
+          "Open Model Service Portal to inspect assigned endpoints and technical contracts.",
+          "service",
+        ),
+      );
+    }
   }
 
   const operationsAction = buildAction(
@@ -263,7 +356,10 @@ export function selectOverviewQuickActions(
 
   // Prioritize delivery/governance/service entries first when the user has no upstream build/train
   // actions, while keeping natural lifecycle order when full Studio capabilities are present.
-  const hasUpstreamAction = domain1 !== null || domain2 !== null || (domain3 !== null && domain3.routeId === "studio-training-recipes");
+  const hasUpstreamAction =
+    domain1 !== null ||
+    domain2 !== null ||
+    (domain3 !== null && domain3.routeId === "studio-training-recipes");
   if (hasUpstreamAction) {
     addIfNew(domain1);
     addIfNew(domain2);
@@ -281,24 +377,34 @@ export function selectOverviewQuickActions(
   }
 
   // Include Platform Status when fewer than 4 actions are present and either no business actions
-  // are available, services are degraded, or the account has fewer than 3 task actions.
+  // are available, services are blocked/degraded, or the account has fewer than 3 task actions.
   if (
     selected.length < MAX_QUICK_ACTIONS &&
-    (mgmtDegraded || predDegraded || selected.length <= 2)
+    (mgmtBlocked || predBlocked || selected.length <= 2)
   ) {
     addIfNew(operationsAction);
   }
 
   let contextualNotice: string | null = null;
-  if (mgmtDegraded && predDegraded) {
-    contextualNotice =
-      "Management API and Prediction Gateway capability discovery are currently unavailable. Inspect Platform Status for diagnostics.";
-  } else if (mgmtDegraded) {
-    contextualNotice =
-      "Management API capability discovery is currently unavailable; independently authorized Services and Operations routes remain accessible.";
-  } else if (predDegraded) {
-    contextualNotice =
-      "Prediction Gateway capability discovery is currently unavailable; authorized Management Studio workflows remain accessible.";
+  if (mgmtBlocked && predBlocked) {
+    if (mgmtStatus === "invalid" && predStatus === "invalid") {
+      contextualNotice =
+        "Management API and Prediction Gateway returned invalid capability responses; workspace actions are blocked fail-closed. Inspect Platform Status for diagnostics.";
+    } else {
+      contextualNotice = `${describeServiceDiscoveryFragment("Management API", mgmtStatus)}; ${describeServiceDiscoveryFragment("Prediction Gateway", predStatus)}. Inspect Platform Status for diagnostics.`;
+    }
+  } else if (mgmtBlocked) {
+    contextualNotice = describeSingleServiceDiscoveryNotice(
+      "Management API",
+      mgmtStatus,
+      "independently authorized Services and Operations routes remain accessible.",
+    );
+  } else if (predBlocked) {
+    contextualNotice = describeSingleServiceDiscoveryNotice(
+      "Prediction Gateway",
+      predStatus,
+      "authorized Management Studio workflows remain accessible.",
+    );
   } else if (mgmtLoading || predLoading) {
     contextualNotice = "Checking remaining service capabilities...";
   } else if (

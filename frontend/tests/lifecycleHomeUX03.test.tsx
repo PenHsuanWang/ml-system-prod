@@ -20,7 +20,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/app/App";
 import { createFrontendRuntime } from "../src/app/sessionRuntime";
-import { LIFECYCLE_STAGES } from "../src/features/overview/LifecycleGuide";
+import {
+  LIFECYCLE_STAGES,
+  resolveLifecycleStagePresentation,
+} from "../src/features/overview/LifecycleGuide";
+import {
+  resolveSafeDatasetVersionsPath,
+  resolveSafeEndpointDetailPath,
+} from "../src/features/overview/OverviewActivity";
 import {
   formatOverviewUtcTimestamp,
   selectOverviewQuickActions,
@@ -151,6 +158,8 @@ interface MountedHomeOptions {
   readonly gwCaps?: readonly { id: string; url: string; method: string; description: string }[];
   readonly mgmtCapsStatus?: number;
   readonly gwCapsStatus?: number;
+  readonly mgmtCapsHandler?: (call: number) => Response;
+  readonly gwCapsHandler?: (call: number) => Response;
   readonly datasetsHandler?: (call: number) => Response;
   readonly jobsHandler?: (call: number) => Response;
   readonly endpointsHandler?: (call: number) => Response;
@@ -216,6 +225,8 @@ async function mountAuthenticatedHome(options: MountedHomeOptions = {}) {
   };
 
   const requests: RequestLogEntry[] = [];
+  let mgmtCapsCalls = 0;
+  let gwCapsCalls = 0;
   let datasetsCalls = 0;
   let jobsCalls = 0;
   let endpointsCalls = 0;
@@ -248,12 +259,20 @@ async function mountAuthenticatedHome(options: MountedHomeOptions = {}) {
       return new Response("", { status: 204, headers: { "X-Request-ID": "req-lo" } });
     }
     if (parsed.pathname === "/mgmt/api/v1/platform/capabilities") {
+      mgmtCapsCalls += 1;
+      if (options.mgmtCapsHandler) {
+        return options.mgmtCapsHandler(mgmtCapsCalls);
+      }
       if ((options.mgmtCapsStatus ?? 200) !== 200) {
         return jsonRes({ code: "ERR", message: "Management caps error" }, options.mgmtCapsStatus);
       }
       return jsonRes({ items: options.mgmtCaps ?? ALL_MGMT_CAP_ITEMS });
     }
     if (parsed.pathname === "/gateway/api/v1/platform/capabilities") {
+      gwCapsCalls += 1;
+      if (options.gwCapsHandler) {
+        return options.gwCapsHandler(gwCapsCalls);
+      }
       if ((options.gwCapsStatus ?? 200) !== 200) {
         return jsonRes({ code: "ERR", message: "Gateway caps error" }, options.gwCapsStatus);
       }
@@ -480,13 +499,27 @@ describe("UX03-T02 / T03 / T04: Quick Action decision policy, Optional Catalog f
 
   it("HOME-05..HOME-17: selects truthful capability-aware Quick Actions across all role, Optional Catalog, loading, and degraded-service combinations", () => {
     // HOME-05 & HOME-12: Full-capability Studio -> 4 actions including Explore data (/studio/catalog)
-    const full = selectOverviewQuickActions(
+    // Without approval permission, Model Registry is presented truthfully as "Browse models".
+    const fullReadOnlyModels = selectOverviewQuickActions(
       { management: fullMgmtCaps, prediction: gwCapsAvailable },
-      ["ml:catalog:read"],
+      ["ml:catalog:read", "ml:model:read"],
     );
-    expect(full.loading).toBe(false);
-    expect(full.actions).toHaveLength(4);
-    expect(full.actions.map((a) => [a.title, a.to])).toEqual([
+    expect(fullReadOnlyModels.loading).toBe(false);
+    expect(fullReadOnlyModels.actions).toHaveLength(4);
+    expect(fullReadOnlyModels.actions.map((a) => [a.title, a.to])).toEqual([
+      ["Explore data", "/studio/catalog"],
+      ["Prepare datasets", "/studio/builders"],
+      ["Train a model", "/studio/training/recipes"],
+      ["Browse models", "/studio/models"],
+    ]);
+
+    // With explicit approval permission, Model Registry is presented as "Review models".
+    const fullWithApproval = selectOverviewQuickActions(
+      { management: fullMgmtCaps, prediction: gwCapsAvailable },
+      ["ml:catalog:read", "ml:model:read", "ml:model:approve"],
+    );
+    expect(fullWithApproval.actions).toHaveLength(4);
+    expect(fullWithApproval.actions.map((a) => [a.title, a.to])).toEqual([
       ["Explore data", "/studio/catalog"],
       ["Prepare datasets", "/studio/builders"],
       ["Train a model", "/studio/training/recipes"],
@@ -524,15 +557,18 @@ describe("UX03-T02 / T03 / T04: Quick Action decision policy, Optional Catalog f
     expect(readOnlyDs.actions.map((a) => a.title)).not.toContain("Train a model");
     expect(readOnlyDs.actions.map((a) => a.title)).toContain("Observe training jobs");
 
-    // HOME-08: Reviewer capability combination -> Review models prominent
-    const reviewer = selectOverviewQuickActions({
-      management: {
-        status: "available",
-        items: [makeCap("model-registry", "/mgmt/api/v1/model_registry/bindings")],
-        requestId: "req-rev",
+    // HOME-08: Authorized Reviewer (model-registry + ml:model:approve) -> Review models prominent
+    const reviewer = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("model-registry", "/mgmt/api/v1/model_registry/bindings")],
+          requestId: "req-rev",
+        },
+        prediction: EMPTY_CAP,
       },
-      prediction: EMPTY_CAP,
-    });
+      ["ml:model:read", "ml:model:approve"],
+    );
     expect(reviewer.actions[0]!.title).toBe("Review models");
     expect(reviewer.actions[0]!.to).toBe("/studio/models");
 
@@ -584,7 +620,9 @@ describe("UX03-T02 / T03 / T04: Quick Action decision policy, Optional Catalog f
       prediction: gwCapsAvailable,
     });
     expect(mgmtDown.actions.map((a) => a.to)).toEqual(["/portal", "/operations"]);
-    expect(mgmtDown.contextualNotice).toContain("Management API capability discovery is currently unavailable");
+    expect(mgmtDown.contextualNotice).toContain(
+      "Management API capability discovery is temporarily unavailable",
+    );
 
     // HOME-17: Gateway unavailable (503), Management available -> independent Management actions retained
     const gwDown = selectOverviewQuickActions({
@@ -597,7 +635,9 @@ describe("UX03-T02 / T03 / T04: Quick Action decision policy, Optional Catalog f
       "/studio/training/recipes",
       "/studio/models",
     ]);
-    expect(gwDown.contextualNotice).toContain("Prediction Gateway capability discovery is currently unavailable");
+    expect(gwDown.contextualNotice).toContain(
+      "Prediction Gateway capability discovery is temporarily unavailable",
+    );
   });
 
   it("HOME-26: formats valid timestamps including Unix epoch 0 without fabricating dates for missing/invalid values", () => {
@@ -794,6 +834,659 @@ describe("UX03 Mounted StrictMode Homepage: Welcome, Guide, Activity, Observatio
       await app.emitPopState("/studio");
       expect(byTestId(app.dom.container, "overview-selected-job-observation")).toBeUndefined();
       expect(byTestId(app.dom.container, "lifecycle-context-card")).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("UX-PR03-FIX F01–F05: Authority precision, Optional Catalog matrix, Resource ID validation, Guide health, Navigation & Observation state", () => {
+  const gwDiscoveryOnly: CapabilityLoadState = {
+    status: "available",
+    items: [makeCap("prediction-discovery", "/gateway/api/v1/prediction/endpoints")],
+    requestId: "req-gw-disc",
+  };
+
+  const gwWithPredict: CapabilityLoadState = {
+    status: "available",
+    items: [
+      makeCap("prediction-discovery", "/gateway/api/v1/prediction/endpoints"),
+      makeCap("prediction", "/gateway/api/v1/prediction/predict", "POST"),
+    ],
+    requestId: "req-gw-pred",
+  };
+
+  it("F01: distinguishes read access from mutation/execution authority across Model Registry, Deployments, and Prediction Services", () => {
+    // 1. Model read-only account receives no misleading approval claim
+    const modelReadOnly = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("model-registry", "/mgmt/api/v1/model_registry/bindings")],
+          requestId: "req-m-ro",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:model:read"],
+    );
+    expect(modelReadOnly.actions[0]!.id).toBe("browse-models");
+    expect(modelReadOnly.actions[0]!.title).toBe("Browse models");
+    expect(modelReadOnly.actions[0]!.to).toBe("/studio/models");
+    expect(modelReadOnly.actions[0]!.description.toLowerCase()).not.toContain("approval");
+
+    // 2. Model reviewer (colon or dotted identity permission) receives truthful approval guidance
+    for (const perm of ["ml:model:approve", "ml.model.approve"]) {
+      const reviewer = selectOverviewQuickActions(
+        {
+          management: {
+            status: "available",
+            items: [makeCap("model-registry", "/mgmt/api/v1/model_registry/bindings")],
+            requestId: "req-m-rev",
+          },
+          prediction: EMPTY_CAP,
+        },
+        ["ml:model:read", perm],
+      );
+      expect(reviewer.actions[0]!.id).toBe("review-models");
+      expect(reviewer.actions[0]!.title).toBe("Review models");
+      expect(reviewer.actions[0]!.description).toContain("record authorized approvals");
+    }
+
+    // 3. Deployment read-only account receives no rollout-management claim
+    const deployReadOnly = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("deployment-read", "/mgmt/api/v1/deployments")],
+          requestId: "req-d-ro",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:deployment:read"],
+    );
+    expect(deployReadOnly.actions[0]!.id).toBe("browse-deployments");
+    expect(deployReadOnly.actions[0]!.title).toBe("Browse deployments");
+    expect(deployReadOnly.actions[0]!.to).toBe("/studio/deployments");
+    expect(deployReadOnly.actions[0]!.description.toLowerCase()).not.toContain("manage");
+
+    // 4. Deployment submit account receives appropriate delivery guidance
+    const deployOperator = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [
+            makeCap("deployment-read", "/mgmt/api/v1/deployments"),
+            makeCap("deployment-submit", "/mgmt/api/v1/deployments", "POST"),
+          ],
+          requestId: "req-d-sub",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:deploy"],
+    );
+    expect(deployOperator.actions[0]!.id).toBe("manage-deployments");
+    expect(deployOperator.actions[0]!.title).toBe("Manage deployments");
+    expect(deployOperator.actions[0]!.description).toContain("manage fixed-generation rollouts");
+
+    // 5. Prediction discovery-only does not imply inference execution
+    const predDiscoveryOnly = selectOverviewQuickActions(
+      {
+        management: EMPTY_CAP,
+        prediction: gwDiscoveryOnly,
+      },
+      ["ml:predict"],
+    );
+    expect(predDiscoveryOnly.actions[0]!.id).toBe("browse-assigned-endpoints");
+    expect(predDiscoveryOnly.actions[0]!.title).toBe("Browse assigned endpoints");
+    expect(predDiscoveryOnly.actions[0]!.description).toContain("Open Model Service Portal");
+    expect(predDiscoveryOnly.actions[0]!.description.toLowerCase()).not.toContain("inference");
+
+    // 6. Prediction execution authority receives Browse services
+    const predExec = selectOverviewQuickActions(
+      {
+        management: EMPTY_CAP,
+        prediction: gwWithPredict,
+      },
+      ["ml:predict"],
+    );
+    expect(predExec.actions[0]!.id).toBe("browse-services");
+    expect(predExec.actions[0]!.title).toBe("Browse services");
+    expect(predExec.actions[0]!.description).toContain("authorized inference");
+  });
+
+  it("F02: evaluates valid Optional Catalog and Management discovery states without unreachable branches or automatic Catalog fetches", async () => {
+    // Unadvertised Catalog with allowed Approved Sources (with and without catalog grant)
+    const sourcesWithCatalogGrant = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("ingestion-submit", "/mgmt/api/v1/ingestion/available-sources")],
+          requestId: "req-src-1",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:catalog:read", "ml:ingest"],
+    );
+    expect(sourcesWithCatalogGrant.actions[0]!.title).toBe("Browse approved sources");
+    expect(sourcesWithCatalogGrant.actions[0]!.accessNote).toBe(
+      "Data Catalog is not currently advertised for this workspace.",
+    );
+    expect(sourcesWithCatalogGrant.actions[0]!.description.toLowerCase()).not.toContain("disabled");
+
+    const sourcesWithoutCatalogGrant = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("ingestion-submit", "/mgmt/api/v1/ingestion/available-sources")],
+          requestId: "req-src-2",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:ingest"],
+    );
+    expect(sourcesWithoutCatalogGrant.actions[0]!.accessNote).toBe(
+      "Data Catalog is not currently advertised for this account.",
+    );
+
+    // Unadvertised Catalog with NO Sources access but catalog grant present
+    const noSourcesWithCatalogGrant = selectOverviewQuickActions(
+      {
+        management: {
+          status: "available",
+          items: [makeCap("dataset-read", "/mgmt/api/v1/datasets")],
+          requestId: "req-nosrc",
+        },
+        prediction: EMPTY_CAP,
+      },
+      ["ml:catalog:read", "ml:dataset:read"],
+    );
+    expect(noSourcesWithCatalogGrant.actions.map((a) => a.to)).not.toContain("/studio/catalog");
+    expect(noSourcesWithCatalogGrant.actions.map((a) => a.to)).not.toContain("/studio/sources");
+    expect(noSourcesWithCatalogGrant.contextualNotice).toContain(
+      "Data Catalog is not currently advertised for this workspace",
+    );
+
+    // Management unsupported (404): NO Catalog/Sources/Jobs; Gateway independently retained; distinct unsupported notice
+    const mgmtUnsupported = selectOverviewQuickActions({
+      management: {
+        status: "unsupported",
+        failure: makeFailure({ service: "management", status: 404, code: "NOT_FOUND" }),
+      },
+      prediction: gwWithPredict,
+    });
+    expect(mgmtUnsupported.actions.map((a) => a.to)).toEqual(["/portal", "/operations"]);
+    expect(mgmtUnsupported.contextualNotice).toContain("not supported on this deployment profile");
+    expect(mgmtUnsupported.contextualNotice).not.toContain("temporarily unavailable");
+
+    // Management forbidden (403): NO Management actions; Gateway retained; distinct forbidden notice
+    const mgmtForbidden = selectOverviewQuickActions({
+      management: {
+        status: "forbidden",
+        failure: makeFailure({
+          service: "management",
+          status: 403,
+          code: "FORBIDDEN",
+          outcome: "rejected",
+        }),
+      },
+      prediction: gwWithPredict,
+    });
+    expect(mgmtForbidden.actions.map((a) => a.to)).toEqual(["/portal", "/operations"]);
+    expect(mgmtForbidden.contextualNotice).toContain("denied capability discovery");
+
+    // Management invalid: fail-closed, distinct from temporary unavailability
+    const mgmtInvalid = selectOverviewQuickActions({
+      management: {
+        status: "invalid",
+        failure: makeFailure({
+          service: "management",
+          status: 200,
+          code: "INVALID_RESPONSE",
+          outcome: "unknown",
+          causeKind: "invalid_response",
+        }),
+      },
+      prediction: gwWithPredict,
+    });
+    expect(mgmtInvalid.actions.map((a) => a.to)).toEqual(["/portal", "/operations"]);
+    expect(mgmtInvalid.contextualNotice).toContain("invalid capability response");
+    expect(mgmtInvalid.contextualNotice).toContain("blocked fail-closed");
+    expect(mgmtInvalid.contextualNotice).not.toContain("temporarily unavailable");
+
+    // Management unavailable (503): distinct temporary unavailability notice
+    const mgmtUnavailable = selectOverviewQuickActions({
+      management: {
+        status: "unavailable",
+        failure: makeFailure({ service: "management", status: 503 }),
+      },
+      prediction: gwWithPredict,
+    });
+    expect(mgmtUnavailable.actions.map((a) => a.to)).toEqual(["/portal", "/operations"]);
+    expect(mgmtUnavailable.contextualNotice).toContain("temporarily unavailable");
+
+    // Both invalid -> fail-closed for both services
+    const bothInvalid = selectOverviewQuickActions({
+      management: {
+        status: "invalid",
+        failure: makeFailure({
+          service: "management",
+          code: "INVALID_RESPONSE",
+          outcome: "unknown",
+          causeKind: "invalid_response",
+        }),
+      },
+      prediction: {
+        status: "invalid",
+        failure: makeFailure({
+          service: "prediction",
+          code: "INVALID_RESPONSE",
+          outcome: "unknown",
+          causeKind: "invalid_response",
+        }),
+      },
+    });
+    expect(bothInvalid.actions.map((a) => a.to)).toEqual(["/operations"]);
+    expect(bothInvalid.contextualNotice).toContain("blocked fail-closed");
+
+    // Mounted verification: Management unsupported (404) issues zero /catalog/connections requests
+    const mountedUnsupported = await mountAuthenticatedHome({
+      mgmtCapsStatus: 404,
+      gwCaps: ALL_GW_CAP_ITEMS,
+    });
+    try {
+      expect(
+        mountedUnsupported.requests.filter((r) => r.pathname.includes("/catalog/connections")),
+      ).toHaveLength(0);
+      expect(byTestId(mountedUnsupported.dom.container, "quick-actions-notice")!.textContent).toContain(
+        "not supported on this deployment profile",
+      );
+      expect(
+        byTestId(mountedUnsupported.dom.container, "quick-action-browse-services"),
+      ).toBeDefined();
+      expect(
+        byTestId(mountedUnsupported.dom.container, "quick-action-browse-sources"),
+      ).toBeUndefined();
+    } finally {
+      await mountedUnsupported.close();
+    }
+  });
+
+  it("F03: validates dataset and endpoint identifiers before constructing links and blocks path-injection into Playground or unintended routes", async () => {
+    // Pure validator checks
+    expect(resolveSafeEndpointDetailPath("ep-synth-mlp")).toBe("/portal/endpoints/ep-synth-mlp");
+    expect(resolveSafeEndpointDetailPath("ep-1/playground")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("../evil")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("ep-1?tab=overview")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("ep-1#frag")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("ep-1%2Fplayground")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("UPPER_INVALID")).toBeNull();
+    expect(resolveSafeEndpointDetailPath("")).toBeNull();
+
+    expect(resolveSafeDatasetVersionsPath("dataset-alpha")).toBe(
+      "/studio/datasets/dataset-alpha/versions",
+    );
+    expect(resolveSafeDatasetVersionsPath("latest")).toBeNull();
+    expect(resolveSafeDatasetVersionsPath("ds/../../x")).toBeNull();
+    expect(resolveSafeDatasetVersionsPath("ds?a=1")).toBeNull();
+    expect(resolveSafeDatasetVersionsPath("ds#frag")).toBeNull();
+    expect(resolveSafeDatasetVersionsPath("ds%2Fversions")).toBeNull();
+    expect(resolveSafeDatasetVersionsPath("")).toBeNull();
+
+    // Mounted StrictMode check with valid + injected endpoint/dataset identifiers
+    const app = await mountAuthenticatedHome({
+      datasetsHandler: () =>
+        jsonRes({
+          items: [
+            { dataset_id: "dataset-alpha", version_count: 2, last_published_at: 1700000000 },
+            { dataset_id: "latest", version_count: 1, last_published_at: 1700000000 },
+            { dataset_id: "ds/../../evil", version_count: 1, last_published_at: 1700000000 },
+          ],
+          limit: 10,
+          offset: 0,
+          next_offset: null,
+        }),
+      endpointsHandler: () =>
+        jsonRes({
+          items: [
+            {
+              endpoint_id: "ep-synth-mlp",
+              display_name: "Valid Endpoint",
+              registered_model: "synth-mlp",
+              model_version: "2",
+              generation: 1,
+              input_schema_version: "1",
+              purpose: "demo",
+              contract_status: "complete",
+              readiness: "unknown",
+              detail_url: "/gateway/api/v1/prediction/endpoints/ep-synth-mlp",
+              predict_url: "/gateway/api/v1/prediction/predict",
+            },
+            {
+              endpoint_id: "ep-1/playground",
+              display_name: "Injected Playground Segment",
+              registered_model: "synth-mlp",
+              model_version: "2",
+              generation: 1,
+              input_schema_version: "1",
+              purpose: "demo",
+              contract_status: "complete",
+              readiness: "unknown",
+              detail_url: "/gateway/api/v1/prediction/endpoints/ep-1",
+              predict_url: "/gateway/api/v1/prediction/predict",
+            },
+            {
+              endpoint_id: "../admin",
+              display_name: "Traversal Attempt",
+              registered_model: "synth-mlp",
+              model_version: "2",
+              generation: 1,
+              input_schema_version: "1",
+              purpose: "demo",
+              contract_status: "complete",
+              readiness: "unknown",
+              detail_url: "/gateway/api/v1/prediction/endpoints/ep-2",
+              predict_url: "/gateway/api/v1/prediction/predict",
+            },
+          ],
+          next_cursor: null,
+          observed_at: 1700002000,
+        }),
+    });
+    try {
+      const hrefs: string[] = [];
+      walk(app.dom.container, (el) => {
+        if (el.tagName === "A") {
+          const href = el.getAttribute("href");
+          if (href) hrefs.push(href);
+        }
+      });
+
+      expect(hrefs).toContain("/portal/endpoints/ep-synth-mlp");
+      expect(hrefs).toContain("/studio/datasets/dataset-alpha/versions");
+      expect(hrefs.some((h) => h.includes("/playground"))).toBe(false);
+      expect(hrefs.some((h) => h.includes(".."))).toBe(false);
+      expect(hrefs.some((h) => h.includes("/latest/"))).toBe(false);
+      expect(byTestId(app.dom.container, "invalid-endpoint-link")).toBeDefined();
+      expect(byTestId(app.dom.container, "invalid-dataset-link")).toBeDefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("F04: aligns Lifecycle Guide stage availability with Management health and owner-visible observation contract", async () => {
+    const trainStage = LIFECYCLE_STAGES.find((s) => s.id === "train")!;
+    const publishStage = LIFECYCLE_STAGES.find((s) => s.id === "publish")!;
+    const predictStage = LIFECYCLE_STAGES.find((s) => s.id === "predict")!;
+
+    // 1. Full-capability workflow -> Train is authorized (/studio/training/recipes); Publish is CLI-only
+    const fullCaps = {
+      management: {
+        status: "available" as const,
+        items: ALL_MGMT_CAP_ITEMS.map((c) => makeCap(c.id, c.url, c.method as "GET" | "POST")),
+        requestId: "req-full",
+      },
+      prediction: gwWithPredict,
+    };
+    const fullTrain = resolveLifecycleStagePresentation(trainStage, fullCaps);
+    expect(fullTrain.accessMode).toBe("authorized");
+    expect(fullTrain.targetRoute?.pathPattern).toBe("/studio/training/recipes");
+    const fullPublish = resolveLifecycleStagePresentation(publishStage, fullCaps);
+    expect(fullPublish.accessMode).toBe("cli-only");
+    expect(fullPublish.targetRoute).toBeNull();
+
+    // 2. Owner-visible jobs without training-submit (Management empty or available without `training`)
+    for (const mgmt of [
+      EMPTY_CAP,
+      {
+        status: "available" as const,
+        items: [makeCap("dataset-read", "/mgmt/api/v1/datasets")],
+        requestId: "req-ro",
+      },
+    ]) {
+      const obsTrain = resolveLifecycleStagePresentation(trainStage, {
+        management: mgmt,
+        prediction: EMPTY_CAP,
+      });
+      expect(obsTrain.accessMode).toBe("observe-only");
+      expect(obsTrain.targetRoute?.pathPattern).toBe("/studio/training/jobs");
+      expect(obsTrain.linkTitle).toContain("training submission is not advertised");
+    }
+
+    // 3. Management unavailable, invalid, unsupported, forbidden, or loading -> Train NOT available/linked; Predict remains independently authorized
+    const blockedMgmtStates: CapabilityLoadState[] = [
+      { status: "unavailable", failure: makeFailure({ service: "management", status: 503 }) },
+      {
+        status: "invalid",
+        failure: makeFailure({
+          service: "management",
+          code: "INVALID_RESPONSE",
+          outcome: "unknown",
+          causeKind: "invalid_response",
+        }),
+      },
+      { status: "unsupported", failure: makeFailure({ service: "management", status: 404 }) },
+      {
+        status: "forbidden",
+        failure: makeFailure({ service: "management", status: 403, outcome: "rejected" }),
+      },
+      { status: "loading" },
+    ];
+    for (const mgmtState of blockedMgmtStates) {
+      const caps = { management: mgmtState, prediction: gwWithPredict };
+      const blockedTrain = resolveLifecycleStagePresentation(trainStage, caps);
+      expect(blockedTrain.accessMode).toBe("reference-only");
+      expect(blockedTrain.targetRoute).toBeNull();
+
+      const independentPredict = resolveLifecycleStagePresentation(predictStage, caps);
+      expect(independentPredict.accessMode).toBe("authorized");
+      expect(independentPredict.targetRoute?.pathPattern).toBe("/portal");
+
+      const blockedPublish = resolveLifecycleStagePresentation(publishStage, caps);
+      expect(blockedPublish.accessMode).toBe("cli-only");
+      expect(blockedPublish.targetRoute).toBeNull();
+    }
+
+    // 4. Mounted StrictMode verification when Management discovery returns 503: all 8 stages visible, Train not linked, Predict linked
+    const app = await mountAuthenticatedHome({
+      mgmtCapsStatus: 503,
+      gwCaps: ALL_GW_CAP_ITEMS,
+    });
+    try {
+      const stageList = byTestId(app.dom.container, "lifecycle-stages-list")!;
+      expect(stageList.childNodes.length).toBe(8);
+      expect(byTestId(app.dom.container, "lifecycle-stage-train")!.getAttribute("data-stage-access")).toBe(
+        "reference-only",
+      );
+      expect(byTestId(app.dom.container, "lifecycle-stage-link-train")).toBeUndefined();
+      expect(byTestId(app.dom.container, "lifecycle-stage-link-predict")).toBeDefined();
+      expect(byTestId(app.dom.container, "lifecycle-publish-cli-badge")!.textContent).toContain(
+        "Operator CLI required",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("F05: executes real mounted Quick Action navigation with zero unintended mutations", async () => {
+    // 1. Authorized reviewer clicks Review models -> navigates to /studio/models with 0 mutations
+    const reviewerApp = await mountAuthenticatedHome({
+      permissions: [
+        "ml:catalog:read",
+        "ml:ingest",
+        "ml:dataset:read",
+        "ml:dataset:manage",
+        "ml:train",
+        "ml:model:read",
+        "ml:model:approve",
+        "ml:deploy",
+        "ml:predict",
+      ],
+    });
+    try {
+      const reqCountBeforeClick = reviewerApp.requests.length;
+      const reviewAction = byTestId(reviewerApp.dom.container, "quick-action-review-models")!;
+      expect(reviewAction.textContent).toContain("Review models");
+      await clickEl(reviewAction);
+      await reviewerApp.flush(40);
+
+      expect(reviewerApp.locationMock.pathname).toBe("/studio/models");
+      expect(byTestId(reviewerApp.dom.container, "lifecycle-overview-page")).toBeUndefined();
+      const postClickRequests = reviewerApp.requests.slice(reqCountBeforeClick);
+      expect(postClickRequests.filter((r) => r.method !== "GET")).toEqual([]);
+      expect(
+        postClickRequests.some((r) => r.pathname.includes("/approvals") && r.method === "POST"),
+      ).toBe(false);
+    } finally {
+      await reviewerApp.close();
+    }
+
+    // 2. Read-only dataset user clicks Browse datasets -> navigates to /studio/datasets with 0 mutations
+    const dsApp = await mountAuthenticatedHome({
+      mgmtCaps: [ALL_MGMT_CAP_ITEMS.find((c) => c.id === "dataset-read")!],
+      gwCaps: [],
+      permissions: ["ml:dataset:read"],
+    });
+    try {
+      const reqCountBeforeClick = dsApp.requests.length;
+      const browseDs = byTestId(dsApp.dom.container, "quick-action-browse-datasets")!;
+      await clickEl(browseDs);
+      await dsApp.flush(40);
+
+      expect(dsApp.locationMock.pathname).toBe("/studio/datasets");
+      const postClickRequests = dsApp.requests.slice(reqCountBeforeClick);
+      expect(postClickRequests.filter((r) => r.method !== "GET")).toEqual([]);
+    } finally {
+      await dsApp.close();
+    }
+
+    // 3. Discovery-only portal user clicks Browse assigned endpoints -> navigates to /portal with 0 mutations
+    const portalApp = await mountAuthenticatedHome({
+      mgmtCaps: [],
+      gwCaps: [ALL_GW_CAP_ITEMS[0]!],
+      permissions: ["ml:predict"],
+    });
+    try {
+      const reqCountBeforeClick = portalApp.requests.length;
+      const browseEp = byTestId(portalApp.dom.container, "quick-action-browse-assigned-endpoints")!;
+      expect(browseEp.textContent).toContain("Browse assigned endpoints");
+      await clickEl(browseEp);
+      await portalApp.flush(40);
+
+      expect(portalApp.locationMock.pathname).toBe("/portal");
+      const postClickRequests = portalApp.requests.slice(reqCountBeforeClick);
+      expect(postClickRequests.filter((r) => r.method !== "GET")).toEqual([]);
+      expect(postClickRequests.some((r) => r.pathname.endsWith("/predict"))).toBe(false);
+      expect(
+        postClickRequests.some(
+          (r) => r.method === "GET" && r.pathname === "/gateway/api/v1/prediction/endpoints",
+        ),
+      ).toBe(true);
+    } finally {
+      await portalApp.close();
+    }
+  });
+
+  it("F05: preserves actual TrainingJobPollingPanel controller state (user_stopped) across Lifecycle Guide toggle and Activity filter switches", async () => {
+    let jobDetailCalls = 0;
+    const app = await mountAuthenticatedHome({
+      jobDetailHandler: (jobId) => {
+        jobDetailCalls += 1;
+        return jsonRes({
+          job_id: jobId,
+          state: "RUNNING",
+          phase: "training",
+          revision: 7,
+          attempt_id: "att-7",
+          spec_digest: "c".repeat(64),
+          created_at: 1700001200,
+          deadline: 1700004800,
+          model_binding_id: null,
+          error_code: null,
+          failure: null,
+          retry_of_job_id: null,
+          status_url: `/mgmt/api/v1/training/jobs/${jobId}`,
+        });
+      },
+    });
+    try {
+      // Select nonterminal RUNNING job -> observation controller becomes actively polling
+      await clickEl(byTestId(app.dom.container, "select-job-job-running-01")!);
+      await app.flush(45);
+
+      expect(byTestId(app.dom.container, "training-job-polling-panel")).toBeDefined();
+      expect(byTestId(app.dom.container, "job-state")!.textContent).toBe("RUNNING");
+      expect(byTestId(app.dom.container, "job-revision")!.textContent).toBe("7");
+      expect(byTestId(app.dom.container, "polling-status")!.textContent).toContain("polling");
+
+      // Establish distinct in-memory controller state: click Stop Polling -> stopped (user_stopped)
+      await clickEl(byTestId(app.dom.container, "stop-polling-button")!);
+      expect(byTestId(app.dom.container, "polling-status")!.textContent).toContain(
+        "stopped (user_stopped)",
+      );
+      expect(byTestId(app.dom.container, "resume-polling-button")).toBeDefined();
+
+      const detailCallsBeforePresentation = jobDetailCalls;
+      const reqCountBeforePresentation = app.requests.length;
+
+      // Toggle Lifecycle Guide and cycle through all Activity category filters
+      await clickEl(byTestId(app.dom.container, "lifecycle-guide-toggle")!);
+      await clickEl(byTestId(app.dom.container, "activity-filter-datasets")!);
+      await clickEl(byTestId(app.dom.container, "activity-filter-endpoints")!);
+      await clickEl(byTestId(app.dom.container, "activity-filter-jobs")!);
+      await clickEl(byTestId(app.dom.container, "activity-filter-all")!);
+      await clickEl(byTestId(app.dom.container, "lifecycle-guide-toggle")!);
+      await app.flush(30);
+
+      // If TrainingJobPollingPanel had remounted, it would have reset to active polling and re-fetched job detail.
+      expect(byTestId(app.dom.container, "polling-status")!.textContent).toContain(
+        "stopped (user_stopped)",
+      );
+      expect(byTestId(app.dom.container, "resume-polling-button")).toBeDefined();
+      expect(byTestId(app.dom.container, "job-revision")!.textContent).toBe("7");
+      expect(jobDetailCalls).toBe(detailCallsBeforePresentation);
+      const postPresentation = app.requests.slice(reqCountBeforePresentation);
+      expect(postPresentation.filter((r) => r.pathname.endsWith("/cancel"))).toEqual([]);
+      expect(
+        postPresentation.filter(
+          (r) =>
+            r.pathname === "/mgmt/api/v1/datasets" ||
+            r.pathname === "/mgmt/api/v1/training/jobs" ||
+            r.pathname === "/gateway/api/v1/prediction/endpoints",
+        ),
+      ).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("HOME-24: suppresses previously displayed dataset rows and Quick Actions immediately upon mid-session capability revocation", async () => {
+    let mgmtRevoked = false;
+    const app = await mountAuthenticatedHome({
+      mgmtCapsHandler: () =>
+        jsonRes({
+          items: mgmtRevoked
+            ? []
+            : [ALL_MGMT_CAP_ITEMS.find((c) => c.id === "dataset-read")!],
+        }),
+      gwCaps: [],
+      permissions: ["ml:dataset:read"],
+    });
+    try {
+      expect(byTestId(app.dom.container, "datasets-list")!.textContent).toContain("dataset-alpha");
+      expect(byTestId(app.dom.container, "quick-action-browse-datasets")).toBeDefined();
+
+      // Revoke dataset-read mid-session and trigger TanStack capability refetch on the SAME session epoch
+      mgmtRevoked = true;
+      await act(async () => {
+        await app.runtime.queryCache.client.refetchQueries();
+        await new Promise((r) => setTimeout(r, 35));
+      });
+
+      expect(app.dom.container.textContent).not.toContain("dataset-alpha");
+      expect(byTestId(app.dom.container, "datasets-restricted")).toBeDefined();
+      expect(byTestId(app.dom.container, "quick-action-browse-datasets")).toBeUndefined();
+      // Owner-visible training jobs remain available under empty Management capabilities
+      expect(byTestId(app.dom.container, "jobs-list")).toBeDefined();
     } finally {
       await app.close();
     }

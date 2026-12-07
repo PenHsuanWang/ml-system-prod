@@ -97,20 +97,82 @@ export const LIFECYCLE_STAGES: readonly LifecycleStageDef[] = Object.freeze([
   },
 ]);
 
-function resolveAuthorizedStageRoute(
-  candidateIds: readonly ImplementedRouteId[] | undefined,
+export type LifecycleStageAccessMode = "authorized" | "observe-only" | "cli-only" | "reference-only";
+
+export interface ResolvedLifecycleStage {
+  readonly stage: LifecycleStageDef;
+  readonly targetRoute: ImplementedRouteDef | null;
+  readonly accessMode: LifecycleStageAccessMode;
+  readonly linkTitle: string;
+}
+
+/**
+ * Resolve a Lifecycle Guide stage against authoritative route access and verified service health.
+ *
+ * Owner-visible routes without mandatory `requiredCapabilities` (specifically `studio-training-jobs`)
+ * are only offered as observation-only links when Management capability discovery is healthy
+ * (`available` or `empty`), preventing the Train stage from appearing operationally available when
+ * Management is loading, unavailable, unsupported, forbidden, or invalid.
+ */
+export function resolveLifecycleStagePresentation(
+  stage: LifecycleStageDef,
   capabilities: DualCapabilityState,
-): ImplementedRouteDef | null {
-  if (!candidateIds) {
-    return null;
+): ResolvedLifecycleStage {
+  if (stage.operatorCliOnly) {
+    return {
+      stage,
+      targetRoute: null,
+      accessMode: "cli-only",
+      linkTitle: stage.description,
+    };
   }
+  const candidateIds = stage.candidateRouteIds;
+  if (!candidateIds) {
+    return {
+      stage,
+      targetRoute: null,
+      accessMode: "reference-only",
+      linkTitle: stage.description,
+    };
+  }
+  const mgmtHealthy =
+    capabilities.management.status === "available" || capabilities.management.status === "empty";
+
   for (const id of candidateIds) {
     const route = IMPLEMENTED_ROUTES.find((r) => r.id === id);
-    if (route && evaluateRouteAccess(route, capabilities).decision === "allow") {
-      return route;
+    if (!route) {
+      continue;
+    }
+    const isOwnerVisibleManagementRoute =
+      route.workspace === "studio" &&
+      (!route.requiredCapabilities || route.requiredCapabilities.length === 0);
+    if (isOwnerVisibleManagementRoute && !mgmtHealthy) {
+      continue;
+    }
+    if (evaluateRouteAccess(route, capabilities).decision === "allow") {
+      if (isOwnerVisibleManagementRoute) {
+        return {
+          stage,
+          targetRoute: route,
+          accessMode: "observe-only",
+          linkTitle: "Observe owner-visible training jobs (training submission is not advertised)",
+        };
+      }
+      return {
+        stage,
+        targetRoute: route,
+        accessMode: "authorized",
+        linkTitle: stage.description,
+      };
     }
   }
-  return null;
+
+  return {
+    stage,
+    targetRoute: null,
+    accessMode: "reference-only",
+    linkTitle: stage.description,
+  };
 }
 
 export interface LifecycleGuideProps {
@@ -162,21 +224,21 @@ export function LifecycleGuide(props: LifecycleGuideProps) {
         <div id={contentId} className="ml-lifecycle-guide-body" data-testid="lifecycle-guide-body">
           <ol className="ml-lifecycle-steps" data-testid="lifecycle-stages-list">
             {LIFECYCLE_STAGES.map((stage, idx) => {
-              const targetRoute = stage.operatorCliOnly
-                ? null
-                : resolveAuthorizedStageRoute(stage.candidateRouteIds, capabilities);
-              const isHighlighted = targetRoute !== null;
+              const resolved = resolveLifecycleStagePresentation(stage, capabilities);
+              const stepClass =
+                resolved.accessMode === "cli-only"
+                  ? "ml-lifecycle-step ml-lifecycle-step-cli"
+                  : resolved.accessMode === "authorized"
+                    ? "ml-lifecycle-step ml-lifecycle-step-available"
+                    : resolved.accessMode === "observe-only"
+                      ? "ml-lifecycle-step ml-lifecycle-step-observe"
+                      : "ml-lifecycle-step";
               return (
                 <li
                   key={stage.id}
-                  className={
-                    stage.operatorCliOnly
-                      ? "ml-lifecycle-step ml-lifecycle-step-cli"
-                      : isHighlighted
-                        ? "ml-lifecycle-step ml-lifecycle-step-available"
-                        : "ml-lifecycle-step"
-                  }
+                  className={stepClass}
                   data-testid={`lifecycle-stage-${stage.id}`}
+                  data-stage-access={resolved.accessMode}
                 >
                   <div className="ml-lifecycle-step-top">
                     <span className="ml-lifecycle-step-num" aria-hidden="true">
@@ -185,17 +247,17 @@ export function LifecycleGuide(props: LifecycleGuideProps) {
                     <span className="ml-lifecycle-step-icon" aria-hidden="true">
                       <ShellIcon name={stage.icon} />
                     </span>
-                    {targetRoute ? (
+                    {resolved.targetRoute ? (
                       <AppLink
-                        to={targetRoute.pathPattern}
+                        to={resolved.targetRoute.pathPattern}
                         className="ml-lifecycle-step-link"
-                        title={stage.description}
+                        title={resolved.linkTitle}
                         data-testid={`lifecycle-stage-link-${stage.id}`}
                       >
                         {stage.label}
                       </AppLink>
                     ) : (
-                      <span className="ml-lifecycle-step-label" title={stage.description}>
+                      <span className="ml-lifecycle-step-label" title={resolved.linkTitle}>
                         {stage.label}
                       </span>
                     )}
