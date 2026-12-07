@@ -422,6 +422,27 @@ describe("B2-V09..V10, V12..V14, V21..V22, V26, V30: Pagination, limits, polling
       }),
     ).toEqual({ continuePolling: false, reason: "auth_or_access_denied" });
 
+    // Shared policy precedence: 403/404 takes precedence over cached terminal state, and unknown state stops fail-closed
+    expect(
+      evaluateIngestionPollDecision({
+        observing: true,
+        sessionActive: true,
+        latestState: "PUBLISHED",
+        latestFailure: makeFailure(403),
+        elapsedObservationMs: 1_000,
+      }),
+    ).toEqual({ continuePolling: false, reason: "auth_or_access_denied" });
+
+    expect(
+      evaluateIngestionPollDecision({
+        observing: true,
+        sessionActive: true,
+        latestState: "UNEXPECTED_STATE",
+        latestFailure: null,
+        elapsedObservationMs: 1_000,
+      }),
+    ).toEqual({ continuePolling: false, reason: "unknown_state" });
+
     // Cancel permission check distinguishes ml.ingest vs ml.ingestion.cancel / operate
     const baseSession = (permissions: string[]): SessionSnapshot => ({
       status: "authenticated",
