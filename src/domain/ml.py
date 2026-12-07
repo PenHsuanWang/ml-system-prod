@@ -16,6 +16,10 @@ class MLError(Exception):
     retryable = False
 
 
+class AuthenticationRequired(MLError):
+    code, status = "UNAUTHENTICATED", 401
+
+
 class NotFound(MLError):
     code, status = "NOT_FOUND", 404
 
