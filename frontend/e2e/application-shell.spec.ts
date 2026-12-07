@@ -14,6 +14,31 @@ const TRAINER_USER = process.env["SPIKE_TRAINER_USER"] ?? "alpha_trainer";
 const PASSWORD = process.env["SPIKE_PASSWORD"] ?? "";
 const COMPLETE_ENDPOINT_ID = process.env["SPIKE_COMPLETE_ENDPOINT_ID"] ?? "synthetic-mlp";
 
+async function openAccountMenu(page: Page): Promise<void> {
+  const popover = page.getByTestId("account-menu-popover");
+  if (!(await popover.isVisible().catch(() => false))) {
+    await page.getByTestId("account-menu-trigger").click();
+    await expect(popover).toBeVisible();
+  }
+}
+
+async function readAuthenticatedSessionStatus(page: Page): Promise<string> {
+  await openAccountMenu(page);
+  const details = page.getByTestId("account-session-details");
+  if (!(await details.evaluate((el) => el.hasAttribute("open")))) {
+    await page.getByTestId("account-session-details-toggle").click();
+  }
+  const text = (await page.getByTestId("session-status").textContent()) ?? "";
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("account-menu-popover")).toHaveCount(0);
+  return text;
+}
+
+async function signOutViaAccountMenu(page: Page): Promise<void> {
+  await openAccountMenu(page);
+  await page.getByTestId("sign-out-button").click();
+}
+
 async function signIn(page: Page, tenant: string, username: string, password: string): Promise<void> {
   await expect(page.getByTestId("sign-in-button")).toBeEnabled();
   await page.getByTestId("tenant-input").fill(tenant);
@@ -46,7 +71,7 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     await expect(page.getByTestId("app-breadcrumb")).toContainText("Model Service Portal");
     await expect(page.getByTestId("app-breadcrumb")).toContainText(COMPLETE_ENDPOINT_ID);
 
-    const sessionBeforeSwitch = await page.getByTestId("session-status").textContent();
+    const sessionBeforeSwitch = await readAuthenticatedSessionStatus(page);
 
     // 3. Switch across all three workspaces under the SAME session epoch (no re-login)
     await page.getByTestId("workspace-tab-portal").click();
@@ -61,7 +86,7 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     await page.getByTestId("workspace-tab-studio").click();
     await expect(page.getByTestId("lifecycle-overview-page")).toBeVisible();
     await expect(page.getByTestId("datasets-restricted")).toBeVisible();
-    await expect(page.getByTestId("session-status")).toHaveText(sessionBeforeSwitch!);
+    expect(await readAuthenticatedSessionStatus(page)).toBe(sessionBeforeSwitch);
 
     // 4. Browser Back / Forward navigation works predictably
     await page.goBack();
@@ -103,8 +128,8 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     expect(new URL(page.url()).searchParams.has("job")).toBe(false);
 
     // 8. Sign out and verify Finding 01 & F08-A: unsafe URL (?token=secret) and prototype query
-    // keys (?constructor=1) never throw and are replaced with '/' after login
-    await page.getByTestId("sign-out-button").click();
+    // keys (?constructor=1) never throw and resolve cleanly to the default workspace with no query
+    await signOutViaAccountMenu(page);
     await expect(page.getByTestId("unauthenticated-shell")).toBeVisible();
 
     await page.goto("/?constructor=1");
@@ -115,7 +140,7 @@ test.describe("FE-PR04 Application Shell Browser Smoke", () => {
     await expect(page.getByTestId("pending-return-to")).toHaveCount(0);
     await signIn(page, TENANT_A, TRAINER_USER, PASSWORD);
     await expect(page.getByTestId("lifecycle-overview-page")).toBeVisible();
-    expect(new URL(page.url()).pathname).toBe("/");
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/studio");
     expect(new URL(page.url()).search).toBe("");
 
     // Finding 06: Management-only trainer sees Portal workspace tab disabled in switcher

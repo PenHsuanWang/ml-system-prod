@@ -1,5 +1,6 @@
 /** Public barrel for FE-PR04 / FE-PR05 shared presentation and workflow primitives. */
 
+export { AccountMenu, type AccountMenuProps } from "./AccountMenu";
 export { AppShell, type AppShellProps } from "./AppShell";
 export { Breadcrumb, type BreadcrumbProps } from "./Breadcrumb";
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
