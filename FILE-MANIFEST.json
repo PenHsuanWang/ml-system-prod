@@ -23,6 +23,11 @@
       "sha256": "e72e4190a4122155a021f30ebd4ac29d807f50e2cbe0e9f68c6bc3b7613a84ba"
     },
     {
+      "path": ".github/pull_request_template.md",
+      "bytes": 1424,
+      "sha256": "ce24a65579dcf4962aa46a16d59ca884f7dd011ed2ac7f1fa1ef5852ea95d43e"
+    },
+    {
       "path": ".github/workflows/documentation.yml",
       "bytes": 752,
       "sha256": "d6641387f9d69735fef0e6736128e4279fb09748b1748171ff1e9a1a31586fdb"
@@ -59,8 +64,8 @@
     },
     {
       "path": "AGENTS.md",
-      "bytes": 2889,
-      "sha256": "304e92976451b2d21a0199089165600de641ae41ae4b83b25ed8c24cf12ae1de"
+      "bytes": 4320,
+      "sha256": "f538b2539282276438cf530f311451bfc412a51cd10267bcac0a1650ff1ac63b"
     },
     {
       "path": "Dockerfile",
@@ -589,8 +594,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 5909,
-      "sha256": "8b921f0eb27a068ae2ab22084bd440460f10214c9bd518d0508bbeec79bb4cc8"
+      "bytes": 5961,
+      "sha256": "69b7c9f8ff8f7d81ded0df139f9cdba6050dfbbd8e24d7b8a19268aaf75cd550"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -774,8 +779,8 @@
     },
     {
       "path": "docs/developer-guide.md",
-      "bytes": 60061,
-      "sha256": "b43cc5debb6470ac287c5ebc524535324b5b0274523224c00f1c18ab3a2abf6c"
+      "bytes": 63607,
+      "sha256": "1a13fdc67400c11d7b1e4ed39c0a607d02b782045ce10a74f0b7d9ff0b394ae8"
     },
     {
       "path": "docs/diagrams/backend-platform.svg",
@@ -2159,8 +2164,8 @@
     },
     {
       "path": "specs/constitution.md",
-      "bytes": 3782,
-      "sha256": "7222071986e33ee7534a710ddeeaf8daaeabce0bdea8e96e8eed87e43b38ef0b"
+      "bytes": 7061,
+      "sha256": "98cc6c76cfacf468e00afae2fcafc382df6390131e14c152a4ccf5fbf93e75ba"
     },
     {
       "path": "specs/templates/feature-spec-template.md",
