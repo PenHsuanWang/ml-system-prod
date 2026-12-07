@@ -32,7 +32,7 @@ from src.api.prediction_docs import (
 )
 from src.application.prediction.catalog import EndpointDiscoveryService
 from src.domain.deployments.identity import matches_identity
-from src.domain.ml import Conflict, Unavailable
+from src.domain.ml import AuthenticationRequired, Conflict, Unavailable
 from src.infrastructure.deployment.endpoints import LocalEndpointResolver
 from src.infrastructure.deployment.local_runtime import INSTANCE_HEADER
 from src.infrastructure.ml_tracing import MLTraceMiddleware, capture_context
@@ -168,8 +168,6 @@ def create_app(
         ],
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> JSONResponse:
-        from src.infrastructure.ml_identity import AuthenticationRequired
-
         if credentials is None or credentials.scheme != "Bearer":
             raise AuthenticationRequired("Authentication required")
         actor = await state["identity"].resolve(credentials.credentials)

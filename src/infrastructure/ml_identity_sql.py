@@ -8,13 +8,18 @@ import jwt
 from sqlalchemy import select
 
 from src.domain.identity.errors import IdentityUnavailable
-from src.domain.ml import Actor, Forbidden, TransientDependency, Unavailable
-from src.infrastructure.ml_identity import AuthenticationRequired
+from src.domain.ml import (
+    Actor,
+    AuthenticationRequired,
+    Forbidden,
+    TransientDependency,
+    Unavailable,
+)
 from src.infrastructure.persistence.identity_schema import active_actors, active_sessions
 from src.infrastructure.persistence.identity_sql import (
+    IdentityConnectionUnavailable,
     IdentitySQL,
-    _IdentityConnectionUnavailable,
-    _permission_set,
+    decode_identity_permissions,
 )
 
 
@@ -35,8 +40,10 @@ class SQLActiveActorResolver:
                 ).first()
             if permissions is None:
                 raise Forbidden("DatasetBuilder principal is unavailable")
-            return Actor.from_identity(tenant_id, user_id, _permission_set(permissions[0]))
-        except _IdentityConnectionUnavailable:
+            return Actor.from_identity(
+                tenant_id, user_id, decode_identity_permissions(permissions[0])
+            )
+        except IdentityConnectionUnavailable:
             raise TransientDependency("Identity storage is unavailable") from None
         except IdentityUnavailable:
             raise Unavailable("Identity storage is unavailable") from None
@@ -108,7 +115,9 @@ class SQLActorResolver:
             or not hmac.compare_digest(session.jti.encode(), jti.encode())
         ):
             raise AuthenticationRequired("Invalid credentials")
-        return Actor.from_identity(tenant_id, user_id, _permission_set(session.permissions))
+        return Actor.from_identity(
+            tenant_id, user_id, decode_identity_permissions(session.permissions)
+        )
 
     async def ready(self) -> bool:
         try:
