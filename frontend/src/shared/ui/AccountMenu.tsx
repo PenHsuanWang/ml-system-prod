@@ -18,7 +18,8 @@ import { StatusIndicator } from "./StatusIndicator";
 
 export interface AccountMenuProps {
   readonly session: SessionSnapshot;
-  readonly activePathname: string;
+  readonly activePathname?: string;
+  readonly activeFullPath?: string;
   readonly busy?: boolean;
   readonly actionError?: ApiFailure | null;
   readonly onRefreshSession: () => void;
@@ -37,10 +38,28 @@ function deriveInitials(username: string): string {
   return cleaned.slice(0, 2).toUpperCase();
 }
 
+function nodeContains(container: Node | null, target: Node | null): boolean {
+  if (!container || !target) {
+    return false;
+  }
+  if (typeof container.contains === "function") {
+    return container.contains(target);
+  }
+  let current: Node | null = target;
+  while (current !== null) {
+    if (current === container) {
+      return true;
+    }
+    current = current.parentNode;
+  }
+  return false;
+}
+
 export function AccountMenu(props: AccountMenuProps) {
   const {
     session,
     activePathname,
+    activeFullPath,
     busy = false,
     actionError = null,
     onRefreshSession,
@@ -56,29 +75,45 @@ export function AccountMenu(props: AccountMenuProps) {
   const username = principal?.username ?? "Authenticated";
   const tenantId = principal?.tenant_id ?? "";
   const initials = deriveInitials(username);
+  const locationKey = activeFullPath ?? activePathname ?? "";
 
-  // Close menu on route transitions or session epoch changes.
+  // Close disclosure on route transitions, session epoch changes, or session status changes.
   useEffect(() => {
     setOpen(false);
-  }, [activePathname, session.epoch]);
+  }, [locationKey, session.epoch, session.status]);
 
-  // Handle Escape dismissal (restoring focus to trigger) and outside pointer dismissal.
+  // Handle Escape dismissal (without conflicting with active modal dialogs or stealing modal focus)
+  // and outside pointer dismissal (UX02-F07).
   useEffect(() => {
     if (!open || typeof document === "undefined") {
       return;
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      if (
+        typeof document.querySelector === "function" &&
+        document.querySelector('[role="dialog"][aria-modal="true"]') !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const activeElement = document.activeElement;
+      const shouldRestoreFocus =
+        activeElement === null ||
+        activeElement === document.body ||
+        nodeContains(containerRef.current, activeElement);
+      setOpen(false);
+      if (shouldRestoreFocus) {
         triggerRef.current?.focus();
       }
     };
 
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
-      if (containerRef.current && target && !containerRef.current.contains(target)) {
+      if (containerRef.current && target && !nodeContains(containerRef.current, target)) {
         setOpen(false);
       }
     };
@@ -92,7 +127,8 @@ export function AccountMenu(props: AccountMenuProps) {
   }, [open]);
 
   const isSigningOut = session.status === "signing-out";
-  const actionDisabled = busy || isSigningOut;
+  const refreshDisabled = busy || isSigningOut || session.status !== "authenticated";
+  const signOutDisabled = isSigningOut;
 
   return (
     <div className="ml-account-menu" ref={containerRef} data-testid="header-session-controls">
@@ -101,7 +137,6 @@ export function AccountMenu(props: AccountMenuProps) {
         type="button"
         className="ml-account-trigger"
         aria-expanded={open}
-        aria-haspopup="true"
         aria-controls={panelId}
         aria-label={`Account menu for ${username}${tenantId ? ` in tenant ${tenantId}` : ""}`}
         data-testid="account-menu-trigger"
@@ -168,7 +203,7 @@ export function AccountMenu(props: AccountMenuProps) {
               size="sm"
               className="ml-account-action-btn"
               onClick={onRefreshSession}
-              disabled={actionDisabled}
+              disabled={refreshDisabled}
               data-testid="refresh-session-button"
             >
               {busy ? "Refreshing Session..." : "Refresh Session"}
@@ -190,7 +225,7 @@ export function AccountMenu(props: AccountMenuProps) {
               variant="danger"
               className="ml-account-action-btn"
               onClick={onSignOut}
-              disabled={actionDisabled}
+              disabled={signOutDisabled}
               data-testid="sign-out-button"
             >
               {isSigningOut ? "Signing Out..." : "Sign Out"}

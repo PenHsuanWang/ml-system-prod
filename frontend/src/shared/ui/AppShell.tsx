@@ -6,12 +6,20 @@
  * Preserves existing feature children without remounting on sidebar/menu UI interactions.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import {
-  canNavigateSidebarRoute,
+  evaluateRouteAccess,
   evaluateWorkspaceAvailability,
   type DualCapabilityState,
+  type RouteAccessDecision,
 } from "../../app/routeGuard";
 import {
   matchApplicationRoute,
@@ -23,15 +31,17 @@ import {
 } from "../../app/routeRegistry";
 import { AppLink } from "../../app/router";
 import type { SessionSnapshot } from "../auth/sessionManager";
+import { hasCapabilityGrant } from "../capabilities/capabilities";
 import type { ApiFailure } from "../errors/apiFailure";
 import { AccountMenu } from "./AccountMenu";
 import { Breadcrumb } from "./Breadcrumb";
 import { Button } from "./Button";
-import { ShellIcon } from "./NavIcons";
+import { ShellIcon, type ShellControlIconId } from "./NavIcons";
 import {
   buildSidebarNavGroups,
   resolveActiveSidebarMatch,
   WORKSPACE_HEADER_LABELS,
+  type SidebarNavItem,
 } from "./shellNavigation";
 import { ErrorState } from "./StateViews";
 import { StatusIndicator, type StatusTone } from "./StatusIndicator";
@@ -39,17 +49,97 @@ import { StatusIndicator, type StatusTone } from "./StatusIndicator";
 export interface AppShellProps {
   readonly activeWorkspace: WorkspaceId;
   readonly activePathname: string;
+  readonly activeFullPath?: string;
   readonly activeMatch?: RouteMatchResult;
   readonly breadcrumbs: readonly BreadcrumbItem[];
   readonly session: SessionSnapshot;
   readonly capabilities: DualCapabilityState;
   readonly restoredRoute: string | null;
+  readonly restoredRouteEventId?: number;
   readonly sessionActionBusy?: boolean;
   readonly sessionActionError?: ApiFailure | null;
   readonly onDismissSessionError?: () => void;
   readonly onRefreshSession: () => void;
   readonly onSignOut: () => void;
   readonly children: ReactNode;
+}
+
+interface SidebarAccessClassification {
+  readonly decision: Exclude<RouteAccessDecision["decision"], "allow">;
+  readonly label: string;
+  readonly tone: StatusTone;
+  readonly reason: string;
+  readonly icon: ShellControlIconId;
+}
+
+interface FloatingTooltipState {
+  readonly label: string;
+  readonly top: number;
+  readonly left: number;
+}
+
+function classifySidebarAccess(
+  item: SidebarNavItem,
+  capabilities: DualCapabilityState,
+  permissions: readonly string[],
+): SidebarAccessClassification | null {
+  const access = evaluateRouteAccess(item.route, capabilities);
+  if (access.decision === "allow") {
+    return null;
+  }
+  if (access.decision === "loading") {
+    const serviceLabel =
+      access.service === "management" ? "Management API" : "Prediction Gateway";
+    return {
+      decision: "loading",
+      label: "Checking access",
+      tone: "info",
+      reason: `Checking ${serviceLabel} capability discovery.`,
+      icon: "status",
+    };
+  }
+  if (access.decision === "unavailable") {
+    return {
+      decision: "unavailable",
+      label: "Unavailable",
+      tone: "warn",
+      reason: access.reason,
+      icon: "diagnostics",
+    };
+  }
+  if (access.decision === "invalid") {
+    return {
+      decision: "invalid",
+      label: "Invalid capability response",
+      tone: "danger",
+      reason: access.reason,
+      icon: "diagnostics",
+    };
+  }
+  // Preserve existing optional Catalog contract distinction (B2-V04): when Management capabilities
+  // succeeded without advertising `catalog` for an account that holds the Identity grant, do not
+  // label Catalog as account-restricted or disabled.
+  if (
+    item.route.id === "studio-catalog" &&
+    capabilities.management.status === "available" &&
+    hasCapabilityGrant("catalog", permissions)
+  ) {
+    return {
+      decision: "unavailable",
+      label: "Unavailable",
+      tone: "warn",
+      reason:
+        "Optional Data Catalog capability was not advertised by Management discovery; backend verification determines whether the optional profile is mounted.",
+      icon: "diagnostics",
+    };
+  }
+  return {
+    decision: "forbidden",
+    label: "Restricted",
+    tone: "warn",
+    reason: access.reason,
+    icon: "lock",
+  };
 }
 
 function workspaceStatusTone(status: string): StatusTone {
@@ -73,11 +163,13 @@ export function AppShell(props: AppShellProps) {
   const {
     activeWorkspace,
     activePathname,
+    activeFullPath,
     activeMatch,
     breadcrumbs,
     session,
     capabilities,
     restoredRoute,
+    restoredRouteEventId = 0,
     sessionActionBusy = false,
     sessionActionError = null,
     onDismissSessionError,
@@ -86,8 +178,13 @@ export function AppShell(props: AppShellProps) {
     children,
   } = props;
 
+  const currentFullPath = activeFullPath ?? activePathname;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [dismissedRestoredRoute, setDismissedRestoredRoute] = useState<string | null>(null);
+  const [unavailableDisclosureOpen, setUnavailableDisclosureOpen] = useState(false);
+  const [endedRestorationKey, setEndedRestorationKey] = useState<string | null>(null);
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState<number | null>(null);
+  const [floatingTooltip, setFloatingTooltip] = useState<FloatingTooltipState | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const prevPathRef = useRef<string>(activePathname);
 
@@ -99,12 +196,78 @@ export function AppShell(props: AppShellProps) {
     }
   }, [activePathname]);
 
-  // Reset local notice dismissal whenever a new restoredRoute arrives or clears.
+  // Keep sticky sidebar and Account Menu offset synchronized with actual wrapped header height (UX02-F05).
   useEffect(() => {
-    if (restoredRoute === null) {
-      setDismissedRestoredRoute(null);
+    const headerEl = headerRef.current;
+    if (
+      !headerEl ||
+      typeof window === "undefined" ||
+      typeof headerEl.getBoundingClientRect !== "function"
+    ) {
+      return;
     }
-  }, [restoredRoute]);
+    const updateHeight = () => {
+      const next = Math.ceil(headerEl.getBoundingClientRect().height);
+      if (next > 0) {
+        setMeasuredHeaderHeight((prev) => (prev === next ? prev : next));
+      }
+    };
+    updateHeight();
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(headerEl);
+      return () => observer.disconnect();
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("resize", updateHeight);
+      return () => window.removeEventListener("resize", updateHeight);
+    }
+    return undefined;
+  }, []);
+
+  // Clear collapsed floating tooltip whenever sidebar expands.
+  useEffect(() => {
+    if (!sidebarCollapsed) {
+      setFloatingTooltip(null);
+    }
+  }, [sidebarCollapsed]);
+
+  const showCollapsedTooltip = useCallback(
+    (label: string, target: HTMLElement) => {
+      if (!sidebarCollapsed || typeof target.getBoundingClientRect !== "function") {
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      setFloatingTooltip({
+        label,
+        top: rect.top + rect.height / 2,
+        left: rect.right + 10,
+      });
+    },
+    [sidebarCollapsed],
+  );
+
+  const hideCollapsedTooltip = useCallback(() => {
+    setFloatingTooltip(null);
+  }, []);
+
+  // Restored-route notice lifecycle (UX02-F04): scoped by session epoch + event ID + route.
+  // Ends permanently on explicit dismissal or when navigating away from the restored destination.
+  const restorationKey =
+    restoredRoute === null
+      ? null
+      : `${session.epoch}:${restoredRouteEventId}:${restoredRoute}`;
+
+  useEffect(() => {
+    if (restorationKey !== null && currentFullPath !== restoredRoute) {
+      setEndedRestorationKey(restorationKey);
+    }
+  }, [restorationKey, currentFullPath, restoredRoute]);
+
+  const showRestoredNotice =
+    restorationKey !== null &&
+    endedRestorationKey !== restorationKey &&
+    currentFullPath === restoredRoute;
 
   const resolvedMatch = activeMatch ?? matchApplicationRoute(activePathname);
   const activeSidebar = resolveActiveSidebarMatch(resolvedMatch);
@@ -113,21 +276,62 @@ export function AppShell(props: AppShellProps) {
   const plannedCountForWorkspace = PLANNED_FEATURE_ROUTES.filter(
     (r) => r.workspace === activeWorkspace,
   ).length;
+  const principalPermissions = session.principal?.permissions ?? [];
 
-  const restrictedItems = navGroups.flatMap((group) =>
-    group.items.filter((item) => !canNavigateSidebarRoute(item.route, capabilities)),
+  const classifiedGroups = navGroups.map((group) => {
+    const enabledItems: SidebarNavItem[] = [];
+    const unavailableEntries: {
+      readonly item: SidebarNavItem;
+      readonly classification: SidebarAccessClassification;
+    }[] = [];
+    for (const item of group.items) {
+      const classification = classifySidebarAccess(item, capabilities, principalPermissions);
+      if (classification === null) {
+        enabledItems.push(item);
+      } else {
+        unavailableEntries.push({ item, classification });
+      }
+    }
+    return { group, enabledItems, unavailableEntries };
+  });
+
+  const unavailableEntries = classifiedGroups.flatMap((g) => g.unavailableEntries);
+  const allUnavailableAreLoading =
+    unavailableEntries.length > 0 &&
+    unavailableEntries.every((entry) => entry.classification.decision === "loading");
+  const unavailableSummaryLabel = allUnavailableAreLoading
+    ? `Checking access (${unavailableEntries.length})`
+    : `Unavailable navigation (${unavailableEntries.length})`;
+  const distinctStatusLabels = Array.from(
+    new Set(unavailableEntries.map((entry) => entry.classification.label)),
   );
+  const collapsedUnavailableTooltip =
+    unavailableEntries.length > 0
+      ? `${unavailableSummaryLabel}: ${distinctStatusLabels.join(", ")}`
+      : "";
+  const collapsedUnavailableAriaLabel =
+    unavailableEntries.length > 0
+      ? `${unavailableSummaryLabel}: ${distinctStatusLabels.join(", ")}. ${unavailableEntries[0]!.classification.reason} Activate to expand sidebar and inspect details.`
+      : "";
 
-  const showRestoredNotice =
-    restoredRoute !== null && dismissedRestoredRoute !== restoredRoute;
+  const canRetrySessionRefresh =
+    sessionActionError !== null &&
+    session.status === "authenticated" &&
+    sessionActionError.status !== 401 &&
+    sessionActionError.retryable !== false;
+
+  const shellStyle: CSSProperties | undefined =
+    measuredHeaderHeight !== null
+      ? ({ "--ml-header-actual-height": `${measuredHeaderHeight}px` } as CSSProperties)
+      : undefined;
 
   return (
-    <div className="ml-shell" data-testid="app-shell">
+    <div className="ml-shell" style={shellStyle} data-testid="app-shell">
       <a href="#main-content" className="ml-skip-link">
         Skip to main content
       </a>
 
-      <header className="ml-header" data-testid="app-header">
+      <header ref={headerRef} className="ml-header" data-testid="app-header">
         <div className="ml-header-left">
           <button
             type="button"
@@ -207,7 +411,7 @@ export function AppShell(props: AppShellProps) {
         <div className="ml-header-right">
           <AccountMenu
             session={session}
-            activePathname={activePathname}
+            activeFullPath={currentFullPath}
             busy={sessionActionBusy}
             actionError={sessionActionError}
             onRefreshSession={onRefreshSession}
@@ -224,12 +428,9 @@ export function AppShell(props: AppShellProps) {
           data-testid="app-sidebar"
           data-collapsed={sidebarCollapsed ? "true" : "false"}
         >
-          <div className="ml-sidebar-scroll">
-            {navGroups.map((group) => {
-              const visibleItems = group.items.filter((item) =>
-                canNavigateSidebarRoute(item.route, capabilities),
-              );
-              if (visibleItems.length === 0) {
+          <div className="ml-sidebar-scroll" onScroll={hideCollapsedTooltip}>
+            {classifiedGroups.map(({ group, enabledItems }) => {
+              if (enabledItems.length === 0) {
                 return null;
               }
               return (
@@ -243,7 +444,7 @@ export function AppShell(props: AppShellProps) {
                     <h2 className="ml-sidebar-group-title">{group.name}</h2>
                   )}
                   <ul className="ml-sidebar-list">
-                    {visibleItems.map((item) => {
+                    {enabledItems.map((item) => {
                       const isActive = activeSidebar?.navRouteId === item.route.id;
                       const ariaCurrent = isActive
                         ? activeSidebar.isExact
@@ -265,6 +466,10 @@ export function AppShell(props: AppShellProps) {
                             data-active={isActive ? "true" : undefined}
                             data-tooltip={sidebarCollapsed ? item.label : undefined}
                             data-testid={`nav-link-${item.route.id}`}
+                            onMouseEnter={(e) => showCollapsedTooltip(item.label, e.currentTarget)}
+                            onMouseLeave={hideCollapsedTooltip}
+                            onFocus={(e) => showCollapsedTooltip(item.label, e.currentTarget)}
+                            onBlur={hideCollapsedTooltip}
                           >
                             <span className="ml-sidebar-link-icon">
                               <ShellIcon name={item.icon} />
@@ -281,19 +486,68 @@ export function AppShell(props: AppShellProps) {
               );
             })}
 
-            {restrictedItems.length > 0 && !sidebarCollapsed && (
-              <details className="ml-sidebar-disclosure" data-testid="sidebar-restricted-disclosure">
-                <summary>Restricted in this account ({restrictedItems.length})</summary>
-                <ul className="ml-sidebar-list ml-sidebar-restricted-list">
-                  {restrictedItems.map((item) => (
-                    <li key={item.route.id}>
+            {unavailableEntries.length > 0 && sidebarCollapsed && (
+              <div className="ml-sidebar-group ml-sidebar-group-secondary">
+                <button
+                  type="button"
+                  className="ml-sidebar-collapsed-status"
+                  aria-label={collapsedUnavailableAriaLabel}
+                  title={collapsedUnavailableAriaLabel}
+                  data-tooltip={collapsedUnavailableTooltip}
+                  data-testid="sidebar-collapsed-unavailable-trigger"
+                  onMouseEnter={(e) =>
+                    showCollapsedTooltip(collapsedUnavailableTooltip, e.currentTarget)
+                  }
+                  onMouseLeave={hideCollapsedTooltip}
+                  onFocus={(e) =>
+                    showCollapsedTooltip(collapsedUnavailableTooltip, e.currentTarget)
+                  }
+                  onBlur={hideCollapsedTooltip}
+                  onClick={() => {
+                    setFloatingTooltip(null);
+                    setSidebarCollapsed(false);
+                    setUnavailableDisclosureOpen(true);
+                  }}
+                >
+                  <ShellIcon
+                    name={unavailableEntries[0]!.classification.icon}
+                  />
+                  <span className="ml-sidebar-collapsed-count" aria-hidden="true">
+                    {unavailableEntries.length}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {unavailableEntries.length > 0 && !sidebarCollapsed && (
+              <details
+                className="ml-sidebar-disclosure"
+                open={unavailableDisclosureOpen}
+                onToggle={(e) => setUnavailableDisclosureOpen(e.currentTarget.open)}
+                data-testid="sidebar-unavailable-disclosure"
+              >
+                <summary data-testid="sidebar-unavailable-summary">
+                  {unavailableSummaryLabel}
+                </summary>
+                <ul className="ml-sidebar-list ml-sidebar-unavailable-list">
+                  {unavailableEntries.map(({ item, classification }) => (
+                    <li key={item.route.id} className="ml-sidebar-unavailable-item">
                       <span
                         className="ml-sidebar-muted"
                         aria-disabled="true"
-                        data-testid={`nav-restricted-${item.route.id}`}
+                        title={classification.reason}
+                        data-access-decision={classification.decision}
+                        data-testid={`nav-unavailable-${item.route.id}`}
                       >
-                        <ShellIcon name="lock" />
-                        <span>{item.label}</span>
+                        <span className="ml-sidebar-muted-head">
+                          <ShellIcon name={classification.icon} />
+                          <span className="ml-sidebar-muted-label">{item.label}</span>
+                        </span>
+                        <StatusIndicator
+                          label={classification.label}
+                          tone={classification.tone}
+                        />
+                        <span className="ml-sidebar-muted-reason">{classification.reason}</span>
                       </span>
                     </li>
                   ))}
@@ -312,6 +566,17 @@ export function AppShell(props: AppShellProps) {
             )}
           </div>
         </aside>
+
+        {sidebarCollapsed && floatingTooltip && (
+          <div
+            role="tooltip"
+            className="ml-sidebar-floating-tooltip"
+            style={{ top: `${floatingTooltip.top}px`, left: `${floatingTooltip.left}px` }}
+            data-testid="sidebar-floating-tooltip"
+          >
+            {floatingTooltip.label}
+          </div>
+        )}
 
         <main
           id="main-content"
@@ -337,7 +602,7 @@ export function AppShell(props: AppShellProps) {
                 variant="ghost"
                 aria-label="Dismiss returned page notice"
                 data-testid="dismiss-restored-route-button"
-                onClick={() => setDismissedRestoredRoute(restoredRoute)}
+                onClick={() => setEndedRestorationKey(restorationKey)}
               >
                 <ShellIcon name="close" />
                 <span>Dismiss</span>
@@ -351,7 +616,11 @@ export function AppShell(props: AppShellProps) {
                 title="Session Refresh Failed"
                 message={sessionActionError.message}
                 failure={sessionActionError}
-                onRetry={onDismissSessionError}
+                onRetry={canRetrySessionRefresh ? onRefreshSession : undefined}
+                retryDisabled={sessionActionBusy}
+                retryLabel={sessionActionBusy ? "Retrying..." : "Retry"}
+                onDismiss={onDismissSessionError}
+                testId="shell-session-error-state"
               />
             </div>
           )}

@@ -127,6 +127,13 @@ function toErrorState(error: unknown): ServiceProbeState {
 interface PendingDefaultLanding {
   readonly epoch: number;
   readonly actionSeq: number;
+  readonly landingFullPath: string;
+}
+
+interface SessionActionRecord {
+  readonly opId: number;
+  readonly epoch: number;
+  readonly kind: "refresh" | "sign-out";
 }
 
 function AuthenticatedShellView(props: {
@@ -135,8 +142,14 @@ function AuthenticatedShellView(props: {
   readonly management: ServiceProbeState;
   readonly prediction: ServiceProbeState;
   readonly restoredRoute: string | null;
+  readonly restoredRouteEventId: number;
   readonly pendingDefaultLanding: PendingDefaultLanding | null;
-  readonly onConsumeDefaultLanding: () => void;
+  readonly isDefaultLandingActionCurrent: (actionSeq: number) => boolean;
+  readonly onCancelDefaultLanding: () => void;
+  readonly onTryConsumeDefaultLanding: (
+    expected: PendingDefaultLanding,
+    currentFullPath: string,
+  ) => boolean;
   readonly sessionActionBusy: boolean;
   readonly sessionActionError: ApiFailure | null;
   readonly onDismissSessionError: () => void;
@@ -150,8 +163,11 @@ function AuthenticatedShellView(props: {
     management,
     prediction,
     restoredRoute,
+    restoredRouteEventId,
     pendingDefaultLanding,
-    onConsumeDefaultLanding,
+    isDefaultLandingActionCurrent,
+    onCancelDefaultLanding,
+    onTryConsumeDefaultLanding,
     sessionActionBusy,
     sessionActionError,
     onDismissSessionError,
@@ -182,33 +198,38 @@ function AuthenticatedShellView(props: {
 
   const isDefaultLandingEligible =
     pendingDefaultLanding !== null &&
+    session.status === "authenticated" &&
     pendingDefaultLanding.epoch === session.epoch &&
-    location.pathname === "/";
+    isDefaultLandingActionCurrent(pendingDefaultLanding.actionSeq) &&
+    location.fullPath === pendingDefaultLanding.landingFullPath;
 
   const defaultLandingDecision = isDefaultLandingEligible
     ? resolveDefaultWorkspaceDestination(capabilities)
     : null;
 
-  // One-time capability-aware default workspace transition for root-entry sign-ins (UX02-T07).
-  // Cancels immediately if the user navigates elsewhere, session epoch changes, or once consumed.
+  // One-time capability-aware default workspace transition for root-entry sign-ins (UX02-T07 / F03).
+  // Synchronously verifies auth status, session epoch, authoritative auth action sequence, and live
+  // fullPath (including query parameters) before consuming at most once.
   useEffect(() => {
     if (pendingDefaultLanding === null) {
       return;
     }
-    if (pendingDefaultLanding.epoch !== session.epoch || location.pathname !== "/") {
-      onConsumeDefaultLanding();
+    if (!isDefaultLandingEligible) {
+      onCancelDefaultLanding();
       return;
     }
     if (defaultLandingDecision?.status === "resolved") {
-      onConsumeDefaultLanding();
-      navigate(defaultLandingDecision.target, { replace: true });
+      if (onTryConsumeDefaultLanding(pendingDefaultLanding, location.fullPath)) {
+        navigate(defaultLandingDecision.target, { replace: true });
+      }
     }
   }, [
     pendingDefaultLanding,
-    session.epoch,
-    location.pathname,
+    isDefaultLandingEligible,
+    location.fullPath,
     defaultLandingDecision,
-    onConsumeDefaultLanding,
+    onCancelDefaultLanding,
+    onTryConsumeDefaultLanding,
     navigate,
   ]);
 
@@ -501,11 +522,13 @@ function AuthenticatedShellView(props: {
     <AppShell
       activeWorkspace={activeWorkspace}
       activePathname={location.pathname}
+      activeFullPath={location.fullPath}
       activeMatch={match}
       breadcrumbs={breadcrumbs}
       session={session}
       capabilities={capabilities}
       restoredRoute={restoredRoute}
+      restoredRouteEventId={restoredRouteEventId}
       sessionActionBusy={sessionActionBusy}
       sessionActionError={sessionActionError}
       onDismissSessionError={onDismissSessionError}
@@ -571,7 +594,12 @@ function AppContent(props: AppProps) {
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<ApiFailure | null>(null);
   const [sessionActionBusy, setSessionActionBusy] = useState(false);
-  const [pendingDefaultLanding, setPendingDefaultLanding] =
+  const sessionActionRef = useRef<SessionActionRecord | null>(null);
+  const sessionActionSeqRef = useRef(0);
+  const prevSessionEpochRef = useRef(session.epoch);
+  const [restoredRouteEventId, setRestoredRouteEventId] = useState(0);
+  const pendingDefaultLandingRef = useRef<PendingDefaultLanding | null>(null);
+  const [pendingDefaultLanding, setPendingDefaultLandingState] =
     useState<PendingDefaultLanding | null>(null);
   const authNavRef = useRef<AuthNavigationController | null>(null);
   if (authNavRef.current === null) {
@@ -599,20 +627,101 @@ function AppContent(props: AppProps) {
     );
   }, []);
 
+  const updatePendingDefaultLanding = useCallback((next: PendingDefaultLanding | null) => {
+    pendingDefaultLandingRef.current = next;
+    setPendingDefaultLandingState(next);
+  }, []);
+
+  const cancelPendingDefaultLanding = useCallback(() => {
+    updatePendingDefaultLanding(null);
+  }, [updatePendingDefaultLanding]);
+
+  const isDefaultLandingActionCurrent = useCallback(
+    (actionSeq: number) => authNav.isCurrentAction(actionSeq),
+    [authNav],
+  );
+
+  const tryConsumeDefaultLanding = useCallback(
+    (expected: PendingDefaultLanding, currentFullPath: string): boolean => {
+      const live = pendingDefaultLandingRef.current;
+      if (
+        live === null ||
+        live.epoch !== expected.epoch ||
+        live.actionSeq !== expected.actionSeq
+      ) {
+        return false;
+      }
+      const liveSession = runtime.sessionManager.getSnapshot();
+      const liveBrowserPath =
+        initialPath === undefined && typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : currentFullPath;
+      const eligible =
+        liveSession.status === "authenticated" &&
+        liveSession.epoch === live.epoch &&
+        authNav.isCurrentAction(live.actionSeq) &&
+        currentFullPath === live.landingFullPath &&
+        liveBrowserPath === live.landingFullPath;
+
+      // Consume synchronously regardless of outcome so cancelled or executed intents never fire
+      // twice under StrictMode or revive if a user navigates away and back.
+      pendingDefaultLandingRef.current = null;
+      setPendingDefaultLandingState(null);
+      return eligible;
+    },
+    [authNav, initialPath, runtime],
+  );
+
   const abortRef = useRef<AbortController | null>(null);
 
+  // Fence session-scoped UI state across session epoch transitions (expiry, logout, account switch).
+  useEffect(() => {
+    if (prevSessionEpochRef.current !== session.epoch) {
+      prevSessionEpochRef.current = session.epoch;
+      if (sessionActionRef.current !== null && sessionActionRef.current.epoch !== session.epoch) {
+        sessionActionRef.current = null;
+        setSessionActionBusy(false);
+      }
+      setAuthError(null);
+    }
+  }, [session.epoch]);
+
   // Keep return-to capture consistent across anonymous navigation, in-flight auth Back/Forward,
-  // session expiry, and explicit logout. Clear stale default-landing intent if session leaves authenticated.
+  // session expiry, and explicit logout. Synchronously cancel pending default-landing intent if
+  // session leaves authenticated, epoch/action advances, or location leaves the landing fullPath.
   useEffect(() => {
     syncAuthNavSnapshot(authNav.sync(location.fullPath, session.status));
-    if (session.status !== "authenticated") {
-      setPendingDefaultLanding(null);
+    const pending = pendingDefaultLandingRef.current;
+    if (
+      pending !== null &&
+      (session.status !== "authenticated" ||
+        session.epoch !== pending.epoch ||
+        !authNav.isCurrentAction(pending.actionSeq) ||
+        location.fullPath !== pending.landingFullPath)
+    ) {
+      cancelPendingDefaultLanding();
     }
-  }, [authNav, session.status, location.fullPath, syncAuthNavSnapshot]);
+  }, [authNav, session.status, session.epoch, location.fullPath, syncAuthNavSnapshot, cancelPendingDefaultLanding]);
 
-  const consumeDefaultLanding = useCallback(() => {
-    setPendingDefaultLanding(null);
-  }, []);
+  // Synchronously cancel any pending default landing on browser Back/Forward (`popstate`) even
+  // if two history events occur before React commits a render (UX02-F03).
+  useEffect(() => {
+    if (
+      pendingDefaultLanding === null ||
+      initialPath !== undefined ||
+      typeof window === "undefined" ||
+      typeof window.addEventListener !== "function"
+    ) {
+      return;
+    }
+    const handlePopState = () => {
+      cancelPendingDefaultLanding();
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [pendingDefaultLanding, initialPath, cancelPendingDefaultLanding]);
 
   const runDiagnostics = useCallback(() => {
     abortRef.current?.abort();
@@ -703,7 +812,7 @@ function AppContent(props: AppProps) {
   const handleSignIn = async (event: FormEvent) => {
     event.preventDefault();
     const actionSeq = authNav.beginSignIn();
-    setPendingDefaultLanding(null);
+    cancelPendingDefaultLanding();
     setAuthError(null);
     const submittedPassword = password;
     setPassword("");
@@ -728,10 +837,17 @@ function AppContent(props: AppProps) {
       if (resolution.shouldNavigate) {
         navigate(resolution.target, { replace: true });
       }
+      if (resolution.restoredRoute !== null) {
+        setRestoredRouteEventId((prev) => prev + 1);
+      }
       if (resolution.target === "/" && resolution.restoredRoute === null) {
-        setPendingDefaultLanding({ epoch: postLogin.epoch, actionSeq });
+        updatePendingDefaultLanding({
+          epoch: postLogin.epoch,
+          actionSeq,
+          landingFullPath: "/",
+        });
       } else {
-        setPendingDefaultLanding(null);
+        cancelPendingDefaultLanding();
       }
       syncAuthNavSnapshot(authNav.getSnapshot());
     } catch (error) {
@@ -745,10 +861,16 @@ function AppContent(props: AppProps) {
   };
 
   const handleRefreshSession = async () => {
-    if (sessionActionBusy) {
+    const snapshot = runtime.sessionManager.getSnapshot();
+    if (snapshot.status !== "authenticated") {
       return;
     }
-    const initiatingEpoch = runtime.sessionManager.getSnapshot().epoch;
+    if (sessionActionRef.current !== null && sessionActionRef.current.epoch === snapshot.epoch) {
+      return;
+    }
+    const opId = (sessionActionSeqRef.current += 1);
+    const initiatingEpoch = snapshot.epoch;
+    sessionActionRef.current = { opId, epoch: initiatingEpoch, kind: "refresh" };
     setSessionActionBusy(true);
     setAuthError(null);
     try {
@@ -757,19 +879,35 @@ function AppContent(props: AppProps) {
         client.invalidateQueries(),
       );
     } catch (error) {
-      if (runtime.sessionManager.getSnapshot().epoch === initiatingEpoch) {
+      const current = runtime.sessionManager.getSnapshot();
+      if (
+        sessionActionRef.current?.opId === opId &&
+        current.epoch === initiatingEpoch &&
+        current.status === "authenticated"
+      ) {
         setAuthError(normalizeApiFailure(error, { service: "management", operationKind: "read" }));
       }
     } finally {
-      setSessionActionBusy(false);
+      if (sessionActionRef.current?.opId === opId) {
+        sessionActionRef.current = null;
+        setSessionActionBusy(false);
+      }
     }
   };
 
   const handleSignOut = async () => {
-    if (sessionActionBusy) {
+    const snapshot = runtime.sessionManager.getSnapshot();
+    if (
+      sessionActionRef.current !== null &&
+      sessionActionRef.current.kind === "sign-out" &&
+      sessionActionRef.current.epoch === snapshot.epoch
+    ) {
       return;
     }
-    setPendingDefaultLanding(null);
+    const opId = (sessionActionSeqRef.current += 1);
+    const initiatingEpoch = snapshot.epoch;
+    sessionActionRef.current = { opId, epoch: initiatingEpoch, kind: "sign-out" };
+    cancelPendingDefaultLanding();
     setSessionActionBusy(true);
     const plan = authNav.beginSignOut(location.pathname, location.fullPath);
     setAuthError(null);
@@ -783,7 +921,10 @@ function AppContent(props: AppProps) {
         return;
       }
     } finally {
-      setSessionActionBusy(false);
+      if (sessionActionRef.current?.opId === opId) {
+        sessionActionRef.current = null;
+        setSessionActionBusy(false);
+      }
     }
   };
 
@@ -818,8 +959,11 @@ function AppContent(props: AppProps) {
             management={management}
             prediction={prediction}
             restoredRoute={restoredRoute}
+            restoredRouteEventId={restoredRouteEventId}
             pendingDefaultLanding={pendingDefaultLanding}
-            onConsumeDefaultLanding={consumeDefaultLanding}
+            isDefaultLandingActionCurrent={isDefaultLandingActionCurrent}
+            onCancelDefaultLanding={cancelPendingDefaultLanding}
+            onTryConsumeDefaultLanding={tryConsumeDefaultLanding}
             sessionActionBusy={sessionActionBusy}
             sessionActionError={authError}
             onDismissSessionError={() => setAuthError(null)}

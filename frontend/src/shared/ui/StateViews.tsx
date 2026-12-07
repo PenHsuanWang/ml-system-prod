@@ -268,9 +268,23 @@ export function ErrorState(props: {
   readonly message: string;
   readonly failure?: ApiFailure | null | undefined;
   readonly onRetry?: (() => void) | undefined;
+  readonly retryDisabled?: boolean | undefined;
+  readonly retryLabel?: string | undefined;
+  readonly onDismiss?: (() => void) | undefined;
+  readonly dismissLabel?: string | undefined;
   readonly testId?: string;
 }) {
-  const { title = "Request Error", message, failure, onRetry, testId = "error-state" } = props;
+  const {
+    title = "Request Error",
+    message,
+    failure,
+    onRetry,
+    retryDisabled = false,
+    retryLabel = "Retry",
+    onDismiss,
+    dismissLabel = "Dismiss",
+    testId = "error-state",
+  } = props;
   return (
     <div role="alert" className="ml-notice ml-notice-danger" data-testid={testId}>
       <div className="ml-state-row">
@@ -293,11 +307,28 @@ export function ErrorState(props: {
               service={failure.service}
             />
           )}
-          {onRetry && (
+          {(onRetry || onDismiss) && (
             <div className="ml-state-actions">
-              <Button size="sm" onClick={onRetry}>
-                Retry
-              </Button>
+              {onRetry && (
+                <Button
+                  size="sm"
+                  onClick={onRetry}
+                  disabled={retryDisabled}
+                  data-testid={`${testId}-retry`}
+                >
+                  {retryLabel}
+                </Button>
+              )}
+              {onDismiss && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={onDismiss}
+                  data-testid={`${testId}-dismiss`}
+                >
+                  {dismissLabel}
+                </Button>
+              )}
             </div>
           )}
         </div>

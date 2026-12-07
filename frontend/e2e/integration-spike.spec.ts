@@ -300,9 +300,12 @@ test.describe("FE-PR03 Real HTTP & Browser Integration Spike (S02–S08)", () =>
       }
     });
 
-    await page.goto("/");
+    await page.goto("/spike");
+    await page.getByTestId("login-diagnostics-toggle").click();
+    await expect(page.getByTestId("identity-management")).toBeVisible();
     await expect(page.getByTestId("identity-management")).toHaveText("management");
     await signIn(page, TENANT_A, TRAINER_USER, PASSWORD);
+    await expect(page.getByTestId("integration-spike-workspace")).toBeVisible();
 
     // S05: Real Management Datasets list
     await expect(page.getByTestId("datasets-list")).toContainText(EXPECTED_DATASET_ID);

@@ -28,8 +28,9 @@ Application Shell (.ml-shell)
         └── Active feature page
 ```
 
-- **Sticky header and independent scroll:** The global header stays visible while scrolling; the expanded sidebar scrolls independently (`position: sticky`, `height: calc(100vh - var(--ml-header-height))`, `.ml-sidebar-scroll { overflow-y: auto }`) without blanket `overflow: hidden` clipping.
+- **Sticky header, dynamic height tracking, and scrolling model:** The global header is sticky (`position: sticky; top: 0`) and measured via `ResizeObserver` into `--ml-header-actual-height` so a wrapped multi-row header never overlaps the sticky sidebar or Account Menu popover. Both expanded and collapsed sidebars scroll independently (`position: sticky`, `top: var(--ml-header-actual-height, var(--ml-header-height))`, `height: calc(100vh - var(--ml-header-actual-height, var(--ml-header-height)))`, `.ml-sidebar-scroll { overflow-y: auto; overflow-x: hidden }`), while collapsed icon tooltips render via a fixed floating tooltip outside the scroll container so tooltips are never clipped by vertical scrolling. Main content uses standard document scrolling (preserving native browser focus navigation, modal dialogs, and bounded horizontal table scrolling).
 - **Non-remounting main content:** Collapsing the sidebar, toggling the Account Menu, or dismissing the restored-route banner updates shell-local UI state only and never remounts authenticated feature subtrees or clears shell-mounted recovery/admission controllers (`useDatasetBuildAdmission`, `useTrainingAdmission`, `useModelApprovalMutation`, `useDeploymentMutation`).
+- **Restored-route notice lifecycle:** Scoped locally by `(session.epoch, restoredRouteEventId, restoredRoute)` against `activeFullPath` without mutating `AuthNavigationController` or `ReturnTo` state. The notice appears on genuine deep-link restoration, supports explicit dismissal, ends immediately when the user leaves the restored destination, does not reappear if the user returns during the same acknowledged restoration event, clears across session transitions, and reappears for genuinely new restoration events.
 
 ---
 
@@ -50,9 +51,9 @@ Application Shell (.ml-shell)
 Implemented in [AccountMenu.tsx](../../frontend/src/shared/ui/AccountMenu.tsx):
 
 - **Header trigger (`account-menu-trigger`):** Displays derived username initials, visible username (`principal-username`), and tenant ID (`principal-tenant`) without inferring personal identity, job titles, or admin roles.
-- **Popover disclosure (`account-menu-popover`):** Contains username, tenant ID, concise authenticated status badge, a secondary `<details>` disclosure for technical session diagnostics (`session-status` with epoch), **Refresh Session** (`refresh-session-button`), **Diagnostics** (`/diagnostics`), and **Sign Out** (`sign-out-button`).
-- **Existing callbacks reused:** Reuses `onRefreshSession` and `onSignOut` from `App.tsx`, guards against duplicate concurrent invocations via `sessionActionBusy`, and surfaces sanitized refresh failures via `ErrorState`.
-- **Accessibility:** Uses standard disclosure semantics (`aria-expanded`, `aria-haspopup="true"`, `aria-controls`), natural Tab order, Escape dismissal returning focus to the trigger, outside click dismissal, and automatic closure on route or session-epoch transitions.
+- **Popover disclosure (`account-menu-popover`):** Contains username, tenant ID (with safe line wrapping for long identifiers), concise authenticated status badge, a secondary `<details>` disclosure for technical session diagnostics (`session-status` with epoch), **Refresh Session** (`refresh-session-button`), **Diagnostics** (`/diagnostics`), and **Sign Out** (`sign-out-button`). Bounded to viewport height (`max-height: calc(100vh - var(--ml-header-actual-height, var(--ml-header-height)) - 16px); overflow-y: auto`) so Refresh and Sign Out remain reachable on short viewports even with expanded diagnostics and session errors.
+- **Existing callbacks, Retry vs. Dismiss, and session-action fencing:** Reuses `onRefreshSession` and `onSignOut` from `App.tsx`, fenced synchronously by an operation-identity and epoch-scoped ref (`sessionActionRef`) so rapid repeated clicks cannot issue duplicate refreshes, unauthenticated sessions cannot invoke refresh, explicit logout supersedes in-flight refreshes, and late settlement of a prior session's refresh cannot clear a newer session's busy state or surface stale errors. Shell-level refresh failures (`shell-session-error`) remain discoverable outside the Account Menu and expose distinct **Retry** (invokes `onRefreshSession` when authenticated and retryable; omitted when non-retryable or unauthenticated) and **Dismiss** (clears presentation error only with zero session requests) controls.
+- **Accessibility:** Uses consistent disclosure semantics (`aria-expanded`, `aria-controls`, controlled `role="region"`, and no mismatched `aria-haspopup`), natural Tab order, Escape dismissal restoring focus to the trigger while yielding to active modal dialogs (`[role="dialog"][aria-modal="true"]`), outside pointer dismissal, and automatic closure on full-path route, session-epoch, or session-status transitions.
 
 ---
 
@@ -68,7 +69,12 @@ Presentation metadata lives in [shellNavigation.ts](../../frontend/src/shared/ui
   - `Model Delivery`: Model Registry, Deployments
 - **Services:** `Services`: Service Catalog (`/portal`)
 - **Operations:** `Operations`: Platform Status (`/operations`), Diagnostics (`/diagnostics`); subdued secondary `Verification` group: Integration Spike (M1) (`/spike`).
-- **Restricted and scheduled entries:** Unauthorized items never become enabled links and are grouped into a secondary disclosure (`Restricted in this account (N)`). Planned M3 route notices move into a compact secondary disclosure (`Scheduled routes (N)`).
+- **Authoritative capability-state classification:** Sidebar items are evaluated directly via `evaluateRouteAccess()` ([routeGuard.ts](../../frontend/src/app/routeGuard.ts)). Only `"allow"` entries render as enabled `<AppLink>` controls; all non-allow items remain non-navigable (`aria-disabled="true"`) inside a neutral disclosure (`Checking access (N)` when all entries are loading; `Unavailable navigation (N)` otherwise) preserving accurate per-item status badges and reasons:
+  - `loading` → **Checking access**
+  - `forbidden` → **Restricted** (preserving distinct reasons for missing capability vs. HTTP `403` capability discovery denial)
+  - `unavailable` → **Unavailable** (never mislabeled as account restriction during a Management API outage; preserves optional-profile deployment explanations and defers optional Data Catalog accounts with `hasCapabilityGrant("catalog", ...)` without claiming Catalog is disabled)
+  - `invalid` → **Invalid capability response** (fail-closed)
+- **Collapsed discoverability & scheduled routes:** When the sidebar is collapsed, non-enabled items remain discoverable via a compact focusable status trigger (`sidebar-collapsed-unavailable-trigger`) exposing status/reason tooltips and expanding the disclosure on activation. Planned M3 route notices remain in a compact secondary disclosure (`Scheduled routes (N)`).
 
 ---
 
@@ -77,8 +83,8 @@ Presentation metadata lives in [shellNavigation.ts](../../frontend/src/shared/ui
 - Controlled by local presentation state (`sidebarCollapsed`, zero browser storage).
 - Expanded width: `236px`; collapsed width: `60px`.
 - Every navigation item renders a restrained native inline SVG line icon ([NavIcons.tsx](../../frontend/src/shared/ui/NavIcons.tsx), `aria-hidden="true"`).
-- In collapsed mode, icon-only links carry `aria-label`, `title`, and a high-contrast CSS tooltip (`data-tooltip`) revealed on both `:hover` and `:focus-visible`.
-- Below `820px`, the sidebar degrades cleanly to a stacked layout without horizontal overflow.
+- In collapsed mode, icon-only links carry `aria-label`, `title`, and a fixed high-contrast floating tooltip (`sidebar-floating-tooltip`) revealed on both pointer hover and keyboard focus so vertical scrolling in `.ml-sidebar-scroll` never clips tooltips or blocks lower navigation items on short viewports.
+- Below `820px`, the sidebar degrades cleanly to a stacked layout without horizontal overflow. Responsive layout behavior is verified in Chromium across `1280×720` (expanded & collapsed), `1366×768`, `1440×900`, `1920×1080`, `2560×1440`, short-viewport collapsed scrolling (`1280×500`), wrapped headers (`840×720`), bounded scrollable Account Menu (`1280×480`), and reduced CSS viewport equivalents (`960×540`, `640×360`).
 
 ---
 
@@ -128,9 +134,10 @@ Implemented as a pure policy in [defaultWorkspace.ts](../../frontend/src/app/def
 
 ## 10. Auth-Action and Session-Epoch Fencing
 
-- Pending default landing intent is tied to `{ epoch, actionSeq }` in `App.tsx` and executed at most once using history replacement (`navigate(target, { replace: true })`).
-- It is immediately cancelled if the user manually navigates away from `/` before capabilities settle, if a new login/logout begins, or if `session.epoch` / `session.status` changes.
-- Routine `Refresh Session`, capability refetches after landing, and direct visits to `/` by an already-authenticated user never trigger default-entry redirects.
+- Pending default landing intent is tied to `{ epoch, actionSeq, landingFullPath }` in `App.tsx` via a synchronous ref-backed one-time fence (`pendingDefaultLandingRef`) and executed at most once using history replacement (`navigate(target, { replace: true })`).
+- Before redirecting, the final boundary synchronously verifies: active authentication (`status === "authenticated"`), matching `session.epoch`, authoritative `authNav.isCurrentAction(actionSeq)`, exact `location.fullPath === "/"` (including query parameters), and live browser URL match.
+- It is immediately and permanently cancelled (never revived on returning to `/`) if the user manually navigates away from `/`, performs query-only navigation (e.g., `/?dataset=...`), triggers browser Back/Forward (`popstate`), begins a new login/logout, or changes `session.epoch` / `session.status`.
+- React `<StrictMode>` repeated effects, routine `Refresh Session`, capability refetches after landing, and direct visits to `/` by an already-authenticated user never trigger repeated default-entry redirects.
 - Explicit logout continues stripping account-scoped resource IDs and query parameters via `resolvePostLogoutDestination()`.
 
 ---
@@ -158,7 +165,7 @@ The following existing Playwright acceptance interactions were updated for the n
 |---|---|---|---|
 | `sign-out-button` | Directly visible in header | Click `account-menu-trigger` → click `sign-out-button` | `application-shell.spec.ts`, `integration-spike.spec.ts`, `model-service-portal.spec.ts`, `full-lifecycle-qualification.spec.ts` |
 | Authenticated `session-status` | Directly visible in header | Click `account-menu-trigger` → expand `account-session-details-toggle` → read `session-status` → press `Escape` | `application-shell.spec.ts`, `integration-spike.spec.ts` |
-| Unauthenticated `session-status`, `session-logout-outcome`, `identity-management`, `identity-prediction-gateway` | Directly visible on login page | Expand `login-diagnostics-toggle` before asserting diagnostic fields | `integration-spike.spec.ts` |
+| Unauthenticated `session-status`, `session-logout-outcome`, `identity-management`, `identity-prediction-gateway` | Directly visible on login page | Expand `login-diagnostics-toggle` before asserting diagnostic fields; S07 navigates explicitly to `/spike` and confirms `integration-spike-workspace` after sign-in | `integration-spike.spec.ts` |
 | Unsafe URL login landing (`/portal?token=secret` as Studio trainer) | Stayed at `/` | Sanitizes query and lands on `/studio` via default-entry policy (`search === ""`) | `application-shell.spec.ts` |
 | `principal-username` | Visible in header pill | Preserved visibly in Account Menu trigger (no migration required for login helpers) | All 9 E2E specs |
 
@@ -168,9 +175,9 @@ Historical Release 1 QA evidence and fixed release candidate tags remain untouch
 
 ## 14. Testing and Qualification
 
-- **Unit & mounted integration (`npm test`):** `shellAndLoginUX02.test.tsx` covers `SHELL-01..SHELL-16` and `LOGIN-01..LOGIN-17`; `shellAndComponents.test.tsx` enforces Chromium computed-style verification (`REQUIRE_BROWSER_COMPUTED_STYLE_CHECK=1`, enabled in `.github/workflows/frontend-ci.yml`).
-- **Architecture boundaries:** `navigationBoundaries.test.ts`, `routeRegistryAndGuard.test.ts`, `returnTo.test.ts`, and `authNavigationRace.test.ts` remain unmodified and passing.
-- **Runtime qualification boundary:** Synthetic mocked-API Playwright screenshots verify visual/layout/keyboard regressions only; formal C1/C3 runtime qualification requires Docker Compose execution on a Docker-enabled host.
+- **Unit & mounted integration (`npm test`):** `shellAndLoginUX02.test.tsx` covers `SHELL-01..SHELL-16` and `LOGIN-01..LOGIN-17`; `shellAndLoginReviewFixes.test.tsx` covers `UX02-F01` through `UX02-F04` and `UX02-F07` (Retry vs. Dismiss counts, all 5 sidebar capability states, all 15 default-landing race scenarios, restored-route lifecycle, and Account Menu disclosure accessibility & epoch-fenced session actions); `shellAndComponents.test.tsx` enforces Chromium computed-style verification (`REQUIRE_BROWSER_COMPUTED_STYLE_CHECK=1`, enabled in `.github/workflows/frontend-ci.yml`).
+- **Architecture boundaries:** `navigationBoundaries.test.ts`, `routeRegistryAndGuard.test.ts`, `returnTo.test.ts`, `authNavigationRace.test.ts`, and `managementResourceValidation.test.ts` (PR #72) remain unmodified and passing.
+- **Runtime qualification boundary & local host limitations:** Synthetic mocked-API Playwright screenshots verify visual/layout/keyboard regressions only; formal C1/C3 runtime qualification requires Docker Compose execution on a Docker-enabled host (blocked when Docker daemon is unavailable), and backend Python identity SQL tests / `F07-R1` require Python 3.11+ with `PyJWT` installed.
 
 ---
 
