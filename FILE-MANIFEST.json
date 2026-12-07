@@ -219,8 +219,8 @@
     },
     {
       "path": "bootstrap/ml_gateway.py",
-      "bytes": 13176,
-      "sha256": "c54e35277fcbf85949cb2ae10a4a1c3b77da18b7a5b5520b7e335e3f0ea3156e"
+      "bytes": 13125,
+      "sha256": "5d6e2db52e93d6dc7c2433baca7f4d50a900e106f74b586710c8bb4b89120b8d"
     },
     {
       "path": "bootstrap/ml_identity.py",
@@ -664,8 +664,8 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 11362,
-      "sha256": "6f534ef65a3881e5cf06189247b34b6ba2524ba968d524f45e87c47717d4fc29"
+      "bytes": 11370,
+      "sha256": "372a60c3b738a88a799a1efb6d1d293ee02fad6dc0d1172b5281cbb7c57f9eca"
     },
     {
       "path": "docs/configuration-reference.md",
@@ -774,8 +774,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
-      "bytes": 7518,
-      "sha256": "4d74d9b6782c067c1b530fcd06411843171370ef5ae054d740da5cc135d89370"
+      "bytes": 8477,
+      "sha256": "64c47217035fdcb540e5a5f353be483bea761b3cbb55b8ae44c2c4c418a6291e"
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
@@ -889,8 +889,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 23565,
-      "sha256": "fc5afeb8ee4fde08d57b33f4b703f3f89cf22a9cfe99fa704d5e87382edaf061"
+      "bytes": 23757,
+      "sha256": "32bc325e1dd302abb4379ae6d284ad8dbc1a57ba1251440d7e8544609dd4ca4e"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -924,8 +924,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 36822,
-      "sha256": "ded027e1ad05fcae7ce71daddf5ea7ef286ea2fd11de76f79ab320f20d3f31cd"
+      "bytes": 37709,
+      "sha256": "f24b708fbbb3abe0738a45479a53538e8b3d13a5508c68017c57dcc1bb3593a1"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -1159,8 +1159,13 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 63638,
-      "sha256": "7cae6d94a2c3a02e67ea11b55714a0790307830234c1c66be219ca56778350fd"
+      "bytes": 51306,
+      "sha256": "c36a89fa796ce7fb7b265a942cacf196fbd6fbd696003dfcda5797c6a5ef64b5"
+    },
+    {
+      "path": "frontend/src/api/management/resourceValidation.ts",
+      "bytes": 14355,
+      "sha256": "fcba16f230dced99c49de6d8061e4197fe772ab33d08bbe11b76ebeef2bfc60c"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1726,6 +1731,11 @@
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
       "bytes": 42805,
       "sha256": "317436e92dd1d66844b4ba40f3e96aeeaea1bb1671555d1dd8f0cec36e1486c0"
+    },
+    {
+      "path": "frontend/tests/managementResourceValidation.test.ts",
+      "bytes": 19110,
+      "sha256": "97b27b430e29e88938379660361110f4739fabf42a1f68850f0df11c5c30761c"
     },
     {
       "path": "frontend/tests/modelGovernanceDomain.test.ts",
@@ -2959,8 +2969,8 @@
     },
     {
       "path": "src/domain/ml.py",
-      "bytes": 4675,
-      "sha256": "b5c28035425cf3b65a3e181342ef293bb9b9ebb9bd3c3c1f4122605c295931c7"
+      "bytes": 4758,
+      "sha256": "e32b913d946e59021705f19feb2169a6fb7526892f302b7cf0187183a7ba1521"
     },
     {
       "path": "src/domain/model_registry/__init__.py",
@@ -3284,13 +3294,13 @@
     },
     {
       "path": "src/infrastructure/ml_identity.py",
-      "bytes": 3873,
-      "sha256": "4e504c912aa802df019083ca8fb2c5e694356ed0edbea6558f82bcfc6dfb0983"
+      "bytes": 3856,
+      "sha256": "59fd43f9cd38d3c36180bc0b3f0b46189e87f6c70a2fc1babd6083834e7da9ef"
     },
     {
       "path": "src/infrastructure/ml_identity_sql.py",
-      "bytes": 4586,
-      "sha256": "8f32a8398162ee48d0ece182b565a6de5f709649182b98dec412177bb8b1c836"
+      "bytes": 4655,
+      "sha256": "b51933a3934b123d8abbea85653a91afc22fab9117bf59228adc2ca75ae3c073"
     },
     {
       "path": "src/infrastructure/ml_metrics.py",
@@ -3374,8 +3384,8 @@
     },
     {
       "path": "src/infrastructure/persistence/identity_sql.py",
-      "bytes": 16465,
-      "sha256": "4a3759e64de209888d94ce25499b458a8e08d8f246d8e3ba1225a4e815ff3ebb"
+      "bytes": 16573,
+      "sha256": "77d8a962fd4170a74d006f428932a86ce21c7cb2a7de95fbb5f6731d316e3c82"
     },
     {
       "path": "src/infrastructure/persistence/ml_database.py",
@@ -4114,8 +4124,8 @@
     },
     {
       "path": "tests/ml/test_identity_sql.py",
-      "bytes": 42090,
-      "sha256": "5177788ac4eeaf1cbd810900c98125fa1f7dd7eaf35b14017bed53df66e86f02"
+      "bytes": 47453,
+      "sha256": "7499cf05fe9bde98e0cea4511cc2488504392dc87ab267148518349aa3c0d0b9"
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
@@ -4224,8 +4234,8 @@
     },
     {
       "path": "tests/test_boundaries.py",
-      "bytes": 11155,
-      "sha256": "5dbd78d07abe9f41ce29c6dc5379e14787d4cf00b4bf34e43d7da8776496e0e6"
+      "bytes": 12836,
+      "sha256": "9608f69b55f2913c3951dcf80a1d0dcfc1e146f46695786a40265f04282d1102"
     },
     {
       "path": "tests/test_disabled_backend.py",

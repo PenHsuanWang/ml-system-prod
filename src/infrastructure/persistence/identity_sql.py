@@ -48,13 +48,13 @@ _UNAVAILABLE = "Identity storage is unavailable"
 _T = TypeVar("_T")
 
 
-class _IdentityConnectionUnavailable(IdentityUnavailable):
+class IdentityConnectionUnavailable(IdentityUnavailable):
     """A connection or resource failure that permits later reauthorization."""
 
 
 def _storage_error(error: SQLAlchemyError) -> IdentityUnavailable:
     if isinstance(error, sa.exc.TimeoutError):
-        return _IdentityConnectionUnavailable(_UNAVAILABLE)
+        return IdentityConnectionUnavailable(_UNAVAILABLE)
     if isinstance(error, sa.exc.DBAPIError):
         state = getattr(error.orig, "sqlstate", None)
         if (
@@ -75,7 +75,7 @@ def _storage_error(error: SQLAlchemyError) -> IdentityUnavailable:
             )
             or (state is None and isinstance(error, sa.exc.OperationalError))
         ):
-            return _IdentityConnectionUnavailable(_UNAVAILABLE)
+            return IdentityConnectionUnavailable(_UNAVAILABLE)
     return IdentityUnavailable(_UNAVAILABLE)
 
 
@@ -139,16 +139,16 @@ class IdentitySQL:
             async with asyncio.timeout(self._timeout):
                 await self._capacity.acquire()
         except TimeoutError:
-            raise _IdentityConnectionUnavailable(_UNAVAILABLE) from None
+            raise IdentityConnectionUnavailable(_UNAVAILABLE) from None
         try:
             if self._closed:
-                raise _IdentityConnectionUnavailable(_UNAVAILABLE)
+                raise IdentityConnectionUnavailable(_UNAVAILABLE)
             future = asyncio.get_running_loop().run_in_executor(
                 self._executor, copy_context().run, function
             )
         except RuntimeError:
             self._capacity.release()
-            raise _IdentityConnectionUnavailable(_UNAVAILABLE) from None
+            raise IdentityConnectionUnavailable(_UNAVAILABLE) from None
         except BaseException:
             self._capacity.release()
             raise
@@ -164,7 +164,7 @@ class IdentitySQL:
     @contextmanager
     def transaction(self) -> Iterator[Connection]:
         if self._closed:
-            raise _IdentityConnectionUnavailable(_UNAVAILABLE)
+            raise IdentityConnectionUnavailable(_UNAVAILABLE)
         try:
             with self.engine.begin() as connection:
                 yield connection
@@ -189,7 +189,8 @@ class IdentitySQL:
         await asyncio.to_thread(self.close)
 
 
-def _permission_set(value: object) -> frozenset[str]:
+def decode_identity_permissions(value: object) -> frozenset[str]:
+    """Decode and validate a persisted SQL permission list into an immutable frozenset."""
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise IdentityUnavailable(_UNAVAILABLE)
     return frozenset(value)
@@ -201,7 +202,7 @@ def _user(row: RowMapping) -> User:
         row["tenant_id"],
         row["username"],
         row["password_hash"],
-        _permission_set(row["permissions"]),
+        decode_identity_permissions(row["permissions"]),
         row["active"],
         row["created_at"],
     )

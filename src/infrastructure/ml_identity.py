@@ -6,11 +6,8 @@ from datetime import datetime, timezone
 
 import jwt
 
-from src.domain.ml import Actor, Forbidden, MLError, TransientDependency, Unavailable
-
-
-class AuthenticationRequired(MLError):
-    code, status = "UNAUTHENTICATED", 401
+from src.domain.ml import Actor, Forbidden, TransientDependency, Unavailable
+from src.domain.ml import AuthenticationRequired as AuthenticationRequired
 
 
 class MongoActiveActorResolver:

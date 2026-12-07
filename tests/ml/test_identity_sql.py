@@ -25,8 +25,7 @@ from src.application.identity.service import IdentityService
 from src.domain.identity.errors import AuthenticationFailed, IdentityUnavailable, UserAlreadyExists
 from src.domain.identity.models import Session, User
 from src.domain.identity.ports import IdentityRepository
-from src.domain.ml import Forbidden, Unavailable
-from src.infrastructure.ml_identity import AuthenticationRequired
+from src.domain.ml import AuthenticationRequired, Forbidden, TransientDependency, Unavailable
 from src.infrastructure.ml_identity_sql import SQLActiveActorResolver, SQLActorResolver
 from src.infrastructure.persistence.identity_schema import (
     active_actors,
@@ -35,7 +34,13 @@ from src.infrastructure.persistence.identity_schema import (
     sessions,
     users,
 )
-from src.infrastructure.persistence.identity_sql import IdentitySQL, SQLIdentityRepository
+from src.infrastructure.persistence.identity_sql import (
+    IdentityConnectionUnavailable,
+    IdentitySQL,
+    SQLIdentityRepository,
+    _storage_error,
+    decode_identity_permissions,
+)
 from src.infrastructure.security import JwtTokenCodec
 
 PREVIOUS = "0011_training_liveness"
@@ -997,3 +1002,130 @@ async def test_management_cleanup_waits_one_interval_per_batch(monkeypatch):
         await asyncio.gather(task, return_exceptions=True)
     assert ticks == [300, 300, 300]
     assert len(runs) == 2 and all(value.tzinfo is UTC for value in runs)
+
+
+def test_authentication_required_canonical_and_legacy_identity():
+    from src.infrastructure import ml_identity as legacy_ml_identity
+
+    assert legacy_ml_identity.AuthenticationRequired is AuthenticationRequired
+    assert AuthenticationRequired.code == "UNAUTHENTICATED"
+    assert AuthenticationRequired.status == 401
+    assert AuthenticationRequired.retryable is False
+    assert not issubclass(AuthenticationRequired, AuthenticationFailed)
+
+
+def test_decode_identity_permissions_validates_and_fails_closed():
+    empty = decode_identity_permissions([])
+    assert empty == frozenset() and isinstance(empty, frozenset)
+    deduped = decode_identity_permissions(["ml.predict", "ml.train", "ml.predict"])
+    assert deduped == frozenset({"ml.predict", "ml.train"}) and isinstance(deduped, frozenset)
+    for malformed in (None, "ml.predict", {"ml.predict"}, ("ml.predict",), [123], ["ml.ok", None]):
+        with pytest.raises(IdentityUnavailable, match="^Identity storage is unavailable$"):
+            decode_identity_permissions(malformed)
+
+
+async def test_storage_error_classification_and_resolver_mappings(tmp_path):
+    class FakeOrig(Exception):
+        def __init__(self, sqlstate: str | None) -> None:
+            super().__init__("synthetic driver error")
+            self.sqlstate = sqlstate
+
+    assert isinstance(_storage_error(sa.exc.TimeoutError("pool")), IdentityConnectionUnavailable)
+    assert isinstance(
+        _storage_error(
+            sa.exc.DBAPIError("stmt", {}, FakeOrig("42501"), connection_invalidated=True)
+        ),
+        IdentityConnectionUnavailable,
+    )
+    for code in ("08006", "55P03", "57014", "57P01", "57P02", "57P03"):
+        assert isinstance(
+            _storage_error(sa.exc.DBAPIError("stmt", {}, FakeOrig(code))),
+            IdentityConnectionUnavailable,
+        )
+    assert isinstance(
+        _storage_error(sa.exc.OperationalError("stmt", {}, FakeOrig(None))),
+        IdentityConnectionUnavailable,
+    )
+    non_transient = _storage_error(sa.exc.DBAPIError("stmt", {}, FakeOrig("42501")))
+    assert type(non_transient) is IdentityUnavailable
+    integrity = _storage_error(sa.exc.IntegrityError("stmt", {}, FakeOrig("23505")))
+    assert type(integrity) is IdentityUnavailable
+
+    class FailingSQL:
+        def __init__(self, error: Exception) -> None:
+            self._error = error
+
+        def transaction(self):
+            raise self._error
+
+        async def run(self, function):
+            return function()
+
+    with pytest.raises(ValueError, match="32 bytes"):
+        SQLActorResolver(
+            FailingSQL(IdentityUnavailable("unused")),
+            "too-short",
+            "identity-test",
+            "gateway-test",
+        )
+
+    active_transient = SQLActiveActorResolver(
+        FailingSQL(IdentityConnectionUnavailable("Identity storage is unavailable"))
+    )
+    with pytest.raises(TransientDependency, match="^Identity storage is unavailable$"):
+        active_transient.resolve_active(TENANT, USER.user_id)
+
+    active_non_transient = SQLActiveActorResolver(
+        FailingSQL(IdentityUnavailable("Identity storage is unavailable"))
+    )
+    with pytest.raises(Unavailable, match="^Identity storage is unavailable$") as active_err:
+        active_non_transient.resolve_active(TENANT, USER.user_id)
+    assert not isinstance(active_err.value, TransientDependency)
+
+    session_transient = SQLActorResolver(
+        FailingSQL(IdentityConnectionUnavailable("Identity storage is unavailable")),
+        SECRET,
+        "identity-test",
+        "gateway-test",
+    )
+    with pytest.raises(Unavailable, match="^Identity storage is unavailable$") as session_err:
+        await session_transient.resolve(token())
+    assert not isinstance(session_err.value, TransientDependency)
+
+    url = "sqlite:///" + str(tmp_path / "malformed-perms.db")
+    command.upgrade(migration(url), "head")
+    resource = IdentitySQL(url, role="management")
+    try:
+        with resource.transaction() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO users (user_id, tenant_id, username, password_hash, permissions, "
+                "active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (USER.user_id, TENANT, "alpha", "synthetic-hash", '{"bad": true}', 1, 0),
+            )
+            connection.execute(
+                sessions.insert().values(
+                    session_id=SESSION.session_id,
+                    tenant_id=TENANT,
+                    user_id=USER.user_id,
+                    jti=SESSION.jti,
+                    expires_at=SESSION.expires_at,
+                    revoked=False,
+                )
+            )
+        active = SQLActiveActorResolver(resource)
+        with pytest.raises(Unavailable) as active_bad:
+            active.resolve_active(TENANT, USER.user_id)
+        assert not isinstance(active_bad.value, TransientDependency)
+
+        resolver = SQLActorResolver(
+            resource,
+            SECRET,
+            "identity-test",
+            "gateway-test",
+            clock=lambda: NOW,
+        )
+        with pytest.raises(Unavailable) as session_bad:
+            await resolver.resolve(token())
+        assert not isinstance(session_bad.value, TransientDependency)
+    finally:
+        await resource.aclose()
