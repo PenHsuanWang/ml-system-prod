@@ -4,7 +4,7 @@
  * (B2-V01..V04, V09..V10, V12..V14, V21..V22, V26, V30, V34).
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ManagementApiClient } from "../src/api/management/client";
 import {
@@ -361,9 +361,25 @@ describe("B2-V09..V10, V12..V14, V21..V22, V26, V30: Pagination, limits, polling
     expect(parseUtcTimeWindow("2026-01-15T00:00:00Z", "2026-01-16T00:00:00Z").valid).toBe(true);
     expect(parseUtcTimeWindow("2026-01-16T00:00:00Z", "2026-01-15T00:00:00Z").valid).toBe(false);
 
-    // Generated Idempotency-Key satisfies visible ASCII 1-128 constraint
+    // Generated Idempotency-Key satisfies visible ASCII 1-128 constraint (including non-randomUUID fallback)
     const key = generateIngestionIdempotencyKey();
     expect(key).toMatch(/^[\x21-\x7e]{1,128}$/);
+
+    const origCrypto = globalThis.crypto;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_768_435_200_000);
+    const randSpy = vi.spyOn(Math, "random").mockReturnValue(0.123456789);
+    Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+    try {
+      const fallbackA = generateIngestionIdempotencyKey();
+      const fallbackB = generateIngestionIdempotencyKey();
+      expect(fallbackA).toMatch(/^[\x21-\x7e]{1,128}$/);
+      expect(fallbackB).toMatch(/^[\x21-\x7e]{1,128}$/);
+      expect(fallbackA).not.toBe(fallbackB);
+    } finally {
+      Object.defineProperty(globalThis, "crypto", { value: origCrypto, configurable: true });
+      nowSpy.mockRestore();
+      randSpy.mockRestore();
+    }
   });
 
   it("evaluates bounded ingestion polling across non-terminal/terminal states (V21, V22, V26) and cancel permissions", () => {

@@ -10,7 +10,13 @@
  *   without introducing a second retry owner or custom scheduler library.
  */
 
-import { QueryObserver, useQueryClient, type QueryClient, type QueryObserverResult } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryObserver,
+  useQueryClient,
+  type QueryClient,
+  type QueryObserverResult,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ServiceKey } from "../../api/config";
@@ -153,6 +159,7 @@ export class BoundedJobObservationController<TDetail> {
     ObservationQueryKey
   >;
   #unsubscribeObserver: (() => void) | null = null;
+  #unsubscribeFocus: (() => void) | null = null;
   readonly #listeners = new Set<() => void>();
 
   #contextKey: string | null;
@@ -178,9 +185,11 @@ export class BoundedJobObservationController<TDetail> {
   #lastReadError: unknown = null;
   #refreshSeq = 0;
   #activeRefreshId: number | null = null;
+  #cancellingForRefreshCount = 0;
   #stopSeq = 0;
   #budgetTimer: ReturnType<typeof setTimeout> | null = null;
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
+  #deferredPollWhileHidden = false;
 
   #snapshot: BoundedJobObservationSnapshot<TDetail>;
 
@@ -227,6 +236,41 @@ export class BoundedJobObservationController<TDetail> {
     if (this.#pollTimer !== null) {
       clearTimeout(this.#pollTimer);
       this.#pollTimer = null;
+    }
+    this.#deferredPollWhileHidden = false;
+  }
+
+  #dispatchScheduledPoll(capturedSeq: number): void {
+    if (
+      !this.#mounted ||
+      !this.#observing ||
+      this.#contextSeq !== capturedSeq ||
+      !this.#isContextActive()
+    ) {
+      return;
+    }
+    if (
+      computeRemainingObservationMs(
+        this.#observationStartedAt,
+        this.#observationBudgetMs(),
+      ) <= 0
+    ) {
+      this.#observing = false;
+      this.#stopReason = "observation_budget_elapsed";
+      this.#suppressPreStopError = true;
+      this.#clearPollTimer();
+      this.#clearBudgetTimer();
+      this.#syncObserverOptions();
+      this.#emit();
+      return;
+    }
+    if (!focusManager.isFocused()) {
+      this.#deferredPollWhileHidden = true;
+      return;
+    }
+    this.#deferredPollWhileHidden = false;
+    if (!this.#observer.getCurrentResult().isFetching) {
+      void this.#observer.refetch({ cancelRefetch: false });
     }
   }
 
@@ -447,7 +491,7 @@ export class BoundedJobObservationController<TDetail> {
 
     // 3. Re-evaluate stop conditions and schedule strictly non-overlapping next poll after settlement.
     if (this.#observing) {
-      if (result.isFetching) {
+      if (result.isFetching || this.#cancellingForRefreshCount > 0) {
         this.#clearPollTimer();
       } else {
         const latestState =
@@ -481,31 +525,7 @@ export class BoundedJobObservationController<TDetail> {
           const capturedSeq = this.#contextSeq;
           this.#pollTimer = setTimeout(() => {
             this.#pollTimer = null;
-            if (
-              !this.#mounted ||
-              !this.#observing ||
-              this.#contextSeq !== capturedSeq ||
-              !this.#isContextActive()
-            ) {
-              return;
-            }
-            if (
-              computeRemainingObservationMs(
-                this.#observationStartedAt,
-                this.#observationBudgetMs(),
-              ) <= 0
-            ) {
-              this.#observing = false;
-              this.#stopReason = "observation_budget_elapsed";
-              this.#suppressPreStopError = true;
-              this.#clearBudgetTimer();
-              this.#syncObserverOptions();
-              this.#emit();
-              return;
-            }
-            if (!this.#observer.getCurrentResult().isFetching) {
-              void this.#observer.refetch({ cancelRefetch: false });
-            }
+            this.#dispatchScheduledPoll(capturedSeq);
           }, decision.nextDelayMs);
         }
       }
@@ -664,6 +684,11 @@ export class BoundedJobObservationController<TDetail> {
     this.#unsubscribeObserver = this.#observer.subscribe((res) =>
       this.#handleObserverResult(res),
     );
+    this.#unsubscribeFocus = focusManager.subscribe((isFocused) => {
+      if (isFocused && this.#deferredPollWhileHidden) {
+        this.#dispatchScheduledPoll(this.#contextSeq);
+      }
+    });
     this.#syncObserverOptions();
     this.#armBudgetTimer();
     const initialResult = this.#observer.getCurrentResult();
@@ -686,6 +711,8 @@ export class BoundedJobObservationController<TDetail> {
     this.#clearBudgetTimer();
     this.#unsubscribeObserver?.();
     this.#unsubscribeObserver = null;
+    this.#unsubscribeFocus?.();
+    this.#unsubscribeFocus = null;
     void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
     this.#syncObserverOptions();
   }
@@ -750,7 +777,6 @@ export class BoundedJobObservationController<TDetail> {
     const capturedStopSeq = this.#stopSeq;
     const targetResourceId = this.#options.resourceId;
     const myRefreshId = ++this.#refreshSeq;
-    const runSeqBeforeRefresh = this.#readRunSeq;
 
     this.#activeRefreshId = myRefreshId;
     this.#initialLoadPending = false;
@@ -762,6 +788,38 @@ export class BoundedJobObservationController<TDetail> {
     }
 
     try {
+      // In `@tanstack/query-core@5.108.4`, `observer.refetch({ cancelRefetch: true })` only cancels
+      // an in-flight fetch when `state.data !== undefined`. Explicitly cancel any active fetch on
+      // this exact query key first so cold-cache initial reads, post-eviction recovery reads, and
+      // concurrent refresh calls are always superseded by a genuinely new authoritative read.
+      if (this.#observer.getCurrentResult().isFetching) {
+        this.#cancellingForRefreshCount += 1;
+        try {
+          await this.#queryClient.cancelQueries(
+            { queryKey: this.#queryKey, exact: true },
+            { silent: true },
+          );
+        } finally {
+          this.#cancellingForRefreshCount -= 1;
+        }
+
+        if (
+          !this.#mounted ||
+          this.#contextSeq !== capturedContextSeq ||
+          !this.#isContextActive()
+        ) {
+          return { status: "context_lost" };
+        }
+
+        if (
+          this.#stopSeq !== capturedStopSeq ||
+          this.#activeRefreshId !== myRefreshId
+        ) {
+          return { status: "cancelled" };
+        }
+      }
+
+      const runSeqBeforeRefresh = this.#readRunSeq;
       const res = await this.#observer.refetch({ cancelRefetch: true });
 
       if (

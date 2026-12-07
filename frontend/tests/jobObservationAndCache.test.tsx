@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -944,5 +944,209 @@ describe("FE05-T01 / T02: Generic bounded job observation, domain policies, auth
 
     controller.unmount();
     runtime.dispose();
+  });
+
+  it("AH03-R01: supersedes in-flight cold-cache initial read, concurrent cold-cache refreshes, and post-403 cache-eviction recovery reads", async () => {
+    const runtime = await createAuthedRuntime("alpha_cold", "tenant-alpha");
+    const session = runtime.sessionManager.getSnapshot();
+    const client = runtime.queryCache.getSnapshot().client;
+
+    interface TestIngestionDetail {
+      readonly job_id: string;
+      readonly state: string;
+      readonly revision: number;
+      readonly attempt_id: string | null;
+      readonly status_url?: string;
+    }
+
+    const makeIng = (
+      jobId: string,
+      state: string,
+      revision: number,
+    ): BoundedStatusReadResult<TestIngestionDetail> => ({
+      requestId: `req-${jobId}-r${revision}`,
+      data: {
+        job_id: jobId,
+        state,
+        revision,
+        attempt_id: null,
+        status_url: `/mgmt/api/v1/ingestion/jobs/${jobId}`,
+      },
+    });
+
+    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const readStatus = vi.fn<
+      (params: {
+        readonly resourceId: string;
+        readonly advertisedStatusUrl?: string | undefined;
+        readonly signal: AbortSignal;
+        readonly timeoutMs: number;
+      }) => Promise<BoundedStatusReadResult<TestIngestionDetail>>
+    >();
+
+    // 1. Cold-cache initial GET in flight (state.data === undefined) -> refresh() MUST cancel it
+    //    and issue a genuinely new status read whose result cannot be overwritten by the stale read.
+    let initialSignal: AbortSignal | null = null;
+    let resolveInitial!: (res: BoundedStatusReadResult<TestIngestionDetail>) => void;
+    readStatus.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((resolve) => {
+          initialSignal = signal;
+          resolveInitial = resolve;
+        }),
+    );
+
+    const controller = new BoundedJobObservationController<TestIngestionDetail>(client, {
+      session,
+      service: "management",
+      resourceKey: "ingestion-job-detail",
+      resourceId: "ing-cold-1",
+      policy: INGESTION_JOB_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 60_000,
+      observationBudgetMs: 120_000,
+      autoStart: false,
+      loadInitial: true,
+    });
+    controller.mount();
+    await waitMs(10);
+    expect(readStatus).toHaveBeenCalledTimes(1);
+    expect(initialSignal).not.toBeNull();
+    expect(initialSignal!.aborted).toBe(false);
+    expect(controller.getSnapshot().detail).toBeNull();
+
+    readStatus.mockResolvedValueOnce(makeIng("ing-cold-1", "CANCELLED", 2));
+    const coldRefresh = await controller.refresh();
+    expect(initialSignal!.aborted).toBe(true);
+    expect(readStatus).toHaveBeenCalledTimes(2);
+    expect(coldRefresh).toEqual({
+      status: "ok",
+      detail: expect.objectContaining({ job_id: "ing-cold-1", state: "CANCELLED", revision: 2 }),
+      requestId: "req-ing-cold-1-r2",
+    });
+
+    // Late settlement of the aborted pre-refresh initial GET MUST NOT overwrite fresh state
+    resolveInitial(makeIng("ing-cold-1", "QUEUED", 1));
+    await waitMs(15);
+    expect(controller.getSnapshot().detail?.state).toBe("CANCELLED");
+    expect(controller.getSnapshot().detail?.revision).toBe(2);
+
+    // 2. Post-403 cache eviction (query removed -> cold cache again) + concurrent refresh() calls:
+    //    first recovery refresh is superseded by second recovery refresh while keeping suppression latched.
+    readStatus.mockRejectedValueOnce(
+      new TransportError({
+        kind: "http_error",
+        status: 403,
+        errorCode: "FORBIDDEN",
+        message: "Access revoked",
+        requestId: "req-cold-403",
+        contentType: "application/json",
+      }),
+    );
+    const denied = await controller.refresh();
+    expect(denied.status).toBe("error");
+    expect(controller.getSnapshot().suppressProtectedState).toBe(true);
+    expect(controller.getSnapshot().detail).toBeNull();
+
+    let firstRecoverySignal: AbortSignal | null = null;
+    let resolveFirstRecovery!: (res: BoundedStatusReadResult<TestIngestionDetail>) => void;
+    readStatus.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((resolve) => {
+          firstRecoverySignal = signal;
+          resolveFirstRecovery = resolve;
+        }),
+    );
+    const p1 = controller.refresh();
+    await waitMs(10);
+    expect(firstRecoverySignal).not.toBeNull();
+    expect(firstRecoverySignal!.aborted).toBe(false);
+    expect(controller.getSnapshot().suppressProtectedState).toBe(true);
+
+    readStatus.mockResolvedValueOnce(makeIng("ing-cold-1", "PUBLISHED", 5));
+    const p2 = controller.refresh();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(firstRecoverySignal!.aborted).toBe(true);
+    expect(r1).toEqual({ status: "cancelled" });
+    expect(r2).toEqual({
+      status: "ok",
+      detail: expect.objectContaining({ job_id: "ing-cold-1", state: "PUBLISHED", revision: 5 }),
+      requestId: "req-ing-cold-1-r5",
+    });
+    // Late settlement of superseded recovery read cannot overwrite the fresh PUBLISHED result
+    resolveFirstRecovery(makeIng("ing-cold-1", "QUEUED", 1));
+    await waitMs(15);
+    expect(controller.getSnapshot().suppressProtectedState).toBe(false);
+    expect(controller.getSnapshot().detail?.state).toBe("PUBLISHED");
+    expect(controller.getSnapshot().resultAvailable).toBe(true);
+
+    controller.unmount();
+    runtime.dispose();
+  });
+
+  it("AH03-R02: pauses scheduled polling when backgrounded via TanStack focusManager, resumes on focus within budget, and stops on budget expiry while hidden", async () => {
+    const runtime = await createAuthedRuntime("alpha_focus", "tenant-alpha");
+    const session = runtime.sessionManager.getSnapshot();
+    const client = runtime.queryCache.getSnapshot().client;
+
+    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    let revision = 0;
+    const readStatus = vi.fn(async () => {
+      revision += 1;
+      return {
+        requestId: `req-focus-${revision}`,
+        data: {
+          job_id: "build-focus-1",
+          state: "RUNNING",
+          attempt_count: revision,
+          status_url: "/mgmt/api/v1/datasets/build-jobs/build-focus-1",
+        },
+      };
+    });
+
+    const controller = new BoundedJobObservationController(client, {
+      session,
+      service: "management",
+      resourceKey: "dataset-build-job-detail",
+      resourceId: "build-focus-1",
+      policy: DATASET_BUILD_OBSERVATION_POLICY,
+      readStatus,
+      pollIntervalMs: 25,
+      observationBudgetMs: 180,
+      autoStart: true,
+    });
+
+    try {
+      focusManager.setFocused(true);
+      controller.mount();
+      await waitMs(15);
+      expect(readStatus).toHaveBeenCalledTimes(1);
+
+      // Background tab: scheduled poll defers instead of firing while hidden
+      focusManager.setFocused(false);
+      await waitMs(65);
+      expect(readStatus).toHaveBeenCalledTimes(1);
+      expect(controller.getSnapshot().observing).toBe(true);
+
+      // Foreground tab before budget expires: deferred poll dispatches immediately
+      focusManager.setFocused(true);
+      await waitMs(15);
+      expect(readStatus).toHaveBeenCalledTimes(2);
+
+      // Background again and let observation budget expire while hidden -> no poll on foreground return
+      focusManager.setFocused(false);
+      await waitMs(160);
+      expect(controller.getSnapshot().observing).toBe(false);
+      expect(controller.getSnapshot().stopReason).toBe("observation_budget_elapsed");
+      const callsAtExpiry = readStatus.mock.calls.length;
+
+      focusManager.setFocused(true);
+      await waitMs(40);
+      expect(readStatus).toHaveBeenCalledTimes(callsAtExpiry);
+    } finally {
+      focusManager.setFocused(undefined);
+      controller.unmount();
+      runtime.dispose();
+    }
   });
 });
