@@ -1,4 +1,4 @@
-/** Accessible basic form field presentation wrapper (FE04-T04). */
+/** Accessible basic form field presentation wrapper (FE04-T04 / UX-PR01). */
 
 import type { ReactNode } from "react";
 
@@ -15,12 +15,18 @@ export function FieldPrimitive(props: FieldPrimitiveProps) {
   const { id, label, required = false, hint, error, children } = props;
   const hintId = hint ? `${id}-hint` : undefined;
   const errorId = error ? `${id}-error` : undefined;
+  const fieldClass = error ? "ml-field ml-field-invalid" : "ml-field";
 
   return (
-    <div className="ml-field">
+    <div className={fieldClass}>
       <label htmlFor={id} className="ml-field-label">
         {label}
-        {required && <span aria-hidden="true"> *</span>}
+        {required && (
+          <span className="ml-field-required" aria-hidden="true">
+            {" "}
+            *
+          </span>
+        )}
       </label>
       {children}
       {hint && (
