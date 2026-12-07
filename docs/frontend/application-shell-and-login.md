@@ -183,9 +183,4 @@ Historical Release 1 QA evidence and fixed release candidate tags remain untouch
 
 ## 15. UX-PR03 Handoff Notes
 
-When implementing **UX-PR03 — Lifecycle Home**:
-
-1. Consume the redesigned `AppShell` and `shellNavigation.ts` without modifying `AppShell` navigation state or duplicating route definitions.
-2. Root-entry Studio users now land cleanly at `/studio` (with `Home` active in the sidebar); keep `LifecycleOverviewPage` mounted at both `/` and `/studio`.
-3. Reuse `useCapabilities()` and `resolveDefaultWorkspaceDestination` conventions for capability-aware Quick Actions and optional Data Catalog / Approved Sources entry guidance.
-4. Keep shell-mounted admission/recovery banners above page content intact so Lifecycle Home cards never obscure unresolved submission recovery.
+**UX-PR03 — Lifecycle Home** is now implemented and documented in [lifecycle-home.md](lifecycle-home.md). It consumes the UX-PR02 `AppShell` and `shellNavigation.ts` without modifying shell navigation state or duplicating route definitions, keeps `LifecycleOverviewPage` mounted at both `/` and `/studio`, uses `useCapabilities()` and `evaluateRouteAccess()` for Quick Actions and Optional Catalog fallback, and preserves shell-mounted admission/recovery banners above homepage content.

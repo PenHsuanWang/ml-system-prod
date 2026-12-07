@@ -884,13 +884,13 @@
     },
     {
       "path": "docs/frontend/application-shell-and-login.md",
-      "bytes": 19881,
-      "sha256": "00128259f2537cc83a72ac943180deef73fa83460b75c1b47ea0b4417841b256"
+      "bytes": 19696,
+      "sha256": "2990b15d7d8e692788ee3039c9ad37701359981a7adbfbe8b8fa1be68f135017"
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 23757,
-      "sha256": "32bc325e1dd302abb4379ae6d284ad8dbc1a57ba1251440d7e8544609dd4ca4e"
+      "bytes": 24002,
+      "sha256": "63404bd0315ccd4e90b409a266361104c190541d4645830960ff50d6d1c5f9c5"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -926,6 +926,11 @@
       "path": "docs/frontend/integration-contract.md",
       "bytes": 37709,
       "sha256": "f24b708fbbb3abe0738a45479a53538e8b3d13a5508c68017c57dcc1bb3593a1"
+    },
+    {
+      "path": "docs/frontend/lifecycle-home.md",
+      "bytes": 17172,
+      "sha256": "4ac18def2edefbab0937f533fee44f7dfe00eb7f47657775f051ada70060901d"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -1378,9 +1383,34 @@
       "sha256": "934653e288847facea23ceecf308a5136c3b18f420b937c959e145d557ccb67a"
     },
     {
+      "path": "frontend/src/features/overview/LifecycleGuide.tsx",
+      "bytes": 7746,
+      "sha256": "678ff91e3accdd65d067a7b45cc831778387f0e9f69103492ddbe9533a78a709"
+    },
+    {
       "path": "frontend/src/features/overview/LifecycleOverviewPage.tsx",
-      "bytes": 24404,
-      "sha256": "9846257eaf17b0921406d1d8728c599109f44cc8c37e335bb30bec427d172315"
+      "bytes": 11645,
+      "sha256": "8177f67da23bbf06b736ca99562c9cf3721a163ed82eb10864a00882057a9343"
+    },
+    {
+      "path": "frontend/src/features/overview/OverviewActivity.tsx",
+      "bytes": 22350,
+      "sha256": "1a7508abf61c2981623ce1fa29a4c40c0aad789fada566d518197cf285dc0193"
+    },
+    {
+      "path": "frontend/src/features/overview/OverviewQuickActions.tsx",
+      "bytes": 2512,
+      "sha256": "72e20649ca5fb46a41809178241e524e6466c1feedde3193790a9aca8930fcb2"
+    },
+    {
+      "path": "frontend/src/features/overview/overview.css",
+      "bytes": 10784,
+      "sha256": "77d690672a8bac975ccab81aa317e18a861fa51c1c6e490b5d03561ffd05c982"
+    },
+    {
+      "path": "frontend/src/features/overview/overviewActions.ts",
+      "bytes": 11084,
+      "sha256": "c0b200a4e0fafbe3e43039fd02ec366b6bd425108f03ab3398c1b0d088e622ba"
     },
     {
       "path": "frontend/src/features/portal/IntegrationGuidePanel.tsx",
@@ -1731,6 +1761,11 @@
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
       "bytes": 42805,
       "sha256": "317436e92dd1d66844b4ba40f3e96aeeaea1bb1671555d1dd8f0cec36e1486c0"
+    },
+    {
+      "path": "frontend/tests/lifecycleHomeUX03.test.tsx",
+      "bytes": 32870,
+      "sha256": "7ad2735a831a34c599d4f531bafeba6ea72949c25bd3df90cd2bbc4b1df1797b"
     },
     {
       "path": "frontend/tests/managementResourceValidation.test.ts",
