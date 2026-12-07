@@ -756,6 +756,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     await expect(foreign.getByTestId(`portal-open-${settings.endpoint}`)).toHaveCount(0);
     await capture("foreign-catalog", {});
     await capture("logout");
+    await predictor.getByTestId("account-menu-trigger").click();
     await predictor.getByTestId("sign-out-button").click();
     await expect(predictor.getByTestId("login-form")).toBeVisible();
     await expect(predictor.getByTestId("provenance-deployment")).toHaveCount(0);

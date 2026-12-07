@@ -125,8 +125,9 @@
   --ml-icon-lg: 24px;
 
   /* Shell Dimensions */
-  --ml-header-height: 56px;
-  --ml-sidebar-width: 244px;
+  --ml-header-height: 60px;
+  --ml-sidebar-width: 236px;
+  --ml-sidebar-collapsed-width: 60px;
 }
 
 *,

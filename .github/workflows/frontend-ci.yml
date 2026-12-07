@@ -320,8 +320,12 @@ jobs:
         env:
           ML_PYTHON_BIN: python
           REQUIRE_PYTHON_SCHEMA_VERIFICATION: "1"
+          REQUIRE_BROWSER_COMPUTED_STYLE_CHECK: "1"
         run: |
           set -euo pipefail
+          if [ ! -x /usr/bin/google-chrome ] && [ ! -x /usr/bin/chromium ] && [ ! -x /usr/bin/chromium-browser ]; then
+            npx playwright install chromium
+          fi
           if ! npm test -- --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/frontend-tests.json" \
               2>&1 | tee "$RUNNER_TEMP/frontend-tests.log"; then
             if test -f "$RUNNER_TEMP/frontend-tests.json"; then
