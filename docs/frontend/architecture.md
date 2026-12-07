@@ -29,7 +29,7 @@ flowchart TB
 
 ## 2. Implemented vs. Planned Route Inventory
 
-The authoritative registry lives in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
+The authoritative route contract lives in [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) (re-exported for compatibility by [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts)), which strictly separates implemented routes (`IMPLEMENTED_ROUTES`) from reserved M3 feature routes (`PLANNED_FEATURE_ROUTES`).
 
 ### 2.1 Implemented Routes
 
@@ -79,7 +79,7 @@ Implemented in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesCont
 
 ## 4. Shared Presentation Components & Design Tokens
 
-Reversible desktop-first, light Morandi-inspired design tokens live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
+Desktop-first bright light-theme Design System 2.0 tokens and shared presentation styles live in [tokens.css](../../frontend/src/shared/styles/tokens.css) and [shell.css](../../frontend/src/shared/styles/shell.css) (zero external CSS/UI framework dependencies; authoritative standard in [design-system-v2.md](design-system-v2.md)). Public primitives are exported from [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts):
 
 - **Shell & Navigation:** `AppShell`, `Breadcrumb`, `PageHeader`.
 - **Interactive & Form:** `Button`, `FieldPrimitive`, `ConfirmDialog` (ARIA `role="dialog" aria-modal="true"`, Tab/Shift+Tab modal focus containment, Escape handling decoupled from `busy`/callback updates so focus never resets mid-open, focus restoration on close).
@@ -91,8 +91,8 @@ Reversible desktop-first, light Morandi-inspired design tokens live in [tokens.c
 - Single volatile memory-only [SessionManager](../../frontend/src/shared/auth/sessionManager.ts) (`#accessToken`, zero `localStorage`/`sessionStorage`/cookie persistence) wired via [sessionRuntime.ts](../../frontend/src/app/sessionRuntime.ts).
 - Epoch-keyed `<QueryClientProvider key={queryState.epoch}>` tears down all workspace queries and state on logout, 401 invalidation, or account switch.
 - Workspace switching preserves the active session epoch without re-authenticating or leaking cross-tenant data.
-- [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) strictly allowlists implemented routes and non-sensitive query parameters (`section`, `tab`, `endpoint`, `job`, `dataset`, `binding`), rejecting API prefixes, open redirects, planned unimplemented routes, traversal, and fragments. Every successful login enforces `resolvePostLoginDestination()` unconditionally, replacing rejected or unsafe active URLs/query strings with `/` while preserving validated deep links; explicit logout strips resource-scoped query parameters and parameterized resource IDs.
-- [router.tsx](../../frontend/src/app/router.tsx) and [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts) validate and canonicalize internal navigation consistently against browser URL normalization, rejecting dot-segment traversal, double separators, encoded path separators, literal `:param` placeholders, and `/mgmt`, `/gateway`, `/api`, or `/assets` prefixes while keeping browser History synchronized with validated router state.
+- [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) derives ReturnTo path eligibility and post-logout static routes directly from `IMPLEMENTED_ROUTES` (`allowReturnTo: true`) in [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) without maintaining a duplicate route allowlist, while retaining independent URL safety, configured service-prefix rejection, and non-sensitive query validation (`deployment`, `generation`, `section`, `tab`, `endpoint`, `job`, `dataset`, `binding`, `source`, `version`, `snapshot`, `connection`). Every successful login enforces `resolvePostLoginDestination()` unconditionally, replacing rejected or unsafe active URLs/query strings with `/` while preserving validated deep links; explicit logout strips resource-scoped query parameters and parameterized resource IDs.
+- Pure internal URL parsing (`parseInternalLocation`) lives in [internalLocation.ts](../../frontend/src/shared/navigation/internalLocation.ts) and is shared directly by [router.tsx](../../frontend/src/app/router.tsx) (React context, History API, `AppLink`) and [contextHandoff.ts](../../frontend/src/shared/workflow/contextHandoff.ts) without a reverse dependency on `app/`. Together with [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts), it validates and canonicalizes internal navigation consistently against browser URL normalization, rejecting dot-segment traversal, double separators, encoded path separators, literal `:param` placeholders, and `/mgmt`, `/gateway`, `/api`, or `/assets` prefixes while keeping browser History synchronized with validated router state.
 - Overview URL parameters (`dataset`, `job`, `binding`, `endpoint`) are validated against backend resource identifier contracts, labeled explicitly as unverified navigation intent (never confirmed lineage), and synchronized when selecting or clearing a training job.
 
 ## 6. Agent B Integration Handoff Contract
@@ -101,13 +101,13 @@ Agent B integrates Release 1 business features (`FE-PR06`–`FE-PR13`) against t
 
 | Integration Area | Implemented FE-PR04 Interface | Agent B Procedure |
 | --- | --- | --- |
-| Route registration | `IMPLEMENTED_ROUTES` & `PLANNED_FEATURE_ROUTES` in [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts) | Move target route entry from `PLANNED_FEATURE_ROUTES` to `IMPLEMENTED_ROUTES`, add ID validator in `matchPathPattern` if parameterized, extend `returnTo.ts` allowlist, and add case in `App.tsx` route switch. |
+| Route registration | `IMPLEMENTED_ROUTES` & `PLANNED_FEATURE_ROUTES` in [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) (re-exported by [routeRegistry.ts](../../frontend/src/app/routeRegistry.ts)) | Move target route entry from `PLANNED_FEATURE_ROUTES` to `IMPLEMENTED_ROUTES` with explicit `allowReturnTo: true \| false` (automatically consumed by `returnTo.ts`), register an ID validator in `ROUTE_PARAM_VALIDATORS` if parameterized, and add the case in `App.tsx` route switch. |
 | Navigation & guards | `evaluateRouteAccess` & `canNavigateSidebarRoute` in [routeGuard.ts](../../frontend/src/app/routeGuard.ts) | Declare `requiredCapabilities` using actual backend capability IDs (e.g. `dataset-read`, `training`, `model-registry`, `deployment-read`, `prediction-discovery`). Set `optionalProfile: true` for optional backend modules (`catalog`, `dataset-build`, `source-management`, `ingestion-submit`). |
 | Capabilities access | `useCapabilities()` in [CapabilitiesContext.tsx](../../frontend/src/app/CapabilitiesContext.tsx) | Read `management`, `prediction`, `hasCapability(service, id)`, and `predictionCapabilityGate`. |
 | Routing & links | `AppLink`, `useLocation`, `useNavigate` in [router.tsx](../../frontend/src/app/router.tsx) | Use `<AppLink to="...">` for SPA transitions; never construct `/mgmt` or `/gateway` navigation links via router. |
 | Page & detail layout | `PageHeader`, `ResourceTable`, `ResourceDetailLayout`, `StatusIndicator` in [shared/ui/index.ts](../../frontend/src/shared/ui/index.ts) | Compose feature pages inside `AppShell` without duplicating layout CSS; pass existing `pagination.ts` adapters into `ResourceTable` footer. |
 | Error & state presentation | `LoadingState`, `EmptyState`, `ErrorState`, `ForbiddenState`, `UnavailableState`, `DiagnosticReference` | Pass normalized `ApiFailure` from [apiFailure.ts](../../frontend/src/shared/errors/apiFailure.ts). |
-| API clients & retry | `ManagementApiClient`, `PredictionApiClient`, `executeReadWithRetry` | Add feature-local typed client methods in feature adapters or coordinate additions to shared clients; never auto-retry non-idempotent mutations or `predict`. |
+| API clients & retry | `ManagementApiClient`, `PredictionApiClient`, `executeReadWithRetry` | Use the single `ManagementApiClient` facade ([client.ts](../../frontend/src/api/management/client.ts)) for authenticated Management operations and DTO imports (pure multi-caller post-response validators live in [resourceValidation.ts](../../frontend/src/api/management/resourceValidation.ts)); never auto-retry non-idempotent mutations or `predict`. |
 | Feature ownership | `frontend/src/features/<domain>/` | Keep domain forms, domain widgets, and feature tests isolated inside `features/<domain>/`; coordinate edits to `App.tsx`, `routeRegistry.ts`, `package*.json`, and `FILE-MANIFEST.json`. |
 | Regression coverage | `frontend/tests/` & `frontend/e2e/` | Preserve all M1 spike (`integration-spike.spec.ts`) and FE-PR04 shell (`application-shell.spec.ts`, `routeRegistryAndGuard.test.ts`, `shellAndComponents.test.tsx`) tests. |
 
@@ -115,7 +115,7 @@ Agent B integrates Release 1 business features (`FE-PR06`–`FE-PR13`) against t
 
 See [PortalPages.tsx](../../frontend/src/features/portal/PortalPages.tsx) for a live consumer pattern:
 1. Registered in `IMPLEMENTED_ROUTES` with explicit `allowReturnTo: true | false`, `requiredCapabilities: [{ service: "prediction", anyOf: ["prediction-discovery"] }]`, and (for any new `:param` segment) a validator in `ROUTE_PARAM_VALIDATORS`.
-2. When `allowReturnTo: true`, mirrored in `ALLOWED_UI_ROUTES` or `ALLOWED_PARAM_UI_ROUTES` in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) and verified by the cross-layer navigation consistency test in `frontend/tests/routeRegistryAndGuard.test.ts` (never auto-authorizing planned routes).
+2. When `allowReturnTo: true`, [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts) automatically derives ReturnTo path eligibility and static `ALLOWED_UI_ROUTES` membership from [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) (never auto-authorizing planned routes), verified by `frontend/tests/routeRegistryAndGuard.test.ts` and `frontend/tests/navigationBoundaries.test.ts`.
 3. Uses `buildProtectedQueryKeyFromPrincipal(...)`, `executeReadWithRetry(...)`, and `interpretGatewayCursorPage(...)` from FE-PR02.
 4. Renders `PageHeader`, `LoadingState`, `ErrorState`, `ResourceTable`, `StatusIndicator`, `FieldPrimitive`, and `AppLink` from `shared/ui` and `app/router`.
 

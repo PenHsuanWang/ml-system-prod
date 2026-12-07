@@ -10,7 +10,13 @@
  *   without introducing a second retry owner or custom scheduler library.
  */
 
-import { QueryObserver, useQueryClient, type QueryClient, type QueryObserverResult } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryObserver,
+  useQueryClient,
+  type QueryClient,
+  type QueryObserverResult,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ServiceKey } from "../../api/config";
@@ -54,7 +60,30 @@ export interface UseBoundedJobObservationOptions<TDetail> {
   readonly pollIntervalMs?: number | undefined;
   readonly observationBudgetMs?: number | undefined;
   readonly autoStart?: boolean | undefined;
+  /**
+   * When `autoStart` is `false`, set `loadInitial: true` to perform a single authoritative
+   * status read when the context becomes active without starting automatic polling.
+   * Defaults to `false`.
+   */
+  readonly loadInitial?: boolean | undefined;
 }
+
+export type BoundedObservationRefreshResult<TDetail> =
+  | {
+      readonly status: "ok";
+      readonly detail: TDetail;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly status: "error";
+      readonly failure: ApiFailure;
+    }
+  | {
+      readonly status: "cancelled";
+    }
+  | {
+      readonly status: "context_lost";
+    };
 
 export interface BoundedJobObservationSnapshot<TDetail> {
   readonly detail: TDetail | null;
@@ -74,6 +103,11 @@ export interface BoundedJobObservationState<TDetail>
   extends BoundedJobObservationSnapshot<TDetail> {
   readonly stop: () => void;
   readonly resume: () => void;
+  /**
+   * Execute a single awaitable authoritative status read for the current context without
+   * starting automatic polling or resetting the observation budget.
+   */
+  readonly refresh: () => Promise<BoundedObservationRefreshResult<TDetail>>;
 }
 
 function buildContextKey<TDetail>(options: UseBoundedJobObservationOptions<TDetail>): string | null {
@@ -125,6 +159,7 @@ export class BoundedJobObservationController<TDetail> {
     ObservationQueryKey
   >;
   #unsubscribeObserver: (() => void) | null = null;
+  #unsubscribeFocus: (() => void) | null = null;
   readonly #listeners = new Set<() => void>();
 
   #contextKey: string | null;
@@ -133,15 +168,28 @@ export class BoundedJobObservationController<TDetail> {
   #mounted = false;
 
   #observing: boolean;
+  #initialLoadPending: boolean;
   #observationStartedAt: number;
   #stopReason: ObservationStopReason | null = null;
+  #suppressPreStopError = false;
   #timeline: readonly ObservationTimelineEntry[] = [];
   #lastObservedIso: string | null = null;
   #statusUrl: string | undefined = undefined;
   #latchedAuthFailure: ApiFailure | null = null;
   #awaitingAuthorizedRecovery = false;
   #lastProcessedDataUpdatedAt = 0;
+  #readRunSeq = 0;
+  #completedReadSeq = 0;
+  #lastProcessedReadSeq = 0;
+  #lastErrorRunSeq = 0;
+  #lastReadError: unknown = null;
+  #refreshSeq = 0;
+  #activeRefreshId: number | null = null;
+  #cancellingForRefreshCount = 0;
+  #stopSeq = 0;
   #budgetTimer: ReturnType<typeof setTimeout> | null = null;
+  #pollTimer: ReturnType<typeof setTimeout> | null = null;
+  #deferredPollWhileHidden = false;
 
   #snapshot: BoundedJobObservationSnapshot<TDetail>;
 
@@ -152,6 +200,9 @@ export class BoundedJobObservationController<TDetail> {
     this.#queryKey = buildQueryKey(options);
     const autoStart = options.autoStart ?? true;
     this.#observing = Boolean(autoStart && this.#contextKey !== null);
+    this.#initialLoadPending = Boolean(
+      !autoStart && (options.loadInitial ?? false) && this.#contextKey !== null,
+    );
     this.#observationStartedAt = Date.now();
     this.#observer = new QueryObserver(queryClient, this.#buildObserverOptions());
     this.#snapshot = this.#computeSnapshot(this.#observer.getCurrentResult());
@@ -181,6 +232,48 @@ export class BoundedJobObservationController<TDetail> {
     }
   }
 
+  #clearPollTimer(): void {
+    if (this.#pollTimer !== null) {
+      clearTimeout(this.#pollTimer);
+      this.#pollTimer = null;
+    }
+    this.#deferredPollWhileHidden = false;
+  }
+
+  #dispatchScheduledPoll(capturedSeq: number): void {
+    if (
+      !this.#mounted ||
+      !this.#observing ||
+      this.#contextSeq !== capturedSeq ||
+      !this.#isContextActive()
+    ) {
+      return;
+    }
+    if (
+      computeRemainingObservationMs(
+        this.#observationStartedAt,
+        this.#observationBudgetMs(),
+      ) <= 0
+    ) {
+      this.#observing = false;
+      this.#stopReason = "observation_budget_elapsed";
+      this.#suppressPreStopError = true;
+      this.#clearPollTimer();
+      this.#clearBudgetTimer();
+      this.#syncObserverOptions();
+      this.#emit();
+      return;
+    }
+    if (!focusManager.isFocused()) {
+      this.#deferredPollWhileHidden = true;
+      return;
+    }
+    this.#deferredPollWhileHidden = false;
+    if (!this.#observer.getCurrentResult().isFetching) {
+      void this.#observer.refetch({ cancelRefetch: false });
+    }
+  }
+
   #armBudgetTimer(): void {
     this.#clearBudgetTimer();
     if (!this.#mounted || !this.#observing || !this.#isContextActive()) {
@@ -195,9 +288,13 @@ export class BoundedJobObservationController<TDetail> {
       }
       this.#observing = false;
       this.#stopReason = "observation_budget_elapsed";
+      this.#clearPollTimer();
       this.#clearBudgetTimer();
       this.#syncObserverOptions();
-      void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
+      if (this.#activeRefreshId === null) {
+        this.#suppressPreStopError = true;
+        void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
+      }
       this.#emit();
     };
     if (remainingMs <= 0) {
@@ -209,11 +306,11 @@ export class BoundedJobObservationController<TDetail> {
 
   #buildObserverOptions() {
     const queryKey = this.#queryKey;
-    const enabled = this.#mounted && this.#isContextActive() && this.#observing;
+    const enabled =
+      this.#mounted && this.#isContextActive() && (this.#observing || this.#initialLoadPending);
     const capturedContextSeq = this.#contextSeq;
     const targetResourceId = this.#options.resourceId;
-    const { service, policy } = this.#options;
-    const pollIntervalMs = this.#pollIntervalMs();
+    const { service } = this.#options;
     const observationBudgetMs = this.#observationBudgetMs();
 
     return {
@@ -222,81 +319,68 @@ export class BoundedJobObservationController<TDetail> {
       retry: false as const,
       refetchOnWindowFocus: false as const,
       refetchOnReconnect: false as const,
+      refetchInterval: false as const,
       queryFn: async ({ signal }: { readonly signal: AbortSignal }) => {
+        const isExplicitRefresh = this.#activeRefreshId !== null;
+        const isInitialLoad = !this.#observing && !isExplicitRefresh && this.#initialLoadPending;
         if (
           !this.#mounted ||
-          !this.#observing ||
+          (!this.#observing && !isExplicitRefresh && !isInitialLoad) ||
           !targetResourceId ||
           this.#contextSeq !== capturedContextSeq
         ) {
           throw new ObservationStoppedError();
         }
-        const remainingObservationMs = computeRemainingObservationMs(
-          this.#observationStartedAt,
-          observationBudgetMs,
-        );
-        if (remainingObservationMs <= 0) {
-          if (this.#mounted && this.#contextSeq === capturedContextSeq) {
-            this.#observing = false;
-            this.#stopReason = "observation_budget_elapsed";
-            this.#clearBudgetTimer();
-            this.#emit();
+        let maxTotalElapsedMs = 8_000;
+        if (this.#observing && !isExplicitRefresh) {
+          const remainingObservationMs = computeRemainingObservationMs(
+            this.#observationStartedAt,
+            observationBudgetMs,
+          );
+          if (remainingObservationMs <= 0) {
+            if (this.#mounted && this.#contextSeq === capturedContextSeq) {
+              this.#observing = false;
+              this.#stopReason = "observation_budget_elapsed";
+              this.#suppressPreStopError = true;
+              this.#clearBudgetTimer();
+              this.#emit();
+            }
+            throw new ObservationBudgetExceededError(observationBudgetMs);
           }
-          throw new ObservationBudgetExceededError(observationBudgetMs);
+          maxTotalElapsedMs = Math.min(8_000, remainingObservationMs);
         }
 
+        const runId = ++this.#readRunSeq;
         const advertisedStatusUrl = this.#statusUrl;
-        const result = await executeReadWithRetry(
-          (_attempt, ctx) =>
-            this.#options.readStatus({
-              resourceId: targetResourceId,
-              advertisedStatusUrl,
-              signal: ctx.signal,
-              timeoutMs: ctx.remainingMs,
-            }),
-          {
-            service,
-            signal,
-            maxTotalElapsedMs: Math.min(8_000, remainingObservationMs),
-          },
-        );
+        try {
+          const result = await executeReadWithRetry(
+            (_attempt, ctx) =>
+              this.#options.readStatus({
+                resourceId: targetResourceId,
+                advertisedStatusUrl,
+                signal: ctx.signal,
+                timeoutMs: ctx.remainingMs,
+              }),
+            {
+              service,
+              signal,
+              maxTotalElapsedMs,
+            },
+          );
 
-        // Fence late responses after unmount, resource switch, or session rotation.
-        if (!this.#mounted || this.#contextSeq !== capturedContextSeq) {
-          throw new ObservationStoppedError();
+          // Fence late responses after unmount, resource switch, or session rotation.
+          if (!this.#mounted || this.#contextSeq !== capturedContextSeq) {
+            throw new ObservationStoppedError();
+          }
+          this.#completedReadSeq = runId;
+          return result;
+        } catch (error) {
+          if (this.#contextSeq === capturedContextSeq) {
+            this.#lastErrorRunSeq = runId;
+            this.#lastReadError = error;
+          }
+          throw error;
         }
-        return result;
-      },
-      refetchInterval: (q: {
-        readonly state: {
-          readonly data?: BoundedStatusReadResult<TDetail> | undefined;
-          readonly error: Error | null;
-        };
-      }) => {
-        if (!this.#mounted || !this.#observing || !targetResourceId || this.#contextSeq !== capturedContextSeq) {
-          return false as const;
-        }
-        const rawData = q.state.data?.data ?? null;
-        const matchedState =
-          rawData !== null && policy.getResourceId(rawData) === targetResourceId
-            ? policy.getState(rawData)
-            : null;
-        const latestFailure =
-          q.state.error &&
-          !(q.state.error instanceof ObservationBudgetExceededError) &&
-          !(q.state.error instanceof ObservationStoppedError)
-            ? normalizeApiFailure(q.state.error, { service, operationKind: "read" })
-            : null;
-        const decision = evaluateBoundedObservationDecision({
-          policy,
-          observing: this.#observing,
-          sessionActive: this.#options.session.status === "authenticated",
-          latestState: matchedState,
-          latestFailure,
-          elapsedObservationMs: Date.now() - this.#observationStartedAt,
-          options: { intervalMs: pollIntervalMs, maxObservationMs: observationBudgetMs },
-        });
-        return decision.continuePolling ? decision.nextDelayMs : (false as const);
       },
     };
   }
@@ -311,12 +395,7 @@ export class BoundedJobObservationController<TDetail> {
     const isLocalNotice =
       result.error instanceof ObservationBudgetExceededError ||
       result.error instanceof ObservationStoppedError;
-    if (
-      !result.isError ||
-      isLocalNotice ||
-      this.#stopReason === "user_stopped" ||
-      this.#stopReason === "observation_budget_elapsed"
-    ) {
+    if (!result.isError || isLocalNotice || this.#suppressPreStopError) {
       return null;
     }
     return normalizeApiFailure(result.error, {
@@ -339,12 +418,14 @@ export class BoundedJobObservationController<TDetail> {
     if (isAuthorizationOrVisibilityFailure(rawFailure)) {
       this.#latchedAuthFailure = rawFailure;
       this.#awaitingAuthorizedRecovery = false;
+      this.#initialLoadPending = false;
       this.#statusUrl = undefined;
       this.#timeline = [];
       this.#lastObservedIso = null;
       this.#observing = false;
       this.#stopReason =
         rawFailure!.status === 404 ? "not_found" : "auth_or_access_denied";
+      this.#clearPollTimer();
       this.#clearBudgetTimer();
       this.#queryClient.removeQueries({ queryKey: this.#queryKey, exact: true });
       this.#syncObserverOptions();
@@ -359,13 +440,21 @@ export class BoundedJobObservationController<TDetail> {
       candidateDetail !== null &&
       resourceId !== null &&
       policy.getResourceId(candidateDetail) === resourceId &&
-      result.dataUpdatedAt > this.#lastProcessedDataUpdatedAt;
+      (this.#completedReadSeq > this.#lastProcessedReadSeq ||
+        result.dataUpdatedAt > this.#lastProcessedDataUpdatedAt);
 
     if (isFreshUpdate && candidateDetail !== null) {
+      this.#lastProcessedReadSeq = this.#completedReadSeq;
       this.#lastProcessedDataUpdatedAt = result.dataUpdatedAt;
       if (this.#awaitingAuthorizedRecovery || this.#latchedAuthFailure !== null) {
         this.#latchedAuthFailure = null;
         this.#awaitingAuthorizedRecovery = false;
+        if (
+          this.#stopReason === "auth_or_access_denied" ||
+          this.#stopReason === "not_found"
+        ) {
+          this.#stopReason = null;
+        }
       }
       if (policy.getStatusUrl) {
         this.#statusUrl = policy.getStatusUrl(candidateDetail);
@@ -375,46 +464,73 @@ export class BoundedJobObservationController<TDetail> {
       this.#timeline = appendObservationTimeline(this.#timeline, candidateDetail, policy, nowIso);
 
       const stateKind = classifyObservationState(policy, policy.getState(candidateDetail));
-      if (stateKind === "terminal") {
+      if (stateKind === "terminal" && this.#observing) {
         this.#observing = false;
         this.#stopReason = "terminal_state";
+        this.#clearPollTimer();
         this.#clearBudgetTimer();
         this.#syncObserverOptions();
       } else if (stateKind === "unknown" && policy.stopOnUnknownState) {
         this.#observing = false;
         this.#stopReason = "unknown_state";
+        this.#clearPollTimer();
         this.#clearBudgetTimer();
         this.#syncObserverOptions();
       }
     }
 
-    // 3. Re-evaluate stop conditions (e.g. Retry-After >= remaining budget or session ended).
+    // Complete one-shot initial load once its fetch settles so automatic polling does not start.
+    if (
+      this.#initialLoadPending &&
+      !result.isFetching &&
+      (!result.isPending || result.isError)
+    ) {
+      this.#initialLoadPending = false;
+      this.#syncObserverOptions();
+    }
+
+    // 3. Re-evaluate stop conditions and schedule strictly non-overlapping next poll after settlement.
     if (this.#observing) {
-      const latestState =
-        candidateDetail && resourceId && policy.getResourceId(candidateDetail) === resourceId
-          ? policy.getState(candidateDetail)
-          : null;
-      const decision = evaluateBoundedObservationDecision({
-        policy,
-        observing: this.#observing,
-        sessionActive: this.#options.session.status === "authenticated",
-        latestState,
-        latestFailure: rawFailure,
-        elapsedObservationMs: Date.now() - this.#observationStartedAt,
-        options: {
-          intervalMs: this.#pollIntervalMs(),
-          maxObservationMs: this.#observationBudgetMs(),
-        },
-      });
-      if (!decision.continuePolling && decision.reason !== "user_stopped") {
-        this.#observing = false;
-        this.#stopReason = decision.reason;
-        this.#clearBudgetTimer();
-        if (decision.reason === "observation_budget_elapsed") {
-          void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
+      if (result.isFetching || this.#cancellingForRefreshCount > 0) {
+        this.#clearPollTimer();
+      } else {
+        const latestState =
+          candidateDetail && resourceId && policy.getResourceId(candidateDetail) === resourceId
+            ? policy.getState(candidateDetail)
+            : null;
+        const decision = evaluateBoundedObservationDecision({
+          policy,
+          observing: this.#observing,
+          sessionActive: this.#options.session.status === "authenticated",
+          latestState,
+          latestFailure: rawFailure,
+          elapsedObservationMs: Date.now() - this.#observationStartedAt,
+          options: {
+            intervalMs: this.#pollIntervalMs(),
+            maxObservationMs: this.#observationBudgetMs(),
+          },
+        });
+        if (!decision.continuePolling && decision.reason !== "user_stopped") {
+          this.#observing = false;
+          this.#stopReason = decision.reason;
+          this.#clearPollTimer();
+          this.#clearBudgetTimer();
+          if (decision.reason === "observation_budget_elapsed") {
+            this.#suppressPreStopError = true;
+            void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
+          }
+          this.#syncObserverOptions();
+        } else if (decision.continuePolling) {
+          this.#clearPollTimer();
+          const capturedSeq = this.#contextSeq;
+          this.#pollTimer = setTimeout(() => {
+            this.#pollTimer = null;
+            this.#dispatchScheduledPoll(capturedSeq);
+          }, decision.nextDelayMs);
         }
-        this.#syncObserverOptions();
       }
+    } else {
+      this.#clearPollTimer();
     }
 
     this.#emit(result);
@@ -446,7 +562,7 @@ export class BoundedJobObservationController<TDetail> {
       detail: visibleDetail,
       requestId: visibleDetail !== null ? (result.data?.requestId ?? null) : null,
       failure: visibility.visibleFailure,
-      isPending: result.isPending,
+      isPending: result.isPending && effectiveFailure === null && !suppress,
       isFetching: result.isFetching,
       observing: this.#observing,
       stopReason: this.#stopReason,
@@ -505,6 +621,7 @@ export class BoundedJobObservationController<TDetail> {
 
     if (contextChanged) {
       this.#contextSeq += 1;
+      this.#clearPollTimer();
       this.#clearBudgetTimer();
       void prevQueryClient.cancelQueries({ queryKey: prevQueryKey, exact: true });
 
@@ -515,11 +632,20 @@ export class BoundedJobObservationController<TDetail> {
       this.#timeline = [];
       this.#lastObservedIso = null;
       this.#stopReason = null;
+      this.#suppressPreStopError = false;
       this.#latchedAuthFailure = null;
       this.#awaitingAuthorizedRecovery = false;
       this.#lastProcessedDataUpdatedAt = 0;
+      this.#completedReadSeq = 0;
+      this.#lastProcessedReadSeq = 0;
+      this.#lastErrorRunSeq = 0;
+      this.#lastReadError = null;
+      this.#activeRefreshId = null;
       const autoStart = nextOptions.autoStart ?? true;
       this.#observing = Boolean(autoStart && nextContextKey !== null);
+      this.#initialLoadPending = Boolean(
+        !autoStart && (nextOptions.loadInitial ?? false) && nextContextKey !== null,
+      );
       this.#observationStartedAt = Date.now();
 
       if (clientChanged) {
@@ -558,6 +684,11 @@ export class BoundedJobObservationController<TDetail> {
     this.#unsubscribeObserver = this.#observer.subscribe((res) =>
       this.#handleObserverResult(res),
     );
+    this.#unsubscribeFocus = focusManager.subscribe((isFocused) => {
+      if (isFocused && this.#deferredPollWhileHidden) {
+        this.#dispatchScheduledPoll(this.#contextSeq);
+      }
+    });
     this.#syncObserverOptions();
     this.#armBudgetTimer();
     const initialResult = this.#observer.getCurrentResult();
@@ -575,17 +706,25 @@ export class BoundedJobObservationController<TDetail> {
     }
     this.#mounted = false;
     this.#contextSeq += 1;
+    this.#activeRefreshId = null;
+    this.#clearPollTimer();
     this.#clearBudgetTimer();
     this.#unsubscribeObserver?.();
     this.#unsubscribeObserver = null;
+    this.#unsubscribeFocus?.();
+    this.#unsubscribeFocus = null;
     void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
     this.#syncObserverOptions();
   }
 
   /** Stop local polling and abort in-flight status GET without calling backend `/cancel`. */
   stop = (): void => {
+    this.#stopSeq += 1;
     this.#observing = false;
+    this.#initialLoadPending = false;
     this.#stopReason = "user_stopped";
+    this.#suppressPreStopError = true;
+    this.#clearPollTimer();
     this.#clearBudgetTimer();
     this.#syncObserverOptions();
     void this.#queryClient.cancelQueries({ queryKey: this.#queryKey, exact: true });
@@ -604,7 +743,10 @@ export class BoundedJobObservationController<TDetail> {
     const hadAuthFailure = this.#latchedAuthFailure !== null;
     this.#observationStartedAt = Date.now();
     this.#observing = true;
+    this.#initialLoadPending = false;
     this.#stopReason = null;
+    this.#suppressPreStopError = false;
+    this.#clearPollTimer();
     // Keep latchedAuthFailure & suppressProtectedState active until a new authorized read succeeds!
     this.#awaitingAuthorizedRecovery = hadAuthFailure;
     this.#syncObserverOptions();
@@ -612,6 +754,139 @@ export class BoundedJobObservationController<TDetail> {
     this.#emit();
     if (!this.#observer.getCurrentResult().isFetching) {
       void this.#observer.refetch({ cancelRefetch: false });
+    }
+  };
+
+  /**
+   * Perform a single awaitable authoritative status read for the current context.
+   *
+   * - Works when automatic observation is stopped without implicitly restarting polling or
+   *   resetting the observation budget.
+   * - Supersedes any pre-existing in-flight status read (`cancelRefetch: true`) so post-admission
+   *   readback cannot be satisfied by joining an older pre-admission GET and overlapping
+   *   independent status reads are prevented.
+   * - Never treats stale cached data as a fresh read and never clears authorization-loss state
+   *   until a fresh authorized, identity-matching response succeeds.
+   */
+  refresh = async (): Promise<BoundedObservationRefreshResult<TDetail>> => {
+    if (!this.#mounted || !this.#isContextActive()) {
+      return { status: "context_lost" };
+    }
+
+    const capturedContextSeq = this.#contextSeq;
+    const capturedStopSeq = this.#stopSeq;
+    const targetResourceId = this.#options.resourceId;
+    const myRefreshId = ++this.#refreshSeq;
+
+    this.#activeRefreshId = myRefreshId;
+    this.#initialLoadPending = false;
+    this.#suppressPreStopError = false;
+    this.#clearPollTimer();
+    if (this.#latchedAuthFailure !== null) {
+      this.#awaitingAuthorizedRecovery = true;
+      this.#emit();
+    }
+
+    try {
+      // In `@tanstack/query-core@5.108.4`, `observer.refetch({ cancelRefetch: true })` only cancels
+      // an in-flight fetch when `state.data !== undefined`. Explicitly cancel any active fetch on
+      // this exact query key first so cold-cache initial reads, post-eviction recovery reads, and
+      // concurrent refresh calls are always superseded by a genuinely new authoritative read.
+      if (this.#observer.getCurrentResult().isFetching) {
+        this.#cancellingForRefreshCount += 1;
+        try {
+          await this.#queryClient.cancelQueries(
+            { queryKey: this.#queryKey, exact: true },
+            { silent: true },
+          );
+        } finally {
+          this.#cancellingForRefreshCount -= 1;
+        }
+
+        if (
+          !this.#mounted ||
+          this.#contextSeq !== capturedContextSeq ||
+          !this.#isContextActive()
+        ) {
+          return { status: "context_lost" };
+        }
+
+        if (
+          this.#stopSeq !== capturedStopSeq ||
+          this.#activeRefreshId !== myRefreshId
+        ) {
+          return { status: "cancelled" };
+        }
+      }
+
+      const runSeqBeforeRefresh = this.#readRunSeq;
+      const res = await this.#observer.refetch({ cancelRefetch: true });
+
+      if (
+        !this.#mounted ||
+        this.#contextSeq !== capturedContextSeq ||
+        !this.#isContextActive()
+      ) {
+        return { status: "context_lost" };
+      }
+
+      if (
+        this.#stopSeq !== capturedStopSeq ||
+        this.#activeRefreshId !== myRefreshId ||
+        res.error instanceof ObservationStoppedError ||
+        res.error instanceof ObservationBudgetExceededError
+      ) {
+        return { status: "cancelled" };
+      }
+
+      const freshError =
+        res.isError || res.error
+          ? res.error
+          : this.#lastErrorRunSeq > runSeqBeforeRefresh
+            ? this.#lastReadError
+            : null;
+      if (freshError !== null) {
+        if (
+          freshError instanceof ObservationStoppedError ||
+          freshError instanceof ObservationBudgetExceededError
+        ) {
+          return { status: "cancelled" };
+        }
+        const failure = normalizeApiFailure(freshError, {
+          service: this.#options.service,
+          operationKind: "read",
+        });
+        if (failure.causeKind === "aborted") {
+          return { status: "cancelled" };
+        }
+        return { status: "error", failure };
+      }
+
+      if (
+        this.#completedReadSeq <= runSeqBeforeRefresh ||
+        !res.data ||
+        targetResourceId === null
+      ) {
+        return { status: "cancelled" };
+      }
+
+      if (this.#options.policy.getResourceId(res.data.data) !== targetResourceId) {
+        const failure = normalizeApiFailure(
+          new Error(`Status response resource identity mismatch (expected ${targetResourceId}).`),
+          { service: this.#options.service, operationKind: "read" },
+        );
+        return { status: "error", failure };
+      }
+
+      return {
+        status: "ok",
+        detail: res.data.data,
+        requestId: res.data.requestId,
+      };
+    } finally {
+      if (this.#activeRefreshId === myRefreshId) {
+        this.#activeRefreshId = null;
+      }
     }
   };
 }
@@ -642,7 +917,7 @@ export function useBoundedJobObservation<TDetail>(
         detail: null,
         requestId: null,
         failure: null,
-        isPending: nextContextActive && (options.autoStart ?? true),
+        isPending: nextContextActive && ((options.autoStart ?? true) || (options.loadInitial ?? false)),
         isFetching: false,
         observing: Boolean((options.autoStart ?? true) && nextContextActive),
         stopReason: null,
@@ -666,10 +941,12 @@ export function useBoundedJobObservation<TDetail>(
 
   const stop = useCallback(() => controller.stop(), [controller]);
   const resume = useCallback(() => controller.resume(), [controller]);
+  const refresh = useCallback(() => controller.refresh(), [controller]);
 
   return {
     ...snapshot,
     stop,
     resume,
+    refresh,
   };
 }

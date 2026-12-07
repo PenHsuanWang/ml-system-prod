@@ -1,25 +1,27 @@
 /**
- * FE07-T05, FE07-T06 & FE07-T07 Publication Gate: Ingestion Job Detail (`/studio/ingestion/jobs/:jobId`).
+ * FE07-T05, FE07-T06 & FE07-T07 Publication Gate: Ingestion Job Detail (`/studio/ingestion/jobs/:jobId`),
+ * consolidated onto shared bounded observation (`useBoundedJobObservation` + `INGESTION_JOB_OBSERVATION_POLICY`)
+ * and shared cancellation lock (`InFlightMutationGuard`) in AH-PR03.
  *
  * Implements:
  * - Authoritative readback (`GET /mgmt/api/v1/ingestion/jobs/{jobId}`) via trusted status_url.
- * - Explicit Start/Stop bounded non-overlapping job observation (`evaluateIngestionPollDecision`,
- *   hard budget timeout, automatic stop on terminal state / logout / jobId change / unmount / 401/403/404).
- *   Stopping UI observation NEVER calls `/cancel`.
+ * - Initial status retrieval with `autoObserve = false`, plus explicit Start/Stop/Resume bounded
+ *   non-overlapping job observation and awaitable one-shot `refresh()` owned by
+ *   `BoundedJobObservationController`. Stopping UI observation NEVER calls `/cancel`.
  * - Authorized cancellation (`POST /mgmt/api/v1/ingestion/jobs/{jobId}/cancel`) gated by
- *   `canRequestIngestionCancel(session)` + `<ConfirmDialog>`, with mandatory authoritative status
- *   readback after HTTP 202 and mandatory status reread before retry after 409 / ambiguous failure.
+ *   `canRequestIngestionCancel(session)` + `<ConfirmDialog>`, with `InFlightMutationGuard` locking,
+ *   mandatory authoritative status readback (`observation.refresh()`) after HTTP 202, and mandatory
+ *   status reread before retry after readback failure, 409, or ambiguous failure.
  * - Publication Gate: preallocated `snapshot_id` is explicitly marked unpublished before `PUBLISHED`;
- *   only after `PUBLISHED` does the page fetch `GET /mgmt/api/v1/ingestion/jobs/{jobId}/result`
- *   (handling `409 STALE_REVISION` truthfully without fabricating a snapshot) and expose the
- *   published snapshot link + Dataset Workspace handoff reference.
- * - Scoped cache cleanup on confirmed 403/404 without disturbing unrelated session queries.
+ *   only after authoritative `PUBLISHED` (without status authorization/visibility suppression) does
+ *   the page fetch `GET /mgmt/api/v1/ingestion/jobs/{jobId}/result` (handling `409 STALE_REVISION`
+ *   truthfully without fabricating a snapshot) and expose the published snapshot link + handoff.
+ * - Scoped cache cleanup on confirmed 401/403/404 without disturbing unrelated session queries.
  */
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type {
   IngestionJobMetadataResponse,
   RawSnapshotMetadataResponse,
@@ -28,16 +30,19 @@ import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
 import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
-import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
-import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
+import { InFlightMutationGuard } from "../../shared/mutation/mutationSafety";
 import {
-  computeRemainingObservationMs,
-  DEFAULT_JOB_OBSERVATION_BUDGET_MS,
-  DEFAULT_JOB_POLL_INTERVAL_MS,
-  ObservationBudgetExceededError,
-  ObservationStoppedError,
-  type PollingPolicyOptions,
-} from "../../shared/training/jobPolling";
+  DEFAULT_OBSERVATION_BUDGET_MS,
+  DEFAULT_OBSERVATION_POLL_INTERVAL_MS,
+  INGESTION_JOB_OBSERVATION_POLICY,
+} from "../../shared/observation/jobObservation";
+import { useBoundedJobObservation } from "../../shared/observation/useBoundedJobObservation";
+import {
+  buildScopedProtectedQueryKey,
+  PROTECTED_RESOURCE_SCOPES,
+} from "../../shared/query/queryConventions";
+import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
+import type { PollingPolicyOptions } from "../../shared/training/jobPolling";
 import {
   Button,
   ConfirmDialog,
@@ -57,7 +62,6 @@ import {
 } from "../snapshots/snapshotHandoff";
 import {
   canRequestIngestionCancel,
-  evaluateIngestionPollDecision,
   formatByteCount,
   formatLocalTimestamp,
   formatUtcTimestamp,
@@ -76,12 +80,6 @@ export interface IngestionJobDetailProps {
   readonly autoObserve?: boolean;
 }
 
-interface JobQueryData {
-  readonly job: IngestionJobMetadataResponse;
-  readonly requestId: string | null;
-  readonly observedAtMs: number;
-}
-
 interface ResultQueryData {
   readonly snapshot: RawSnapshotMetadataResponse;
   readonly requestId: string | null;
@@ -89,14 +87,11 @@ interface ResultQueryData {
 
 export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const { runtime, session, jobId, pollOptions, autoObserve = false } = props;
-  const queryClient = useQueryClient();
   const principal = session.principal;
 
-  const intervalMs = pollOptions?.intervalMs ?? DEFAULT_JOB_POLL_INTERVAL_MS;
-  const maxObservationMs = pollOptions?.maxObservationMs ?? DEFAULT_JOB_OBSERVATION_BUDGET_MS;
+  const intervalMs = pollOptions?.intervalMs ?? DEFAULT_OBSERVATION_POLL_INTERVAL_MS;
+  const maxObservationMs = pollOptions?.maxObservationMs ?? DEFAULT_OBSERVATION_BUDGET_MS;
 
-  const [observing, setObserving] = useState<boolean>(autoObserve);
-  const [stopReason, setStopReason] = useState<string | null>(null);
   const [cancelDialogOpen, setCancelDialogOpen] = useState<boolean>(false);
   const [cancelBusy, setCancelBusy] = useState<boolean>(false);
   const [cancelNotice, setCancelNotice] = useState<{
@@ -109,55 +104,21 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const [copiedHandoff, setCopiedHandoff] = useState<boolean>(false);
 
   const mountedRef = useRef<boolean>(true);
-  const observingRef = useRef<boolean>(autoObserve);
-  const observationStartedAtRef = useRef<number>(Date.now());
-  const advertisedStatusUrlRef = useRef<string | undefined>(undefined);
-  const nextCancelIdRef = useRef<number>(0);
-  const activeCancelIdRef = useRef<number | null>(null);
+  const cancelGuardRef = useRef<InFlightMutationGuard>(new InFlightMutationGuard());
   const cancelAbortRef = useRef<AbortController | null>(null);
   const epochRef = useRef<number>(session.epoch);
   const jobIdRef = useRef<string>(jobId);
   epochRef.current = session.epoch;
   jobIdRef.current = jobId;
 
-  const jobQueryKey = useMemo(
-    () =>
-      principal
-        ? buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            session.epoch,
-            principal,
-            "management",
-            "ingestion-job-detail",
-            [jobId],
-          )
-        : (["anonymous", "ingestion-job-detail", jobId] as const),
-    [principal, session.epoch, jobId],
-  );
-
   const resultQueryKey = useMemo(
     () =>
-      principal
-        ? buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            session.epoch,
-            principal,
-            "management",
-            "ingestion-job-result",
-            [jobId],
-          )
-        : (["anonymous", "ingestion-job-result", jobId] as const),
-    [principal, session.epoch, jobId],
-  );
-
-  const stopObservation = useCallback(
-    (reason: string) => {
-      observingRef.current = false;
-      setObserving(false);
-      setStopReason(reason);
-      void queryClient.cancelQueries({ queryKey: jobQueryKey, exact: true });
-    },
-    [queryClient, jobQueryKey],
+      buildScopedProtectedQueryKey(session, {
+        service: "management",
+        resource: "ingestion-job-result",
+        qualifiers: [jobId],
+      }),
+    [session, jobId],
   );
 
   // Track mount status across React <StrictMode> replay.
@@ -165,196 +126,98 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      observingRef.current = false;
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
-      activeCancelIdRef.current = null;
+      cancelGuardRef.current.resetOnSessionEnd();
     };
   }, []);
 
-  // Reset state and cancel in-flight mutations on jobId or session change.
+  // Reset local cancellation/handoff state and cancel in-flight cancellation on jobId or session change.
   useEffect(() => {
     cancelAbortRef.current?.abort();
     cancelAbortRef.current = null;
-    activeCancelIdRef.current = null;
-    advertisedStatusUrlRef.current = undefined;
-    observingRef.current = autoObserve;
-    observationStartedAtRef.current = Date.now();
-    setObserving(autoObserve);
-    setStopReason(null);
+    cancelGuardRef.current.resetOnSessionEnd();
     setCancelDialogOpen(false);
     setCancelBusy(false);
     setCancelNotice(null);
     setCancelNeedsReread(false);
     setCopiedHandoff(false);
     return () => {
-      observingRef.current = false;
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
-      activeCancelIdRef.current = null;
+      cancelGuardRef.current.resetOnSessionEnd();
     };
   }, [jobId, session.epoch, principal?.tenant_id, principal?.user_id, autoObserve]);
 
-  // Hard local observation budget timer.
-  useEffect(() => {
-    if (!observing || session.status !== "authenticated") {
-      return;
-    }
-    const remainingMs = computeRemainingObservationMs(
-      observationStartedAtRef.current,
-      maxObservationMs,
-    );
-    if (remainingMs <= 0) {
-      stopObservation("observation_budget_elapsed");
-      return;
-    }
-    const timer = setTimeout(() => {
-      stopObservation("observation_budget_elapsed");
-    }, remainingMs);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [observing, session.status, maxObservationMs, stopObservation]);
+  // Query 1: Authoritative ingestion job status via shared bounded observation controller.
+  const readStatus = useCallback(
+    ({
+      resourceId,
+      advertisedStatusUrl,
+      signal,
+      timeoutMs,
+    }: {
+      readonly resourceId: string;
+      readonly advertisedStatusUrl?: string | undefined;
+      readonly signal: AbortSignal;
+      readonly timeoutMs: number;
+    }) =>
+      runtime.managementClient.getIngestionJob(resourceId, {
+        ...(advertisedStatusUrl !== undefined ? { advertisedUrl: advertisedStatusUrl } : {}),
+        signal,
+        timeoutMs,
+      }),
+    [runtime.managementClient],
+  );
 
-  // Query 1: Authoritative ingestion job status (with optional bounded non-overlapping polling).
-  const jobQuery = useQuery<JobQueryData>({
-    queryKey: jobQueryKey,
-    enabled: session.status === "authenticated" && principal !== null,
-    queryFn: async ({ signal }) => {
-      const targetJobId = jobId;
-      const targetEpoch = session.epoch;
-      let maxTotalElapsedMs = 8_000;
-      if (observingRef.current) {
-        const remaining = computeRemainingObservationMs(
-          observationStartedAtRef.current,
-          maxObservationMs,
-        );
-        if (remaining <= 0) {
-          throw new ObservationBudgetExceededError(maxObservationMs);
-        }
-        maxTotalElapsedMs = Math.min(8_000, remaining);
-      }
-
-      const res = await executeReadWithRetry(
-        (_attempt, ctx) => {
-          if (jobIdRef.current !== targetJobId || epochRef.current !== targetEpoch) {
-            throw new ObservationStoppedError();
-          }
-          return runtime.managementClient.getIngestionJob(targetJobId, {
-            ...(advertisedStatusUrlRef.current !== undefined
-              ? { advertisedUrl: advertisedStatusUrlRef.current }
-              : {}),
-            signal: ctx.signal,
-            timeoutMs: ctx.remainingMs,
-          });
-        },
-        { service: "management", signal, maxTotalElapsedMs },
-      );
-
-      // Reject late response if jobId or session changed while in flight.
-      if (jobIdRef.current !== targetJobId || epochRef.current !== targetEpoch) {
-        throw new ObservationStoppedError();
-      }
-      advertisedStatusUrlRef.current = res.data.status_url;
-      return {
-        job: res.data,
-        requestId: res.requestId,
-        observedAtMs: Date.now(),
-      };
-    },
+  const observation = useBoundedJobObservation<IngestionJobMetadataResponse>({
+    session,
+    service: "management",
+    resourceKey: PROTECTED_RESOURCE_SCOPES.ingestionJobDetail.resource,
+    resourceId: jobId,
+    policy: INGESTION_JOB_OBSERVATION_POLICY,
+    readStatus,
+    pollIntervalMs: intervalMs,
+    observationBudgetMs: maxObservationMs,
+    autoStart: autoObserve,
+    loadInitial: true,
   });
 
-  const jobFailure = useMemo(() => {
-    if (
-      !jobQuery.error ||
-      jobQuery.error instanceof ObservationBudgetExceededError ||
-      jobQuery.error instanceof ObservationStoppedError
-    ) {
-      return null;
-    }
-    return normalizeApiFailure(jobQuery.error, {
-      service: "management",
-      operationKind: "read",
-    });
-  }, [jobQuery.error]);
+  const jobFailure = observation.failure;
+  const currentJob = observation.suppressProtectedState ? null : observation.detail;
+  const observing = observation.observing;
+  const stopReason = observation.stopReason;
 
-  const currentJob = jobFailure?.status === 403 || jobFailure?.status === 404
-    ? null
-    : (jobQuery.data?.job ?? null);
-
-  // Bounded, strictly non-overlapping status polling scheduler driven by evaluateIngestionPollDecision.
-  // Only schedules the next read after the current fetch settles (`!jobQuery.isFetching`) and stops
-  // cleanly on terminal state, auth/404, logout, jobId change, unmount, or budget exhaustion.
+  // Scoped eviction of cached publication result on status-level authorization/visibility loss so
+  // revoked or invisible job access also removes publication result and handoff availability.
   useEffect(() => {
-    if (!observing || session.status !== "authenticated" || !principal) {
-      return;
+    if (
+      observation.suppressProtectedState ||
+      jobFailure?.status === 401 ||
+      jobFailure?.status === 403 ||
+      jobFailure?.status === 404
+    ) {
+      runtime.queryCache.runIfEpochCurrent(session.epoch, (client) => {
+        void client.cancelQueries({ queryKey: resultQueryKey, exact: true });
+        client.removeQueries({ queryKey: resultQueryKey, exact: true });
+      });
     }
-    if (jobQuery.isFetching) {
-      return;
-    }
-    if (jobQuery.error instanceof ObservationBudgetExceededError) {
-      observingRef.current = false;
-      setObserving(false);
-      setStopReason("observation_budget_elapsed");
-      return;
-    }
-    const elapsed = Math.max(0, Date.now() - observationStartedAtRef.current);
-    const decision = evaluateIngestionPollDecision({
-      observing: observingRef.current,
-      sessionActive: session.status === "authenticated",
-      latestState: currentJob?.state ?? null,
-      latestFailure: jobFailure,
-      elapsedObservationMs: elapsed,
-      options: { intervalMs, maxObservationMs },
-    });
-    if (!decision.continuePolling) {
-      observingRef.current = false;
-      setObserving(false);
-      setStopReason(decision.reason);
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (observingRef.current && epochRef.current === session.epoch && jobIdRef.current === jobId) {
-        void jobQuery.refetch();
-      }
-    }, decision.nextDelayMs);
-    return () => {
-      clearTimeout(timer);
-    };
   }, [
-    observing,
-    session.status,
+    observation.suppressProtectedState,
+    jobFailure?.status,
+    runtime.queryCache,
     session.epoch,
-    principal,
-    jobId,
-    jobQuery.isFetching,
-    jobQuery.dataUpdatedAt,
-    jobQuery.errorUpdatedAt,
-    jobQuery.error,
-    currentJob?.state,
-    jobFailure,
-    intervalMs,
-    maxObservationMs,
-    jobQuery.refetch,
+    resultQueryKey,
   ]);
 
-  // Scoped cache cleanup on confirmed 403/404 authorization/visibility loss.
-  useEffect(() => {
-    if (jobFailure?.status === 403 || jobFailure?.status === 404) {
-      void queryClient.cancelQueries({ queryKey: jobQueryKey, exact: true });
-      void queryClient.cancelQueries({ queryKey: resultQueryKey, exact: true });
-      queryClient.removeQueries({ queryKey: resultQueryKey, exact: true });
-      const cached = queryClient.getQueryCache().find({ queryKey: jobQueryKey, exact: true });
-      if (cached && cached.state.data !== undefined) {
-        cached.setState({ data: undefined, dataUpdatedAt: 0 });
-      }
-    }
-  }, [jobFailure?.status, queryClient, jobQueryKey, resultQueryKey]);
-
-  // Query 2: Publication Gate — ONLY fetch `/result` when authoritative state is PUBLISHED.
-  // Validates returned snapshot_id, job_id, source_id, source_version, and SHA-256 digests
-  // against the authoritative observed job (B2-F04).
-  const isPublished = currentJob?.state === "PUBLISHED";
+  // Query 2: Publication Gate — ONLY fetch `/result` when authoritative state is PUBLISHED and
+  // status observation is authorized and not suppressed. Validates returned snapshot_id, job_id,
+  // source_id, source_version, and SHA-256 digests against the authoritative observed job (B2-F04).
+  const isPublished =
+    observation.resultAvailable &&
+    currentJob !== null &&
+    !observation.suppressProtectedState &&
+    jobFailure === null;
   const resultQuery = useQuery<ResultQueryData>({
     queryKey: resultQueryKey,
     enabled:
@@ -394,17 +257,23 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     ? normalizeApiFailure(resultQuery.error, { service: "management", operationKind: "read" })
     : null;
 
-  // Scoped eviction of cached publication result on confirmed 403/404 so revoked result data
+  // Scoped eviction of cached publication result on confirmed 401/403/404 so revoked result data
   // cannot resurface without a fresh authoritative GET /result (B2-F04).
   useEffect(() => {
-    if (resultFailure?.status === 403 || resultFailure?.status === 404) {
-      void queryClient.cancelQueries({ queryKey: resultQueryKey, exact: true });
-      const cached = queryClient.getQueryCache().find({ queryKey: resultQueryKey, exact: true });
-      if (cached && cached.state.data !== undefined) {
-        cached.setState({ data: undefined, dataUpdatedAt: 0 });
-      }
+    if (
+      resultFailure?.status === 401 ||
+      resultFailure?.status === 403 ||
+      resultFailure?.status === 404
+    ) {
+      runtime.queryCache.runIfEpochCurrent(session.epoch, (client) => {
+        void client.cancelQueries({ queryKey: resultQueryKey, exact: true });
+        const cached = client.getQueryCache().find({ queryKey: resultQueryKey, exact: true });
+        if (cached && cached.state.data !== undefined) {
+          cached.setState({ data: undefined, dataUpdatedAt: 0 });
+        }
+      });
     }
-  }, [resultFailure?.status, queryClient, resultQueryKey]);
+  }, [resultFailure?.status, runtime.queryCache, session.epoch, resultQueryKey]);
 
   // Never render or construct handoff from stale/failed result or preallocated snapshot_id.
   const publishedSnapshot =
@@ -420,21 +289,17 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
 
   const handleStartObserving = () => {
     if (!currentJob || isTerminalIngestionJobState(currentJob.state)) return;
-    observationStartedAtRef.current = Date.now();
-    observingRef.current = true;
-    setObserving(true);
-    setStopReason(null);
-    void jobQuery.refetch();
+    observation.resume();
   };
 
   const handleStopObserving = () => {
-    stopObservation("user_stopped");
+    observation.stop();
   };
 
   const handleManualRefresh = async () => {
     const targetJobId = jobId;
     const targetEpoch = session.epoch;
-    const refreshed = await jobQuery.refetch();
+    const refreshed = await observation.refresh();
     if (
       !mountedRef.current ||
       epochRef.current !== targetEpoch ||
@@ -442,9 +307,9 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     ) {
       return;
     }
-    if (!refreshed.isError && !refreshed.error && refreshed.data) {
+    if (refreshed.status === "ok") {
       setCancelNeedsReread(false);
-      if (refreshed.data.job.state === "PUBLISHED") {
+      if (refreshed.detail.state === "PUBLISHED") {
         void resultQuery.refetch();
       }
     }
@@ -458,7 +323,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const handleConfirmCancel = async () => {
     // Re-verify current permission, non-terminal state, and exclusive lock at confirmation time (B2-F03).
     if (
-      activeCancelIdRef.current !== null ||
+      cancelGuardRef.current.isLocked ||
       !canRequestIngestionCancel(session) ||
       !currentJob ||
       isTerminalIngestionJobState(currentJob.state)
@@ -466,9 +331,10 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       return;
     }
 
-    const cancelId = nextCancelIdRef.current + 1;
-    nextCancelIdRef.current = cancelId;
-    activeCancelIdRef.current = cancelId;
+    const cancelToken = cancelGuardRef.current.tryAcquire();
+    if (cancelToken === null) {
+      return;
+    }
 
     const targetJobId = jobId;
     const targetEpoch = session.epoch;
@@ -479,7 +345,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
 
     const isCancelOwned = () =>
       mountedRef.current &&
-      activeCancelIdRef.current === cancelId &&
+      cancelGuardRef.current.activeToken === cancelToken &&
       epochRef.current === targetEpoch &&
       jobIdRef.current === targetJobId &&
       !controller.signal.aborted;
@@ -493,20 +359,28 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       }
       setCancelDialogOpen(false);
 
-      // Immediately reread authoritative job status after HTTP 202 acceptance.
-      const reread = await jobQuery.refetch();
+      // Immediately reread authoritative job status after HTTP 202 acceptance via shared refresh(),
+      // superseding any older pre-admission status read.
+      const reread = await observation.refresh();
       // Recheck ownership AFTER awaiting status readback (job switch or logout may have occurred).
       if (!isCancelOwned()) {
         return;
       }
 
-      // Explicitly inspect refetch outcome; NEVER use stale cached data or mutation response to
+      if (reread.status === "context_lost") {
+        return;
+      }
+
+      // Explicitly inspect refresh outcome; NEVER use stale cached data or mutation response to
       // claim an authoritative readback succeeded (B2-F03).
-      if (reread.isError || reread.error || !reread.data) {
-        const readbackFailure = normalizeApiFailure(
-          reread.error ?? new Error("Authoritative status readback did not return job data"),
-          { service: "management", operationKind: "read" },
-        );
+      if (reread.status !== "ok") {
+        const readbackFailure =
+          reread.status === "error"
+            ? reread.failure
+            : normalizeApiFailure(
+                new Error("Authoritative status readback was cancelled before returning job data"),
+                { service: "management", operationKind: "read" },
+              );
         setCancelNeedsReread(true);
         setCancelNotice({
           kind: "readback_failed",
@@ -517,14 +391,14 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         return;
       }
 
-      const observedState = reread.data.job.state;
+      const observedState = reread.detail.state;
       setCancelNeedsReread(false);
       setCancelNotice({
         kind: "accepted",
         message:
           observedState === "CANCELLED"
             ? "Cancellation accepted (HTTP 202) and authoritative status readback confirmed state CANCELLED."
-            : `Cancellation request accepted (HTTP 202). Authoritative status readback reports state ${observedState} (cancel_requested=${String(reread.data.job.cancel_requested)}). Remote worker stop is not confirmed until state reaches CANCELLED.`,
+            : `Cancellation request accepted (HTTP 202). Authoritative status readback reports state ${observedState} (cancel_requested=${String(reread.detail.cancel_requested)}). Remote worker stop is not confirmed until state reaches CANCELLED.`,
         requestId: response.requestId,
       });
     } catch (error) {
@@ -558,11 +432,10 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       }
     } finally {
       // Strictly fenced lock release: an older aborted/stale cancellation can NEVER unlock a newer one.
-      if (activeCancelIdRef.current === cancelId) {
+      if (cancelGuardRef.current.release(cancelToken)) {
         if (cancelAbortRef.current === controller) {
           cancelAbortRef.current = null;
         }
-        activeCancelIdRef.current = null;
         if (mountedRef.current) {
           setCancelBusy(false);
         }
@@ -602,7 +475,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         }
       />
 
-      {jobQuery.isPending ? (
+      {observation.isPending && !jobFailure ? (
         <LoadingState message={`Loading ingestion job ${jobId}...`} testId="job-detail-loading" />
       ) : jobFailure ? (
         jobFailure.status === 403 ? (
@@ -688,7 +561,9 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                       ? " (UI observation stopped locally; backend ingestion job was NOT cancelled)."
                       : stopReason === "observation_budget_elapsed"
                         ? " (local observation budget elapsed; backend ingestion job was NOT cancelled)."
-                        : "."}
+                        : stopReason === "unknown_state"
+                          ? " (unrecognized backend ingestion state; polling stopped fail-closed)."
+                          : "."}
                   </div>
                 )}
               </div>
@@ -765,8 +640,8 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
               { label: "Trusted Result URL", value: <code>{currentJob.result_url}</code> },
               {
                 label: "Last Observed At",
-                value: jobQuery.data?.observedAtMs ? (
-                  <code>{new Date(jobQuery.data.observedAtMs).toISOString()}</code>
+                value: observation.lastObservedIso ? (
+                  <code>{observation.lastObservedIso}</code>
                 ) : (
                   <span className="ml-muted">unknown</span>
                 ),
@@ -814,7 +689,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
             testId="job-detail-layout"
           >
             <DiagnosticReference
-              requestId={jobQuery.data?.requestId}
+              requestId={observation.requestId}
               status={200}
               service="management"
             />

@@ -1,6 +1,7 @@
 /**
  * FE07-T04: Explicit Ingestion Job Submission Form with session-scoped durable recovery lifecycle
- * (hardened for B2-F01, B2-F04, R01-A & R01-B).
+ * (hardened for B2-F01, B2-F04, R01-A & R01-B; consolidated onto shared mutation lock and scoped
+ * cache invalidation primitives in AH-PR03).
  *
  * Enforces:
  * - Narrowing-only optional extraction limits (`max_bytes`, `max_records`, `timeout_seconds`)
@@ -11,16 +12,16 @@
  * - Preserves intentional request identity BEFORE dispatch in the volatile session-scoped
  *   `IngestionRecoveryStore` (R01-B) so Clear Selection, pagination, source switches, and full
  *   route navigation away & back NEVER silently discard an in-flight or ambiguous admission.
- * - Monotonic per-mutation ownership token (`activeMutationIdRef`): only the currently owned
- *   request may update completion state or release the submission lock (`finally` fenced).
+ * - Shared synchronous double-submit lock (`InFlightMutationGuard`): only the currently owned
+ *   request token may update completion state or release the submission lock (`finally` fenced).
+ * - Session-epoch-fenced cache invalidation (`invalidateProtectedScopes` with
+ *   `PROTECTED_RESOURCE_SCOPES.ingestionJobs`) isolated from HTTP 202 admission classification.
  * - Strict session/tenant/principal isolation via `SessionManager` lifecycle hooks (zero browser
  *   storage persistence).
  */
 
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type {
   AvailableSourceItem,
   IngestionJobMetadataResponse,
@@ -29,6 +30,11 @@ import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
 import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
+import { InFlightMutationGuard } from "../../shared/mutation/mutationSafety";
+import {
+  invalidateProtectedScopes,
+  PROTECTED_RESOURCE_SCOPES,
+} from "../../shared/query/queryConventions";
 import {
   createIdempotentSubmissionIntent,
   evaluateIdempotentReplay,
@@ -96,7 +102,6 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     onJobAdmitted,
     onAuthorizationDenied,
   } = props;
-  const queryClient = useQueryClient();
   const principal = session.principal;
 
   const sourceKey = makeSourceKey(source);
@@ -139,9 +144,8 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   const [submitAuthDenied, setSubmitAuthDenied] = useState<ApiFailure | null>(null);
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
 
-  // Per-mutation ownership refs (B2-F01 / R01-A / R01-B).
-  const nextMutationIdRef = useRef<number>(0);
-  const activeMutationIdRef = useRef<number | null>(null);
+  // Per-mutation ownership refs (B2-F01 / R01-A / R01-B), reusing shared InFlightMutationGuard.
+  const mutationGuardRef = useRef<InFlightMutationGuard>(new InFlightMutationGuard());
   const activeRecordIdRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
@@ -168,7 +172,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       const interruptedRecordId = activeRecordIdRef.current;
       abortRef.current?.abort();
       abortRef.current = null;
-      activeMutationIdRef.current = null;
+      mutationGuardRef.current.resetOnSessionEnd();
       activeRecordIdRef.current = null;
       if (interruptedRecordId !== null) {
         recoveryStoreRef.current.markAmbiguous(
@@ -190,7 +194,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     prevSourceKeyRef.current = sourceKey;
     abortRef.current?.abort();
     abortRef.current = null;
-    activeMutationIdRef.current = null;
+    mutationGuardRef.current.resetOnSessionEnd();
     activeRecordIdRef.current = null;
     setSubmitting(false);
     setDraft(EMPTY_DRAFT);
@@ -209,11 +213,11 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     }
     prevSourceKeyRef.current = sourceKey;
 
-    if (activeMutationIdRef.current !== null && activeRecordIdRef.current !== null) {
+    if (mutationGuardRef.current.isLocked && activeRecordIdRef.current !== null) {
       const interruptedRecordId = activeRecordIdRef.current;
       abortRef.current?.abort();
       abortRef.current = null;
-      activeMutationIdRef.current = null;
+      mutationGuardRef.current.resetOnSessionEnd();
       activeRecordIdRef.current = null;
       setSubmitting(false);
       recoveryStoreRef.current.markAmbiguous(
@@ -284,7 +288,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     failure !== null && (failure.status === 409 || failure.code === "IDEMPOTENCY_CONFLICT");
 
   const startFreshSubmission = () => {
-    if (activeMutationIdRef.current !== null) return;
+    if (mutationGuardRef.current.isLocked) return;
     if (matchingAmbiguous) {
       recoveryStore.abandonExplicitly();
     }
@@ -295,7 +299,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   };
 
   const executeSubmission = async (useAmbiguousOriginalKey: boolean) => {
-    if (activeMutationIdRef.current !== null || !validation.valid || !currentAuthority) {
+    if (mutationGuardRef.current.isLocked || !validation.valid || !currentAuthority) {
       return;
     }
     // R01-A: Single-outstanding-intent policy — never start a distinct submission while another
@@ -313,56 +317,120 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       }
     }
 
-    const keyToSend = useAmbiguousOriginalKey
-      ? ambiguousIntent!.idempotencyKey
-      : idempotencyKey;
-    const intent =
-      useAmbiguousOriginalKey && ambiguousIntent
-        ? ambiguousIntent
-        : createIdempotentSubmissionIntent(
-            "ingestion.submit",
-            currentAuthority,
-            keyToSend,
-            validation.canonicalPayload,
-          );
-
-    // Preserve intentional request identity BEFORE dispatch in volatile session-scoped store (R01-B).
-    const recordId = recoveryStore.beginSubmission({
-      source,
-      sourceKey,
-      draft,
-      intent,
-    });
-    if (recordId === null) {
+    const mutationToken = mutationGuardRef.current.tryAcquire();
+    if (mutationToken === null) {
       return;
     }
 
-    const mutationId = nextMutationIdRef.current + 1;
-    nextMutationIdRef.current = mutationId;
-    activeMutationIdRef.current = mutationId;
-    activeRecordIdRef.current = recordId;
-
     const submittingEpoch = session.epoch;
     const submittingScope = sessionScopeKey;
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSubmitting(true);
-    setFailure(null);
-
-    const isStillOwned = () =>
-      mountedRef.current &&
-      activeMutationIdRef.current === mutationId &&
-      epochRef.current === submittingEpoch &&
-      sessionScopeRef.current === submittingScope &&
-      !controller.signal.aborted;
+    let controller: AbortController | null = null;
 
     try {
-      const response = await runtime.managementClient.submitIngestionJob(
-        validation.payload,
-        keyToSend,
-        { signal: controller.signal },
-      );
+      const keyToSend = useAmbiguousOriginalKey
+        ? ambiguousIntent!.idempotencyKey
+        : idempotencyKey;
+      const intent =
+        useAmbiguousOriginalKey && ambiguousIntent
+          ? ambiguousIntent
+          : createIdempotentSubmissionIntent(
+              "ingestion.submit",
+              currentAuthority,
+              keyToSend,
+              validation.canonicalPayload,
+            );
+
+      // Preserve intentional request identity BEFORE dispatch in volatile session-scoped store (R01-B).
+      const recordId = recoveryStore.beginSubmission({
+        source,
+        sourceKey,
+        draft,
+        intent,
+      });
+      if (recordId === null) {
+        return;
+      }
+
+      activeRecordIdRef.current = recordId;
+      controller = new AbortController();
+      abortRef.current = controller;
+      setSubmitting(true);
+      setFailure(null);
+
+      const activeController = controller;
+      const isStillOwned = () =>
+        mountedRef.current &&
+        mutationGuardRef.current.activeToken === mutationToken &&
+        epochRef.current === submittingEpoch &&
+        sessionScopeRef.current === submittingScope &&
+        !activeController.signal.aborted;
+
+      let response: {
+        readonly data: IngestionJobMetadataResponse;
+        readonly requestId: string | null;
+      };
+      try {
+        response = await runtime.managementClient.submitIngestionJob(
+          validation.payload,
+          keyToSend,
+          { signal: activeController.signal },
+        );
+      } catch (error) {
+        if (!isStillOwned()) {
+          return;
+        }
+        const normalized = normalizeApiFailure(error, {
+          service: "management",
+          operationKind: "mutation",
+        });
+        setFailure(normalized);
+        if (normalized.outcome === "unknown") {
+          // Retain exact original key and canonical payload across timeouts, 5xx, network errors,
+          // AND post-admission response/URL validation failures (B2-F01 & B2-F04).
+          const isPostAdmissionValidation =
+            normalized.causeKind === "invalid_response" &&
+            normalized.status !== null &&
+            normalized.status >= 200 &&
+            normalized.status < 300;
+          recoveryStore.markAmbiguous(
+            recordId,
+            isPostAdmissionValidation
+              ? `HTTP ${normalized.status} reached the backend, but response validation failed (${normalized.code ?? "INVALID_RESPONSE"}). A durable job may already have been admitted; the original Idempotency-Key is preserved for safe recovery.`
+              : "The backend admission result could not be confirmed (timeout or transient failure). The original Idempotency-Key and exact payload are preserved for safe recovery.",
+            normalized,
+          );
+          activeRecordIdRef.current = null;
+        } else if (useAmbiguousOriginalKey) {
+          // A rejected same-key recovery request (e.g. HTTP 403 checked before idempotency lookup,
+          // HTTP 429 capacity/rate rejection, or other non-authoritative failure) does NOT prove
+          // the original ambiguous submission failed to create a durable job. Preserve the exact
+          // original Idempotency-Key and canonical payload until authoritative 202 recovery,
+          // explicit confirmed abandonment, or session termination.
+          const recoveryRejectedReason =
+            normalized.status === 403
+              ? "Recovery request was rejected with HTTP 403 before the backend could verify the original admission record. The original Idempotency-Key and canonical payload remain preserved; re-verify authorization before attempting recovery again."
+              : normalized.status === 429
+                ? "Recovery request was rejected with HTTP 429 without resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved for later same-key recovery or explicit abandonment."
+                : `Recovery request was rejected (${normalized.status !== null ? `HTTP ${normalized.status}` : (normalized.code ?? "request error")}) without authoritatively resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved.`;
+          recoveryStore.markAmbiguous(recordId, recoveryRejectedReason, normalized);
+          activeRecordIdRef.current = null;
+          if (normalized.status === 403) {
+            setSubmitAuthDenied(normalized);
+            onAuthorizationDenied?.(normalized);
+          }
+        } else {
+          // Initial submission definitive rejection (400/403/404/409/422/429 or pre-dispatch URL rejection).
+          // For 409 conflict, keep the conflicting key visible locally without auto-regenerating.
+          recoveryStore.resolveRecord(recordId);
+          activeRecordIdRef.current = null;
+          if (normalized.status === 403) {
+            setSubmitAuthDenied(normalized);
+            onAuthorizationDenied?.(normalized);
+          }
+        }
+        return;
+      }
+
       if (!isStillOwned()) {
         return;
       }
@@ -374,96 +442,29 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         requestId: response.requestId,
         replayedOriginalKey: useAmbiguousOriginalKey,
       });
-      // Invalidate ingestion-jobs list for this session epoch only.
-      runtime.queryCache.runIfEpochCurrent(submittingEpoch, (client) => {
-        if (principal) {
-          void client.invalidateQueries({
-            queryKey: [
-              "protected",
-              CONTRACT_BUILD_METADATA.deployment_profile,
-              submittingEpoch,
-              principal.tenant_id,
-              principal.user_id,
-              "management",
-              "ingestion-jobs",
-            ],
-          });
-        }
-      });
+
+      // Targeted, session-epoch-fenced cache invalidation via shared query conventions.
+      // Isolated from HTTP admission error handling so local invalidation or callback errors
+      // never misclassify a confirmed HTTP 202 admission as a failed backend operation.
       if (principal) {
-        void queryClient.invalidateQueries({
-          queryKey: [
-            "protected",
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            submittingEpoch,
-            principal.tenant_id,
-            principal.user_id,
-            "management",
-            "ingestion-jobs",
-          ],
-        });
+        void invalidateProtectedScopes({
+          queryCache: runtime.queryCache,
+          initiatingEpoch: submittingEpoch,
+          principal,
+          targets: [PROTECTED_RESOURCE_SCOPES.ingestionJobs],
+        }).catch(() => undefined);
       }
-      onJobAdmitted?.(response.data, response.requestId);
-    } catch (error) {
-      if (!isStillOwned()) {
-        return;
-      }
-      const normalized = normalizeApiFailure(error, {
-        service: "management",
-        operationKind: "mutation",
-      });
-      setFailure(normalized);
-      if (normalized.outcome === "unknown") {
-        // Retain exact original key and canonical payload across timeouts, 5xx, network errors,
-        // AND post-admission response/URL validation failures (B2-F01 & B2-F04).
-        const isPostAdmissionValidation =
-          normalized.causeKind === "invalid_response" &&
-          normalized.status !== null &&
-          normalized.status >= 200 &&
-          normalized.status < 300;
-        recoveryStore.markAmbiguous(
-          recordId,
-          isPostAdmissionValidation
-            ? `HTTP ${normalized.status} reached the backend, but response validation failed (${normalized.code ?? "INVALID_RESPONSE"}). A durable job may already have been admitted; the original Idempotency-Key is preserved for safe recovery.`
-            : "The backend admission result could not be confirmed (timeout or transient failure). The original Idempotency-Key and exact payload are preserved for safe recovery.",
-          normalized,
-        );
-        activeRecordIdRef.current = null;
-      } else if (useAmbiguousOriginalKey) {
-        // A rejected same-key recovery request (e.g. HTTP 403 checked before idempotency lookup,
-        // HTTP 429 capacity/rate rejection, or other non-authoritative failure) does NOT prove
-        // the original ambiguous submission failed to create a durable job. Preserve the exact
-        // original Idempotency-Key and canonical payload until authoritative 202 recovery,
-        // explicit confirmed abandonment, or session termination.
-        const recoveryRejectedReason =
-          normalized.status === 403
-            ? "Recovery request was rejected with HTTP 403 before the backend could verify the original admission record. The original Idempotency-Key and canonical payload remain preserved; re-verify authorization before attempting recovery again."
-            : normalized.status === 429
-              ? "Recovery request was rejected with HTTP 429 without resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved for later same-key recovery or explicit abandonment."
-              : `Recovery request was rejected (${normalized.status !== null ? `HTTP ${normalized.status}` : (normalized.code ?? "request error")}) without authoritatively resolving the original ambiguous admission. The original Idempotency-Key and canonical payload remain preserved.`;
-        recoveryStore.markAmbiguous(recordId, recoveryRejectedReason, normalized);
-        activeRecordIdRef.current = null;
-        if (normalized.status === 403) {
-          setSubmitAuthDenied(normalized);
-          onAuthorizationDenied?.(normalized);
-        }
-      } else {
-        // Initial submission definitive rejection (400/403/404/409/422/429 or pre-dispatch URL rejection).
-        // For 409 conflict, keep the conflicting key visible locally without auto-regenerating.
-        recoveryStore.resolveRecord(recordId);
-        activeRecordIdRef.current = null;
-        if (normalized.status === 403) {
-          setSubmitAuthDenied(normalized);
-          onAuthorizationDenied?.(normalized);
-        }
+      try {
+        onJobAdmitted?.(response.data, response.requestId);
+      } catch {
+        // Preserve confirmed HTTP 202 admission even if a parent callback throws locally.
       }
     } finally {
       // Strictly fenced lock release: an older aborted/stale mutation can NEVER unlock a newer one.
-      if (activeMutationIdRef.current === mutationId) {
-        if (abortRef.current === controller) {
+      if (mutationGuardRef.current.release(mutationToken)) {
+        if (controller !== null && abortRef.current === controller) {
           abortRef.current = null;
         }
-        activeMutationIdRef.current = null;
         activeRecordIdRef.current = null;
         if (mountedRef.current) {
           setSubmitting(false);

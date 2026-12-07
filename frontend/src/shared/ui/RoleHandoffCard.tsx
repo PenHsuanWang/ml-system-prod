@@ -1,12 +1,12 @@
 /**
- * Minimal cross-role and operator-boundary handoff presentation card (FE05-T06 / A2-FIX Finding 06).
+ * Minimal cross-role and operator-boundary handoff presentation card (FE05-T06 / A2-FIX Finding 06 / UX-PR01).
  *
  * Presents compact display summaries on screen while copying validated, complete, untruncated
  * immutable resource references (`buildCopyableRoleHandoffText`) to the clipboard. Never transfers
  * tokens, never infers authorization from role labels, and never implies a notification was sent.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AppLink } from "../../app/router";
 import { validateReturnTo } from "../auth/returnTo";
@@ -47,7 +47,21 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
     testId = "role-handoff-card",
   } = props;
 
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const copySeqRef = useRef(0);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const safeDestination =
     !operatorCliOnly && destinationUrl
@@ -63,30 +77,66 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
     requestId,
   });
 
+  const scheduleReset = (seq: number, delayMs: number) => {
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = setTimeout(() => {
+      resetTimerRef.current = null;
+      if (mountedRef.current && copySeqRef.current === seq) {
+        setCopyStatus("idle");
+      }
+    }, delayMs);
+  };
+
   const handleCopy = () => {
     if (!copyable.valid || !copyable.text) {
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(copyable.text).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1_500);
-      });
+    const seq = (copySeqRef.current += 1);
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+
+    const markFailed = () => {
+      if (!mountedRef.current || copySeqRef.current !== seq) {
+        return;
+      }
+      setCopyStatus("failed");
+      scheduleReset(seq, 2_000);
+    };
+
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      try {
+        void Promise.resolve(navigator.clipboard.writeText(copyable.text)).then(
+          () => {
+            if (!mountedRef.current || copySeqRef.current !== seq) {
+              return;
+            }
+            setCopyStatus("copied");
+            scheduleReset(seq, 1_500);
+          },
+          markFailed,
+        );
+      } catch {
+        markFailed();
+      }
+    } else {
+      markFailed();
     }
   };
 
+  const statusAnnouncement =
+    copyStatus === "copied"
+      ? "Sanitized handoff reference copied to clipboard."
+      : copyStatus === "failed"
+        ? "Failed to copy handoff reference; clipboard unavailable."
+        : "";
+
   return (
     <section className="ml-card" data-testid={testId}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          flexWrap: "wrap",
-          marginBottom: 8,
-        }}
-      >
+      <div className="ml-handoff-header">
         <h3 className="ml-card-title" style={{ margin: 0 }}>
           {title}
         </h3>
@@ -96,13 +146,10 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
         />
       </div>
 
-      <p style={{ margin: "0 0 8px 0", fontSize: 13 }}>{nextStepDescription}</p>
+      <p className="ml-handoff-description">{nextStepDescription}</p>
 
       {resourceSummaries.length > 0 && (
-        <ul
-          style={{ margin: "0 0 10px 0", paddingLeft: 18, fontSize: 12 }}
-          data-testid={`${testId}-resources`}
-        >
+        <ul className="ml-handoff-resources" data-testid={`${testId}-resources`}>
           {resourceSummaries.map((item) => (
             <li key={item}>
               <code>{item}</code>
@@ -135,7 +182,7 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
         </div>
       )}
 
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <div className="ml-handoff-actions">
         {safeDestination && (
           <AppLink
             to={safeDestination}
@@ -152,14 +199,24 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
           disabled={!copyable.valid}
           data-testid={`${testId}-copy`}
         >
-          {copied ? "Copied Handoff Reference" : "Copy Sanitized Reference"}
+          {copyStatus === "copied"
+            ? "Copied Handoff Reference"
+            : copyStatus === "failed"
+              ? "Clipboard Unavailable"
+              : "Copy Sanitized Reference"}
         </Button>
+        <span
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="ml-sr-only"
+          data-testid={`${testId}-copy-status`}
+        >
+          {statusAnnouncement}
+        </span>
       </div>
 
-      <p
-        style={{ margin: "8px 0 0 0", fontSize: 11, color: "var(--ml-ink-muted)" }}
-        data-testid={`${testId}-disclaimer`}
-      >
+      <p className="ml-handoff-disclaimer" data-testid={`${testId}-disclaimer`}>
         No notification has been sent and no credentials are transferred. The receiving account must
         authenticate independently; backend authorization and resource readback remain authoritative.
       </p>

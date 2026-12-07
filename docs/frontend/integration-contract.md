@@ -70,6 +70,7 @@ Implemented in [frontend/src/api/transport/urlResolver.ts](../../frontend/src/ap
 - Raw input is validated before URL normalization (rejecting cross-origin URLs, unexpected absolute URLs, protocol-relative URLs, unsupported schemes, embedded credentials, prefix lookalikes such as `/gateway-other`, duplicated prefixes, dot-segment and single-decoded `%2e%2e` traversal, backslashes, `%2f`/`%5c` encoded separators, and fragments).
 - **Trusted Identity exception:** Only `prediction` discovery with `{ allowTrustedIdentity: true }` may resolve the exact query-free Management paths `/mgmt/api/v1/identity/login`, `/mgmt/api/v1/identity/me`, and `/mgmt/api/v1/identity/logout`. Arbitrary `/mgmt/*` paths remain blocked.
 - **Native Fetch transport:** Enforces `credentials: "omit"`, `redirect: "error"`, bounded request deadlines distinguishing caller `AbortSignal` from timeout, `Content-Type` validation prior to JSON parsing, `X-Request-ID` preservation, fail-closed service-role checks, and zero automatic retries. Public discovery calls never attach `Authorization` headers.
+- **Management API facade and pure resource validation boundary:** [ManagementApiClient](../../frontend/src/api/management/client.ts) remains the single consumer-facing Management API facade, DTO re-export surface, and sole owner of authorized Management transport (`authorizedGet` / `authorizedRequest` via `SessionManager`, `combineAbortSignals`, and `SESSION_SUPERSEDED` response fencing). Pure, stateless multi-caller post-response runtime trust validators (`validateCatalogMetadataPage`, `validateIngestionJobResponse`, `validateRawSnapshotResponse`, `validateDatasetBuildJob`, `validateTrainingJob`) live in [resourceValidation.ts](../../frontend/src/api/management/resourceValidation.ts) with zero dependency on `ManagementApiClient`, `SessionManager`, React, or UI modules, preserving all runtime identity, SHA-256 digest, state, trusted operation URL, and error-code contracts.
 
 ## 6. Body Limits and Timeouts
 
@@ -175,10 +176,10 @@ Implemented in [frontend/src/shared/auth/sessionManager.ts](../../frontend/src/s
 
 ## 11. Safe `returnTo` Route Validation
 
-Implemented in [frontend/src/shared/auth/returnTo.ts](../../frontend/src/shared/auth/returnTo.ts):
+Implemented in [frontend/src/shared/auth/returnTo.ts](../../frontend/src/shared/auth/returnTo.ts), deriving implemented ReturnTo path eligibility from the single authoritative route contract in [frontend/src/shared/navigation/routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts):
 
 - Unauthenticated navigation to an allowlisted internal SPA route captures `returnTo` and restores it via `window.history.replaceState` after sign-in.
-- Only explicitly allowlisted UI routes (`/`, `/diagnostics`, and `/spike`, with allowlisted non-sensitive query parameters `section`, `tab`, `endpoint`, and `job`) are accepted. Restored deep links trigger read-only authorized GET fetches and never auto-submit predictions or mutations.
+- Only implemented UI routes explicitly marked `allowReturnTo: true` in [routeContract.ts](../../frontend/src/shared/navigation/routeContract.ts) (plus allowlisted non-sensitive query parameters validated in [returnTo.ts](../../frontend/src/shared/auth/returnTo.ts)) are accepted. Restored deep links trigger read-only authorized GET fetches and never auto-submit predictions or mutations.
 - Any absolute URL, cross-origin URL, protocol-relative URL (`//...`), unsupported scheme (`javascript:`, `data:`, `file:`), embedded credentials, API prefix (`/mgmt`, `/gateway`, `/api`), path traversal (`..`, `%2e%2e`), backslash, encoded separator (`%2f`, `%5c`), double-encoded payload, or fragment (`#...`) is rejected and safely falls back to `/`.
 
 ## 12. Session-Scoped TanStack Query Cache & Request Cancellation

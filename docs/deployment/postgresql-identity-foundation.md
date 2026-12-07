@@ -57,6 +57,20 @@ strongly consistent database connection. The PostgreSQL adapter selects a
 primary endpoint through libpq. The views constrain the available
 data. Service-side tenant predicates still enforce the authorization boundary.
 
+`SQLActorResolver` and `SQLActiveActorResolver` in
+[ml_identity_sql.py](../../src/infrastructure/ml_identity_sql.py) depend only on
+canonical framework-free ML domain errors (`AuthenticationRequired`, `Forbidden`,
+`TransientDependency`, `Unavailable` in [ml.py](../../src/domain/ml.py)),
+`IdentityUnavailable`, and the explicit SQL persistence contracts (`IdentitySQL`,
+`IdentityConnectionUnavailable`, `decode_identity_permissions` in
+[identity_sql.py](../../src/infrastructure/persistence/identity_sql.py)). They
+have no import dependency on the optional legacy MongoDB actor resolver
+([ml_identity.py](../../src/infrastructure/ml_identity.py)), which remains
+available for optional MongoDB deployments and re-exports the same canonical
+`AuthenticationRequired` class. JWT decoding remains intentionally separate
+between `SQLActorResolver`, `MongoActorResolver`, and `JwtTokenCodec` to
+preserve their existing claim-format and exception-mapping contracts.
+
 The five-minute limiter increments denied attempts as well as admitted
 attempts, including unknown usernames with valid input format. One UPSERT
 admits the first five attempts and resets the window at its expiration. A

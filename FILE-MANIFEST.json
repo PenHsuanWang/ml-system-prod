@@ -219,8 +219,8 @@
     },
     {
       "path": "bootstrap/ml_gateway.py",
-      "bytes": 13176,
-      "sha256": "c54e35277fcbf85949cb2ae10a4a1c3b77da18b7a5b5520b7e335e3f0ea3156e"
+      "bytes": 13125,
+      "sha256": "5d6e2db52e93d6dc7c2433baca7f4d50a900e106f74b586710c8bb4b89120b8d"
     },
     {
       "path": "bootstrap/ml_identity.py",
@@ -664,8 +664,8 @@
     },
     {
       "path": "docs/architecture.md",
-      "bytes": 11362,
-      "sha256": "6f534ef65a3881e5cf06189247b34b6ba2524ba968d524f45e87c47717d4fc29"
+      "bytes": 11370,
+      "sha256": "372a60c3b738a88a799a1efb6d1d293ee02fad6dc0d1172b5281cbb7c57f9eca"
     },
     {
       "path": "docs/configuration-reference.md",
@@ -779,8 +779,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
-      "bytes": 7518,
-      "sha256": "4d74d9b6782c067c1b530fcd06411843171370ef5ae054d740da5cc135d89370"
+      "bytes": 8477,
+      "sha256": "64c47217035fdcb540e5a5f353be483bea761b3cbb55b8ae44c2c4c418a6291e"
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
@@ -889,8 +889,8 @@
     },
     {
       "path": "docs/frontend/architecture.md",
-      "bytes": 22216,
-      "sha256": "c79dbb09a1435197d3f125423022c09adf2f5a2e6f43c40d74cd3b1c746cc3c4"
+      "bytes": 23509,
+      "sha256": "1e23ebb4f112ac8cdeeb70a18784fc8782aa29761b64de3641c6e8aae4c836f1"
     },
     {
       "path": "docs/frontend/browser-integration-spike.md",
@@ -899,8 +899,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 16267,
-      "sha256": "d49179bc65c6551fd1a2020b65b833bebd7da03f705ea510c5273ff6b999167e"
+      "bytes": 18038,
+      "sha256": "b36f93d64986d01f6080c808158fbdcf951dfa7f46cefb77c9916187278e5cf0"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -913,14 +913,19 @@
       "sha256": "47a30d0bf6bf5c11991d24f84e6f5dcd7305f418e24c87b9b68d6ff3c9dd95b0"
     },
     {
+      "path": "docs/frontend/design-system-v2.md",
+      "bytes": 30201,
+      "sha256": "7456c764340adc5614f100ae6d03e098b101a992f7eb7f4493d625cfc34fec84"
+    },
+    {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
       "bytes": 10077,
       "sha256": "c3fbd13a8bfcd9583887a771c36ea316919431675bad13d83ab3148bd8894489"
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 36507,
-      "sha256": "d2945e2e2ae278aac2262042e881cec95623368579f6c4220df7cbba73ce3716"
+      "bytes": 37697,
+      "sha256": "a4229bf3d48d4e59beb43049f505521f873ee00082f9a03f9d7ffd4aaa1e44b0"
     },
     {
       "path": "docs/frontend/model-registry-governance.md",
@@ -934,8 +939,8 @@
     },
     {
       "path": "docs/frontend/resource-workflow-foundation.md",
-      "bytes": 31852,
-      "sha256": "b8b0dde192d31764bf8f6d36aef98c91d69e36772769406946e4ad9a33aa474b"
+      "bytes": 34335,
+      "sha256": "3980f485fbc3c8a0f369738dafc78c9edddfb326b5158f37e8adfce1d31a4399"
     },
     {
       "path": "docs/frontend/training-experiment-studio.md",
@@ -1154,8 +1159,13 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 63638,
-      "sha256": "7cae6d94a2c3a02e67ea11b55714a0790307830234c1c66be219ca56778350fd"
+      "bytes": 51306,
+      "sha256": "c36a89fa796ce7fb7b265a942cacf196fbd6fbd696003dfcda5797c6a5ef64b5"
+    },
+    {
+      "path": "frontend/src/api/management/resourceValidation.ts",
+      "bytes": 14355,
+      "sha256": "fcba16f230dced99c49de6d8061e4197fe772ab33d08bbe11b76ebeef2bfc60c"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1189,13 +1199,13 @@
     },
     {
       "path": "frontend/src/app/routeRegistry.ts",
-      "bytes": 25139,
-      "sha256": "1d8a81c3c7693346b8261af0083dd8da5d1eb6395ee3f9696c9ceae8110074da"
+      "bytes": 784,
+      "sha256": "335cda02388df1405cfe1b264fa1c8b6df90f8635218806a46907f7de7fd3214"
     },
     {
       "path": "frontend/src/app/router.tsx",
-      "bytes": 8232,
-      "sha256": "34906f3f8740427d9c4bc7099a990d540ff9ccb6823f1e4b2802d92477e29c6a"
+      "bytes": 4834,
+      "sha256": "3eb893ca5b949ca461be98629ea3aa71a8336c62d4d44088292e1365c856094e"
     },
     {
       "path": "frontend/src/app/sessionRuntime.ts",
@@ -1274,8 +1284,8 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobDetail.tsx",
-      "bytes": 38019,
-      "sha256": "322cabc01078a09852f6b1c1c962b51333032fa32d93af8aa8a87efb370f3789"
+      "bytes": 33953,
+      "sha256": "3c0638cb02770360e2efa1c4dc760600e7822e8b036a30dff5deb0d127e7f341"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobsPage.tsx",
@@ -1284,13 +1294,13 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionSubmitForm.tsx",
-      "bytes": 34133,
-      "sha256": "2213335bebe26f83a6789f4341d251755f7f3f91c70da1d4244785dcac0055bd"
+      "bytes": 34685,
+      "sha256": "a3fdcb49a2162df93ad98c5fca0a490a7fcf7891d86a6ad856c6cc4052bfce1b"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionDomain.ts",
-      "bytes": 16614,
-      "sha256": "52140d4583e2ce010c8d50f6f825c16c721dd1cd59fd4b569c92d81f98d1b7ab"
+      "bytes": 15399,
+      "sha256": "2bf7ab3616a48fbec70221f464647252b8f0c5b6bba425a0d919613b2df17d91"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionRecoveryStore.ts",
@@ -1399,8 +1409,8 @@
     },
     {
       "path": "frontend/src/features/portal/portal.css",
-      "bytes": 3077,
-      "sha256": "811dbd27e99916d6135905912382f7a3b0cf5eac91a8799acbe3acc843e1087f"
+      "bytes": 3090,
+      "sha256": "77cdb191cc0f4ff9109cdb9da56d1a44c8b0c01767c0f764b58a169db03fd48f"
     },
     {
       "path": "frontend/src/features/snapshots/RawSnapshotDetail.tsx",
@@ -1459,8 +1469,8 @@
     },
     {
       "path": "frontend/src/shared/auth/returnTo.ts",
-      "bytes": 9623,
-      "sha256": "da958f593b48ee6359f040a8b16899956bb68571eda4411306fba4e9f3f37b6b"
+      "bytes": 8233,
+      "sha256": "145ee527f13d6773ce25bfed96b14726cf4b06edf119bc09553159db9b3ce6ac"
     },
     {
       "path": "frontend/src/shared/auth/sessionManager.ts",
@@ -1484,13 +1494,23 @@
     },
     {
       "path": "frontend/src/shared/mutation/mutationSafety.ts",
-      "bytes": 22596,
-      "sha256": "1f0353c8b0edcbdf9fd256a8087270af33dbe634db553036baa11f6ee0641109"
+      "bytes": 22752,
+      "sha256": "eff8f6ac26795e7a956050b4735927b7dc99b556ffed749fda37fa14f1790d87"
     },
     {
       "path": "frontend/src/shared/mutation/useSafeMutation.ts",
       "bytes": 24744,
       "sha256": "a324a5d82098b42cf6ed47aa4fdb2d169db50427affff9d6e91d096f6a00ad5a"
+    },
+    {
+      "path": "frontend/src/shared/navigation/internalLocation.ts",
+      "bytes": 3905,
+      "sha256": "e05a795521384db852273efd1cf3d03d21229f3ced52e2b8e4bc2c78e5659330"
+    },
+    {
+      "path": "frontend/src/shared/navigation/routeContract.ts",
+      "bytes": 26283,
+      "sha256": "2e9514053ba69ed385e98c8d316254181ed2a0377937321adbf3c2a4482ae1a0"
     },
     {
       "path": "frontend/src/shared/observation/jobObservation.ts",
@@ -1499,8 +1519,8 @@
     },
     {
       "path": "frontend/src/shared/observation/useBoundedJobObservation.ts",
-      "bytes": 24232,
-      "sha256": "7d7b474b26d7e20033199378f3c06a0a5305c79a42fff08e87c233c4f4aacce5"
+      "bytes": 33155,
+      "sha256": "befeb66d557c56ec3119f0626869736eac49547dc0c1241d7f57e0e8eeaa2984"
     },
     {
       "path": "frontend/src/shared/pagination/pagination.ts",
@@ -1544,13 +1564,13 @@
     },
     {
       "path": "frontend/src/shared/styles/shell.css",
-      "bytes": 9964,
-      "sha256": "71647fdc60712dd44a4db3cac8d6384da04dcf398ed3c017de4e35413017473a"
+      "bytes": 20977,
+      "sha256": "a99904390348f995d0412ecd6e142029db0c018926ced3ef4847a78965e8b6a1"
     },
     {
       "path": "frontend/src/shared/styles/tokens.css",
-      "bytes": 2524,
-      "sha256": "eb8ef83aa3ab378e575d6002f3aeab7cce53412bf3e23496f45a70def23138e0"
+      "bytes": 5370,
+      "sha256": "21516ed64d79392316b78b5ace430242d74a2c11a0035ae07ef9260cec910d69"
     },
     {
       "path": "frontend/src/shared/training/jobPolling.ts",
@@ -1579,23 +1599,23 @@
     },
     {
       "path": "frontend/src/shared/ui/ConfirmDialog.tsx",
-      "bytes": 6833,
-      "sha256": "46b07406218ead766574220442c04a9c92887aa891157e48f722fcd73d81ebbc"
+      "bytes": 6768,
+      "sha256": "b72b1dd457050a79fb85d091620ec47deace900c022b780c6148a763a687dcf3"
     },
     {
       "path": "frontend/src/shared/ui/FieldPrimitive.tsx",
-      "bytes": 1021,
-      "sha256": "602bbdefc284f4efee7bd87cb98d8ef7e303e5538604905f77b6d7f999f4fc2f"
+      "bytes": 1197,
+      "sha256": "6fc83517a5ec1e97ab7567a053d34a6eab6e9e77b69c58ba75f7070b2c2fe3ee"
     },
     {
       "path": "frontend/src/shared/ui/PageHeader.tsx",
-      "bytes": 1076,
-      "sha256": "4a1f83d675278abf51ffd67d181cdb8e3d85a6d9b7aa311b394748f92b0ef25a"
+      "bytes": 808,
+      "sha256": "5aa957058dd25be3db38ab970aeaf7e94423f31bf035ec8a61357def1c300790"
     },
     {
       "path": "frontend/src/shared/ui/ResourceDetailLayout.tsx",
-      "bytes": 1543,
-      "sha256": "b4dd765d782972a716d655145a9af8ad481acadba4f69d09427036f784de72c6"
+      "bytes": 1352,
+      "sha256": "b0eebef81a64856c74ae43a125124de877f73430b3764dba52d77475fc0dba42"
     },
     {
       "path": "frontend/src/shared/ui/ResourcePicker.tsx",
@@ -1604,23 +1624,23 @@
     },
     {
       "path": "frontend/src/shared/ui/ResourceTable.tsx",
-      "bytes": 3195,
-      "sha256": "73dd22023509b7212c9153fc0ac25e77f8ea38f7696e7b38ebd0171f4520e169"
+      "bytes": 2447,
+      "sha256": "7680e2039e2b6c2fb813673dde0d584b45ccb3a04a8ef1281fb060dcbb0ad6e4"
     },
     {
       "path": "frontend/src/shared/ui/RoleHandoffCard.tsx",
-      "bytes": 5297,
-      "sha256": "edbb6dbdef6f7c4a7d19c250bd7b34cd8c34b87712bd50ebd8b6424886f68526"
+      "bytes": 6994,
+      "sha256": "f7adc40ba30e8b50a4d2420769cca9215be240f70316b0a64ddd9a82cb71d1a3"
     },
     {
       "path": "frontend/src/shared/ui/StateViews.tsx",
-      "bytes": 8460,
-      "sha256": "933474b7c3d80acb3765d82e7c3d2d7ac1c3bcad42364ebe1d25d0f7f16539f2"
+      "bytes": 14094,
+      "sha256": "72efc779717f4f352de0133c999022767b4fbed191877076f6eb18519be53597"
     },
     {
       "path": "frontend/src/shared/ui/StatusIndicator.tsx",
-      "bytes": 904,
-      "sha256": "fed8ccc865fd46f021137e5d6f7582d03aae49c7beaf0cf675aee818603d378b"
+      "bytes": 949,
+      "sha256": "3caaa158377c734c4e68efcf97ca4dca03488034413bdd795c143fb06a9979f4"
     },
     {
       "path": "frontend/src/shared/ui/index.ts",
@@ -1629,8 +1649,8 @@
     },
     {
       "path": "frontend/src/shared/workflow/contextHandoff.ts",
-      "bytes": 31034,
-      "sha256": "fa54da14dd4f572a25a8d72ebf6f675f7e7d9d3a22e3e42270701e523de3e9f0"
+      "bytes": 31048,
+      "sha256": "3e317029e36b3266237192291940304d934e040fd6eabc865fa7ce046efd8497"
     },
     {
       "path": "frontend/tests/authNavigationRace.test.ts",
@@ -1654,13 +1674,13 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 31732,
-      "sha256": "3f1742e2251038f63d007596e0aaac8e19d589c5a4994330185231e2eae63b53"
+      "bytes": 33226,
+      "sha256": "4bad6480c8c32deb6d60779647bdd69763b44464f76519c95a22df501498e074"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 85470,
-      "sha256": "1a8abd8f5057b82cae9c2fb5a9677bf4ff67e8b596a8b949caadceadcc71b103"
+      "bytes": 94259,
+      "sha256": "6d81f599db2fa0bda3100158d1a7c9ccdc11c745f2e3a90d2fd3ad33b1294551"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
@@ -1684,8 +1704,13 @@
     },
     {
       "path": "frontend/tests/jobObservationAndCache.test.tsx",
-      "bytes": 26735,
-      "sha256": "2fb65a29169d9adf2a852b4c92d9399f53e73be796bdd856c95c2e323c2bfb93"
+      "bytes": 42805,
+      "sha256": "317436e92dd1d66844b4ba40f3e96aeeaea1bb1671555d1dd8f0cec36e1486c0"
+    },
+    {
+      "path": "frontend/tests/managementResourceValidation.test.ts",
+      "bytes": 19110,
+      "sha256": "97b27b430e29e88938379660361110f4739fabf42a1f68850f0df11c5c30761c"
     },
     {
       "path": "frontend/tests/modelGovernanceDomain.test.ts",
@@ -1706,6 +1731,11 @@
       "path": "frontend/tests/mvpWorkflowIntegration.test.tsx",
       "bytes": 32806,
       "sha256": "ded2c3baeea67477a4c43564fdb1dacea59a5923a14af04758b596d97eb3cd05"
+    },
+    {
+      "path": "frontend/tests/navigationBoundaries.test.ts",
+      "bytes": 7282,
+      "sha256": "231f49f5a5399cd7469b05d26ab7d03777e87d029a79e150b9f55695dbbb90f2"
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
@@ -1754,8 +1784,8 @@
     },
     {
       "path": "frontend/tests/routeRegistryAndGuard.test.ts",
-      "bytes": 25496,
-      "sha256": "d3f06971b39ed489746cefae08ee49aeda9b15650c18dcb38bae67a8bc52ebc9"
+      "bytes": 37819,
+      "sha256": "4209f824d1dd27334da59d75b7755c5119a41939e72efdb62d40473dd1f047fd"
     },
     {
       "path": "frontend/tests/session.test.ts",
@@ -1764,8 +1794,8 @@
     },
     {
       "path": "frontend/tests/shellAndComponents.test.tsx",
-      "bytes": 25233,
-      "sha256": "4dbc50dbaac3e33107dc512ab2b753cf5cc9f3bedfbe8752280d6e9b81529231"
+      "bytes": 43991,
+      "sha256": "0ff86df58d288e709e03437519df6931a96a718b29474f97d557a7c75cdc8004"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",
@@ -2914,8 +2944,8 @@
     },
     {
       "path": "src/domain/ml.py",
-      "bytes": 4675,
-      "sha256": "b5c28035425cf3b65a3e181342ef293bb9b9ebb9bd3c3c1f4122605c295931c7"
+      "bytes": 4758,
+      "sha256": "e32b913d946e59021705f19feb2169a6fb7526892f302b7cf0187183a7ba1521"
     },
     {
       "path": "src/domain/model_registry/__init__.py",
@@ -3239,13 +3269,13 @@
     },
     {
       "path": "src/infrastructure/ml_identity.py",
-      "bytes": 3873,
-      "sha256": "4e504c912aa802df019083ca8fb2c5e694356ed0edbea6558f82bcfc6dfb0983"
+      "bytes": 3856,
+      "sha256": "59fd43f9cd38d3c36180bc0b3f0b46189e87f6c70a2fc1babd6083834e7da9ef"
     },
     {
       "path": "src/infrastructure/ml_identity_sql.py",
-      "bytes": 4586,
-      "sha256": "8f32a8398162ee48d0ece182b565a6de5f709649182b98dec412177bb8b1c836"
+      "bytes": 4655,
+      "sha256": "b51933a3934b123d8abbea85653a91afc22fab9117bf59228adc2ca75ae3c073"
     },
     {
       "path": "src/infrastructure/ml_metrics.py",
@@ -3329,8 +3359,8 @@
     },
     {
       "path": "src/infrastructure/persistence/identity_sql.py",
-      "bytes": 16465,
-      "sha256": "4a3759e64de209888d94ce25499b458a8e08d8f246d8e3ba1225a4e815ff3ebb"
+      "bytes": 16573,
+      "sha256": "77d8a962fd4170a74d006f428932a86ce21c7cb2a7de95fbb5f6731d316e3c82"
     },
     {
       "path": "src/infrastructure/persistence/ml_database.py",
@@ -4069,8 +4099,8 @@
     },
     {
       "path": "tests/ml/test_identity_sql.py",
-      "bytes": 42090,
-      "sha256": "5177788ac4eeaf1cbd810900c98125fa1f7dd7eaf35b14017bed53df66e86f02"
+      "bytes": 47453,
+      "sha256": "7499cf05fe9bde98e0cea4511cc2488504392dc87ab267148518349aa3c0d0b9"
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
@@ -4179,8 +4209,8 @@
     },
     {
       "path": "tests/test_boundaries.py",
-      "bytes": 11155,
-      "sha256": "5dbd78d07abe9f41ce29c6dc5379e14787d4cf00b4bf34e43d7da8776496e0e6"
+      "bytes": 12836,
+      "sha256": "9608f69b55f2913c3951dcf80a1d0dcfc1e146f46695786a40265f04282d1102"
     },
     {
       "path": "tests/test_disabled_backend.py",
