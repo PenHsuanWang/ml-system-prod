@@ -2125,7 +2125,7 @@
     {
       "path": "scripts/verify_compose_policy_reload.py",
       "bytes": 11300,
-      "sha256": "c934089755ba6c19c22a237ed67854ba36e5ae5e3f12a8bda9768b5ffeaa1b3b"
+      "sha256": "0808783f6c3438009fe5213c5fe73edad98fee299af4b20aa4a02b9d8953ccdf"
     },
     {
       "path": "scripts/verify_deployment_image.py",

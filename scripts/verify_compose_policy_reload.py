@@ -107,7 +107,7 @@ def principal(stack: Stack, port: int, clients: ExitStack):
             "--permission",
             "ml.catalog.read",
             "--permission",
-            "ml:source:manage",
+            "ml.source.manage",
             data=password + "\n",
         )
     finally:
