@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 28967,
-      "sha256": "02470717a6e43ea8a36c74d83d507e814a1b71c5cc85f1e8a32ef56f8f9a06b2"
+      "bytes": 29025,
+      "sha256": "4708007f1d276664c89df2aacc4e7f4be9c529a3296e4e38b5ac3ccf96f5b717"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",

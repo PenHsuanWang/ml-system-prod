@@ -25,14 +25,14 @@ jobs:
   compose-build-ca:
     runs-on: ubuntu-latest
     timeout-minutes: 18
-    env:
-      CA_FIXTURES: ${{ runner.temp }}/irh-build-ca
     steps:
       - uses: actions/checkout@v4
       - name: Create synthetic certificate-only and invalid build inputs
         run: |
           set -euo pipefail
           umask 077
+          CA_FIXTURES="$RUNNER_TEMP/irh-build-ca"
+          printf 'CA_FIXTURES=%s\n' "$CA_FIXTURES" >> "$GITHUB_ENV"
           mkdir "$CA_FIXTURES"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=IRH build fixture' \
             -addext 'basicConstraints=critical,CA:TRUE' \
