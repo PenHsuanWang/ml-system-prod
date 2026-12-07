@@ -6,7 +6,7 @@
  * and Invalid responses. Never displays raw bearer tokens or unredacted sensitive payloads.
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AppLink } from "../../app/router";
 import { buildSanitizedDiagnosticSummary } from "../diagnostics/diagnostics";
@@ -113,6 +113,20 @@ export function DiagnosticReference(props: DiagnosticReferenceProps) {
     recoveryGuidance,
   } = props;
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const copySeqRef = useRef(0);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const safeSummary = buildSanitizedDiagnosticSummary({
     service,
@@ -126,35 +140,88 @@ export function DiagnosticReference(props: DiagnosticReferenceProps) {
     recoveryGuidance,
   }).text;
 
+  const scheduleReset = (seq: number, delayMs: number) => {
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = setTimeout(() => {
+      resetTimerRef.current = null;
+      if (mountedRef.current && copySeqRef.current === seq) {
+        setCopyStatus("idle");
+      }
+    }, delayMs);
+  };
+
   const handleCopy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard
-        .writeText(safeSummary)
-        .then(() => {
-          setCopyStatus("copied");
-          setTimeout(() => setCopyStatus("idle"), 1_500);
-        })
-        .catch(() => {
-          setCopyStatus("failed");
-          setTimeout(() => setCopyStatus("idle"), 2_000);
-        });
-    } else {
+    const seq = (copySeqRef.current += 1);
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+
+    const markFailed = () => {
+      if (!mountedRef.current || copySeqRef.current !== seq) {
+        return;
+      }
       setCopyStatus("failed");
-      setTimeout(() => setCopyStatus("idle"), 2_000);
+      scheduleReset(seq, 2_000);
+    };
+
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      try {
+        void Promise.resolve(navigator.clipboard.writeText(safeSummary)).then(
+          () => {
+            if (!mountedRef.current || copySeqRef.current !== seq) {
+              return;
+            }
+            setCopyStatus("copied");
+            scheduleReset(seq, 1_500);
+          },
+          markFailed,
+        );
+      } catch {
+        markFailed();
+      }
+    } else {
+      markFailed();
     }
   };
+
+  const statusAnnouncement =
+    copyStatus === "copied"
+      ? "Diagnostic reference copied to clipboard."
+      : copyStatus === "failed"
+        ? "Failed to copy diagnostic reference to clipboard."
+        : "";
 
   return (
     <div data-testid="diagnostic-reference" className="ml-diagnostic-ref">
       <code>{safeSummary}</code>
       {requestId && (
-        <Button size="sm" variant="ghost" onClick={handleCopy} aria-label="Copy diagnostic reference">
-          {copyStatus === "copied"
-            ? "Copied"
-            : copyStatus === "failed"
-              ? "Copy Failed"
-              : "Copy Reference"}
-        </Button>
+        <>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleCopy}
+            aria-label="Copy diagnostic reference"
+            data-testid="diagnostic-reference-copy"
+          >
+            {copyStatus === "copied"
+              ? "Copied"
+              : copyStatus === "failed"
+                ? "Copy Failed"
+                : "Copy Reference"}
+          </Button>
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="ml-sr-only"
+            data-testid="diagnostic-reference-copy-status"
+          >
+            {statusAnnouncement}
+          </span>
+        </>
       )}
     </div>
   );

@@ -137,6 +137,7 @@
 
 html {
   color-scheme: light;
+  font-size: 100%;
 }
 
 html,
@@ -146,10 +147,13 @@ body {
   background-color: var(--ml-bg-canvas);
   color: var(--ml-ink-primary);
   font-family: var(--ml-font-sans);
-  font-size: var(--ml-text-body);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+body {
+  font-size: var(--ml-text-body);
 }
 
 code,

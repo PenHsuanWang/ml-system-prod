@@ -6,7 +6,7 @@
  * tokens, never infers authorization from role labels, and never implies a notification was sent.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AppLink } from "../../app/router";
 import { validateReturnTo } from "../auth/returnTo";
@@ -48,6 +48,20 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
   } = props;
 
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const copySeqRef = useRef(0);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const safeDestination =
     !operatorCliOnly && destinationUrl
@@ -63,26 +77,62 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
     requestId,
   });
 
+  const scheduleReset = (seq: number, delayMs: number) => {
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = setTimeout(() => {
+      resetTimerRef.current = null;
+      if (mountedRef.current && copySeqRef.current === seq) {
+        setCopyStatus("idle");
+      }
+    }, delayMs);
+  };
+
   const handleCopy = () => {
     if (!copyable.valid || !copyable.text) {
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard
-        .writeText(copyable.text)
-        .then(() => {
-          setCopyStatus("copied");
-          setTimeout(() => setCopyStatus("idle"), 1_500);
-        })
-        .catch(() => {
-          setCopyStatus("failed");
-          setTimeout(() => setCopyStatus("idle"), 2_000);
-        });
-    } else {
+    const seq = (copySeqRef.current += 1);
+    if (resetTimerRef.current !== null) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+
+    const markFailed = () => {
+      if (!mountedRef.current || copySeqRef.current !== seq) {
+        return;
+      }
       setCopyStatus("failed");
-      setTimeout(() => setCopyStatus("idle"), 2_000);
+      scheduleReset(seq, 2_000);
+    };
+
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      try {
+        void Promise.resolve(navigator.clipboard.writeText(copyable.text)).then(
+          () => {
+            if (!mountedRef.current || copySeqRef.current !== seq) {
+              return;
+            }
+            setCopyStatus("copied");
+            scheduleReset(seq, 1_500);
+          },
+          markFailed,
+        );
+      } catch {
+        markFailed();
+      }
+    } else {
+      markFailed();
     }
   };
+
+  const statusAnnouncement =
+    copyStatus === "copied"
+      ? "Sanitized handoff reference copied to clipboard."
+      : copyStatus === "failed"
+        ? "Failed to copy handoff reference; clipboard unavailable."
+        : "";
 
   return (
     <section className="ml-card" data-testid={testId}>
@@ -155,6 +205,15 @@ export function RoleHandoffCard(props: RoleHandoffCardProps) {
               ? "Clipboard Unavailable"
               : "Copy Sanitized Reference"}
         </Button>
+        <span
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="ml-sr-only"
+          data-testid={`${testId}-copy-status`}
+        >
+          {statusAnnouncement}
+        </span>
       </div>
 
       <p className="ml-handoff-disclaimer" data-testid={`${testId}-disclaimer`}>

@@ -909,8 +909,8 @@
     },
     {
       "path": "docs/frontend/design-system-v2.md",
-      "bytes": 29286,
-      "sha256": "bada068debb7b3f1e4b9f5ed1110a9ecf0135cb407a223af9fb931c671b4860a"
+      "bytes": 30201,
+      "sha256": "7456c764340adc5614f100ae6d03e098b101a992f7eb7f4493d625cfc34fec84"
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
@@ -1559,8 +1559,8 @@
     },
     {
       "path": "frontend/src/shared/styles/tokens.css",
-      "bytes": 5341,
-      "sha256": "964682b3a942b9de9d3a9b9163006dbde41ee16332d01bfe21ba608f749259d2"
+      "bytes": 5370,
+      "sha256": "21516ed64d79392316b78b5ace430242d74a2c11a0035ae07ef9260cec910d69"
     },
     {
       "path": "frontend/src/shared/training/jobPolling.ts",
@@ -1619,13 +1619,13 @@
     },
     {
       "path": "frontend/src/shared/ui/RoleHandoffCard.tsx",
-      "bytes": 5368,
-      "sha256": "6852a98e011f9f6015dcfc91ea791b0d7ebb98171112399bbce93479348c35ba"
+      "bytes": 6994,
+      "sha256": "f7adc40ba30e8b50a4d2420769cca9215be240f70316b0a64ddd9a82cb71d1a3"
     },
     {
       "path": "frontend/src/shared/ui/StateViews.tsx",
-      "bytes": 12307,
-      "sha256": "c52e50e230d11e388cd870d93840cac9610211d13d05f0d7903d553d8bd07967"
+      "bytes": 14094,
+      "sha256": "72efc779717f4f352de0133c999022767b4fbed191877076f6eb18519be53597"
     },
     {
       "path": "frontend/src/shared/ui/StatusIndicator.tsx",
@@ -1779,8 +1779,8 @@
     },
     {
       "path": "frontend/tests/shellAndComponents.test.tsx",
-      "bytes": 32855,
-      "sha256": "65523773ef6c49c2db5c5b567f83efa79325c9e788c9e722eae69108b058d88b"
+      "bytes": 43991,
+      "sha256": "0ff86df58d288e709e03437519df6931a96a718b29474f97d557a7c75cdc8004"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",

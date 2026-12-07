@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+import { chromium } from "@playwright/test";
+import { StrictMode, act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -41,6 +44,12 @@ import {
   type FocusableElementLike,
   type KeyDownEventLike,
 } from "../src/shared/ui/ConfirmDialog";
+import {
+  installReactStrictModeDom,
+  TestElement,
+  TestEvent,
+  type TestNode,
+} from "./helpers/reactStrictModeDom";
 
 const ORIGIN = "http://127.0.0.1:8080";
 
@@ -866,5 +875,279 @@ describe("UX-PR01: Design System 2.0 tokens and shared presentation regressions 
     expect(shellCss).toContain("background: var(--ml-action-primary);");
     expect(shellCss).not.toContain("var(--ml-accent-sage)");
     expect(shellCss).not.toContain("#faf9f6");
+  });
+
+  it("UX01-F01 / UX01-F02: verifies actual browser-computed typography scale, primary action fill, and light color-scheme in Chromium", async () => {
+    const candidates = [
+      process.env["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"],
+      (() => {
+        try {
+          return chromium.executablePath();
+        } catch {
+          return undefined;
+        }
+      })(),
+      process.platform === "darwin"
+        ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        : undefined,
+      "/usr/bin/google-chrome",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+    ].filter((value): value is string => Boolean(value));
+
+    const executablePath = candidates.find((candidate) => existsSync(candidate));
+    if (!executablePath) {
+      if (process.env["REQUIRE_BROWSER_COMPUTED_STYLE_CHECK"] === "1") {
+        throw new Error("No Chromium executable available for UX01-F02 computed-style check.");
+      }
+      return;
+    }
+
+    const tokensCss = readFileSync(
+      path.resolve(process.cwd(), "src/shared/styles/tokens.css"),
+      "utf-8",
+    );
+    const shellCss = readFileSync(
+      path.resolve(process.cwd(), "src/shared/styles/shell.css"),
+      "utf-8",
+    );
+    const markup = renderToStaticMarkup(
+      <RouterProvider initialPath="/studio">
+        <main className="ml-main">
+          <PageHeader
+            workspaceLabel="Management Studio"
+            title="Synthetic Resources"
+            subtitle="Authoritative governance table"
+            actions={<Button variant="primary">Primary Action</Button>}
+          />
+          <h2 className="ml-section-title">Section Heading</h2>
+          <section className="ml-card">
+            <h3 className="ml-card-title">Card Heading</h3>
+            <FieldPrimitive id="computed-field" label="Dataset ID" hint="Technical caption metadata">
+              <input id="computed-field" className="ml-input" defaultValue="synth-dataset-v1" />
+            </FieldPrimitive>
+            <ResourceTable
+              caption="Synthetic Resources"
+              rows={[{ id: "synth-01", state: "SUCCEEDED" }]}
+              getRowKey={(r) => r.id}
+              columns={[
+                { key: "id", header: "ID", render: (r) => r.id },
+                { key: "state", header: "State", render: (r) => <StatusIndicator label={r.state} tone="ok" /> },
+              ]}
+            />
+          </section>
+        </main>
+      </RouterProvider>,
+    );
+
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        colorScheme: "dark",
+      });
+      const page = await context.newPage();
+      await page.setContent(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><style>${tokensCss}\n${shellCss}</style></head><body>${markup}</body></html>`,
+      );
+
+      const computed = await page.evaluate(() => {
+        const fontSize = (selector: string) => {
+          const el = document.querySelector(selector);
+          if (!el) throw new Error(`Missing element for selector: ${selector}`);
+          return getComputedStyle(el).fontSize;
+        };
+        const primaryBtn = document.querySelector(".ml-btn-primary");
+        if (!primaryBtn) throw new Error("Missing .ml-btn-primary element");
+        return {
+          rootFontSize: fontSize("html"),
+          bodyFontSize: fontSize("body"),
+          pageTitleFontSize: fontSize(".ml-page-title"),
+          sectionTitleFontSize: fontSize(".ml-section-title"),
+          cardTitleFontSize: fontSize(".ml-card-title"),
+          tableCellFontSize: fontSize(".ml-table td"),
+          formLabelFontSize: fontSize(".ml-field-label"),
+          captionFontSize: fontSize(".ml-field-hint"),
+          primaryActionBg: getComputedStyle(primaryBtn).backgroundColor,
+          colorScheme: getComputedStyle(document.documentElement).colorScheme,
+        };
+      });
+
+      expect(computed).toEqual({
+        rootFontSize: "16px",
+        bodyFontSize: "14px",
+        pageTitleFontSize: "28px",
+        sectionTitleFontSize: "18px",
+        cardTitleFontSize: "16px",
+        tableCellFontSize: "13px",
+        formLabelFontSize: "13px",
+        captionFontSize: "12px",
+        primaryActionBg: "rgb(37, 99, 235)",
+        colorScheme: "light",
+      });
+
+      await context.close();
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
+
+  it("UX01-F03: verifies clipboard success, rejection, missing API, invalid-ref guard, race/timer isolation, and live-region accessibility", async () => {
+    vi.useFakeTimers();
+    const dom = installReactStrictModeDom();
+    vi.stubGlobal("location", new URL("/studio/models/binding-clip-01", ORIGIN));
+    const findByTestId = (rootNode: TestNode, testId: string): TestElement | undefined => {
+      if (rootNode instanceof TestElement && rootNode.getAttribute("data-testid") === testId) {
+        return rootNode;
+      }
+      for (const child of rootNode.childNodes) {
+        const match = findByTestId(child, testId);
+        if (match) return match;
+      }
+      return undefined;
+    };
+    const clickEl = async (el: TestElement) => {
+      await act(async () => {
+        el.dispatchEvent(Object.assign(new TestEvent("click", { bubbles: true }), { button: 0 }));
+        await Promise.resolve();
+      });
+    };
+
+    const validRef = {
+      kind: "model_binding" as const,
+      binding_id: "binding-clip-01",
+      manifest_digest: "c".repeat(64),
+    };
+    const invalidRef = {
+      kind: "model_binding" as const,
+      binding_id: "binding-clip-01",
+      manifest_digest: "invalid-digest",
+    };
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    try {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <RouterProvider initialPath="/studio/models/binding-clip-01">
+              <div>
+                <RoleHandoffCard
+                  title="Valid Handoff"
+                  targetRoleLabel="Deployment Operator"
+                  nextStepDescription="Proceed to deployment."
+                  resources={[validRef]}
+                  destinationUrl="/studio/deployments/new"
+                  testId="clip-handoff"
+                />
+                <RoleHandoffCard
+                  title="Invalid Handoff"
+                  targetRoleLabel="Deployment Operator"
+                  nextStepDescription="Invalid digest cannot be copied."
+                  resources={[invalidRef]}
+                  testId="clip-invalid-handoff"
+                />
+                <DiagnosticReference
+                  requestId="req-clip-123"
+                  status={503}
+                  code="UNAVAILABLE"
+                  service="management"
+                />
+              </div>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+
+      const handoffBtn = findByTestId(dom.container, "clip-handoff-copy")!;
+      const handoffStatus = findByTestId(dom.container, "clip-handoff-copy-status")!;
+      const invalidBtn = findByTestId(dom.container, "clip-invalid-handoff-copy")!;
+      const diagBtn = findByTestId(dom.container, "diagnostic-reference-copy")!;
+      const diagStatus = findByTestId(dom.container, "diagnostic-reference-copy-status")!;
+
+      // Accessible live regions exist on both components
+      expect(handoffStatus.getAttribute("role")).toBe("status");
+      expect(handoffStatus.getAttribute("aria-live")).toBe("polite");
+      expect(diagStatus.getAttribute("role")).toBe("status");
+      expect(diagStatus.getAttribute("aria-live")).toBe("polite");
+
+      // 1. Missing Clipboard API displays failure feedback
+      vi.stubGlobal("navigator", {});
+      await clickEl(handoffBtn);
+      expect(handoffBtn.textContent).toBe("Clipboard Unavailable");
+      expect(handoffStatus.textContent).toContain("Failed to copy handoff reference");
+
+      await clickEl(diagBtn);
+      expect(diagBtn.textContent).toBe("Copy Failed");
+      expect(diagStatus.textContent).toContain("Failed to copy diagnostic reference");
+
+      // 2. Invalid immutable handoff references remain non-copyable
+      const writeSpy = vi.fn<(_text: string) => Promise<void>>().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText: writeSpy } });
+      expect(invalidBtn.disabled).toBe(true);
+      await clickEl(invalidBtn);
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      // 3. Successful clipboard write displays success feedback & resets cleanly
+      await clickEl(handoffBtn);
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      expect(handoffBtn.textContent).toBe("Copied Handoff Reference");
+      expect(handoffStatus.textContent).toContain("copied to clipboard");
+
+      await clickEl(diagBtn);
+      expect(diagBtn.textContent).toBe("Copied");
+      expect(diagStatus.textContent).toContain("copied to clipboard");
+
+      // 4. Timer isolation: a newer copy attempt cancels the previous reset timer
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+      });
+      writeSpy.mockRejectedValueOnce(new Error("permission denied"));
+      await clickEl(handoffBtn);
+      expect(handoffBtn.textContent).toBe("Clipboard Unavailable");
+      // Advance past the first operation's 1500ms mark — must NOT clear the newer 2000ms failure
+      await act(async () => {
+        vi.advanceTimersByTime(700);
+      });
+      expect(handoffBtn.textContent).toBe("Clipboard Unavailable");
+      await act(async () => {
+        vi.advanceTimersByTime(1_400);
+      });
+      expect(handoffBtn.textContent).toBe("Copy Sanitized Reference");
+
+      // 5. Promise race isolation: slow first write settling late cannot overwrite newer result
+      let rejectSlowFirst!: (err: Error) => void;
+      const slowFirst = new Promise<void>((_resolve, reject) => {
+        rejectSlowFirst = reject;
+      });
+      let resolveFastSecond!: () => void;
+      const fastSecond = new Promise<void>((resolve) => {
+        resolveFastSecond = resolve;
+      });
+
+      writeSpy.mockReturnValueOnce(slowFirst).mockReturnValueOnce(fastSecond);
+      await clickEl(diagBtn); // op #1 (slow)
+      await clickEl(diagBtn); // op #2 (latest)
+
+      await act(async () => {
+        resolveFastSecond();
+        await Promise.resolve();
+      });
+      expect(diagBtn.textContent).toBe("Copied");
+
+      await act(async () => {
+        rejectSlowFirst(new Error("late stale failure"));
+        await Promise.resolve();
+      });
+      // Stale op #1 rejection must NOT overwrite op #2 success
+      expect(diagBtn.textContent).toBe("Copied");
+      expect(diagStatus.textContent).toContain("copied to clipboard");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      dom.teardown();
+    }
   });
 });

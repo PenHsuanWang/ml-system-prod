@@ -1,6 +1,6 @@
 # Frontend Design System 2.0 — Modern Data & AI Workspace (UX-PR01)
 
-This document is the authoritative visual, presentation, and accessibility standard for the Enterprise ML Platform frontend redesign milestone (`UX-PR01` and subsequent `UX-PR02`–`UX-PR08` work packages).
+This document is the authoritative visual, presentation, and accessibility standard for the Enterprise ML Platform frontend redesign milestone (`UX-PR01` and subsequent `UX-PR02`–`UX-PR09` work packages).
 
 For application shell routing, workspace boundaries, and capability guards, see [architecture.md](architecture.md). For shared workflow primitives, bounded job observation, configuration schemas, and mutation safety, see [resource-workflow-foundation.md](resource-workflow-foundation.md). For transport, same-origin proxy boundaries, OpenAPI generation, and session security, see [integration-contract.md](integration-contract.md).
 
@@ -345,20 +345,35 @@ All UI components built on Design System 2.0 must uphold strict data honesty:
 - `UX-PR01` owns design tokens (`tokens.css`), shared presentation CSS (`shell.css`), shared UI primitives (`frontend/src/shared/ui/*`), and this standard.
 - Release 1 MVP qualification remains strictly isolated from UX redesign branches until explicitly integrated through the release gate.
 
-### 20.2 Agreed Future Design Decisions (Deferred to Later UX PRs)
+### 20.2 Agreed Future Design Decisions and Authoritative UX Roadmap (Deferred to Later UX PRs)
+
+Authoritative work-package ownership across the Frontend Experience Redesign milestone:
+
+- **`UX-PR01`:** Design System 2.0 & shared presentation foundation.
+- **`UX-PR02`:** Application Shell, Login experience, and Sidebar navigation order.
+- **`UX-PR03`:** Lifecycle Home.
+- **`UX-PR04`:** Data Catalog and two-pane Catalog Explorer.
+- **`UX-PR05`:** Approved Sources, Data Ingestion, and Ingestion Wizard.
+- **`UX-PR06`:** Dataset Builders, Dataset Workspace, and Dataset Build Jobs.
+- **`UX-PR07`:** Training & Experiment Experience.
+- **`UX-PR08`:** Model Registry, Governance, Deployment, and Model Service Portal.
+- **`UX-PR09`:** Integrated UX Qualification.
 
 The following approved design directions are documented here for alignment and **must not** be prematurely implemented outside their assigned work packages:
 
-- Role-aware navigation driven by authoritative capabilities, never inferred user identity.
-- Operator CLI contract-publication handoff preserved as an explicit non-browser boundary.
-- Optional Catalog fallback governed strictly by observed backend capability/profile evidence.
-- Single authorized connection auto-selection only when the complete backend result proves uniqueness (`has_more === false` and exactly one item).
-- Two-pane Catalog Explorer (`UX-PR04`) and compact Approved Sources table (`UX-PR04`).
-- Dataset Builders -> Build Jobs -> Datasets navigation order and builder cards for low-cardinality resources (`UX-PR05`).
+- Role-aware navigation driven by authoritative capabilities, never inferred user identity (`UX-PR02`).
+- Dataset Builders -> Build Jobs -> Datasets Sidebar navigation reordering (`UX-PR02`).
+- Operator CLI contract-publication handoff preserved as an explicit non-browser boundary (`UX-PR08`).
+- Optional Catalog fallback governed strictly by observed backend capability/profile evidence (`UX-PR04`).
+- Single authorized connection auto-selection only when the complete backend result proves uniqueness (`has_more === false` and exactly one item) (`UX-PR04`).
+- Two-pane Catalog Explorer (`UX-PR04`).
+- Compact Approved Sources table and Ingestion Wizard (`UX-PR05`).
+- Dataset Builder cards for low-cardinality resources (`UX-PR06`).
+- Deferred Model Governance evaluation metric-cell layout refinement (`UX-PR08`).
 - Preservation of operation-specific idempotency and non-idempotent recovery policies across Task Wizards (`UX-PR05`–`UX-PR08`).
-- Explicit distinction between `Pause Live Updates` (local observation stop) and `Cancel Job` (backend mutation).
+- Explicit distinction between `Pause Live Updates` (local observation stop) and `Cancel Job` (backend mutation) (`UX-PR05`–`UX-PR08`).
 - Preservation of existing Route URLs where possible.
-- Independent Release 1 qualification and UX Redesign milestone qualification.
+- Independent Release 1 qualification and UX Redesign milestone qualification (`UX-PR09`).
 
 ### 20.3 Extension Rules and Handoff Notes for UX-PR02
 
