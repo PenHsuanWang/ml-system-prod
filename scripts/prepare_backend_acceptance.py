@@ -242,11 +242,19 @@ def main() -> int:
         r"ml-acceptance-[a-z0-9]+(?:-[a-z0-9]+)*", args.project
     ):
         parser.error("Specify the fresh disposable ml-acceptance-* Compose project")
-    runtime = os.environ.get("ML_RUNTIME_ROOT")
-    legacy = os.environ.get("ML_ACCEPTANCE_VAR_DIR")
-    if runtime and legacy and Path(runtime) != Path(legacy):
-        parser.error("ML_RUNTIME_ROOT and ML_ACCEPTANCE_VAR_DIR must match")
-    output = Path(runtime or legacy or "")
+    roots = {
+        Path(value)
+        for key in (
+            "ML_RUNTIME_ROOT",
+            "ML_FRONTEND_VAR_DIR",
+            "ML_ACCEPTANCE_VAR_DIR",
+            "C2_RUNTIME_DIR",
+        )
+        if (value := os.environ.get(key))
+    }
+    if len(roots) != 1:
+        parser.error("Set one isolated runtime root for acceptance and its evidence")
+    output = roots.pop()
     if not output.is_absolute():
         parser.error("Set ML_RUNTIME_ROOT to an absolute, dedicated evidence directory")
     return prepare(args.project, output / "acceptance", check_only=args.check_only)

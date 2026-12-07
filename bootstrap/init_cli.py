@@ -351,7 +351,12 @@ def _databricks(
     policy = _approved_json(
         directory, "access-policy.json", saved.get("ML_DATABRICKS_POLICY_CONFIG")
     )
-    if policy is not None and (spec.source_policy_enabled or policy.exists()):
+    legacy_policy = saved.get("ML_DATABRICKS_POLICY_CONFIG")
+    if policy is not None and (
+        spec.source_policy_enabled
+        or policy.exists()
+        or legacy_policy not in {None, "", "/dev/null"}
+    ):
         spec.source_policy = _saved_json(
             files, root / "access-policy.json", policy, output=root / "config/access-policy.json"
         )

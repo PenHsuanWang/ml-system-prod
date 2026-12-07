@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 31582,
-      "sha256": "3a0e66313b0d089bffc01e14ba1ad5e282657265022a5016ff64de45e55eb930"
+      "bytes": 32181,
+      "sha256": "b8f50abc1573e3f29ec97c8f5373ef1683d7130214c2293200bf30bb8b3e4df5"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -49,8 +49,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 24954,
-      "sha256": "907969c18dc0eb59a90e1ea5ef5720fc3f7797dc62af89e237c51a8b6c65abe4"
+      "bytes": 26486,
+      "sha256": "edbc5cb0f45c308c8f1e5a56864fe61025fe1e7c80195697946c64315c66b20b"
     },
     {
       "path": ".gitignore",
@@ -174,8 +174,8 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 31924,
-      "sha256": "8ab68e7b8d88de6353425db4ca5fba19c3338ca578efd2a1ad5f81864ebd530d"
+      "bytes": 32063,
+      "sha256": "16f85e9d77e003317b222d177ac01bdd5c68c115d352493744663776d5b01116"
     },
     {
       "path": "bootstrap/init_config.py",
@@ -2084,8 +2084,8 @@
     },
     {
       "path": "scripts/prepare_backend_acceptance.py",
-      "bytes": 9511,
-      "sha256": "b5381c9b15abe9153b3b071d7af570ac118750719e5f1b7566f81e83b85ba586"
+      "bytes": 9610,
+      "sha256": "daaff6e818d608d72d1d11fbdafedc3336a4a31738d3162112dda37b9c70cb63"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -3954,8 +3954,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 27422,
-      "sha256": "6880f4bbd56aa5e2071c81601d62c8037bea075586d995598fee1aca88cc022a"
+      "bytes": 29971,
+      "sha256": "f86a35d0429572f870d322aa2b94492bcefece1282985840bfac4c68c5951fd5"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",

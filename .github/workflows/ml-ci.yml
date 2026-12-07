@@ -34,6 +34,24 @@ jobs:
       - run: python -m pytest tests/ml/init_setup -q --junitxml=init-results.xml
       - name: Render generated profiles using real Compose without starting services
         run: python -m scripts.verify_init_compose
+      - name: Identify failed test cases without copying diagnostic bodies
+        if: failure()
+        run: |
+          python - init-results.xml <<'PYTHON'
+          import pathlib
+          import re
+          import sys
+          import xml.etree.ElementTree as xml
+
+          report = pathlib.Path(sys.argv[1])
+          if report.exists():
+              for case in xml.parse(report).iter("testcase"):
+                  if case.find("failure") is None and case.find("error") is None:
+                      continue
+                  name = case.get("classname", "") + "::" + case.get("name", "").split("[", 1)[0]
+                  if re.fullmatch(r"[A-Za-z0-9_.:]+", name):
+                      print("::error title=Pytest failure::" + name)
+          PYTHON
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: interactive-init-results, path: init-results.xml}
@@ -96,6 +114,24 @@ jobs:
         run: |
           python -m bootstrap.ebm_cli smoke --output var/ebm-ci
           python -c 'import json,subprocess,sys; r=json.load(open("var/ebm-ci/result.json")); subprocess.run([sys.executable,"-m","bootstrap.ebm_cli","verify","--bundle",r["bundle_path"],"--manifest-digest",r["manifest_digest"]],check=True)'
+      - name: Identify failed test cases without copying diagnostic bodies
+        if: failure()
+        run: |
+          python - ml-results.xml <<'PYTHON'
+          import pathlib
+          import re
+          import sys
+          import xml.etree.ElementTree as xml
+
+          report = pathlib.Path(sys.argv[1])
+          if report.exists():
+              for case in xml.parse(report).iter("testcase"):
+                  if case.find("failure") is None and case.find("error") is None:
+                      continue
+                  name = case.get("classname", "") + "::" + case.get("name", "").split("[", 1)[0]
+                  if re.fullmatch(r"[A-Za-z0-9_.:]+", name):
+                      print("::error title=Pytest failure::" + name)
+          PYTHON
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "ml-results-${{ matrix.database }}", path: ml-results.xml}

@@ -541,7 +541,13 @@ jobs:
       - name: Install existing acceptance-runner dependencies
         run: python -m pip install -e '.[dev]' 'PyYAML>=6,<7'
       - name: Verify atomic policy reload and credential isolation on running Compose services
-        run: python -m scripts.verify_compose_policy_reload
+        run: |
+          set -euo pipefail
+          if ! python -m scripts.verify_compose_policy_reload 2>&1 | tee "$RUNNER_TEMP/policy-reload.log"; then
+            failure=$(sed -nE 's/^Policy mount regression failed \(([A-Za-z0-9_]+)\)\.$/\1/p' "$RUNNER_TEMP/policy-reload.log")
+            echo "::error title=Compose policy reload::${failure:-UNCLASSIFIED}"
+            exit 1
+          fi
 
   shared-runtime-browser:
     if: github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime
@@ -574,6 +580,10 @@ jobs:
             "$RUNNER_TEMP/shared-runtime.json"
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
+          if [[ "$status" != 0 ]]; then
+            failure=$(jq -c '{phase: .failure.phase, scenario: .failure.scenario, code: .failure.code, cleanup}' "$RUNNER_TEMP/shared-runtime.json")
+            echo "::error title=C3 shared runtime::$failure"
+          fi
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()

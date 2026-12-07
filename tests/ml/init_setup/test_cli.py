@@ -498,6 +498,64 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
     env = env_values(rendered.read_text())
     assert env["ML_HYBRID_PROJECT"] == "hybrid-fixture"
     assert env["ML_FRONTEND_PORT"] == "18080"
+    legacy_discovery = private / "discovery"
+    legacy_discovery.mkdir(mode=0o700)
+    documents = {
+        "connections.json": {
+            "metadata": {
+                "server_hostname": "dbc-synthetic.cloud.databricks.com",
+                "http_path": "/sql/1.0/warehouses/abcd",
+                "client_id": "separate-discovery-principal",
+                "client_secret_file": "/run/secrets/discovery_client_secret",
+            },
+        },
+        "policy.json": {
+            "contract": "databricks-discovery-v1",
+            "grants": [
+                {
+                    "tenant_id": "fixture-tenant",
+                    "actor_ids": ["fixture-actor"],
+                    "connection_ref": "metadata",
+                    "table_scope": ["synthetic", "fdc"],
+                    "columns": ["temperature"],
+                },
+            ],
+        },
+    }
+    for name, document in documents.items():
+        path = legacy_discovery / name
+        path.write_text(json.dumps(document))
+        path.chmod(0o600)
+    credential = legacy_discovery / "oauth-secret"
+    credential.write_text("synthetic-existing-discovery-credential")
+    credential.chmod(0o600)
+    rendered.write_text(
+        merge_env(
+            rendered.read_text(),
+            {
+                "ML_CATALOG_CONNECTIONS_CONFIG": str(legacy_discovery / "connections.json"),
+                "ML_CATALOG_POLICY_CONFIG": str(legacy_discovery / "policy.json"),
+                "ML_DISCOVERY_CLIENT_SECRET_FILE": str(credential),
+            },
+        )
+    )
+    answers(monkeypatch, {"Existing file": "backup", "Write these files": "y"})
+    updated = configure(project, private, "hybrid", Prompt())
+    assert updated.compose_files == (
+        "compose.ml.external-mlflow.yaml",
+        "compose.ml.catalog.yaml",
+        "compose.ml.hybrid.yaml",
+    )
+    updated_env = env_values(rendered.read_text())
+    assert updated_env["ML_DB_PASSWORD"] == env["ML_DB_PASSWORD"]
+    assert updated_env["ML_CATALOG_CONFIG_DIR"] == str(legacy_discovery / "config")
+    assert "ML_CATALOG_CONNECTIONS_CONFIG" not in updated_env
+    assert "ML_CATALOG_POLICY_CONFIG" not in updated_env
+    for name, document in documents.items():
+        assert json.loads((legacy_discovery / "config" / name).read_text()) == document
+    assert {p.name for p in (legacy_discovery / "config").iterdir()} == set(documents)
+    assert (legacy_discovery / "secrets/oauth-secret").read_bytes() == credential.read_bytes()
+    assert credential.read_text() not in capsys.readouterr().out
     assert Path(env["ML_FRONTEND_CONTRACTS_ROOT"]) == project / "var/hybrid-contracts"
     assert all(
         Path(p).is_dir() for p in (env["ML_RUNTIME_ROOT"], env["ML_FRONTEND_CONTRACTS_ROOT"])
