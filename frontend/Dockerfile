@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Independent multi-stage Frontend Web image.
 #
 # Authoritative OpenAPI contract and provenance verification MUST run BEFORE
@@ -8,11 +7,19 @@
 # Pass the verified bundle explicitly via BuildKit named context:
 #   docker build --build-context contracts=var/contracts -f frontend/Dockerfile frontend
 
-FROM node:22-alpine AS build
+ARG NODE_BASE_IMAGE=node:22-alpine
+ARG NGINX_BASE_IMAGE=nginxinc/nginx-unprivileged:1.27-alpine
+FROM ${NODE_BASE_IMAGE} AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=secret,id=ml_build_ca \
+    --mount=type=bind,source=scripts/check-build-ca.mjs,target=/tmp/check-build-ca.mjs \
+    if [ -e /run/secrets/ml_build_ca ]; then \
+        node /tmp/check-build-ca.mjs /run/secrets/ml_build_ca || exit 1; \
+        export NODE_EXTRA_CA_CERTS=/run/secrets/ml_build_ca; \
+    fi \
+    && npm ci --no-audit --no-fund
 
 COPY tsconfig.json vite.config.ts index.html auth-client.ts ./
 COPY scripts ./scripts
@@ -26,7 +33,7 @@ RUN node scripts/generate-api.mjs --contracts-dir /contracts --verify-determinis
  && npm run typecheck \
  && npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM ${NGINX_BASE_IMAGE} AS runtime
 ENV ML_MANAGEMENT_UPSTREAM=management:8000 \
     ML_PREDICTION_UPSTREAM=control:8001 \
     NGINX_ENVSUBST_OUTPUT_DIR=/tmp/nginx-conf.d \

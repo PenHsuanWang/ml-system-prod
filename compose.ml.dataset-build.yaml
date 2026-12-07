@@ -2,7 +2,18 @@
 services:
   dataset-build-worker:
     profiles: [dataset-build]
-    build: {context: ., dockerfile: Dockerfile.ml, target: ebm}
+    build:
+      context: .
+      dockerfile: Dockerfile.ml
+      target: ebm
+      args:
+        PYTHON_BASE_IMAGE: ${ML_PYTHON_BASE_IMAGE:-python:3.12-slim}
+        HTTP_PROXY:
+        HTTPS_PROXY:
+        NO_PROXY:
+        http_proxy:
+        https_proxy:
+        no_proxy:
     user: ${ML_UID:-1000}:${ML_GID:-1000}
     command: [python, -m, bootstrap.dataset_build_worker]
     environment:

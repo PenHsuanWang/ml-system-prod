@@ -25,6 +25,8 @@ The existing [frontend/auth-client.ts](../../frontend/auth-client.ts) compatibil
 
 ## 2. Public URL and Service Routing Matrix
 
+For approved base-image mirrors, package proxies, and private build CA trust, see [Enterprise build portability](../deployment/enterprise-build-portability.md). The Web build uses the verified OpenAPI bundle as a named BuildKit context.
+
 The browser talks only to its own origin using two explicit service prefixes configured in [frontend/src/api/config.ts](../../frontend/src/api/config.ts):
 
 | Public Path | Target Service | Expected `service` Role | Prefix Handling |
