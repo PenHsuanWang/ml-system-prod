@@ -1084,8 +1084,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 44139,
-      "sha256": "a5d09bda7ac0f104aa439573eaf38b2a836204f4b9b084de3c48f61d9d894384"
+      "bytes": 44547,
+      "sha256": "6c483ef24c79e0c341f6b2976d04e8be0259e31c5948942fe39fd0ea50eb653c"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -2170,7 +2170,7 @@
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
       "bytes": 63437,
-      "sha256": "e9fc906ab812c164915aa1fb4754d234ac5d321757987f93c7b5ae9f1095f36d"
+      "sha256": "6abdda7f78c0e7b9addf8e68453e70c36e3fca143d90d72c744aebd1dc7528c6"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -4139,8 +4139,8 @@
     },
     {
       "path": "tests/ml/test_governance_discovery.py",
-      "bytes": 25458,
-      "sha256": "9c23eb3d91e25d3a738a03eb556886aae1ae78082464b2105dc2d6a4ad43bb2e"
+      "bytes": 25745,
+      "sha256": "fde9b821830388ddfcf10c3bd8b50a23b118fe352a1baabe867ba17521c826b6"
     },
     {
       "path": "tests/ml/test_identity_sql.py",

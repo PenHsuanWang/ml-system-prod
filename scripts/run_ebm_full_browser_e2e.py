@@ -555,7 +555,7 @@ def verify_model_for_browser(
     attempt = one({"items": public(producer, "GET", job_path + "/attempts")}, attempt_id=attempt_id)
     match(attempt, {"state": "SUCCEEDED"}, "OPERATOR_ATTEMPT_READBACK")
     binding = public(reviewer, "GET", path)
-    lineage = public(reviewer, "GET", path + "/lineage")
+    lineage = public(producer, "GET", path + "/lineage")
     manifest = safe(binding["manifest_digest"], SHA)
     match(
         lineage,

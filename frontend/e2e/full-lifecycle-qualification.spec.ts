@@ -425,7 +425,7 @@ async function operatorEvidence(
   return reply;
 }
 
-async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, settings: Setup, dataset: DatasetMetadata, n: number, capture: Capture) {
+async function approve(page: Page, owner: Page, trained: Awaited<ReturnType<typeof train>>, settings: Setup, dataset: DatasetMetadata, n: number, capture: Capture) {
   await capture(`binding-handoff-${n}`);
   if (n === 2) await page.getByTestId("nav-link-studio-models").click();
   const bindingId = trained.job.model_binding_id!;
@@ -445,13 +445,19 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
   await capture(`binding-handoff-${n}`, {}, bindingResponse);
   await capture(`binding-lineage-${n}`);
   expect(lineageResponse.status()).toBe(200);
-  const lineage = await lineageResponse.json();
-  expect(lineage).toMatchObject({
+  expect(await lineageResponse.json()).toMatchObject({
+    binding_id: bindingId, manifest_digest: binding.manifest_digest,
+    status: "incomplete", training: null, dataset: null,
+  });
+  // The reviewer can approve the binding. Only the producer owns the training job.
+  const ownerLineage = await actOn(owner, "GET", path + "/lineage",
+    () => owner.getByTestId("training-model-handoff-link").click());
+  expect(await ownerLineage.json()).toMatchObject({
     binding_id: bindingId, manifest_digest: binding.manifest_digest, status: "complete",
     training: { job_id: trained.job.job_id, attempt_id: trained.job.attempt_id },
     dataset: { id: dataset.dataset_id, version: dataset.version, content_digest: dataset.content_digest },
   });
-  await capture(`binding-lineage-${n}`, {}, lineageResponse);
+  await capture(`binding-lineage-${n}`, {}, ownerLineage);
   await capture(`evaluation-${n}`);
   expect(evaluationsResponse.status()).toBe(200);
   const { items }: { items: TrainingEvaluation[] } = await evaluationsResponse.json();
@@ -729,7 +735,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     const input = await build(producer, settings, [first, second], capture);
     const firstTraining = await train(producer, settings.directory, input, 1, capture);
     const reviewer = await enter("reviewer", "/studio/models");
-    const primary = await approve(reviewer, firstTraining, settings, input.dataset, 1, capture);
+    const primary = await approve(reviewer, producer, firstTraining, settings, input.dataset, 1, capture);
     const deployer = await enter("deployer", "/studio/deployments");
     const initial = await deploy(deployer, settings, primary, 1, capture);
     const predictor = await enter("predictor", "/portal");
@@ -737,7 +743,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     await predict(predictor, settings, primary, initial, 1, capture);
 
     const secondTraining = await train(producer, settings.directory, input, 2, capture);
-    const secondary = await approve(reviewer, secondTraining, settings, input.dataset, 2, capture);
+    const secondary = await approve(reviewer, producer, secondTraining, settings, input.dataset, 2, capture);
     await capture("secondary-binding");
     expect(secondary.binding.binding_id).not.toBe(primary.binding.binding_id);
     expect(secondary.binding.registered_name).toBe(primary.binding.registered_name);
