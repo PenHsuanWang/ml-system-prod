@@ -269,7 +269,7 @@ def validate_model(
     }
 
 
-def configure(stack: Stack, port: int, tracking_port: int) -> None:
+def configure(stack: Stack, port: int, tracking_port: int, *, empty_catalog: bool = False) -> None:
     contracts = stack.work / "contracts"
     contracts.mkdir()
     stack.env.update(
@@ -279,6 +279,14 @@ def configure(stack: Stack, port: int, tracking_port: int) -> None:
         ML_UID=str(os.getuid()),
         ML_GID=str(os.getgid()),
     )
+    if empty_catalog:
+        catalog = stack.work / "catalog"
+        catalog.mkdir(mode=0o700)
+        (catalog / "connections.json").write_text("{}")
+        (catalog / "policy.json").write_text('{"contract":"databricks-discovery-v1","grants":[]}')
+        stack.env["ML_CATALOG_CONFIG_DIR"] = str(catalog)
+        stack.compose.extend(["-f", str(ROOT / "compose.ml.catalog.yaml")])
+    stack.report["empty_catalog"] = empty_catalog
     stack.compose += [
         "-f",
         str(ROOT / "compose.ml.frontend.yaml"),
@@ -1487,6 +1495,11 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--mlflow-port", type=int, default=18012)
     parser.add_argument(
+        "--empty-catalog",
+        action="store_true",
+        help="Include the Reference Catalog overlay with zero connections and grants",
+    )
+    parser.add_argument(
         "--check-config",
         action="store_true",
         help="Validate effective configuration and exit without starting services",
@@ -1544,7 +1557,7 @@ def main() -> int:
             report["owned_project"] = True
             stack = Stack(work, project, [18010, 18011, args.mlflow_port], report)
             report["active_scenario"] = 4
-            configure(stack, args.port, args.mlflow_port)
+            configure(stack, args.port, args.mlflow_port, empty_catalog=args.empty_catalog)
             if not args.check_config:
                 report["active_scenario"] = 2
                 environment(stack)

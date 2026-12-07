@@ -22,10 +22,27 @@ def stack(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker Compose CLI unavailable")
-def test_c3_rendered_compose_contract_requires_shared_mounts_and_loopback_only(stack):
-    runner.configure(stack, 18080, 18012)
+@pytest.mark.parametrize("empty_catalog", [False, True])
+def test_c3_rendered_compose_contract_requires_shared_mounts_and_loopback_only(
+    stack, empty_catalog
+):
+    runner.configure(stack, 18080, 18012, empty_catalog=empty_catalog)
     model = json.loads(stack.command("TEST_MODEL", "config", "--format", "json"))
     safe = stack.report["compose"]
+    assert stack.report["empty_catalog"] is empty_catalog
+    catalog = stack.work / "catalog"
+    if empty_catalog:
+        assert json.loads((catalog / "connections.json").read_bytes()) == {}
+        assert json.loads((catalog / "policy.json").read_bytes())["grants"] == []
+        roles = {
+            name
+            for name, service in model["services"].items()
+            for mount in service.get("volumes", [])
+            if mount["source"] == str(catalog) and mount.get("read_only")
+        }
+        assert roles == {"management"}
+    else:
+        assert not catalog.exists()
     assert safe["snapshot_consumer_read_only"]
     assert safe["publications"] == {"frontend": 18080, "mlflow_readback": 18012}
     assert "dataset-build-worker" in safe["services"]
