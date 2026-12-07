@@ -250,6 +250,9 @@ def verify_build_model(program, project, env_files, manifests, mode):
             ML_RUNTIME_ROOT=str(project / "acceptance-var"),
         )
     default = render(program, project, env_files, manifests, inputs=inputs)
+    if "compose.ml.catalog.yaml" in manifests:
+        management = default["services"]["management"]
+        assert management["command"][:2] == ["uvicorn", "bootstrap.ml_api:create_app"]
     hybrid = "compose.ml.hybrid.yaml" in manifests
     defaults = {"postgres": "postgres:17", "redis": "redis:7"}
     defaults["rabbitmq"] = "rabbitmq:4.4" if hybrid else "rabbitmq:4.4-management"

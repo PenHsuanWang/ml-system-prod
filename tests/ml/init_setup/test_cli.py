@@ -613,8 +613,9 @@ def test_reinitialize_legacy_file_mounts_preserves_approved_configuration(
     project, monkeypatch, mode
 ):
     private = project / ".local/ml-system"
+    private.mkdir(mode=0o700, parents=True)
     legacy = private / "databricks"
-    legacy.mkdir(mode=0o700, parents=True)
+    legacy.mkdir(mode=0o700)
     secret = legacy / "oauth-secret"
     secret.write_text("existing-oauth-credential")
     secret.chmod(0o600)

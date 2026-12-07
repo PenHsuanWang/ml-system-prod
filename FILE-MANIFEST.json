@@ -349,8 +349,8 @@
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 7754,
-      "sha256": "fbc65ae431a6a72f45afda786d536f32934416390cf4095ea0ed705fb9ca7ca1"
+      "bytes": 7969,
+      "sha256": "d200d79819c36a86a1ca79d80a24a1391c8486d439d5f59504f99e779818c8c7"
     },
     {
       "path": "compose.validation.yaml",
@@ -2144,8 +2144,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 23941,
-      "sha256": "e486f1607c88bb5f7a78f846bb6d16df1dcc10b4e454bb000a63acebff70d3e9"
+      "bytes": 24130,
+      "sha256": "c7cd345419cc03da3fc1da540d5f719d40c39537305a75633c3f28328ad9f2c9"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
@@ -3954,8 +3954,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 29971,
-      "sha256": "f86a35d0429572f870d322aa2b94492bcefece1282985840bfac4c68c5951fd5"
+      "bytes": 30001,
+      "sha256": "2074005c1e34898f370a1861f258961e5d267d856f8a927daaeec59f7ac561d3"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",
