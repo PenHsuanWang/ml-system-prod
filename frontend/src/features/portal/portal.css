@@ -37,9 +37,9 @@
 
 .ml-portal-tab[aria-selected="true"],
 .ml-portal-tab[aria-current="page"] {
-  color: var(--ml-accent-sage);
-  border-bottom-color: var(--ml-accent-sage);
-  background: var(--ml-accent-sage-soft);
+  color: var(--ml-action-selected-fg);
+  border-bottom-color: var(--ml-action-primary);
+  background: var(--ml-action-primary-soft);
   font-weight: 600;
 }
 

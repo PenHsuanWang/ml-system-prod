@@ -1,4 +1,4 @@
-/** Consistent Resource Detail presentation layout (FE04-T04). */
+/** Consistent Resource Detail presentation layout (FE04-T04 / UX-PR01). */
 
 import type { ReactNode } from "react";
 
@@ -21,23 +21,14 @@ export function ResourceDetailLayout(props: ResourceDetailLayoutProps) {
   const { title, summaryBanner, metadata, actions, children, testId } = props;
   return (
     <section className="ml-card" data-testid={testId}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: 12,
-          marginBottom: 12,
-          flexWrap: "wrap",
-        }}
-      >
+      <div className="ml-detail-header">
         <h2 className="ml-card-title" style={{ margin: 0 }}>
           {title}
         </h2>
-        {actions && <div style={{ display: "flex", gap: 8 }}>{actions}</div>}
+        {actions && <div className="ml-detail-actions">{actions}</div>}
       </div>
-      {summaryBanner && <div style={{ marginBottom: 12 }}>{summaryBanner}</div>}
-      <dl className="ml-dl" style={{ marginBottom: children ? 14 : 0 }}>
+      {summaryBanner && <div className="ml-detail-banner">{summaryBanner}</div>}
+      <dl className={children ? "ml-dl ml-dl-spaced" : "ml-dl"}>
         {metadata.map((row) => (
           <div key={row.label} style={{ display: "contents" }}>
             <dt>{row.label}</dt>

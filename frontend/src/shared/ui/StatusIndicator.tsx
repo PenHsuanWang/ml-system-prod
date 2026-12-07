@@ -24,7 +24,9 @@ export function StatusIndicator(props: StatusIndicatorProps) {
   const cls = tone === "neutral" ? "ml-status" : `ml-status ml-status-${tone}`;
   return (
     <span className={cls} data-testid={testId}>
-      <span aria-hidden="true">{TONE_SYMBOLS[tone]}</span>
+      <span className="ml-status-symbol" aria-hidden="true">
+        {TONE_SYMBOLS[tone]}
+      </span>
       <span>{label}</span>
     </span>
   );
