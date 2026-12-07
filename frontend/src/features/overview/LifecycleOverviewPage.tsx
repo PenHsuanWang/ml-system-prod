@@ -1,7 +1,14 @@
 /**
- * Lightweight Generic Lifecycle Overview for Management Studio (FE04-T06).
+ * Lifecycle Home Experience for Management Studio (UX-PR03, building on FE04-T06).
  *
- * Uses only authorized, bounded queries against existing backend APIs (`limit=10`).
+ * Composes:
+ * - Compact Workspace Welcome (`Welcome to Studio`)
+ * - Conditional Unverified Navigation Context notice (only when URL context or selected job exists)
+ * - Single collapsible 8-stage ML Lifecycle Guide (educational reference, explicit CLI boundary)
+ * - Capability-aware Quick Actions (up to 4 navigation-only links; Optional Catalog fallback)
+ * - Bounded `Recent activity & resources` preview (`limit=10` existing queries only)
+ * - Preserved owner-visible training job observation (`TrainingJobPollingPanel`)
+ *
  * Never fabricates global totals, completion percentages, trends, infrastructure health,
  * or a synthetic Project Aggregate.
  */
@@ -12,30 +19,23 @@ import { useEffect, useState } from "react";
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type { TrainingJobSummary } from "../../api/management/client";
 import { useCapabilities } from "../../app/CapabilitiesContext";
-import { AppLink, useLocation, useNavigate } from "../../app/router";
+import { useLocation, useNavigate } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
-import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
+import { normalizeApiFailure } from "../../shared/errors/apiFailure";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
 import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
-import {
-  Button,
-  EmptyState,
-  ErrorState,
-  ForbiddenState,
-  LoadingState,
-  PageHeader,
-  ResourceTable,
-  StatusIndicator,
-  UnavailableState,
-  type StatusTone,
-} from "../../shared/ui";
+import { Button, StatusIndicator } from "../../shared/ui";
 import {
   buildUpdatedJobSelectionUrl,
   parseUnverifiedContextParams,
   type UnverifiedContextParams,
 } from "../../shared/workflow/contextHandoff";
 import { TrainingJobPollingPanel } from "../integration-spike/TrainingJobPollingPanel";
+import { LifecycleGuide } from "./LifecycleGuide";
+import { OverviewActivity } from "./OverviewActivity";
+import { OverviewQuickActions } from "./OverviewQuickActions";
+import "./overview.css";
 
 export interface LifecycleOverviewPageProps {
   readonly runtime: FrontendRuntime;
@@ -57,57 +57,6 @@ export function parseUnverifiedOverviewContext(search: string): UnverifiedOvervi
 }
 
 export { buildUpdatedJobSelectionUrl };
-
-function renderQueryFailure(
-  failure: ApiFailure,
-  labels: {
-    readonly forbiddenTitle: string;
-    readonly unavailableTitle: string;
-    readonly errorTitle: string;
-    readonly testId: string;
-  },
-  onRetry?: () => void,
-) {
-  if (failure.status === 403) {
-    return (
-      <ForbiddenState
-        title={labels.forbiddenTitle}
-        message={failure.message}
-        failure={failure}
-        testId={labels.testId}
-      />
-    );
-  }
-  if (failure.outcome === "unavailable") {
-    return (
-      <UnavailableState
-        title={labels.unavailableTitle}
-        message={failure.message}
-        failure={failure}
-        onRetry={onRetry}
-        testId={labels.testId}
-      />
-    );
-  }
-  return (
-    <ErrorState
-      title={labels.errorTitle}
-      message={failure.message}
-      failure={failure}
-      onRetry={onRetry}
-      testId={labels.testId}
-    />
-  );
-}
-
-function jobStateTone(state: string): StatusTone {
-  if (state === "SUCCEEDED") return "ok";
-  if (state === "FAILED" || state === "CANCELLED") return "danger";
-  if (state === "RETRY_WAIT" || state === "NEEDS_RECONCILIATION" || state === "CANCEL_REQUESTED") {
-    return "warn";
-  }
-  return "info";
-}
 
 export function LifecycleOverviewPage(props: LifecycleOverviewPageProps) {
   const { runtime, session } = props;
@@ -230,17 +179,17 @@ export function LifecycleOverviewPage(props: LifecycleOverviewPageProps) {
     ? normalizeApiFailure(endpointsQuery.error, { service: "prediction", operationKind: "read" })
     : null;
 
-  const canDisplayDatasets = datasetsEnabled && !datasetsQuery.isError && datasetsQuery.data !== undefined;
-  const canDisplayJobs = jobsEnabled && !jobsQuery.isError && jobsQuery.data !== undefined;
-  const canDisplayEndpoints =
-    hasPortalAccess && !endpointsQuery.isError && endpointsQuery.data !== undefined;
-
   const unverifiedUrlRefs = [
     urlDataset ? `dataset=${urlDataset}` : null,
     urlJob ? `job=${urlJob}` : null,
     urlBinding ? `binding=${urlBinding}` : null,
     urlEndpoint ? `endpoint=${urlEndpoint}` : null,
-  ].filter(Boolean);
+  ].filter((v): v is string => v !== null);
+
+  const hasContextToDisplay =
+    unverifiedUrlRefs.length > 0 ||
+    selectedJobId !== null ||
+    parsedContext.rejectedKeys.length > 0;
 
   const handleSelectJob = (row: TrainingJobSummary) => {
     setSelectedJobId(row.job_id);
@@ -260,419 +209,102 @@ export function LifecycleOverviewPage(props: LifecycleOverviewPageProps) {
     }
   };
 
-  const renderDatasetsContent = () => {
-    if (mgmtStatus === "idle" || mgmtStatus === "loading") {
-      return <LoadingState message="Checking Management dataset capability..." />;
-    }
-    if (mgmtStatus === "unavailable" || mgmtStatus === "unsupported") {
-      return (
-        <UnavailableState
-          title="Management Capability Unavailable"
-          message="Management capability discovery is unavailable; dataset preview is paused."
-          failure={capabilities.management.failure}
-          onRetry={capabilities.refetchAll}
-          testId="datasets-unavailable"
-        />
-      );
-    }
-    if (mgmtStatus === "invalid") {
-      return (
-        <ErrorState
-          title="Invalid Management Capability Response"
-          message="Management capability discovery returned an invalid response; dataset preview is blocked fail-closed."
-          failure={capabilities.management.failure}
-          onRetry={capabilities.refetchAll}
-          testId="datasets-error"
-        />
-      );
-    }
-    if (!hasDatasetRead) {
-      return (
-        <ForbiddenState
-          title="Datasets Restricted"
-          message="This account does not advertise the Management dataset-read capability."
-          failure={mgmtStatus === "forbidden" ? capabilities.management.failure : undefined}
-          testId="datasets-restricted"
-        />
-      );
-    }
-    if (datasetsQuery.isPending) {
-      return <LoadingState message="Loading authorized datasets..." />;
-    }
-    if (datasetsFailure) {
-      return renderQueryFailure(
-        datasetsFailure,
-        {
-          forbiddenTitle: "Datasets Restricted",
-          unavailableTitle: "Dataset Discovery Unavailable",
-          errorTitle: "Dataset Discovery Error",
-          testId: "datasets-error",
-        },
-        () => void datasetsQuery.refetch(),
-      );
-    }
-    if (canDisplayDatasets) {
-      return (
-        <ResourceTable
-          caption="Authorized dataset families"
-          testId="datasets-list"
-          rows={datasetsQuery.data.data.items}
-          getRowKey={(row) => row.dataset_id}
-          emptyTitle="No dataset families visible"
-          emptyDescription="No dataset families are accessible for the current tenant/account."
-          columns={[
-            {
-              key: "dataset_id",
-              header: "Dataset ID",
-              render: (row) => <code>{row.dataset_id}</code>,
-            },
-            {
-              key: "versions",
-              header: "Versions",
-              render: (row) => row.version_count,
-            },
-          ]}
-          footer={
-            <span>
-              Showing {datasetsQuery.data.data.items.length} item(s)
-              {datasetsQuery.data.data.next_offset !== null ? " (more pages available)" : ""}
-            </span>
-          }
-        />
-      );
-    }
-    return null;
-  };
-
-  const renderJobsContent = () => {
-    if (mgmtStatus === "idle" || mgmtStatus === "loading") {
-      return <LoadingState message="Checking Management service availability..." />;
-    }
-    if (mgmtStatus === "forbidden") {
-      return (
-        <ForbiddenState
-          title="Training Jobs Restricted"
-          message="Management API denied capability discovery for this account."
-          failure={capabilities.management.failure}
-          testId="jobs-restricted"
-        />
-      );
-    }
-    if (mgmtStatus === "unavailable" || mgmtStatus === "unsupported") {
-      return (
-        <UnavailableState
-          title="Training Jobs Unavailable"
-          message="Management API capability discovery is temporarily unavailable."
-          failure={capabilities.management.failure}
-          onRetry={capabilities.refetchAll}
-          testId="jobs-unavailable"
-        />
-      );
-    }
-    if (mgmtStatus === "invalid") {
-      return (
-        <ErrorState
-          title="Invalid Management Capability Response"
-          message="Management API capability discovery returned an invalid response; job preview is blocked fail-closed."
-          failure={capabilities.management.failure}
-          onRetry={capabilities.refetchAll}
-          testId="jobs-error"
-        />
-      );
-    }
-    if (jobsQuery.isPending) {
-      return <LoadingState message="Loading visible training jobs..." />;
-    }
-    if (jobsFailure) {
-      return renderQueryFailure(
-        jobsFailure,
-        {
-          forbiddenTitle: "Training Jobs Restricted",
-          unavailableTitle: "Training Jobs Unavailable",
-          errorTitle: "Training Jobs Error",
-          testId: "jobs-error",
-        },
-        () => void jobsQuery.refetch(),
-      );
-    }
-    if (canDisplayJobs) {
-      return (
-        <ResourceTable
-          caption="Authorized training jobs"
-          testId="jobs-list"
-          rows={jobsQuery.data.data.items}
-          getRowKey={(row) => row.job_id}
-          emptyTitle="No training jobs visible"
-          emptyDescription="No durable training jobs were returned for the current scope."
-          columns={[
-            {
-              key: "job_id",
-              header: "Job ID",
-              render: (row) => <code>{row.job_id}</code>,
-            },
-            {
-              key: "state",
-              header: "State",
-              render: (row) => (
-                <StatusIndicator label={row.state} tone={jobStateTone(row.state)} />
-              ),
-            },
-            {
-              key: "action",
-              header: "Observe",
-              render: (row) => (
-                <Button
-                  size="sm"
-                  data-testid={`select-job-${row.job_id}`}
-                  onClick={() => handleSelectJob(row)}
-                >
-                  {selectedJobId === row.job_id ? "Observing" : "Observe"}
-                </Button>
-              ),
-            },
-          ]}
-          footer={
-            <span>
-              Showing {jobsQuery.data.data.items.length} item(s)
-              {jobsQuery.data.data.next_offset !== null ? " (more pages available)" : ""}
-            </span>
-          }
-        />
-      );
-    }
-    return null;
-  };
-
   return (
-    <div data-testid="lifecycle-overview-page">
-      <PageHeader
-        workspaceLabel="Management Studio"
-        title="Lifecycle Overview"
-        subtitle="Authorized resource summaries from bounded backend reads. No global counts, completion percentages, or synthetic readiness metrics are fabricated."
-        actions={
-          <div style={{ display: "flex", gap: 8 }}>
-            {hasPortalAccess && (
-              <AppLink to="/portal" className="ml-btn ml-btn-primary ml-btn-sm">
-                Open Model Service Portal
-              </AppLink>
-            )}
-            <AppLink to="/operations" className="ml-btn ml-btn-sm">
-              Platform Status
-            </AppLink>
-          </div>
-        }
-      />
-
-      <section className="ml-card" data-testid="lifecycle-context-card">
-        <h2 className="ml-card-title">Navigation Context (Unverified)</h2>
-        {unverifiedUrlRefs.length > 0 || selectedJobId ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              {unverifiedUrlRefs.length > 0 && (
-                <>
-                  <StatusIndicator
-                    label="Unverified URL Reference"
-                    tone="neutral"
-                    testId="unverified-context-badge"
-                  />
-                  <code data-testid="unverified-context-refs">{unverifiedUrlRefs.join(" · ")}</code>
-                </>
-              )}
-              {selectedJobId && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  data-testid="clear-selected-job-button"
-                  onClick={handleClearSelectedJob}
-                >
-                  Clear Selected Job
-                </Button>
-              )}
-            </div>
-            <p style={{ margin: 0, fontSize: 12, color: "var(--ml-ink-secondary)" }}>
-              URL query parameters reflect unverified navigation intent only. They do not confirm
-              resource existence, access, or cross-resource lifecycle lineage.
-            </p>
-          </div>
-        ) : (
-          <p style={{ margin: 0, fontSize: 13, color: "var(--ml-ink-secondary)" }}>
-            No navigation context active. Choose an authorized Dataset, Training Job, or Prediction
-            Endpoint below to inspect its authoritative backend state.
+    <div className="ml-lifecycle-home" data-testid="lifecycle-overview-page">
+      <header className="ml-home-welcome" data-testid="overview-welcome-header">
+        <div className="ml-home-welcome-copy">
+          <div className="ml-home-welcome-eyebrow">Management Studio</div>
+          <h1 className="ml-home-welcome-title">Welcome to Studio</h1>
+          <p className="ml-home-welcome-subtitle">
+            Explore data, develop models, and deliver governed ML services.
           </p>
-        )}
-        {parsedContext.rejectedKeys.length > 0 && (
-          <p
-            style={{ margin: "8px 0 0 0", fontSize: 12, color: "var(--ml-status-warn-fg)" }}
-            data-testid="invalid-context-params-notice"
-          >
-            Ignored invalid URL parameter(s): <code>{parsedContext.rejectedKeys.join(", ")}</code>
-          </p>
-        )}
-      </section>
-
-      <section className="ml-card" data-testid="overview-entry-points">
-        <h2 className="ml-card-title">Authorized Workspace Entry Points</h2>
-        <div className="ml-grid-3">
-          <div className="ml-notice" style={{ marginBottom: 0 }}>
-            <strong>Management Capabilities</strong>
-            <div style={{ marginTop: 6 }}>
-              <StatusIndicator
-                label={capabilities.management.status}
-                tone={
-                  capabilities.management.status === "available"
-                    ? "ok"
-                    : capabilities.management.status === "empty"
-                      ? "neutral"
-                      : capabilities.management.status === "loading"
-                        ? "info"
-                        : "warn"
-                }
-              />
-            </div>
-            <p style={{ margin: "6px 0 0 0", fontSize: 12, color: "var(--ml-ink-secondary)" }}>
-              {capabilities.management.status === "available"
-                ? `${capabilities.management.items.length} capability entry point(s) advertised.`
-                : capabilities.management.status === "empty"
-                  ? "No Management business capabilities granted for this account."
-                  : "Management capability status reflects live server discovery."}
-            </p>
-          </div>
-
-          <div className="ml-notice" style={{ marginBottom: 0 }}>
-            <strong>Model Service Portal</strong>
-            <div style={{ marginTop: 6 }}>
-              <StatusIndicator
-                label={capabilities.prediction.status}
-                tone={
-                  capabilities.prediction.status === "available"
-                    ? "ok"
-                    : capabilities.prediction.status === "loading"
-                      ? "info"
-                      : "warn"
-                }
-              />
-            </div>
-            <p style={{ margin: "6px 0 8px 0", fontSize: 12, color: "var(--ml-ink-secondary)" }}>
-              {hasPortalAccess
-                ? "Endpoint discovery is authorized on Prediction Gateway."
-                : "Prediction endpoint discovery is not currently advertised."}
-            </p>
-            {hasPortalAccess && (
-              <AppLink to="/portal" className="ml-btn ml-btn-sm">
-                Browse Service Catalog
-              </AppLink>
-            )}
-          </div>
-
-          <div className="ml-notice" style={{ marginBottom: 0 }}>
-            <strong>M1 Verification Harness</strong>
-            <div style={{ marginTop: 6 }}>
-              <StatusIndicator label="Preserved" tone="info" />
-            </div>
-            <p style={{ margin: "6px 0 8px 0", fontSize: 12, color: "var(--ml-ink-secondary)" }}>
-              Real HTTP integration spike remains available for M1 regression verification.
-            </p>
-            <AppLink to="/spike" className="ml-btn ml-btn-sm">
-              Open Integration Spike
-            </AppLink>
-          </div>
         </div>
-      </section>
+      </header>
 
-      <div className="ml-grid-2">
-        <section className="ml-card" data-testid="overview-datasets-section">
-          <h2 className="ml-card-title">Datasets (Bounded Preview, limit=10)</h2>
-          {renderDatasetsContent()}
+      {hasContextToDisplay && (
+        <section
+          className="ml-home-context-banner"
+          aria-label="Unverified navigation reference"
+          data-testid="lifecycle-context-card"
+        >
+          <div className="ml-home-context-row">
+            {unverifiedUrlRefs.length > 0 && (
+              <>
+                <StatusIndicator
+                  label="Unverified URL Reference"
+                  tone="neutral"
+                  testId="unverified-context-badge"
+                />
+                <code className="ml-home-context-refs" data-testid="unverified-context-refs">
+                  {unverifiedUrlRefs.join(" · ")}
+                </code>
+              </>
+            )}
+            {selectedJobId && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="clear-selected-job-button"
+                onClick={handleClearSelectedJob}
+              >
+                Clear Selected Job
+              </Button>
+            )}
+          </div>
+          {unverifiedUrlRefs.length > 0 && (
+            <p className="ml-home-context-note">
+              Unverified navigation reference only — URL query parameters do not confirm resource
+              existence, access, or cross-resource lifecycle lineage.
+            </p>
+          )}
+          {parsedContext.rejectedKeys.length > 0 && (
+            <p className="ml-home-context-rejected" data-testid="invalid-context-params-notice">
+              Ignored invalid URL parameter(s): <code>{parsedContext.rejectedKeys.join(", ")}</code>
+            </p>
+          )}
         </section>
-
-        <section className="ml-card" data-testid="overview-jobs-section">
-          <h2 className="ml-card-title">Training Jobs (Bounded Preview, limit=10)</h2>
-          {renderJobsContent()}
-        </section>
-      </div>
-
-      {selectedJobId && jobsEnabled && jobsFailure?.status !== 403 && (
-        <TrainingJobPollingPanel
-          key={selectedJobId}
-          runtime={runtime}
-          session={session}
-          jobId={selectedJobId}
-          summary={selectedJobSummary}
-        />
       )}
 
-      {hasPortalAccess && (
-        <section className="ml-card" data-testid="overview-endpoints-section">
-          <h2 className="ml-card-title">Assigned Prediction Endpoints (Bounded Preview, limit=10)</h2>
-          {endpointsQuery.isPending && <LoadingState message="Loading prediction endpoints..." />}
-          {endpointsFailure &&
-            renderQueryFailure(
-              endpointsFailure,
-              {
-                forbiddenTitle: "Prediction Endpoints Restricted",
-                unavailableTitle: "Prediction Endpoint Discovery Unavailable",
-                errorTitle: "Prediction Endpoint Discovery Error",
-                testId: "overview-endpoints-error",
-              },
-              () => void endpointsQuery.refetch(),
-            )}
-          {canDisplayEndpoints && (
-            <ResourceTable
-              caption="Assigned prediction endpoints"
-              testId="overview-endpoints-list"
-              rows={endpointsQuery.data.data.items}
-              getRowKey={(row) => row.endpoint_id}
-              emptyTitle="No endpoints assigned"
-              emptyDescription="No active prediction endpoints are assigned to this tenant."
-              columns={[
-                {
-                  key: "endpoint_id",
-                  header: "Endpoint ID",
-                  render: (row) => <code>{row.endpoint_id}</code>,
-                },
-                {
-                  key: "model",
-                  header: "Model",
-                  render: (row) => (
-                    <code>
-                      {row.registered_model}@{row.model_version}
-                    </code>
-                  ),
-                },
-                {
-                  key: "contract",
-                  header: "Contract",
-                  render: (row) => (
-                    <StatusIndicator
-                      label={row.contract_status}
-                      tone={row.contract_status === "complete" ? "ok" : "warn"}
-                    />
-                  ),
-                },
-                {
-                  key: "readiness",
-                  header: "Readiness",
-                  render: (row) => <StatusIndicator label={row.readiness} tone="neutral" />,
-                },
-                {
-                  key: "open",
-                  header: "Portal",
-                  render: (row) => (
-                    <AppLink
-                      to={`/portal/endpoints/${row.endpoint_id}`}
-                      className="ml-btn ml-btn-sm"
-                    >
-                      Inspect
-                    </AppLink>
-                  ),
-                },
-              ]}
-            />
-          )}
-          {!endpointsQuery.isPending && !endpointsFailure && !canDisplayEndpoints && (
-            <EmptyState title="Endpoint preview unavailable" />
-          )}
-        </section>
+      <LifecycleGuide capabilities={capabilities} />
+
+      <OverviewQuickActions
+        capabilities={capabilities}
+        permissions={principal.permissions}
+      />
+
+      <OverviewActivity
+        capabilities={capabilities}
+        hasDatasetRead={hasDatasetRead}
+        hasPortalAccess={hasPortalAccess}
+        datasetsEnabled={datasetsEnabled}
+        jobsEnabled={jobsEnabled}
+        datasetsPending={datasetsQuery.isPending}
+        jobsPending={jobsQuery.isPending}
+        endpointsPending={endpointsQuery.isPending}
+        datasetsData={datasetsQuery.data?.data}
+        jobsData={jobsQuery.data?.data}
+        endpointsData={endpointsQuery.data?.data}
+        datasetsFailure={datasetsFailure}
+        jobsFailure={jobsFailure}
+        endpointsFailure={endpointsFailure}
+        selectedJobId={selectedJobId}
+        onSelectJob={handleSelectJob}
+        onRetryCapabilities={capabilities.refetchAll}
+        onRetryDatasets={() => void datasetsQuery.refetch()}
+        onRetryJobs={() => void jobsQuery.refetch()}
+        onRetryEndpoints={() => void endpointsQuery.refetch()}
+      />
+
+      {selectedJobId && jobsEnabled && jobsFailure?.status !== 403 && (
+        <div data-testid="overview-selected-job-observation">
+          <TrainingJobPollingPanel
+            key={selectedJobId}
+            runtime={runtime}
+            session={session}
+            jobId={selectedJobId}
+            summary={selectedJobSummary}
+          />
+        </div>
       )}
     </div>
   );
