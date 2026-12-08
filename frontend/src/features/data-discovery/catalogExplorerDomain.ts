@@ -241,7 +241,7 @@ export function appendConnectionsPage(
   requestedOffset: number,
   fetchToken = current.lastAppliedFetchToken + 1,
 ): AccumulatedTierState<string> {
-  if (fetchToken === current.lastAppliedFetchToken) {
+  if (fetchToken <= current.lastAppliedFetchToken) {
     return current;
   }
 
@@ -327,7 +327,7 @@ export function appendMetadataPage(
   tier: Exclude<CatalogTier, "connections">,
   fetchToken = current.lastAppliedFetchToken + 1,
 ): AccumulatedTierState<CatalogMetadataItem> {
-  if (fetchToken === current.lastAppliedFetchToken) {
+  if (fetchToken <= current.lastAppliedFetchToken) {
     return current;
   }
 
@@ -423,6 +423,38 @@ export function appendMetadataPage(
     paginationError: null,
     contradictoryMetadataError: null,
   };
+}
+
+/**
+ * Evaluate a fresh offset-0 connections page using the exact same pure domain acceptance
+ * rules as the normal accumulator (RF01: single acceptance truth for Refresh and normal loads).
+ */
+export function acceptFreshConnectionsPage(
+  scopeKey: string,
+  raw: CatalogConnectionsResponse,
+  fetchToken: number,
+): AccumulatedTierState<string> {
+  return appendConnectionsPage(createEmptyTierState<string>(scopeKey), raw, 0, fetchToken);
+}
+
+/**
+ * Evaluate a fresh offset-0 metadata page using the exact same pure domain acceptance rules
+ * as the normal accumulator (RF01: validates version_discovery, pagination contract, identifiers,
+ * duplicate identity, and contradictory duplicate metadata before Refresh progresses).
+ */
+export function acceptFreshMetadataPage(
+  scopeKey: string,
+  raw: CatalogMetadataPageResponse,
+  tier: Exclude<CatalogTier, "connections">,
+  fetchToken: number,
+): AccumulatedTierState<CatalogMetadataItem> {
+  return appendMetadataPage(
+    createEmptyTierState<CatalogMetadataItem>(scopeKey),
+    raw,
+    0,
+    tier,
+    fetchToken,
+  );
 }
 
 /**

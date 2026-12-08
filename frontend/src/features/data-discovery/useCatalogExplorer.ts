@@ -40,6 +40,8 @@ import {
   executeReadWithRetry,
 } from "../../shared/retry/retryPolicy";
 import {
+  acceptFreshConnectionsPage,
+  acceptFreshMetadataPage,
   appendConnectionsPage,
   appendMetadataPage,
   buildValidatedQualifiedTableRef,
@@ -47,10 +49,7 @@ import {
   DEFAULT_CATALOG_PAGE_LIMIT,
   evaluateSingleConnectionAutoSelect,
   filterLoadedCatalogHierarchy,
-  interpretCatalogPageContract,
   isTierEvidenceInvalid,
-  isValidCatalogIdentifierName,
-  isValidConnectionRef,
   type AccumulatedTierState,
   type LocalHierarchyFilterResult,
   type SelectedCatalogTable,
@@ -251,16 +250,40 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
   const refreshInFlightRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
   const fetchTokenRef = useRef<number>(0);
+  // One-shot handoff ref for fast nonzero-offset Refresh -> offset-0 observer mount (prevents
+  // duplicate offset-0 refetches under QueryClient staleTime=0 / gcTime=0 without caching across actions)
+  const refreshSeededRef = useRef<{
+    connections: TierFetchPayload<CatalogConnectionsResponse> | null;
+    catalogs: TierFetchPayload<CatalogMetadataPageResponse> | null;
+    schemas: TierFetchPayload<CatalogMetadataPageResponse> | null;
+    tables: TierFetchPayload<CatalogMetadataPageResponse> | null;
+    columns: TierFetchPayload<CatalogMetadataPageResponse> | null;
+  }>({
+    connections: null,
+    catalogs: null,
+    schemas: null,
+    tables: null,
+    columns: null,
+  });
 
   // One-time auto-selection and manual interaction guards per generation
   const autoSelectedGenRef = useRef<number | null>(null);
   const manualInteractionGenRef = useRef<number | null>(null);
 
+  const clearRefreshSeeded = useCallback(() => {
+    refreshSeededRef.current.connections = null;
+    refreshSeededRef.current.catalogs = null;
+    refreshSeededRef.current.schemas = null;
+    refreshSeededRef.current.tables = null;
+    refreshSeededRef.current.columns = null;
+  }, []);
+
   const invalidateRefreshSequence = useCallback(() => {
     refreshSeqRef.current += 1;
     refreshInFlightRef.current = false;
+    clearRefreshSeeded();
     setIsRefreshing(false);
-  }, []);
+  }, [clearRefreshSeeded]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -491,6 +514,11 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     queryKey: connectionsQueryKey,
     enabled: queriesPermitted,
     queryFn: async ({ signal }) => {
+      const seeded = refreshSeededRef.current.connections;
+      if (seeded && connOffset === 0 && seeded.scopeKey === connScopeKey) {
+        refreshSeededRef.current.connections = null;
+        return seeded;
+      }
       const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
@@ -544,6 +572,11 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     queryKey: catalogsQueryKey,
     enabled: queriesPermitted && selectedConnection !== null && !connectionsAccInvalid,
     queryFn: async ({ signal }) => {
+      const seeded = refreshSeededRef.current.catalogs;
+      if (seeded && catalogOffset === 0 && seeded.scopeKey === catScopeKey) {
+        refreshSeededRef.current.catalogs = null;
+        return seeded;
+      }
       const conn = selectedConnection!;
       const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
@@ -612,6 +645,11 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       !connectionsAccInvalid &&
       !catalogsAccInvalid,
     queryFn: async ({ signal }) => {
+      const seeded = refreshSeededRef.current.schemas;
+      if (seeded && schemaOffset === 0 && seeded.scopeKey === schScopeKey) {
+        refreshSeededRef.current.schemas = null;
+        return seeded;
+      }
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
       const token = (fetchTokenRef.current += 1);
@@ -687,6 +725,11 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       !catalogsAccInvalid &&
       !schemasAccInvalid,
     queryFn: async ({ signal }) => {
+      const seeded = refreshSeededRef.current.tables;
+      if (seeded && tableOffset === 0 && seeded.scopeKey === tblScopeKey) {
+        refreshSeededRef.current.tables = null;
+        return seeded;
+      }
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
       const sch = selectedSchema!;
@@ -772,6 +815,11 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       !schemasAccInvalid &&
       !tablesAccInvalid,
     queryFn: async ({ signal }) => {
+      const seeded = refreshSeededRef.current.columns;
+      if (seeded && columnOffset === 0 && seeded.scopeKey === colScopeKey) {
+        refreshSeededRef.current.columns = null;
+        return seeded;
+      }
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
       const sch = selectedSchema!;
@@ -1557,8 +1605,12 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     const snapTbl = selectedTable;
 
     refreshInFlightRef.current = true;
+    clearRefreshSeeded();
     setIsRefreshing(true);
     clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
+
+    const hasNoObserver = (queryKey: readonly unknown[]): boolean =>
+      (queryClient.getQueryCache().find({ queryKey, exact: true })?.getObserversCount() ?? 0) === 0;
 
     const isStillCurrent = (): boolean => {
       if (!mountedRef.current || refreshSeqRef.current !== seq) return false;
@@ -1569,24 +1621,26 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
     try {
       // 1. Connections (always refreshed first)
-      let freshConnsRaw: CatalogConnectionsResponse | undefined;
+      let freshConnsPayload: TierFetchPayload<CatalogConnectionsResponse> | undefined;
       if (connOffset === 0) {
         const connRes = await connectionsQuery.refetch({ cancelRefetch: false });
         if (!isStillCurrent() || connRes.isError || !connRes.data) return;
-        freshConnsRaw = connRes.data.raw;
+        freshConnsPayload = connRes.data;
       } else {
         setConnOffset(0);
-        const token = (fetchTokenRef.current += 1);
+        const offset0Key = buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          startingEpoch,
+          principal,
+          "management",
+          "catalog-connections",
+          [startingAdmission, limit, 0, generation, connTierGen],
+        );
         const res = await queryClient.fetchQuery({
-          queryKey: buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            startingEpoch,
-            principal,
-            "management",
-            "catalog-connections",
-            [startingAdmission, limit, 0, generation, connTierGen],
-          ),
+          queryKey: offset0Key,
+          staleTime: 0,
           queryFn: async ({ signal }) => {
+            const token = (fetchTokenRef.current += 1);
             const r = await executeReadWithRetry(
               (_attempt, ctx) =>
                 runtime.managementClient.listCatalogConnections(
@@ -1605,16 +1659,25 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
           },
         });
         if (!isStillCurrent()) return;
-        freshConnsRaw = res.raw;
+        if (hasNoObserver(offset0Key)) {
+          refreshSeededRef.current.connections = res;
+        }
+        freshConnsPayload = res;
       }
 
-      const connPageCheck = interpretCatalogPageContract(freshConnsRaw, 0);
-      if (!connPageCheck.ok) return;
-
-      if (!snapConn) return;
-      const validConns = connPageCheck.page.items.filter(isValidConnectionRef);
-      if (!validConns.includes(snapConn)) {
-        // Selected connection no longer in fresh evidence -> clear descendants and stop (F08)
+      // RF01: Unified domain acceptance before progressing to Catalogs
+      const acceptedConns = acceptFreshConnectionsPage(
+        connScopeKey,
+        freshConnsPayload.raw,
+        freshConnsPayload.fetchToken,
+      );
+      setConnectionsAcc((prev) =>
+        prev.scopeKey === connScopeKey &&
+        prev.lastAppliedFetchToken >= freshConnsPayload.fetchToken
+          ? prev
+          : acceptedConns,
+      );
+      if (isTierEvidenceInvalid(acceptedConns)) {
         setSelectedConnection(null);
         setExpandedConnection(null);
         setSelectedCatalog(null);
@@ -1622,28 +1685,51 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
         setSelectedSchema(null);
         setExpandedSchema(null);
         setSelectedTable(null);
+        setCatalogOffset(0);
+        setSchemaOffset(0);
+        setTableOffset(0);
+        setColumnOffset(0);
         return;
       }
 
-      // 2. Catalogs (sequential after Connections)
-      let freshCatsRaw: CatalogMetadataPageResponse | undefined;
+      if (!snapConn) return;
+      if (!acceptedConns.items.includes(snapConn)) {
+        // Selected connection no longer in fresh accepted evidence -> clear descendants and stop (F08/RF01)
+        setSelectedConnection(null);
+        setExpandedConnection(null);
+        setSelectedCatalog(null);
+        setExpandedCatalog(null);
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        setCatalogOffset(0);
+        setSchemaOffset(0);
+        setTableOffset(0);
+        setColumnOffset(0);
+        return;
+      }
+
+      // 2. Catalogs (sequential after accepted Connections)
+      let freshCatsPayload: TierFetchPayload<CatalogMetadataPageResponse> | undefined;
       if (catalogOffset === 0) {
         const catRes = await catalogsQuery.refetch({ cancelRefetch: false });
         if (!isStillCurrent() || catRes.isError || !catRes.data) return;
-        freshCatsRaw = catRes.data.raw;
+        freshCatsPayload = catRes.data;
       } else {
         setCatalogOffset(0);
-        const token = (fetchTokenRef.current += 1);
+        const offset0Key = buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          startingEpoch,
+          principal,
+          "management",
+          "catalog-catalogs",
+          [startingAdmission, snapConn, limit, 0, generation, connTierGen, catTierGen],
+        );
         const res = await queryClient.fetchQuery({
-          queryKey: buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            startingEpoch,
-            principal,
-            "management",
-            "catalog-catalogs",
-            [startingAdmission, snapConn, limit, 0, generation, connTierGen, catTierGen],
-          ),
+          queryKey: offset0Key,
+          staleTime: 0,
           queryFn: async ({ signal }) => {
+            const token = (fetchTokenRef.current += 1);
             const r = await executeReadWithRetry(
               (_attempt, ctx) =>
                 runtime.managementClient.listCatalogs(
@@ -1663,44 +1749,72 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
           },
         });
         if (!isStillCurrent()) return;
-        freshCatsRaw = res.raw;
+        if (hasNoObserver(offset0Key)) {
+          refreshSeededRef.current.catalogs = res;
+        }
+        freshCatsPayload = res;
       }
+      if (freshCatsPayload.fetchToken <= cancelledAtTokenRef.current.catalogs) return;
 
-      const catPageCheck = interpretCatalogPageContract(freshCatsRaw, 0);
-      if (!catPageCheck.ok || freshCatsRaw.version_discovery !== "unavailable") return;
-
-      if (!snapCat) return;
-      const catStillPresent = catPageCheck.page.items.some(
-        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapCat,
+      // RF01: Unified domain acceptance (pagination, version_discovery, identifiers, contradictory duplicates)
+      const acceptedCats = acceptFreshMetadataPage(
+        catScopeKey,
+        freshCatsPayload.raw,
+        "catalogs",
+        freshCatsPayload.fetchToken,
       );
-      if (!catStillPresent) {
+      setCatalogsAcc((prev) =>
+        prev.scopeKey === catScopeKey &&
+        prev.lastAppliedFetchToken >= freshCatsPayload.fetchToken
+          ? prev
+          : acceptedCats,
+      );
+      if (isTierEvidenceInvalid(acceptedCats)) {
         setSelectedCatalog(null);
         setExpandedCatalog(null);
         setSelectedSchema(null);
         setExpandedSchema(null);
         setSelectedTable(null);
+        setSchemaOffset(0);
+        setTableOffset(0);
+        setColumnOffset(0);
         return;
       }
 
-      // 3. Schemas (sequential after Catalogs)
-      let freshSchRaw: CatalogMetadataPageResponse | undefined;
+      if (!snapCat) return;
+      if (!acceptedCats.items.some((i) => i.name === snapCat)) {
+        setSelectedCatalog(null);
+        setExpandedCatalog(null);
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        setSchemaOffset(0);
+        setTableOffset(0);
+        setColumnOffset(0);
+        return;
+      }
+
+      // 3. Schemas (sequential after accepted Catalogs)
+      let freshSchPayload: TierFetchPayload<CatalogMetadataPageResponse> | undefined;
       if (schemaOffset === 0) {
         const schRes = await schemasQuery.refetch({ cancelRefetch: false });
         if (!isStillCurrent() || schRes.isError || !schRes.data) return;
-        freshSchRaw = schRes.data.raw;
+        freshSchPayload = schRes.data;
       } else {
         setSchemaOffset(0);
-        const token = (fetchTokenRef.current += 1);
+        const offset0Key = buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          startingEpoch,
+          principal,
+          "management",
+          "catalog-schemas",
+          [startingAdmission, snapConn, snapCat, limit, 0, generation, connTierGen, catTierGen, schTierGen],
+        );
         const res = await queryClient.fetchQuery({
-          queryKey: buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            startingEpoch,
-            principal,
-            "management",
-            "catalog-schemas",
-            [startingAdmission, snapConn, snapCat, limit, 0, generation, connTierGen, catTierGen, schTierGen],
-          ),
+          queryKey: offset0Key,
+          staleTime: 0,
           queryFn: async ({ signal }) => {
+            const token = (fetchTokenRef.current += 1);
             const r = await executeReadWithRetry(
               (_attempt, ctx) =>
                 runtime.managementClient.listCatalogSchemas(
@@ -1720,54 +1834,78 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
           },
         });
         if (!isStillCurrent()) return;
-        freshSchRaw = res.raw;
+        if (hasNoObserver(offset0Key)) {
+          refreshSeededRef.current.schemas = res;
+        }
+        freshSchPayload = res;
       }
+      if (freshSchPayload.fetchToken <= cancelledAtTokenRef.current.schemas) return;
 
-      const schPageCheck = interpretCatalogPageContract(freshSchRaw, 0);
-      if (!schPageCheck.ok || freshSchRaw.version_discovery !== "unavailable") return;
-
-      if (!snapSch) return;
-      const schStillPresent = schPageCheck.page.items.some(
-        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapSch,
+      // RF01: Unified domain acceptance before progressing to Tables
+      const acceptedSch = acceptFreshMetadataPage(
+        schScopeKey,
+        freshSchPayload.raw,
+        "schemas",
+        freshSchPayload.fetchToken,
       );
-      if (!schStillPresent) {
+      setSchemasAcc((prev) =>
+        prev.scopeKey === schScopeKey &&
+        prev.lastAppliedFetchToken >= freshSchPayload.fetchToken
+          ? prev
+          : acceptedSch,
+      );
+      if (isTierEvidenceInvalid(acceptedSch)) {
         setSelectedSchema(null);
         setExpandedSchema(null);
         setSelectedTable(null);
+        setTableOffset(0);
+        setColumnOffset(0);
         return;
       }
 
-      // 4. Tables (sequential after Schemas)
-      let freshTblRaw: CatalogMetadataPageResponse | undefined;
+      if (!snapSch) return;
+      if (!acceptedSch.items.some((i) => i.name === snapSch)) {
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        setTableOffset(0);
+        setColumnOffset(0);
+        return;
+      }
+
+      // 4. Tables (sequential after accepted Schemas)
+      let freshTblPayload: TierFetchPayload<CatalogMetadataPageResponse> | undefined;
       if (tableOffset === 0) {
         const tblRes = await tablesQuery.refetch({ cancelRefetch: false });
         if (!isStillCurrent() || tblRes.isError || !tblRes.data) return;
-        freshTblRaw = tblRes.data.raw;
+        freshTblPayload = tblRes.data;
       } else {
         setTableOffset(0);
-        const token = (fetchTokenRef.current += 1);
+        const offset0Key = buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          startingEpoch,
+          principal,
+          "management",
+          "catalog-tables",
+          [
+            startingAdmission,
+            snapConn,
+            snapCat,
+            snapSch,
+            limit,
+            0,
+            generation,
+            connTierGen,
+            catTierGen,
+            schTierGen,
+            tblTierGen,
+          ],
+        );
         const res = await queryClient.fetchQuery({
-          queryKey: buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            startingEpoch,
-            principal,
-            "management",
-            "catalog-tables",
-            [
-              startingAdmission,
-              snapConn,
-              snapCat,
-              snapSch,
-              limit,
-              0,
-              generation,
-              connTierGen,
-              catTierGen,
-              schTierGen,
-              tblTierGen,
-            ],
-          ),
+          queryKey: offset0Key,
+          staleTime: 0,
           queryFn: async ({ signal }) => {
+            const token = (fetchTokenRef.current += 1);
             const r = await executeReadWithRetry(
               (_attempt, ctx) =>
                 runtime.managementClient.listCatalogTables(
@@ -1787,18 +1925,37 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
           },
         });
         if (!isStillCurrent()) return;
-        freshTblRaw = res.raw;
+        if (hasNoObserver(offset0Key)) {
+          refreshSeededRef.current.tables = res;
+        }
+        freshTblPayload = res;
+      }
+      if (freshTblPayload.fetchToken <= cancelledAtTokenRef.current.tables) return;
+
+      // RF01: Unified domain acceptance before progressing to Columns (catches contradictory duplicate tables!)
+      const acceptedTbl = acceptFreshMetadataPage(
+        tblScopeKey,
+        freshTblPayload.raw,
+        "tables",
+        freshTblPayload.fetchToken,
+      );
+      setTablesAcc((prev) =>
+        prev.scopeKey === tblScopeKey &&
+        prev.lastAppliedFetchToken >= freshTblPayload.fetchToken
+          ? prev
+          : acceptedTbl,
+      );
+      if (isTierEvidenceInvalid(acceptedTbl)) {
+        setSelectedTable(null);
+        setColumnOffset(0);
+        return;
       }
 
-      const tblPageCheck = interpretCatalogPageContract(freshTblRaw, 0);
-      if (!tblPageCheck.ok || freshTblRaw.version_discovery !== "unavailable") return;
-
       if (!snapTbl) return;
-      const freshTblItem = tblPageCheck.page.items.find(
-        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapTbl.item.name,
-      );
+      const freshTblItem = acceptedTbl.items.find((i) => i.name === snapTbl.item.name);
       if (!freshTblItem) {
         setSelectedTable(null);
+        setColumnOffset(0);
         return;
       }
       setSelectedTable({
@@ -1808,36 +1965,41 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
         item: freshTblItem,
       });
 
-      // 5. Columns (sequential after Tables)
+      // 5. Columns (sequential after accepted Tables)
+      let freshColsPayload: TierFetchPayload<CatalogMetadataPageResponse> | undefined;
       if (columnOffset === 0) {
-        await columnsQuery.refetch({ cancelRefetch: false });
+        const colRes = await columnsQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || colRes.isError || !colRes.data) return;
+        freshColsPayload = colRes.data;
       } else {
         setColumnOffset(0);
-        const token = (fetchTokenRef.current += 1);
-        await queryClient.fetchQuery({
-          queryKey: buildProtectedQueryKeyFromPrincipal(
-            CONTRACT_BUILD_METADATA.deployment_profile,
-            startingEpoch,
-            principal,
-            "management",
-            "catalog-columns",
-            [
-              startingAdmission,
-              snapConn,
-              snapCat,
-              snapSch,
-              snapTbl.item.name,
-              limit,
-              0,
-              generation,
-              connTierGen,
-              catTierGen,
-              schTierGen,
-              tblTierGen,
-              colTierGen,
-            ],
-          ),
+        const offset0Key = buildProtectedQueryKeyFromPrincipal(
+          CONTRACT_BUILD_METADATA.deployment_profile,
+          startingEpoch,
+          principal,
+          "management",
+          "catalog-columns",
+          [
+            startingAdmission,
+            snapConn,
+            snapCat,
+            snapSch,
+            snapTbl.item.name,
+            limit,
+            0,
+            generation,
+            connTierGen,
+            catTierGen,
+            schTierGen,
+            tblTierGen,
+            colTierGen,
+          ],
+        );
+        const res = await queryClient.fetchQuery({
+          queryKey: offset0Key,
+          staleTime: 0,
           queryFn: async ({ signal }) => {
+            const token = (fetchTokenRef.current += 1);
             const r = await executeReadWithRetry(
               (_attempt, ctx) =>
                 runtime.managementClient.listCatalogColumns(
@@ -1856,7 +2018,26 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
             };
           },
         });
+        if (!isStillCurrent()) return;
+        if (hasNoObserver(offset0Key)) {
+          refreshSeededRef.current.columns = res;
+        }
+        freshColsPayload = res;
       }
+      if (freshColsPayload.fetchToken <= cancelledAtTokenRef.current.columns) return;
+
+      const acceptedCols = acceptFreshMetadataPage(
+        colScopeKey,
+        freshColsPayload.raw,
+        "columns",
+        freshColsPayload.fetchToken,
+      );
+      setColumnsAcc((prev) =>
+        prev.scopeKey === colScopeKey &&
+        prev.lastAppliedFetchToken >= freshColsPayload.fetchToken
+          ? prev
+          : acceptedCols,
+      );
     } catch {
       // Cancelled or failed queries during sequential Refresh are surfaced via query observer
       // states (`cancelledTiers`, `error`) without leaking unhandled promise rejections.
@@ -1878,6 +2059,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     selectedCatalog,
     selectedSchema,
     selectedTable,
+    clearRefreshSeeded,
     clearCancelledTiers,
     runtime,
     connOffset,

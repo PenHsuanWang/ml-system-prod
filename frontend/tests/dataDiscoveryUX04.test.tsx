@@ -29,6 +29,7 @@ import type { DualCapabilityState } from "../src/app/routeGuard";
 import { RouterProvider } from "../src/app/router";
 import { createFrontendRuntime } from "../src/app/sessionRuntime";
 import { CatalogExplorerPage } from "../src/features/data-discovery/CatalogExplorerPage";
+import { getIngestionRecoveryStore } from "../src/features/ingestion/ingestionRecoveryStore";
 import {
   appendConnectionsPage,
   appendMetadataPage,
@@ -1651,6 +1652,889 @@ describe("UX-PR04-FIX F01–F08 & PR #77 Integration Regressions", () => {
       expect(byTestId(app.dom.container, "catalog-schema-sch_page1")).toBeUndefined();
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
+  it("RF01-1..5: Sequential Refresh unifies pure domain acceptance (valid parent continues; contradictory duplicate, invalid pagination, malformed metadata, and missing selected parent each stop before the next descendant)", async () => {
+    let refreshMode:
+      | "valid_v1"
+      | "valid_v2"
+      | "contradictory_tables"
+      | "invalid_schemas_pagination"
+      | "malformed_catalogs"
+      | "missing_schema" = "valid_v1";
+
+    const requestLog: string[] = [];
+    const tierTag = (url: URL): string | null => {
+      const off = url.searchParams.get("offset") ?? "0";
+      if (url.pathname.endsWith("/catalog/connections")) return `connections:${off}`;
+      if (url.pathname.endsWith("/catalogs")) return `catalogs:${off}`;
+      if (url.pathname.endsWith("/schemas")) return `schemas:${off}`;
+      if (url.pathname.endsWith("/tables")) return `tables:${off}`;
+      if (url.pathname.endsWith("/columns")) return `columns:${off}`;
+      return null;
+    };
+
+    const app = await mountStandaloneCatalog({
+      handler: (url) => {
+        const tag = tierTag(url);
+        if (tag) requestLog.push(tag);
+
+        if (url.pathname === "/mgmt/api/v1/catalog/connections") {
+          return jsonRes({ items: ["conn-rf01"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rf01/catalogs") {
+          if (refreshMode === "malformed_catalogs") {
+            return jsonRes({
+              items: [{ name: "cat_a", nullable: "not-a-boolean" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "cat_a" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rf01/schemas") {
+          if (refreshMode === "invalid_schemas_pagination") {
+            return jsonRes({
+              items: [{ name: "sch_a" }],
+              limit: 50,
+              next_offset: 0,
+              has_more: true,
+              version_discovery: "unavailable",
+            });
+          }
+          if (refreshMode === "missing_schema") {
+            return jsonRes({
+              items: [{ name: "sch_other" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "sch_a" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rf01/tables") {
+          if (refreshMode === "contradictory_tables") {
+            return jsonRes({
+              items: [
+                { name: "tbl_a", table_type: "MANAGED", data_format: "DELTA" },
+                { name: "tbl_a", table_type: "VIEW", data_format: "PARQUET" },
+              ],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "tbl_a", table_type: "MANAGED", data_format: "DELTA" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rf01/columns") {
+          return jsonRes({
+            items: [
+              {
+                name: refreshMode === "valid_v2" ? "col_a_v2" : "col_a",
+                native_type: "STRING",
+                nullable: false,
+                ingestion_type: "string",
+                supported: true,
+              },
+            ],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        return jsonRes({});
+      },
+    });
+
+    const selectFullPath = async () => {
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_a") !== undefined);
+      const catEl = byTestId(app.dom.container, "catalog-item-cat_a")!;
+      if (catEl.getAttribute("aria-expanded") !== "true") {
+        await clickEl(catEl);
+      }
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_a") !== undefined);
+      const schEl = byTestId(app.dom.container, "catalog-schema-sch_a")!;
+      if (schEl.getAttribute("aria-expanded") !== "true") {
+        await clickEl(schEl);
+      }
+      await waitFor(() => byTestId(app.dom.container, "catalog-table-select-tbl_a") !== undefined);
+      if (!byTestId(app.dom.container, "catalog-copy-reference-button")) {
+        await clickEl(byTestId(app.dom.container, "catalog-table-select-tbl_a")!);
+        await waitFor(() => byTestId(app.dom.container, "catalog-copy-reference-button") !== undefined);
+      }
+      await waitFor(() => byTestId(app.dom.container, "catalog-columns-table") !== undefined);
+    };
+
+    const clickFirstButtonInside = async (testId: string) => {
+      const container = byTestId(app.dom.container, testId)!;
+      let btn: TestElement | undefined;
+      walk(container, (el) => {
+        if (!btn && el.tagName === "BUTTON" && el.textContent.includes("Retry")) btn = el;
+      });
+      await clickEl(btn!);
+    };
+
+    try {
+      await selectFullPath();
+      expect(byTestId(app.dom.container, "catalog-columns-table")!.textContent).toContain("col_a");
+
+      // RF01-1: Valid current parent continues sequentially across all 5 tiers
+      refreshMode = "valid_v2";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() =>
+        byTestId(app.dom.container, "catalog-columns-table")?.textContent.includes("col_a_v2") ?? false,
+      );
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual([
+        "connections:0",
+        "catalogs:0",
+        "schemas:0",
+        "tables:0",
+        "columns:0",
+      ]);
+
+      // RF01-2: Contradictory duplicate parent metadata in Tables stops BEFORE /columns!
+      refreshMode = "contradictory_tables";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-tables-contradictory-error") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual(["connections:0", "catalogs:0", "schemas:0", "tables:0"]);
+      expect(byTestId(app.dom.container, "catalog-tables-contradictory-error")!.textContent).toContain(
+        "Contradictory metadata",
+      );
+      expect(byTestId(app.dom.container, "catalog-copy-reference-button")).toBeUndefined();
+
+      // Recover Tables cleanly back to full path
+      refreshMode = "valid_v1";
+      await clickFirstButtonInside("catalog-tables-contradictory-error");
+      await waitFor(() => byTestId(app.dom.container, "catalog-tables-contradictory-error") === undefined);
+      await selectFullPath();
+
+      // RF01-3: Invalid pagination in Schemas stops BEFORE /tables and /columns!
+      refreshMode = "invalid_schemas_pagination";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schemas-pagination-error") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual(["connections:0", "catalogs:0", "schemas:0"]);
+      expect(byTestId(app.dom.container, "catalog-copy-reference-button")).toBeUndefined();
+
+      // Recover Schemas cleanly back to full path
+      refreshMode = "valid_v1";
+      await clickFirstButtonInside("catalog-schemas-pagination-error");
+      await waitFor(() => byTestId(app.dom.container, "catalog-schemas-pagination-error") === undefined);
+      await selectFullPath();
+
+      // RF01-4: Malformed metadata in Catalogs (rejected by validateCatalogMetadataPage) stops BEFORE /schemas, /tables, /columns!
+      refreshMode = "malformed_catalogs";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-catalogs-error") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual(["connections:0", "catalogs:0"]);
+      expect(byTestId(app.dom.container, "catalog-copy-reference-button")).toBeUndefined();
+
+      // Recover Catalogs cleanly back to full path
+      refreshMode = "valid_v1";
+      await clickFirstButtonInside("catalog-catalogs-error");
+      await waitFor(() => byTestId(app.dom.container, "catalog-catalogs-error") === undefined);
+      await selectFullPath();
+
+      // RF01-5: Missing selected parent in Schemas stops BEFORE /tables and /columns!
+      refreshMode = "missing_schema";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_other") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual(["connections:0", "catalogs:0", "schemas:0"]);
+      expect(byTestId(app.dom.container, "catalog-schema-sch_a")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-copy-reference-button")).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("RF01-6..8: Refresh after accumulated multi-page loads replaces obsolete items without old-offset requests, and superseded Refresh cannot append obsolete results or initiate descendants", async () => {
+    let phase: "initial_multipage" | "refreshed_fresh" | "superseded_pending" | "superseded_retry_ok" =
+      "initial_multipage";
+    let releaseSupersededCatalogs: ((res: Response) => void) | null = null;
+    const requestLog: string[] = [];
+
+    const app = await mountStandaloneCatalog({
+      handler: async (url) => {
+        const off = url.searchParams.get("offset") ?? "0";
+        if (url.pathname.endsWith("/catalog/connections")) requestLog.push(`connections:${off}`);
+        else if (url.pathname.endsWith("/catalogs")) requestLog.push(`catalogs:${off}`);
+        else if (url.pathname.endsWith("/schemas")) requestLog.push(`schemas:${off}`);
+        else if (url.pathname.endsWith("/tables")) requestLog.push(`tables:${off}`);
+        else if (url.pathname.endsWith("/columns")) requestLog.push(`columns:${off}`);
+
+        if (url.pathname === "/mgmt/api/v1/catalog/connections") {
+          return jsonRes({ items: ["conn-mp"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-mp/catalogs") {
+          if (phase === "superseded_pending") {
+            // Deliberately ignore AbortSignal to simulate a late-arriving obsolete response
+            return await new Promise<Response>((resolve) => {
+              releaseSupersededCatalogs = resolve;
+            });
+          }
+          if (phase === "superseded_retry_ok") {
+            return jsonRes({
+              items: [{ name: "cat_authoritative" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          if (phase === "refreshed_fresh") {
+            return jsonRes({
+              items: [{ name: "cat_1" }, { name: "cat_fresh" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          if (off === "0") {
+            return jsonRes({
+              items: [{ name: "cat_1" }],
+              limit: 50,
+              next_offset: 50,
+              has_more: true,
+              version_discovery: "unavailable",
+            });
+          }
+          if (off === "50") {
+            return jsonRes({
+              items: [{ name: "cat_2" }],
+              limit: 50,
+              next_offset: 100,
+              has_more: true,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "cat_3" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-mp/schemas") {
+          if (phase === "refreshed_fresh") {
+            return jsonRes({
+              items: [{ name: "sch_1" }, { name: "sch_fresh" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          if (off === "0") {
+            return jsonRes({
+              items: [{ name: "sch_1" }],
+              limit: 50,
+              next_offset: 50,
+              has_more: true,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "sch_2" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-mp/tables") {
+          return jsonRes({
+            items: [{ name: "tbl_1", table_type: "MANAGED", data_format: "DELTA" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-mp/columns") {
+          return jsonRes({
+            items: [{ name: "col_1", native_type: "INT", nullable: false, ingestion_type: "int64", supported: true }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        return jsonRes({});
+      },
+    });
+
+    try {
+      // Accumulate 3 pages of catalogs (offsets 0, 50, 100) and 2 pages of schemas (offsets 0, 50)
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_1") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-catalogs-load-more")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_2") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-catalogs-load-more")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_3") !== undefined);
+
+      await clickEl(byTestId(app.dom.container, "catalog-item-cat_1")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_1") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-schemas-load-more")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_2") !== undefined);
+
+      await clickEl(byTestId(app.dom.container, "catalog-schema-sch_1")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-table-select-tbl_1") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-table-select-tbl_1")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-columns-table") !== undefined);
+
+      // RF01-6 & RF01-7: Refresh at nonzero offsets replaces multi-page evidence cleanly with ZERO old-offset requests
+      phase = "refreshed_fresh";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_fresh") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_fresh") !== undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-refresh-button")?.disabled === false);
+      expect(requestLog).toEqual([
+        "connections:0",
+        "catalogs:0",
+        "schemas:0",
+        "tables:0",
+        "columns:0",
+      ]);
+      expect(requestLog.some((entry) => entry.endsWith(":50") || entry.endsWith(":100"))).toBe(false);
+      expect(byTestId(app.dom.container, "catalog-item-cat_2")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-item-cat_3")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-schema-sch_2")).toBeUndefined();
+
+      // RF01-8: Superseded refresh cannot append obsolete results or initiate descendants
+      phase = "superseded_pending";
+      requestLog.length = 0;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => releaseSupersededCatalogs !== null);
+
+      // Supersede Refresh by cancelling Catalogs, then running an authoritative Retry
+      await clickEl(byTestId(app.dom.container, "catalog-catalogs-cancel")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-catalogs-cancelled") !== undefined);
+
+      phase = "superseded_retry_ok";
+      await clickEl(byTestId(app.dom.container, "catalog-catalogs-cancelled-retry")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_authoritative") !== undefined);
+
+      // Now deliver the obsolete response from the superseded refresh late!
+      const reqsBeforeLateResolve = requestLog.length;
+      await act(async () => {
+        releaseSupersededCatalogs!(
+          jsonRes({
+            items: [{ name: "cat_1" }, { name: "cat_obsolete_superseded" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      expect(byTestId(app.dom.container, "catalog-item-cat_obsolete_superseded")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-item-cat_authoritative")).toBeDefined();
+      expect(requestLog.slice(reqsBeforeLateResolve)).toEqual([]);
+      expect(requestLog.some((e) => e.startsWith("schemas:") || e.startsWith("tables:") || e.startsWith("columns:"))).toBe(
+        false,
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("RF02-A: actual mounted <App> fences advertised-to-unadvertised Catalog transitions (pending isolation, late obsolete response rejection, and truthful 404 / 200 / 403 outcomes)", async () => {
+    const dom = installReactStrictModeDom();
+    const initialUrl = new URL("/studio/catalog", ORIGIN);
+    const locationMock = {
+      origin: ORIGIN,
+      href: initialUrl.href,
+      pathname: initialUrl.pathname,
+      search: initialUrl.search,
+      hash: "",
+    };
+    vi.stubGlobal("location", locationMock);
+    const syncHistory = (rawUrl: string) => {
+      const parsed = new URL(rawUrl, ORIGIN);
+      locationMock.pathname = parsed.pathname;
+      locationMock.search = parsed.search;
+      locationMock.href = parsed.href;
+    };
+    vi.stubGlobal("history", {
+      pushState: (_s: unknown, _t: string, url?: string | URL | null) => {
+        if (url) syncHistory(String(url));
+      },
+      replaceState: (_s: unknown, _t: string, url?: string | URL | null) => {
+        if (url) syncHistory(String(url));
+      },
+    });
+    const winTarget = globalThis.window as unknown as Record<string, unknown>;
+    winTarget["addEventListener"] = () => {};
+    winTarget["removeEventListener"] = () => {};
+
+    let catalogAdvertised = true;
+    let holdNextConnections = false;
+    let releaseHeldConnections: ((res: Response) => void) | null = null;
+    let holdNextCatalogs = false;
+    let releaseHeldCatalogs: ((res: Response) => void) | null = null;
+    let connectionsResult: { status: 200; items: string[] } | { status: 404 } | { status: 403 } = {
+      status: 200,
+      items: ["conn-app-adv"],
+    };
+    let catalogName = "cat_secret_adv";
+    const requests: RequestEntry[] = [];
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const parsed = new URL(String(input), ORIGIN);
+      const method = (init?.method ?? "GET").toUpperCase();
+      requests.push({ method, pathname: parsed.pathname, search: parsed.search });
+
+      if (parsed.pathname === "/mgmt/api/v1/platform/info") return jsonRes(MGMT_INFO);
+      if (parsed.pathname === "/gateway/api/v1/platform/info") return jsonRes(GW_INFO);
+      if (parsed.pathname === "/mgmt/api/v1/identity/login") {
+        return jsonRes({ access_token: "tok-rf02", token_type: "bearer", expires_in: 3600 });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/identity/logout") {
+        return new Response("", { status: 204 });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/identity/me") {
+        return jsonRes({
+          user_id: "u-rf02",
+          tenant_id: "t-a",
+          username: "rf02_analyst",
+          permissions: ["ml:catalog:read", "ml:ingest"],
+        });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/platform/capabilities") {
+        const items = [
+          ...(catalogAdvertised
+            ? [{ id: "catalog", url: "/mgmt/api/v1/catalog/connections", method: "GET", description: "Catalog" }]
+            : []),
+          {
+            id: "ingestion-submit",
+            url: "/mgmt/api/v1/ingestion/available-sources",
+            method: "GET",
+            description: "Sources",
+          },
+        ];
+        return jsonRes({ items });
+      }
+      if (parsed.pathname === "/gateway/api/v1/platform/capabilities") {
+        return jsonRes({ items: [] });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/catalog/connections") {
+        if (holdNextConnections) {
+          holdNextConnections = false;
+          return await new Promise<Response>((resolve) => {
+            releaseHeldConnections = resolve;
+          });
+        }
+        if (connectionsResult.status === 404) {
+          return jsonRes({ detail: "Not Found" }, 404, "req-rf02-404");
+        }
+        if (connectionsResult.status === 403) {
+          return jsonRes(
+            { code: "FORBIDDEN", message: "Catalog read revoked", request_id: "req-rf02-403", retryable: false },
+            403,
+            "req-rf02-403",
+          );
+        }
+        return jsonRes({ items: connectionsResult.items, limit: 50, next_offset: null, has_more: false });
+      }
+      if (parsed.pathname.endsWith("/catalogs")) {
+        if (holdNextCatalogs) {
+          holdNextCatalogs = false;
+          return await new Promise<Response>((resolve) => {
+            releaseHeldCatalogs = resolve;
+          });
+        }
+        return jsonRes({
+          items: [{ name: catalogName }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      return jsonRes({ items: [], limit: 50, next_offset: null, has_more: false, version_discovery: "unavailable" });
+    };
+
+    const runtime = createFrontendRuntime({ origin: ORIGIN, fetchImpl });
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <App runtime={runtime} />
+        </StrictMode>,
+      );
+    });
+
+    try {
+      // 1. Initial authorized populated Catalog inside real <App>
+      await waitFor(() => byTestId(dom.container, "login-form") !== undefined);
+      await changeVal(byTestId(dom.container, "tenant-input")!, "t-a");
+      await changeVal(byTestId(dom.container, "username-input")!, "rf02_analyst");
+      await changeVal(byTestId(dom.container, "password-input")!, "synthetic-secret");
+      await act(async () => {
+        const props = getReactProps(byTestId(dom.container, "login-form")!);
+        (props["onSubmit"] as (e: { preventDefault(): void }) => void)({ preventDefault() {} });
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-item-cat_secret_adv") !== undefined);
+
+      // Start a slow advertised Refresh on catalogs so we have an obsolete in-flight response ready
+      holdNextCatalogs = true;
+      await clickEl(byTestId(dom.container, "catalog-refresh-button")!);
+      await waitFor(() => releaseHeldCatalogs !== null);
+
+      // 2. Remove Catalog advertisement via real Management capabilities refetch while principal retains ml:catalog:read
+      catalogAdvertised = false;
+      holdNextConnections = true;
+      const reqsBeforeTransition = requests.length;
+      const sessionSnap = runtime.sessionManager.getSnapshot();
+      const capQueryKey = buildProtectedQueryKeyFromPrincipal(
+        CONTRACT_BUILD_METADATA.deployment_profile,
+        sessionSnap.epoch,
+        sessionSnap.principal!,
+        "management",
+        "capabilities",
+      );
+      await act(async () => {
+        await runtime.queryCache.getSnapshot().client.refetchQueries({ queryKey: capQueryKey, exact: true });
+      });
+
+      // Wait until the fresh unadvertised Connections verification is pending
+      await waitFor(() => releaseHeldConnections !== null);
+
+      // Prior protected metadata MUST be hidden immediately and ZERO obsolete descendant requests may occur while pending
+      expect(byTestId(dom.container, "catalog-item-cat_secret_adv")).toBeUndefined();
+      expect(dom.container.textContent).not.toContain("cat_secret_adv");
+      const duringPending = requests.slice(reqsBeforeTransition);
+      expect(duringPending.filter((r) => r.pathname === "/mgmt/api/v1/catalog/connections")).toHaveLength(1);
+      expect(
+        duringPending.filter(
+          (r) =>
+            r.pathname.endsWith("/catalogs") ||
+            r.pathname.endsWith("/schemas") ||
+            r.pathname.endsWith("/tables") ||
+            r.pathname.endsWith("/columns"),
+        ),
+      ).toHaveLength(0);
+
+      // Deliver the obsolete advertised catalogs response late -> MUST NOT restore previous metadata!
+      await act(async () => {
+        releaseHeldCatalogs!(
+          jsonRes({
+            items: [{ name: "cat_secret_adv" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(byTestId(dom.container, "catalog-item-cat_secret_adv")).toBeUndefined();
+      expect(dom.container.textContent).not.toContain("cat_secret_adv");
+
+      // 3. Outcome A — Optional-profile 404 handled truthfully with Browse approved sources handoff
+      await act(async () => {
+        releaseHeldConnections!(jsonRes({ detail: "Not Found" }, 404, "req-rf02-404"));
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-connections-error") !== undefined);
+      expect(byTestId(dom.container, "catalog-connections-error")!.textContent).toContain(
+        "Optional Catalog Profile Unavailable",
+      );
+      expect(byTestId(dom.container, "catalog-error-sources-link")).toBeDefined();
+
+      // 4. Outcome B — In-place <App> transition (advertised -> unadvertised without intermediate unmount) -> fresh 200 success
+      catalogAdvertised = true;
+      connectionsResult = { status: 200, items: ["conn-adv-2"] };
+      catalogName = "cat_adv_2";
+      await act(async () => {
+        await runtime.queryCache.getSnapshot().client.refetchQueries({ queryKey: capQueryKey, exact: true });
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-item-cat_adv_2") !== undefined);
+
+      // Update capabilities in-place (no intermediate loading unmount) so App switches capabilityAdvertised true -> false directly
+      releaseHeldConnections = null;
+      holdNextConnections = true;
+      catalogName = "cat_unadv_fresh";
+      const reqsBeforeInPlace = requests.length;
+      await act(async () => {
+        runtime.queryCache.getSnapshot().client.setQueryData(capQueryKey, {
+          status: 200,
+          requestId: "req-cap-inplace",
+          contentType: "application/json",
+          data: [
+            {
+              id: "ingestion-submit",
+              url: "/mgmt/api/v1/ingestion/available-sources",
+              method: "GET",
+              description: "Sources",
+              known: true,
+            },
+          ],
+        });
+      });
+      await waitFor(() => releaseHeldConnections !== null);
+      expect(byTestId(dom.container, "catalog-item-cat_adv_2")).toBeUndefined();
+      expect(
+        requests
+          .slice(reqsBeforeInPlace)
+          .filter((r) => r.pathname.endsWith("/catalogs") || r.pathname.endsWith("/schemas")),
+      ).toHaveLength(0);
+
+      await act(async () => {
+        releaseHeldConnections!(
+          jsonRes({ items: ["conn-unadv-fresh"], limit: 50, next_offset: null, has_more: false }),
+        );
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-item-cat_unadv_fresh") !== undefined);
+      expect(byTestId(dom.container, "catalog-item-cat_adv_2")).toBeUndefined();
+
+      // 5. Outcome C — Advertised -> Unadvertised -> 403 Forbidden handled truthfully
+      catalogAdvertised = true;
+      connectionsResult = { status: 200, items: ["conn-adv-3"] };
+      catalogName = "cat_adv_3";
+      await act(async () => {
+        await runtime.queryCache.getSnapshot().client.refetchQueries({ queryKey: capQueryKey, exact: true });
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-item-cat_adv_3") !== undefined);
+
+      catalogAdvertised = false;
+      connectionsResult = { status: 403 };
+      const reqsBefore403 = requests.length;
+      await act(async () => {
+        await runtime.queryCache.getSnapshot().client.refetchQueries({ queryKey: capQueryKey, exact: true });
+      });
+      await waitFor(() => byTestId(dom.container, "catalog-connections-error") !== undefined);
+      expect(byTestId(dom.container, "catalog-connections-error")!.textContent).toContain(
+        "Catalog Discovery Restricted",
+      );
+      expect(byTestId(dom.container, "catalog-item-cat_adv_3")).toBeUndefined();
+      expect(
+        requests
+          .slice(reqsBefore403)
+          .filter((r) => r.pathname.endsWith("/catalogs") || r.pathname.endsWith("/schemas")),
+      ).toHaveLength(0);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      runtime.dispose();
+      dom.teardown();
+    }
+  });
+
+  it("RF02-B: actual mounted <App> preserves volatile IngestionRecoveryStore unresolved submission across /studio/sources -> /studio/catalog exploration -> Browse approved sources handoff with zero Catalog mutations", async () => {
+    const dom = installReactStrictModeDom();
+    const initialUrl = new URL("/studio/sources", ORIGIN);
+    const locationMock = {
+      origin: ORIGIN,
+      href: initialUrl.href,
+      pathname: initialUrl.pathname,
+      search: initialUrl.search,
+      hash: "",
+    };
+    vi.stubGlobal("location", locationMock);
+    const syncHistory = (rawUrl: string) => {
+      const parsed = new URL(rawUrl, ORIGIN);
+      locationMock.pathname = parsed.pathname;
+      locationMock.search = parsed.search;
+      locationMock.href = parsed.href;
+    };
+    vi.stubGlobal("history", {
+      pushState: (_s: unknown, _t: string, url?: string | URL | null) => {
+        if (url) syncHistory(String(url));
+      },
+      replaceState: (_s: unknown, _t: string, url?: string | URL | null) => {
+        if (url) syncHistory(String(url));
+      },
+    });
+    const winTarget = globalThis.window as unknown as Record<string, unknown>;
+    winTarget["addEventListener"] = () => {};
+    winTarget["removeEventListener"] = () => {};
+
+    const requests: RequestEntry[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const parsed = new URL(String(input), ORIGIN);
+      const method = (init?.method ?? "GET").toUpperCase();
+      requests.push({ method, pathname: parsed.pathname, search: parsed.search });
+
+      if (parsed.pathname === "/mgmt/api/v1/platform/info") return jsonRes(MGMT_INFO);
+      if (parsed.pathname === "/gateway/api/v1/platform/info") return jsonRes(GW_INFO);
+      if (parsed.pathname === "/mgmt/api/v1/identity/login") {
+        return jsonRes({ access_token: "tok-rf02b", token_type: "bearer", expires_in: 3600 });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/identity/logout") {
+        return new Response("", { status: 204 });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/identity/me") {
+        return jsonRes({
+          user_id: "u-rf02b",
+          tenant_id: "t-a",
+          username: "rf02b_eng",
+          permissions: ["ml:catalog:read", "ml:ingest"],
+        });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/platform/capabilities") {
+        return jsonRes({
+          items: [
+            { id: "catalog", url: "/mgmt/api/v1/catalog/connections", method: "GET", description: "Catalog" },
+            {
+              id: "ingestion-submit",
+              url: "/mgmt/api/v1/ingestion/available-sources",
+              method: "GET",
+              description: "Sources",
+            },
+          ],
+        });
+      }
+      if (parsed.pathname === "/gateway/api/v1/platform/capabilities") {
+        return jsonRes({ items: [] });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/ingestion/available-sources") {
+        return jsonRes({
+          items: [
+            {
+              source_id: "c2-fdc",
+              version: "v1",
+              adapter_type: "file",
+              data_format: "jsonl",
+              schema_version: "raw-json-object-v1",
+              limits: {
+                max_bytes: 16_777_216,
+                max_records: 100_000,
+                max_line_bytes: 1_048_576,
+                timeout_seconds: 30,
+              },
+            },
+          ],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+        });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/ingestion/jobs" && method === "POST") {
+        return jsonRes(
+          {
+            code: "DEPENDENCY_UNAVAILABLE",
+            message: "Admission outcome unknown",
+            request_id: "r-rf02b-503",
+            retryable: true,
+          },
+          503,
+          "r-rf02b-503",
+        );
+      }
+      if (parsed.pathname === "/mgmt/api/v1/catalog/connections") {
+        return jsonRes({ items: ["conn-rec"], limit: 50, next_offset: null, has_more: false });
+      }
+      if (parsed.pathname === "/mgmt/api/v1/catalog/conn-rec/catalogs") {
+        return jsonRes({
+          items: [{ name: "cat_rec" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      return jsonRes({ items: [], limit: 50, next_offset: null, has_more: false, version_discovery: "unavailable" });
+    };
+
+    const runtime = createFrontendRuntime({ origin: ORIGIN, fetchImpl });
+    const recoveryStore = getIngestionRecoveryStore(runtime.sessionManager);
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <App runtime={runtime} />
+        </StrictMode>,
+      );
+    });
+
+    try {
+      await waitFor(() => byTestId(dom.container, "login-form") !== undefined);
+      await changeVal(byTestId(dom.container, "tenant-input")!, "t-a");
+      await changeVal(byTestId(dom.container, "username-input")!, "rf02b_eng");
+      await changeVal(byTestId(dom.container, "password-input")!, "synthetic-secret");
+      await act(async () => {
+        const props = getReactProps(byTestId(dom.container, "login-form")!);
+        (props["onSubmit"] as (e: { preventDefault(): void }) => void)({ preventDefault() {} });
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      // 1. Trigger an ambiguous ingestion submission on /studio/sources -> keyA recorded in volatile IngestionRecoveryStore
+      await waitFor(() => byTestId(dom.container, "select-source-c2-fdc-v1") !== undefined);
+      await clickEl(byTestId(dom.container, "select-source-c2-fdc-v1")!);
+      await waitFor(() => byTestId(dom.container, "ingestion-submit-form") !== undefined);
+      const keyA = byTestId(dom.container, "ingestion-idempotency-key")!.textContent;
+      await act(async () => {
+        const props = getReactProps(byTestId(dom.container, "ingestion-submit-form")!);
+        (props["onSubmit"] as (e: { preventDefault(): void }) => void)({ preventDefault() {} });
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await waitFor(() => byTestId(dom.container, "ingestion-ambiguous-recovery") !== undefined);
+      expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+
+      // 2. Navigate via sidebar to /studio/catalog and explore metadata -> 0 mutations!
+      const reqsBeforeCatalogNav = requests.length;
+      await clickEl(byTestId(dom.container, "nav-link-studio-catalog")!);
+      await waitFor(() => locationMock.pathname === "/studio/catalog");
+      await waitFor(() => byTestId(dom.container, "catalog-item-cat_rec") !== undefined);
+
+      // 3. Navigate back to /studio/sources via Catalog's "Browse approved sources" handoff -> 0 mutations, exact keyA preserved!
+      await clickEl(byTestId(dom.container, "catalog-header-sources-link")!);
+      await waitFor(() => locationMock.pathname === "/studio/sources");
+      await waitFor(() => byTestId(dom.container, "unresolved-admission-banner") !== undefined);
+
+      expect(requests.slice(reqsBeforeCatalogNav).filter((r) => r.method !== "GET")).toEqual([]);
+      expect(byTestId(dom.container, "unresolved-banner-key")!.textContent).toBe(keyA);
+      expect(recoveryStore.getSnapshot()?.status).toBe("ambiguous");
+      expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      runtime.dispose();
+      dom.teardown();
     }
   });
 });
