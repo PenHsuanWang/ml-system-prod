@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -88,6 +89,63 @@ def test_verification_cannot_substitute_for_persisted_approval():
             "actor-1",
             "never-used",
         )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_error"),
+    [
+        ("none", "TEST_PUBLICATION_REACHED"),
+        ("actor", "BROWSER_OPERATOR_APPROVAL"),
+        ("digest", "OPERATOR_APPROVAL_READBACK"),
+    ],
+)
+def test_publication_checks_write_actor_and_independent_approval_history(
+    stack, monkeypatch, change, expected_error
+):
+    job = {"job_id": "job-1", "binding_id": "binding-1", "evaluation_id": "eval-1"}
+    request = {**job, "approval_id": "approval-1"}
+    verified = {
+        **job,
+        "binding_digest": "b" * 64,
+        "report_digest": "c" * 64,
+        "manifest_digest": "d" * 64,
+    }
+    observed = {
+        "approval-1": {
+            "approval_id": "approval-1",
+            "evaluation_id": "eval-1",
+            "approver_id": "other-actor" if change == "actor" else "reviewer-1",
+        }
+    }
+    approval_record = {
+        "approval_id": "approval-1",
+        "model_binding_id": "binding-1",
+        "evaluation_id": "eval-1",
+        "binding_digest": "a" * 64 if change == "digest" else verified["binding_digest"],
+        "report_digest": verified["report_digest"],
+        "environment": "dev",
+        "created_at": 1.0,
+    }
+    publish = Mock(side_effect=Failure("TEST_PUBLICATION_REACHED"))
+    monkeypatch.setattr(stack, "publish_contract", publish)
+
+    def read_history(http_request):
+        assert http_request.method == "GET"
+        assert http_request.url.path.endswith("/model_registry/bindings/binding-1/approvals")
+        return httpx.Response(200, json={"items": [approval_record]})
+
+    with (
+        httpx.Client(base_url="http://test", transport=httpx.MockTransport(read_history)) as client,
+        pytest.raises(Failure, match=expected_error),
+    ):
+        runner.publish_for_browser(
+            stack, 1, request, verified, observed, client, "reviewer-1", "token"
+        )
+
+    if change == "none":
+        publish.assert_called_once_with("binding-1", "token")
+    else:
+        publish.assert_not_called()
 
 
 def test_evidence_only_keeps_known_resource_fields():

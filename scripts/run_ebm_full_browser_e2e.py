@@ -666,7 +666,10 @@ def publish_for_browser(
     match(request, fields(verified, MODEL_REQUEST_KEYS), "OPERATOR_REQUEST_CHANGED")
     match(
         observed[f"approval-{n}"],
-        fields(request, ("approval_id", "evaluation_id")),
+        {
+            **fields(request, ("approval_id", "evaluation_id")),
+            "approver_id": reviewer_actor,
+        },
         "BROWSER_OPERATOR_APPROVAL",
     )
     path = f"{WEB}/model_registry/bindings/{request['binding_id']}"
@@ -680,7 +683,6 @@ def publish_for_browser(
             "binding_digest": verified["binding_digest"],
             "report_digest": verified["report_digest"],
             "environment": "dev",
-            "approver_id": reviewer_actor,
         },
         "OPERATOR_APPROVAL_READBACK",
     )

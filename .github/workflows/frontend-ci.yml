@@ -622,6 +622,13 @@ jobs:
             "$RUNNER_TEMP/shared-runtime.json"
           jq -c '.artifact_storage // empty' "$RUNNER_TEMP/shared-runtime.json" |
             while IFS= read -r detail; do echo "::notice title=C3 artifact storage::$detail"; done
+          jq -c '{status, source_revision, cleanup, empty_catalog, failure,
+            checkpoints: (.scenarios | to_entries | group_by(.value.status) |
+              map({key: .[0].value.status, value: map(.key)}) | from_entries),
+            models: ((.independent_models // {}) | map_values(.tracking)),
+            remote_run_status: .training_runtime.remote_artifacts.run_status,
+            finish_sync: .training_runtime.timeline[-1].tracking.FINISH}' "$RUNNER_TEMP/shared-runtime.json" |
+            while IFS= read -r detail; do echo "::notice title=C3 lifecycle checkpoints::$detail"; done
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
           if [[ "$status" != 0 ]]; then
