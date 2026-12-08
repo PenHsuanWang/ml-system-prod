@@ -8,6 +8,10 @@ Deployment configuration paths, shared runtime storage and policy updates are do
 `--env-file`，直接執行 CLI 則須先配置該程序的環境。
 
 首次安裝可用 [Interactive Setup](deployment/interactive-setup.md) 的 `ml-system init`。
+對既有本地 Reference 或 Hybrid PostgreSQL volume 升級時，請先執行唯讀 preflight
+（`python -m scripts.verify_local_upgrade`）並依
+[Existing local application volume](deployment/postgresql-identity-cutover.md#existing-local-application-volume)
+完成角色註冊與 migration，再啟動應用服務。
 
 ### Hybrid Enterprise Compose
 

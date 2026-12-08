@@ -94,6 +94,10 @@ Private JSON 最低必要欄位如下；`writer`／`reader` 各選完整 Basic p
 
 `ML_DATABASE_URL` 必須使用 `postgresql+psycopg://`，與統一應用映像內的
 psycopg 3 driver 一致；未指定 driver 的 `postgresql://` 會被拒絕。
+外部 PostgreSQL 的角色註冊與既有資料庫升級由現場 DBA 透過核准 migration Job 與
+`deploy/identity-grants.sql` 執行，不適用本地 Compose 專用的
+`scripts/verify_local_upgrade.py` 與 `deploy/ml-compose-postgres.sh`
+（見 [PostgreSQL Identity cutover](postgresql-identity-cutover.md#existing-local-application-volume)）。
 
 例如 control 的 token 方式，所有 `<...>` 都由秘密管理流程填入真實核准值：
 

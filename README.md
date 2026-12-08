@@ -25,8 +25,10 @@ The reference profile and target deployment require independent qualification; s
 The ML runtime uses scoped PostgreSQL Identity logins. Generic deployments that
 use MongoDB can install `python -m pip install -e '.[mongo]'`. The generic
 `Dockerfile` used by `compose.yaml` and `compose.validation.yaml` includes this
-extra. See the [cutover guide](docs/deployment/postgresql-identity-cutover.md)
-for upgrades and one-time account import.
+extra. For upgrading an existing local Compose PostgreSQL volume, run the
+read-only preflight (`python -m scripts.verify_local_upgrade`) and follow the
+[cutover guide](docs/deployment/postgresql-identity-cutover.md#existing-local-application-volume)
+before starting application services.
 
 Raw acquisition publishes an immutable **Raw Snapshot**. Training consumes a separately approved
 **DatasetVersion**. An authorized user can explicitly submit a durable dataset build; ingestion does not trigger it automatically.

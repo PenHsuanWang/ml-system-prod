@@ -28,8 +28,10 @@ from bootstrap.init_config import (
     ROLE_SQL_INPUTS,
     ROLES,
     SOURCE_CONFIG_FILES,
+    LocalUpgradeAssessment,
     SetupPlan,
     SetupSpec,
+    assess_local_upgrade,
     build_plan,
     check_config_directory,
     connection_uri,
@@ -43,6 +45,7 @@ from bootstrap.init_config import (
     local_password,
     project_name,
     single_line,
+    validate_existing_local_passwords,
     validate_production_env,
 )
 from bootstrap.init_files import (
@@ -526,6 +529,17 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
             key = "ML_EXTERNAL_" + proxy
             public[key] = prompt.ask(key, saved.get(key), allow_empty=True)
+        validate_existing_local_passwords(saved, HYBRID_PASSWORDS)
+        existing_hybrid_markers = {
+            *HYBRID_PASSWORDS,
+            "ML_HYBRID_PROJECT",
+            "ML_DEPLOYMENT_CONFIG_DIR",
+        } - {"ML_DB_PASSWORD"}
+        if not saved.get("ML_DB_PASSWORD") and any(saved.get(k) for k in existing_hybrid_markers):
+            raise SetupError(
+                "Existing Hybrid configuration is missing ML_DB_PASSWORD; restore the retained "
+                "bootstrap password before setup."
+            )
         for key in HYBRID_PASSWORDS:
             public[key] = prompt.ask(
                 key, saved.get(key) or secrets.token_hex(24), secret=True, validate=local_password
@@ -681,14 +695,27 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         "ML_GID",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
     }
-    saved = _saved_environment(
-        files,
+    primary_env_path = (
         project
         / {"compose": ".env.ml", "external": ".env.ml.production", "hybrid": ".env.ml.hybrid"}[
             profile
-        ],
+        ]
+    )
+    saved = _saved_environment(
+        files,
+        primary_env_path,
         local_keys if profile == "compose" else external_keys,
     )
+    had_existing_env = files.originals[primary_env_path] is not None
+    upgrade_assessment: LocalUpgradeAssessment | None = None
+    if profile == "compose":
+        upgrade_assessment = assess_local_upgrade(
+            saved, had_existing_env=had_existing_env, password_keys=LOCAL_PASSWORDS
+        )
+    elif profile == "hybrid":
+        upgrade_assessment = assess_local_upgrade(
+            saved, had_existing_env=had_existing_env, password_keys=HYBRID_PASSWORDS
+        )
     if profile == "compose":
         spec.environment = local_defaults(saved)
         otlp = prompt.ask(
@@ -742,6 +769,7 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         if profile == "hybrid":
             _discovery(spec, files, prompt, saved)
     plan = build_plan(spec, files)
+    plan.upgrade_assessment = upgrade_assessment
     print("\nPlanned private outputs (contents hidden):")
     for path in sorted(plan.outputs):
         print("  " + str(path))
@@ -780,31 +808,89 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         command += ["--profile", "ingestion"]
     for name in plan.compose_files:
         command += ["-f", name]
+    preflight_cmd = ["python", "-m", "scripts.verify_local_upgrade", "--profile", profile]
+    if profile == "hybrid":
+        preflight_cmd += ["--project-name", spec.environment["ML_HYBRID_PROJECT"]]
+    for name in plan.env_files:
+        preflight_cmd += ["--env-file", name]
+    if profile == "compose" and len(plan.env_files) > 1:
+        preflight_cmd += ["--compose-profile", "ingestion"]
+    for name in plan.compose_files:
+        preflight_cmd += ["--compose-file", name]
+
+    if upgrade_assessment is not None and upgrade_assessment.requires_upgrade_preflight:
+        missing_names = [
+            *(("ML_DB_PASSWORD",) if upgrade_assessment.missing_bootstrap_password else ()),
+            *upgrade_assessment.missing_role_passwords,
+        ]
+        print(
+            "\nUpgrade warning: existing configuration was missing required PostgreSQL "
+            "role configuration fields (" + ", ".join(missing_names) + ")."
+        )
+        print(
+            "New configuration fields were prepared, but existing persisted PostgreSQL "
+            "passwords have not been changed and required roles may still be missing in "
+            "an already-initialized volume."
+        )
+        print(
+            "Retain existing PostgreSQL volumes (do not remove volumes) and run the "
+            "read-only upgrade preflight before starting application services; explicit "
+            "role enrollment and migration may be required."
+        )
+        print("Next, from the selected project directory:")
+        print(shlex.join([*command, "config", "--quiet"]))
+        print(shlex.join(preflight_cmd))
+        print(
+            "Existing-volume enrollment and migration procedure: "
+            "docs/deployment/postgresql-identity-cutover.md#existing-local-application-volume"
+        )
+        return plan
+
     print("Next, from the selected project directory:")
     print(shlex.join([*command, "config", "--quiet"]))
+    if upgrade_assessment is not None and upgrade_assessment.state == "complete":
+        print(shlex.join(preflight_cmd))
+        print(
+            "Existing configuration detected. If attaching or upgrading an existing "
+            "PostgreSQL volume, run the read-only preflight above and follow "
+            "docs/deployment/postgresql-identity-cutover.md#existing-local-application-volume "
+            "before starting application services."
+        )
     if profile == "hybrid":
-        for step in (
-            [
-                "up",
-                "-d",
-                "--wait",
-                "--wait-timeout",
-                "180",
-                "postgres",
-                "rabbitmq",
-                "redis",
-            ],
-            ["up", "-d", "--wait", "--wait-timeout", "180"],
-            ["ps", "--all", "migrate"],
-            ["run", "--build", "--rm", "contract-export"],
-            ["up", "--build", "-d", "--wait", "--wait-timeout", "180", "frontend"],
-        ):
-            print(shlex.join([*command, *step]))
+        if upgrade_assessment is None or upgrade_assessment.state == "fresh":
+            for step in (
+                [
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    "180",
+                    "postgres",
+                    "rabbitmq",
+                    "redis",
+                ],
+                ["up", "-d", "--wait", "--wait-timeout", "180"],
+                ["ps", "--all", "migrate"],
+                ["run", "--build", "--rm", "contract-export"],
+                ["up", "--build", "-d", "--wait", "--wait-timeout", "180", "frontend"],
+            ):
+                print(shlex.join([*command, *step]))
+            print(
+                "Note: offline setup cannot confirm whether a PostgreSQL volume already "
+                "exists; if attaching an existing volume, run "
+                + shlex.join(preflight_cmd)
+                + " first."
+            )
         print(
             "External qualification and account enrollment: "
             "docs/deployment/hybrid-enterprise-compose-quickstart.md"
         )
         return plan
+    if upgrade_assessment is not None and upgrade_assessment.state == "fresh":
+        print(
+            "Note: offline setup cannot confirm whether a PostgreSQL volume already "
+            "exists; if attaching an existing volume, run " + shlex.join(preflight_cmd) + " first."
+        )
     print(
         "External qualification and migrations: docs/deployment/day1-deployment-runbook.md"
         if profile == "external"
