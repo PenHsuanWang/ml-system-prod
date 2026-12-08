@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 37609,
-      "sha256": "7cc07bf70d79ac7bd1f06408743d686d9a265cfa89f2c86c40f855ad8a179cec"
+      "bytes": 37628,
+      "sha256": "251d7f6afdc80c1e293c080d5fa573c4349bc6c75e1c7c4e8cf9b3595323302c"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -924,8 +924,8 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 11507,
-      "sha256": "3a110498f33520313400e7d56527e9ba4fb98af129107a7bb88842d74c51e98d"
+      "bytes": 11597,
+      "sha256": "2506f8ea1b88646e8522d404cccbbfae2f9923417b2a3b39d2e800f4518da0a7"
     },
     {
       "path": "docs/frontend/integration-contract.md",

@@ -6,7 +6,7 @@ The existing A4 mounted suite checks the browser application's behavior with con
 
 ## Prepare the host
 
-Use a clean Linux checkout at the candidate SHA, as an unprivileged user. Use an authorized local Docker daemon with Compose support for `!reset` and `!override`, Node.js 22.12 or newer, the repository Python environment with MLflow, and Chromium. Reserve loopback ports for Web and MLflow. Inspect host and Docker CPU, memory, swap, free storage and other workloads. Each full run uses one Playwright worker and trains the two models sequentially.
+Use a clean Linux checkout at the candidate SHA, as an unprivileged user. Use an authorized local Docker daemon with Compose support for `!reset` and `!override`, Node.js 22.12 or newer, the repository Python environment with MLflow, and Chromium. Reserve loopback ports for Web and MLflow. Use port 5000 for the bundled tracker because its HTTP API has an explicit Host allowlist. Inspect host and Docker CPU, memory, swap, free storage and other workloads. Each full run uses one Playwright worker and trains the two models sequentially.
 
 Install the frontend dependencies using the committed lockfile and install Chromium if the host has no approved executable.
 
@@ -43,7 +43,7 @@ A C2 configuration result leaves runtime scenarios at `NOT_RUN`. A C2 runtime pr
 python -m scripts.run_ebm_full_browser_e2e \
   --check-config --report "$evidence_dir/c3-config.json"
 python -m scripts.run_ebm_full_browser_e2e \
-  --port 18080 --mlflow-port 18012 --report "$evidence_dir/c3-run.json"
+  --port 18080 --mlflow-port 5000 --report "$evidence_dir/c3-run.json"
 ```
 
 For repeatability, run the same command again with a fresh report path and compare the independently allocated resource identities. The runner creates a unique Compose project, env file, readonly source inbox mount and shared runtime. The rendered model check pins both published loopback ports, writable dataset and execution mounts, the dataset worker's read-only snapshot mount, Nginx upstreams and runtime OpenAPI prefixes. C3 uses the standard frontend overlay and a test-only one-hour Identity lifetime for its bounded multi-role session.
