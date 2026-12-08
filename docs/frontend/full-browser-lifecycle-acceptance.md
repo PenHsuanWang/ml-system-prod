@@ -46,7 +46,7 @@ python -m scripts.run_ebm_full_browser_e2e \
   --port 18080 --mlflow-port 5000 --report "$evidence_dir/c3-run.json"
 ```
 
-For repeatability, run the same command again with a fresh report path and compare the independently allocated resource identities. The runner creates a unique Compose project, env file, readonly source inbox mount and shared runtime. The rendered model check pins both published loopback ports, writable dataset and execution mounts, the dataset worker's read-only snapshot mount, Nginx upstreams and runtime OpenAPI prefixes. C3 uses the standard frontend overlay and a test-only one-hour Identity lifetime for its bounded multi-role session.
+For repeatability, run the same command again with a fresh report path (after loopback port `5000` TCP `TIME-WAIT` clears between consecutive C2/C3 runs) and compare the independently allocated resource identities. The runner creates a unique Compose project, env file, readonly source inbox mount and shared runtime. The rendered model check pins both published loopback ports, writable dataset and execution mounts, the dataset worker's read-only snapshot mount, Nginx upstreams and runtime OpenAPI prefixes. C3 uses the standard frontend overlay and a test-only one-hour Identity lifetime for its bounded multi-role session.
 
 For Reference storage-mount qualification, `--empty-catalog` adds the supported Catalog overlay with zero connections or grants. This fixture qualifies the Catalog-enabled deployment with no Warehouse queries. The default run qualifies the Catalog-disabled deployment. Both builds use their own exported runtime contracts. The File Batch lifecycle and its acceptance assertions are the same.
 

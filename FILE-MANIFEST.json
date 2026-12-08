@@ -89,8 +89,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 16436,
-      "sha256": "06b41f957cc3f8b7232bca761c471939d05636d5f14744a18d8284041b83128b"
+      "bytes": 16684,
+      "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
     },
     {
       "path": "alembic.ini",
@@ -594,8 +594,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 6285,
-      "sha256": "8eed0e60f7d78333f19ba0f5ed4efcd4e82bdbfd41145826feda3c90d34216b4"
+      "bytes": 6523,
+      "sha256": "48cd518c7fb2cc23281d162462d21dc680cddd43698030c7abda5c07ba001970"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -711,6 +711,11 @@
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 30524,
       "sha256": "94cd17873f69c49ee9d059fd54a53b59f75e81d92b1b7ef988adebcde54e2a67"
+    },
+    {
+      "path": "docs/deployment/integration-robustness-qualification.md",
+      "bytes": 18019,
+      "sha256": "fac8c17121282aef81cb63cb7c12f570ef5e07d8d396beec94cc7217dc31641f"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -929,8 +934,8 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 12284,
-      "sha256": "631afacdcc45de206707585c62de51bf0c41d092c0bbf954ffd729f3ab75fa6e"
+      "bytes": 12367,
+      "sha256": "81983e007751f44440ce9d1dcf999ec7114bf10303f43b6a254e0de167558f7e"
     },
     {
       "path": "docs/frontend/integration-contract.md",

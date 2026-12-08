@@ -90,7 +90,7 @@ python scripts/create_ml_env.py
 docker compose --env-file .env.ml -f compose.ml.yaml up --build -d
 ```
 
-For operator-managed configuration, runtime-root selection and policy updates, see [Compose configuration and mounts](docs/deployment/compose-configuration-mounts.md).
+For operator-managed configuration, runtime-root selection and policy updates, see [Compose configuration and mounts](docs/deployment/compose-configuration-mounts.md). For the end-to-end Reference/Hybrid initialization, upgrade, C1/C2/C3 qualification sequence, and troubleshooting diagnostic matrix, see [Integration Robustness Qualification & Quick Start](docs/deployment/integration-robustness-qualification.md).
 
 `create_ml_env.py` generates private credentials for this local reference stack and refuses to overwrite an existing file. It is not production secrets provisioning. This Compose file explicitly uses the built-in `http://mlflow:5000` endpoint and `dev` mode; adding an external URI to `.env.ml` alone does not replace those service settings or dependencies.
 

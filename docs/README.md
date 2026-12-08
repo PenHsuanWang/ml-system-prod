@@ -33,6 +33,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Independent Kubernetes Production foundation](deployment/kubernetes-production-foundation.md) for site preparation, storage and dependency enrollment.
 - [Kubernetes Production Day-1 deployment](deployment/kubernetes-day1-deployment.md) for prerequisites, private inputs, staged deployment and IT/DevOps handover.
 - [Governed Kubernetes enterprise site quick start](deployment/kubernetes-enterprise-site-quickstart.md) for Databricks, Catalog, EBM policy and the staged frontend release.
+- [Integration Robustness Qualification & Quick Start](deployment/integration-robustness-qualification.md) for integrated Reference/Hybrid initialization, upgrade, IRH regression gates, C1/C2/C3 sequence, troubleshooting and MQR handoff.
 - [Release 1 final qualification playbook](deployment/release-1-final-qualification-playbook.md) for staging execution, scoped recovery and the release decision.
 - [Integrated Production qualification](deployment/kubernetes-production-acceptance.md) for enrolled, read-only release observation and reviewed live evidence.
 - [Backend verification](docker-validation.md), [EBM public HTTP acceptance](ebm-public-api-acceptance.md). Engineering verification is not production qualification.
