@@ -199,6 +199,23 @@ qualification. Production acceptance remains false.
 
 ## Diagnosing training and MLflow operation failures
 
+MLflow helper failure events include the operation in `phase` and the
+existing `error_code`. `failure_stage` distinguishes local configuration,
+preflight, spawn, helper execution, deadline, SDK dispatch, an HTTP error
+response, result read and result decoding. `dispatch_outcome` marks proven
+non-dispatch, an observed HTTP rejection or a possibly dispatched operation.
+An observed response carries `http_status` when available. A failed helper can
+carry its exit code or termination signal, and a classified SDK failure can
+carry a fixed exception category and SDK error code. These diagnostic fields
+do not alter tracking journal decisions. An unexplained exit or unreadable
+result still leaves the remote mutation outcome uncertain.
+
+`--observe-training` on the disposable C3 runner correlates the first safe
+failure with owned-role and tracker state, attempt checkpoints, a local bundle
+integrity check, and read-only remote artifact metadata when available. Treat a
+remote listing as evidence of object presence. Artifact acceptance still
+requires verified content and lineage.
+
 Use the request ID or job ID to find `training.delivery.received`. Follow the
 outbox event and attempt IDs through `training.execution.launched`, the execution
 ID, bundle registration and `training.attempt.finalized`. A finalize event

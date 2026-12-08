@@ -15,7 +15,13 @@ from typing import Any
 
 from src.domain.ml import Unavailable
 from src.domain.training.execution import MAX_EXPERIMENT_PARAMS, MAX_FIT_EPOCHS, MAX_PARAM_BYTES
-from src.infrastructure.mlflow.diagnostics import TRANSIENT_CODES, error_code
+from src.infrastructure.mlflow.diagnostics import (
+    EXCEPTION_CATEGORIES,
+    SDK_ERROR_CODES,
+    SDK_FAILURE_CODES,
+    TRANSIENT_CODES,
+    sdk_failure,
+)
 from src.infrastructure.mlflow.environment import (
     AUTH_KEYS,
     PROCESS_KEYS,
@@ -31,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 METRIC_BATCH_SIZE = 1000
 MAX_METRIC_KEYS = 5
+MAX_HELPER_RESULT_BYTES = 1 << 20
 
 REMOTE_REJECTIONS = frozenset(
     {
@@ -42,14 +49,62 @@ REMOTE_REJECTIONS = frozenset(
 
 
 class RemoteFailure(Unavailable):
-    def __init__(self, code: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        stage: str = "UNKNOWN",
+        **details: str | int,
+    ) -> None:
         self.code = code
+        self.evidence = {"failure_stage": stage, **details}
         self.retryable = code in TRANSIENT_CODES
         super().__init__("MLflow operation could not be completed")
 
 
 class NotDispatched(RemoteFailure):
     """The local helper could not have issued a request."""
+
+
+def _read_helper_result(output: Path) -> Any:
+    try:
+        with output.open("rb") as stream:
+            raw = stream.read(MAX_HELPER_RESULT_BYTES + 1)
+    except OSError:
+        raise RemoteFailure("UNEXPECTED_ERROR", "RESULT_READ") from None
+    try:
+        if len(raw) > MAX_HELPER_RESULT_BYTES:
+            raise ValueError
+        response = json.loads(raw)
+        if not isinstance(response, dict):
+            raise ValueError
+        if response.keys() == {"value"}:
+            return response["value"]
+        if response.keys() != {"error"} or not isinstance(failure := response["error"], dict):
+            raise ValueError
+        allowed_fields = {
+            "error_code",
+            "exception_category",
+            "http_status",
+            "sdk_error_code",
+            "failure_reason",
+        }
+        if not failure.keys() <= allowed_fields:
+            raise ValueError
+        code = failure.pop("error_code")
+        if not isinstance(code, str) or code not in SDK_FAILURE_CODES:
+            raise ValueError
+        if failure.get("exception_category") not in EXCEPTION_CATEGORIES:
+            raise ValueError
+        if "sdk_error_code" in failure and failure["sdk_error_code"] not in SDK_ERROR_CODES:
+            raise ValueError
+        if "failure_reason" in failure and failure["failure_reason"] != "THREAD_START_FAILED":
+            raise ValueError
+        status = failure.get("http_status")
+        if "http_status" in failure and (type(status) is not int or not 400 <= status <= 599):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise RemoteFailure("UNEXPECTED_ERROR", "RESULT_DECODE") from None
+    raise RemoteFailure(code, "HTTP_RESPONSE" if status is not None else "SDK_DISPATCH", **failure)
 
 
 class MLflowTransport:
@@ -61,7 +116,7 @@ class MLflowTransport:
         try:
             return http_timeout(os.environ)
         except ValueError:
-            raise NotDispatched("LOCAL_CONFIGURATION_INVALID") from None
+            raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION") from None
 
     def call(
         self, operation: str, *args: Any, deadline: float | None = None, **identity: str
@@ -77,6 +132,14 @@ class MLflowTransport:
                     **fields,
                     "event": "mlflow.operation.failed",
                     "error_code": error.code,
+                    **error.evidence,
+                    "dispatch_outcome": (
+                        "NOT_DISPATCHED"
+                        if isinstance(error, NotDispatched)
+                        else "REMOTE_REJECTION_OBSERVED"
+                        if error.evidence.get("http_status") in {400, 401, 403, 404, 405, 413, 422}
+                        else "POSSIBLY_DISPATCHED"
+                    ),
                     "elapsed_ms": (time.monotonic() - started) * 1000,
                 },
             )
@@ -97,13 +160,13 @@ class MLflowTransport:
             payload = json.dumps([self.uri, operation, args])
             temporary = tempfile.TemporaryDirectory(prefix="mlflow-call-")
         except (OSError, TypeError, ValueError):
-            raise NotDispatched("LOCAL_PREFLIGHT_FAILED") from None
+            raise NotDispatched("LOCAL_PREFLIGHT_FAILED", "PREFLIGHT") from None
         with temporary as directory:
             output = Path(directory) / "result.json"
             budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
             remaining = min(budget, deadline - time.time()) if deadline is not None else budget
             if remaining <= 0:
-                raise NotDispatched("DEPENDENCY_TIMEOUT")
+                raise NotDispatched("DEPENDENCY_TIMEOUT", "DEADLINE")
             try:
                 process = subprocess.Popen(
                     [sys.executable, "-m", "src.infrastructure.mlflow.transport", str(output)],
@@ -139,10 +202,10 @@ class MLflowTransport:
             except (FileNotFoundError, PermissionError) as error:
                 # POSIX reports failure to exec the exact interpreter here.
                 if error.filename == sys.executable:
-                    raise NotDispatched("LOCAL_EXEC_FAILED") from None
-                raise RemoteFailure("UNEXPECTED_ERROR") from None
+                    raise NotDispatched("LOCAL_EXEC_FAILED", "SPAWN") from None
+                raise RemoteFailure("UNEXPECTED_ERROR", "SPAWN") from None
             except (OSError, ValueError):
-                raise RemoteFailure("UNEXPECTED_ERROR") from None
+                raise RemoteFailure("UNEXPECTED_ERROR", "SPAWN") from None
             try:
                 with process:
                     try:
@@ -151,17 +214,27 @@ class MLflowTransport:
                         # Reap the helper. A remote service may still commit.
                         process.kill()
                         raise
-                if process.returncode != 0:
-                    raise RemoteFailure("UNEXPECTED_ERROR")
-                with output.open("rb") as stream:
-                    response = json.loads(stream.read(1 << 20))
             except subprocess.TimeoutExpired:
-                raise RemoteFailure("DEPENDENCY_TIMEOUT") from None
+                raise RemoteFailure(
+                    "DEPENDENCY_TIMEOUT", "DEADLINE", **_exit_details(process.returncode)
+                ) from None
             except (OSError, ValueError):
-                raise RemoteFailure("UNEXPECTED_ERROR") from None
-            if "value" in response:
-                return response["value"]
-            raise RemoteFailure(response["error"])
+                raise RemoteFailure(
+                    "UNEXPECTED_ERROR", "EXECUTION", **_exit_details(process.returncode)
+                ) from None
+            if process.returncode != 0:
+                raise RemoteFailure(
+                    "UNEXPECTED_ERROR", "EXECUTION", **_exit_details(process.returncode)
+                )
+            return _read_helper_result(output)
+
+
+def _exit_details(returncode: int | None) -> dict[str, int]:
+    if returncode is None:
+        return {}
+    if returncode < 0:
+        return {"termination_signal": -returncode}
+    return {"helper_exit_code": returncode}
 
 
 def _run(value: Any) -> dict[str, Any]:
@@ -305,7 +378,7 @@ def main() -> None:
             "value": _dispatch(MlflowClient(tracking_uri=uri, registry_uri=uri), operation, args)
         }
     except Exception as error:
-        outcome = {"error": error_code(error)}
+        outcome = {"error": sdk_failure(error)}
     Path(sys.argv[1]).write_text(json.dumps(outcome))
 
 

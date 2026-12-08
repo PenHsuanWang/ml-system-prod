@@ -47,6 +47,7 @@ from scripts.fixtures.ebm_public_api import (
 from scripts.prepare_backend_acceptance import StartupError, service_states
 from scripts.qualify_ebm_training_runtime import Observation
 from scripts.run_ebm_public_api_e2e import (
+    BUNDLED_MLFLOW_PORT,
     ROOT,
     Stack,
     check_ports,
@@ -665,7 +666,10 @@ def publish_for_browser(
     match(request, fields(verified, MODEL_REQUEST_KEYS), "OPERATOR_REQUEST_CHANGED")
     match(
         observed[f"approval-{n}"],
-        fields(request, ("approval_id", "evaluation_id")),
+        {
+            **fields(request, ("approval_id", "evaluation_id")),
+            "approver_id": reviewer_actor,
+        },
         "BROWSER_OPERATOR_APPROVAL",
     )
     path = f"{WEB}/model_registry/bindings/{request['binding_id']}"
@@ -679,7 +683,6 @@ def publish_for_browser(
             "binding_digest": verified["binding_digest"],
             "report_digest": verified["report_digest"],
             "environment": "dev",
-            "approver_id": reviewer_actor,
         },
         "OPERATOR_APPROVAL_READBACK",
     )
@@ -1250,6 +1253,94 @@ def sample_resources(stack: Stack) -> None:
         stack.report["resource_sampling_limited"] = True
 
 
+ARTIFACT_STORE_PROBE = """\
+import json
+import os
+import sys
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+client = boto3.client(
+    "s3", endpoint_url=os.environ["MLFLOW_S3_ENDPOINT_URL"],
+    config=Config(connect_timeout=5, read_timeout=5, retries={"total_max_attempts": 1}),
+)
+body = b"synthetic" * (256 * 1024 // 9)
+request = {"Bucket": "ml-artifacts", "Key": sys.argv[1]}
+try:
+    written = client.put_object(**request, Body=body)
+    found = client.get_object(**request)["Body"]
+    with found:
+        verified = found.read(len(body) + 1) == body
+    result = {"status": written["ResponseMetadata"]["HTTPStatusCode"],
+              "verified": verified, "bytes": len(body)}
+except ClientError as error:
+    code = error.response.get("Error", {}).get("Code")
+    result = {
+        "status": error.response.get("ResponseMetadata", {}).get("HTTPStatusCode"),
+        "error_code": code if code == "XMinioStorageFull" else "OTHER_S3_ERROR",
+        "verified": False,
+    }
+print(json.dumps(result))
+"""
+
+
+def artifact_storage_probe(stack: Stack, sample: str) -> dict[str, Any]:
+    # Measure the actual artifact mount, not the host's workspace filesystem.
+    result = stack.command("ARTIFACT_VOLUME_CAPACITY", "exec", "-T", "minio", "df", "-Pk", "/data")
+    fields = result.splitlines()[-1].split()
+    disk = {"capacity_bytes": int(fields[1]) * 1024, "available_bytes": int(fields[3]) * 1024}
+    key = f"hf01-capacity-probe/{stack.project}/{sample}"
+    response = stack.command(
+        "ARTIFACT_STORE_PROBE",
+        "exec",
+        "-T",
+        "mlflow",
+        "python",
+        "-c",
+        ARTIFACT_STORE_PROBE,
+        key,
+        seconds=20,
+    )
+    return {**disk, "s3": json.loads(response)}
+
+
+def ensure_artifact_storage(stack: Stack, tracking: str) -> None:
+    evidence = {"before": artifact_storage_probe(stack, "before")}
+    stack.report["artifact_storage"] = evidence
+    if evidence["before"]["s3"]["verified"]:
+        return
+    require(
+        evidence["before"]["s3"].get("error_code") == "XMinioStorageFull",
+        "C3_ARTIFACT_STORE_PROBE_FAILED",
+    )
+    # Separate synthetic object. The probe never overwrites a model artifact or replays a mutation.
+    with httpx.Client(base_url=tracking, timeout=8, trust_env=False) as client:
+        response = client.put(
+            f"/api/2.0/mlflow-artifacts/artifacts/hf01-capacity-probe/{stack.project}/proxy",
+            content=b"a" * (256 * 1024),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        evidence["proxy_status_before"] = response.status_code
+    require(
+        stack.env.get("C3_RECLAIM_DISPOSABLE_BUILD_CACHE") == "1"
+        and stack.env.get("GITHUB_ACTIONS") == "true"
+        and stack.env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and not (stack.env.get("DOCKER_HOST") or stack.env.get("DOCKER_CONTEXT")),
+        "C3_ARTIFACT_STORAGE_EXHAUSTED",
+    )
+    # The hosted job owns this daemon and its build cache. Do not remove its loaded images,
+    # containers, volumes, networks, or any data from the artifact store.
+    stack.run(
+        "C3_HOSTED_BUILD_CACHE_RECLAIM",
+        ["docker", "--host", "unix:///var/run/docker.sock", "builder", "prune", "--all", "--force"],
+        seconds=120,
+    )
+    evidence["after"] = artifact_storage_probe(stack, "after")
+    require(evidence["after"]["s3"]["verified"], "C3_ARTIFACT_STORAGE_EXHAUSTED")
+
+
 def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     origin = f"http://127.0.0.1:{port}"
     tracking = f"http://127.0.0.1:{tracking_port}"
@@ -1295,6 +1386,7 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     require(running == "true", "WEB_CONTAINER_NOT_RUNNING")
     stack.report["frontend_ready"] = True
     stack.report["runtime_image_ids"]["frontend"] = safe(image, re.compile(r"sha256:[a-f0-9]{64}"))
+    ensure_artifact_storage(stack, tracking)
     stack.report["active_scenario"] = 8
     with ExitStack() as clients:
         local = client(clients, origin)
@@ -1593,7 +1685,13 @@ def main() -> int:
         "--report", type=Path, required=True, help="Fresh JSON file outside the checkout"
     )
     parser.add_argument("--port", type=int, default=18080)
-    parser.add_argument("--mlflow-port", type=int, default=18012)
+    parser.add_argument(
+        "--mlflow-port",
+        type=int,
+        choices=(BUNDLED_MLFLOW_PORT,),
+        default=BUNDLED_MLFLOW_PORT,
+        help="Reserved loopback port allowed by the bundled tracker",
+    )
     parser.add_argument(
         "--empty-catalog",
         action="store_true",

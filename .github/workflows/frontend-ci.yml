@@ -28,6 +28,10 @@ on:
         type: boolean
         default: false
 
+      qualify_public_api:
+        description: Run the complete EBM public API lifecycle
+        type: boolean
+        default: false
       qualify_training_runtime:
         description: Compare EBM training and Supervisor restart on master and the candidate
         type: boolean
@@ -605,6 +609,7 @@ jobs:
       - name: Run the real browser lifecycle against an isolated shared runtime
         env:
           CATALOG_MODE: ${{ matrix.catalog }}
+          C3_RECLAIM_DISPOSABLE_BUILD_CACHE: ${{ runner.environment == 'github-hosted' && '1' || '0' }}
         run: |
           set -euo pipefail
           mkdir -p var
@@ -615,6 +620,15 @@ jobs:
           python -m scripts.run_ebm_full_browser_e2e --observe-training --mlflow-port 5000 "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
           jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
             "$RUNNER_TEMP/shared-runtime.json"
+          jq -c '.artifact_storage // empty' "$RUNNER_TEMP/shared-runtime.json" |
+            while IFS= read -r detail; do echo "::notice title=C3 artifact storage::$detail"; done
+          jq -c '{status, source_revision, cleanup, empty_catalog, failure,
+            checkpoints: (.scenarios | to_entries | group_by(.value.status) |
+              map({key: .[0].value.status, value: map(.key)}) | from_entries),
+            models: ((.independent_models // {}) | map_values(.tracking)),
+            remote_run_status: .training_runtime.remote_artifacts.run_status,
+            finish_sync: .training_runtime.timeline[-1].tracking.FINISH}' "$RUNNER_TEMP/shared-runtime.json" |
+            while IFS= read -r detail; do echo "::notice title=C3 lifecycle checkpoints::$detail"; done
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
           if [[ "$status" != 0 ]]; then
@@ -628,7 +642,11 @@ jobs:
                 first_failure: .training_runtime.first_failure_event,
                 final_sql: .training_runtime.timeline[-1], physical: .training_runtime.execution_files,
                 supervisor: .training_runtime.supervisor, process: .training_runtime.supervisor_process,
-                control: .training_runtime.control, control_process: .training_runtime.control_process
+                control: .training_runtime.control, control_process: .training_runtime.control_process,
+                local_bundle: .training_runtime.local_bundle,
+                remote_artifacts: .training_runtime.remote_artifacts,
+                tracker: .training_runtime.mlflow_artifact_events,
+                object_store: .training_runtime.minio_artifact_events
               },
               browser_training: (.browser.evidence["training-diagnostic-1"] // .browser.evidence["training-diagnostic-2"])
             }' "$RUNNER_TEMP/shared-runtime.json")
@@ -697,4 +715,32 @@ jobs:
         with:
           name: training-runtime-${{ matrix.revision }}-${{ matrix.supervisor }}
           path: ${{ runner.temp }}/training-runtime.json
+          if-no-files-found: ignore
+
+
+  public-runtime-lifecycle:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_public_api
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - run: python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
+      - name: Run C2 against an owned Compose project
+        run: |
+          set -euo pipefail
+          status=0
+          report="$RUNNER_TEMP/public-runtime.json"
+          python -m scripts.run_ebm_public_api_e2e --report "$report" || status=$?
+          jq -c '{status, source_revision, failure, tracking, cleanup,
+            scenarios: (.scenarios | map_values(.status))}' "$report" |
+            while IFS= read -r evidence; do echo "::notice title=EBM C2 Runtime::$evidence"; done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-runtime-lifecycle
+          path: ${{ runner.temp }}/public-runtime.json
           if-no-files-found: ignore

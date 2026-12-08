@@ -97,6 +97,16 @@ python -m scripts.qualify_ebm_training_runtime \
 
 The opt-in `training-runtime-comparison` job runs both variants for the candidate and the specified master SHA. It compares separate projects using equivalent synthetic workloads and retains sanitized observations for each.
 
+C3 checks the actual bundled MinIO data mount after building Web. The check
+writes and reads a synthetic object under the disposable project's dedicated
+probe prefix. A MinIO `XMinioStorageFull` rejection is recorded separately
+from an MLflow HTTP error. Operators should enroll a disposable Docker host with
+sufficient artifact-volume capacity for builds and runtime. On the isolated
+GitHub-hosted CI job only, the workflow can release unused build cache after
+this exact rejection and repeat the probe. Loaded release images, volumes and
+existing artifacts remain available. Ordinary local runs report storage
+exhaustion and perform scoped project cleanup.
+
 ## Enterprise handoff
 
 C4 needs the target Kubernetes environment, actual external Databricks and MLflow, self-managed RabbitMQ, deployment-site storage and persistence, network and identity enrollment, measured resource limits, and an enterprise lifecycle with recovery evidence. The bundled File Batch fixture establishes no connectivity to those services.
