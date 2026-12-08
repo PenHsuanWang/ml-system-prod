@@ -81,6 +81,20 @@ def test_token_reaches_connector_without_oauth_or_persisted_secret(monkeypatch):
     assert options["_retry_stop_after_attempts_count"] == 1
     config_factory.assert_not_called()
     oauth_provider.assert_not_called()
+
+    # Long ingestion timeout must keep the existing 10s socket timeout cap unchanged.
+    connect.reset_mock()
+    _connect_authenticated(
+        connection,
+        ExtractionLimits(timeout_seconds=80.0),
+        connect=connect,
+        config_factory=config_factory,
+        oauth_provider=oauth_provider,
+    )
+    long_options = connect.call_args.kwargs
+    assert long_options["_socket_timeout"] == 10.0
+    assert long_options["_retry_stop_after_attempts_count"] == 1
+    assert long_options["session_configuration"] == {"TIMEZONE": "UTC", "STATEMENT_TIMEOUT": "80"}
     assert marker not in repr(connection)
     template = Template("warehouse", ("main", "approved", "events"), 42, (Column("id", "integer"),))
     digest = template.digest(connection)

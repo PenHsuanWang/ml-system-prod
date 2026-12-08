@@ -10,7 +10,7 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
 import type {
@@ -2156,5 +2156,362 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(findByTestId(activeDom!.container, "ingestion-submit-error")).toBeNull();
     // Single authoritative epoch-fenced invalidation call (no duplicate unfenced invalidation)
     expect(invalidateCalls).toBe(1);
+  });
+
+  it("IRH03: Catalog Explorer propagates 110s remote timeout vs short connections timeout, renders extended wait/cancel/errors, guards logout, and bounds sequential refresh", async () => {
+    activeDom = installMiniDom();
+    const observedTimeouts = new Map<string, number | undefined>();
+    let releaseCatalogs: ((res: Response) => void) | null = null;
+    const catalogsSignalRef: { current: AbortSignal | null } = { current: null };
+    let catalogsMode: "hold" | "ok" | "timeout504" | "capacity429" = "hold";
+    let inFlightRemote = 0;
+    let maxConcurrentRemote = 0;
+    let totalRemoteCallsDuringRefresh = 0;
+    let countingRefresh = false;
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      if (url.includes("/api/v1/catalog/connections")) {
+        return jsonRes({ items: ["wh-cold"], limit: 50, next_offset: null, has_more: false });
+      }
+      if (url.includes("/api/v1/catalog/wh-cold/catalogs")) {
+        catalogsSignalRef.current = init?.signal ?? null;
+        if (catalogsMode === "hold") {
+          return await new Promise<Response>((resolve, reject) => {
+            releaseCatalogs = resolve;
+            init?.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        }
+        if (catalogsMode === "timeout504") {
+          return jsonRes(
+            { code: "CATALOG_TIMEOUT", message: "Deadline exceeded", request_id: "r-504", retryable: true },
+            504,
+            "r-504",
+          );
+        }
+        if (catalogsMode === "capacity429") {
+          return jsonRes(
+            { code: "CAPACITY_EXCEEDED", message: "Slots occupied", request_id: "r-429", retryable: true },
+            429,
+            "r-429",
+          );
+        }
+        if (countingRefresh) {
+          inFlightRemote += 1;
+          totalRemoteCallsDuringRefresh += 1;
+          maxConcurrentRemote = Math.max(maxConcurrentRemote, inFlightRemote);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlightRemote -= 1;
+        }
+        return jsonRes({
+          items: [{ name: "cold_cat" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-cold/schemas")) {
+        if (countingRefresh) {
+          inFlightRemote += 1;
+          totalRemoteCallsDuringRefresh += 1;
+          maxConcurrentRemote = Math.max(maxConcurrentRemote, inFlightRemote);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlightRemote -= 1;
+        }
+        return jsonRes({
+          items: [{ name: "cold_schema" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-cold/tables")) {
+        if (countingRefresh) {
+          inFlightRemote += 1;
+          totalRemoteCallsDuringRefresh += 1;
+          maxConcurrentRemote = Math.max(maxConcurrentRemote, inFlightRemote);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlightRemote -= 1;
+        }
+        return jsonRes({
+          items: [{ name: "cold_tbl", table_type: "MANAGED", data_format: "DELTA" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-cold/columns")) {
+        if (countingRefresh) {
+          inFlightRemote += 1;
+          totalRemoteCallsDuringRefresh += 1;
+          maxConcurrentRemote = Math.max(maxConcurrentRemote, inFlightRemote);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlightRemote -= 1;
+        }
+        return jsonRes({
+          items: [{ name: "temp", native_type: "DOUBLE", nullable: true, ingestion_type: "float", supported: true }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      return jsonRes({ code: "NOT_FOUND" }, 404);
+    });
+
+    // Spy on ManagementApiClient timeoutMs propagation for connections vs remote metadata endpoints
+    const origConn = activeRuntime.managementClient.listCatalogConnections.bind(activeRuntime.managementClient);
+    activeRuntime.managementClient.listCatalogConnections = (params, options) => {
+      observedTimeouts.set("connections", options?.timeoutMs);
+      return origConn(params, options);
+    };
+    const origCat = activeRuntime.managementClient.listCatalogs.bind(activeRuntime.managementClient);
+    activeRuntime.managementClient.listCatalogs = (conn, params, options) => {
+      observedTimeouts.set("catalogs", options?.timeoutMs);
+      return origCat(conn, params, options);
+    };
+    const origSch = activeRuntime.managementClient.listCatalogSchemas.bind(activeRuntime.managementClient);
+    activeRuntime.managementClient.listCatalogSchemas = (conn, params, options) => {
+      observedTimeouts.set("schemas", options?.timeoutMs);
+      return origSch(conn, params, options);
+    };
+    const origTbl = activeRuntime.managementClient.listCatalogTables.bind(activeRuntime.managementClient);
+    activeRuntime.managementClient.listCatalogTables = (conn, params, options) => {
+      observedTimeouts.set("tables", options?.timeoutMs);
+      return origTbl(conn, params, options);
+    };
+    const origCol = activeRuntime.managementClient.listCatalogColumns.bind(activeRuntime.managementClient);
+    activeRuntime.managementClient.listCatalogColumns = (conn, params, options) => {
+      observedTimeouts.set("columns", options?.timeoutMs);
+      return origCol(conn, params, options);
+    };
+
+    const session = activeRuntime.sessionManager.getSnapshot();
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/catalog">
+            <QueryClientProvider client={activeRuntime!.queryCache.getSnapshot().client}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={session}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["catalog"])}
+              >
+                <CatalogExplorerPage runtime={activeRuntime!} session={session} />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+
+    // 1. Connections uses short default <= 8s budget
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-connection-wh-cold") !== null);
+    expect(observedTimeouts.get("connections")).toBeLessThanOrEqual(8_000);
+
+    // 2. Select connection -> remote catalogs uses 110s attempt cap + immediate loading feedback + Cancel
+    await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-cold")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-catalogs-loading") !== null);
+    expect(observedTimeouts.get("catalogs")).toBe(110_000);
+    expect(findByTestId(activeDom!.container, "catalog-catalogs-loading-elapsed")!.textContent).toContain("130s");
+    expect(findByTestId(activeDom!.container, "catalog-catalogs-cancel")).not.toBeNull();
+
+    // Explicit Cancel aborts in-flight signal, shows calm cancelled state (not outage), rejects late response
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-cancel")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-catalogs-cancelled") !== null);
+    expect(catalogsSignalRef.current?.aborted).toBe(true);
+    expect(findByTestId(activeDom!.container, "catalog-catalogs-cancelled")!.textContent).toContain(
+      "Metadata Request Cancelled",
+    );
+    await act(async () => {
+      releaseCatalogs?.(
+        jsonRes({
+          items: [{ name: "stale_after_cancel" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        }),
+      );
+    });
+    expect(findByTestId(activeDom!.container, "catalog-item-stale_after_cancel")).toBeNull();
+
+    // 3. Retry after cancel with 504 -> distinguishable Timeout state; Retry with 429 -> Capacity Busy state
+    catalogsMode = "timeout504";
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-cancelled-retry")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-catalogs-error") !== null);
+    expect(findByTestId(activeDom!.container, "catalog-catalogs-error")!.textContent).toContain(
+      "Catalog Metadata Request Timed Out",
+    );
+
+    catalogsMode = "capacity429";
+    const retryAfterTimeout = findByTestId(activeDom!.container, "catalog-catalogs-error")!
+      .querySelectorAll("button")
+      .find((btn) => btn.textContent.includes("Retry"))!;
+    await clickNode(retryAfterTimeout);
+    await waitForCondition(
+      () =>
+        findByTestId(activeDom!.container, "catalog-catalogs-error")?.textContent.includes(
+          "Catalog Discovery Capacity Busy",
+        ) === true,
+    );
+
+    // 4. Succeed across all 4 remote tiers and verify 110s per-attempt timeout on every remote tier
+    catalogsMode = "ok";
+    const retryAfterCap = findByTestId(activeDom!.container, "catalog-catalogs-error")!
+      .querySelectorAll("button")
+      .find((btn) => btn.textContent.includes("Retry"))!;
+    await clickNode(retryAfterCap);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cold_cat") !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-item-cold_cat")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-cold_schema") !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-schema-cold_schema")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-table-select-cold_tbl") !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-table-select-cold_tbl")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "col-support-temp") !== null);
+    expect(observedTimeouts.get("schemas")).toBe(110_000);
+    expect(observedTimeouts.get("tables")).toBe(110_000);
+    expect(observedTimeouts.get("columns")).toBe(110_000);
+
+    // 5. Repeated Refresh runs remote tiers sequentially (maxConcurrentRemote === 1) and ignores rapid clicks
+    countingRefresh = true;
+    const refreshBtn = findByTestId(activeDom!.container, "catalog-refresh-button")!;
+    await clickNode(refreshBtn);
+    // Second rapid click while refresh is active must not start a parallel storm
+    await clickNode(refreshBtn);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-refresh-button")!.disabled === false);
+    expect(maxConcurrentRemote).toBe(1);
+    expect(totalRemoteCallsDuringRefresh).toBe(4);
+
+    // 6. Logout while pending remote query is in flight aborts request and clears selections
+    countingRefresh = false;
+    catalogsMode = "hold";
+    releaseCatalogs = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => releaseCatalogs !== null);
+    const pendingSignal = catalogsSignalRef.current;
+    await act(async () => {
+      await activeRuntime!.sessionManager.logout();
+    });
+    const loggedOutSession = activeRuntime!.sessionManager.getSnapshot();
+    await act(async () => {
+      activeRoot!.render(
+        <StrictMode>
+          <RouterProvider initialPath="/studio/catalog">
+            <QueryClientProvider client={activeRuntime!.queryCache.getSnapshot().client}>
+              <CapabilitiesProvider
+                runtime={activeRuntime!}
+                session={loggedOutSession}
+                mgmtCapabilitiesUrl={undefined}
+                gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCapabilities(["catalog"])}
+              >
+                <CatalogExplorerPage runtime={activeRuntime!} session={loggedOutSession} />
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+    });
+    expect(pendingSignal?.aborted).toBe(true);
+    expect(findByTestId(activeDom!.container, "catalog-item-cold_cat")).toBeNull();
+  });
+
+  it("IRH03: extended-wait loading notice appears after 5s and elapsed timer cleans up on completion", async () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    try {
+      activeDom = installMiniDom();
+      let releaseCatalogs: ((res: Response) => void) | null = null;
+      activeRuntime = await createAuthedRuntime(async (url) => {
+        if (url.includes("/api/v1/catalog/connections")) {
+          return jsonRes({ items: ["wh-slow"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.includes("/api/v1/catalog/wh-slow/catalogs")) {
+          return await new Promise<Response>((resolve) => {
+            releaseCatalogs = resolve;
+          });
+        }
+        return jsonRes({ code: "NOT_FOUND" }, 404);
+      });
+
+      const session = activeRuntime.sessionManager.getSnapshot();
+      activeRoot = createRoot(activeDom.container as unknown as Element);
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <RouterProvider initialPath="/studio/catalog">
+              <QueryClientProvider client={activeRuntime!.queryCache.getSnapshot().client}>
+                <CapabilitiesProvider
+                  runtime={activeRuntime!}
+                  session={session}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCapabilities(["catalog"])}
+                >
+                  <CatalogExplorerPage runtime={activeRuntime!} session={session} />
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-slow")!);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-loading")).not.toBeNull();
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-extended-wait")).toBeNull();
+
+      // Advance 5 seconds -> extended-wait message appears with accurate elapsed seconds
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-loading-elapsed")!.textContent).toContain("5s");
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-extended-wait")!.textContent).toContain(
+        "The warehouse may be starting or responding slowly. This operation has a bounded waiting period.",
+      );
+
+      // Resolve after 45s simulated cold start -> renders metadata and clears interval cleanly
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000);
+      });
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-loading-elapsed")!.textContent).toContain("45s");
+      await act(async () => {
+        releaseCatalogs!(
+          jsonRes({
+            items: [{ name: "warmed_cat" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(findByTestId(activeDom!.container, "catalog-item-warmed_cat")).not.toBeNull();
+      expect(findByTestId(activeDom!.container, "catalog-catalogs-loading")).toBeNull();
+      // Every elapsed-time interval created while loading must be cleared on completion
+      expect(setIntervalSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(clearIntervalSpy.mock.calls.length).toBe(setIntervalSpy.mock.calls.length);
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
