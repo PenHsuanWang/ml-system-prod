@@ -28,6 +28,14 @@ on:
         type: boolean
         default: false
 
+      qualify_training_runtime:
+        description: Compare EBM training and Supervisor restart on master and the candidate
+        type: boolean
+        default: false
+      training_master_sha:
+        description: Exact enrolled master SHA for the training comparison
+        type: string
+
 permissions:
   contents: read
 
@@ -626,4 +634,61 @@ jobs:
         with:
           name: isolated-shared-runtime-${{ matrix.catalog }}
           path: ${{ runner.temp }}/shared-runtime.json
+          if-no-files-found: ignore
+
+
+  training-runtime-comparison:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_training_runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [master, candidate]
+        supervisor: [normal, restarted]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - name: Install existing public API qualification dependencies
+        run: python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
+      - name: Observe training with the existing isolated C2 fixture
+        env:
+          BASE_SHA: ${{ inputs.training_master_sha }}
+          SOURCE: ${{ matrix.revision }}
+          SUPERVISOR: ${{ matrix.supervisor }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$BASE_SHA" origin/master
+          observer="$PWD/scripts/qualify_ebm_training_runtime.py"
+          if [[ "$SOURCE" == master ]]; then
+            git worktree add --detach "$RUNNER_TEMP/training-master" "$BASE_SHA"
+            cd "$RUNNER_TEMP/training-master"
+          fi
+          args=()
+          if [[ "$SUPERVISOR" == restarted ]]; then args+=(--hold-supervisor); fi
+          status=0
+          report="$RUNNER_TEMP/training-runtime.json"
+          PYTHONPATH="$PWD" python "$observer" "${args[@]}" --report "$report" || status=$?
+          if [[ -s "$report" ]]; then
+            evidence=$(jq -c '{
+              status, source_revision, hold_supervisor, failure, cleanup,
+              training_result, binding, compute_runtime,
+              held: .training.held_job_states, first_failure: .training.first_failure_event,
+              first: .training.timeline[0], last: .training.timeline[-1],
+              supervisor: .training.supervisor, control: .training.control,
+              physical: .training.execution_files, process: .training.supervisor_process,
+              control_process: .training.control_process, compute_exit: .training.compute_exit_code
+            }' "$report")
+            echo "::notice title=EBM Training Comparison::$evidence"
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-runtime-${{ matrix.revision }}-${{ matrix.supervisor }}
+          path: ${{ runner.temp }}/training-runtime.json
           if-no-files-found: ignore

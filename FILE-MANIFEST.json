@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 34278,
-      "sha256": "d871938c7b8c13bb6cf4fc9946810942942e28ed26a01d8ba2d9e81283e243b6"
+      "bytes": 37157,
+      "sha256": "8771db48782f809f0a9f60dd0d4927bd6354d5815d6af6238f21bcf762595b4b"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -2196,6 +2196,11 @@
       "path": "scripts/prepare_backend_acceptance.py",
       "bytes": 9804,
       "sha256": "162711a38932099d142e3e23b9094827549eb7427c11bc3c9a4a7c7557b440d0"
+    },
+    {
+      "path": "scripts/qualify_ebm_training_runtime.py",
+      "bytes": 16130,
+      "sha256": "57692663c5eebbd2e549958f9129117c0eb8ce6b7d526706553ec844f6c90bfe"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
