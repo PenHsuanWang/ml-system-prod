@@ -1179,13 +1179,18 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 51119,
-      "sha256": "e89bca2889b728b841612d4876cdc2e4eeeaeb93d7d9ceb62de249096678f60f"
+      "bytes": 50599,
+      "sha256": "d5630dbe22a41fb898dc005f9038f044b328016f43fcac92ae37e0eb0c52c597"
+    },
+    {
+      "path": "frontend/src/api/management/ingestionTypes.ts",
+      "bytes": 2644,
+      "sha256": "39a5888b6ee343b5eabdc2db6747426889eea2aeee9aa75a0083109a1d474881"
     },
     {
       "path": "frontend/src/api/management/resourceValidation.ts",
-      "bytes": 15195,
-      "sha256": "1c9191c05a5cec15c854ab9e28a6bfe81dd651271a0b3bf83e0a5ef5a922d56a"
+      "bytes": 15115,
+      "sha256": "9da26a5621b6ddb4d30cc8dc15f110411f00bb5264855078c7475b49dc8588c9"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1799,8 +1804,8 @@
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
-      "bytes": 6381,
-      "sha256": "bf734eb65391899fc0aed791678034ca2a0454571853714b51868ff20db12eaa"
+      "bytes": 8294,
+      "sha256": "aa573a1a87ac425115b4a2b268a842e5f7f774ce3e8a22c812b8bf4d8fc5f264"
     },
     {
       "path": "frontend/tests/helpers/reactStrictModeDom.ts",
@@ -2269,8 +2274,8 @@
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
-      "bytes": 45570,
-      "sha256": "cc8e1ce11cb12cfb6964264ceb2a4457e4d51d68026beac6349c134c2177fd79"
+      "bytes": 45673,
+      "sha256": "d252c385c4184aa802f0660a3130bd4302f0f6aefac603536fdcc87327bfdaf3"
     },
     {
       "path": "scripts/storage_contracts.py",
@@ -4399,8 +4404,8 @@
     },
     {
       "path": "tests/test_frontend_compose_e2e_runner.py",
-      "bytes": 17091,
-      "sha256": "14b23184fc2ed51b0fb632f9c5a4732f8145a313a7d229bc5ed0c60101524f9d"
+      "bytes": 17577,
+      "sha256": "71465413737ba956563a9e4c3ea21b59b8c36e1e46dfd8874da4b3933e0c8d0b"
     },
     {
       "path": "tests/test_health_boundary.py",

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -188,5 +188,41 @@ describe("generate-api contract and provenance validation (FE01-V21 / F05)", () 
     ]);
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain("Authoritative export_openapi.py verification failed");
+  });
+
+  it("typechecks ingestion client types when optional ingestion schemas are absent (IRH-PR05)", () => {
+    const dir = makeTempDir();
+    // Simulate a base Reference runtime contract (ML_INGESTION_ENABLED=false)
+    // where generated/management.ts omits /api/v1/ingestion/* paths and schemas.
+    const stubMgmtPath = join(dir, "management.ts");
+    writeFileSync(
+      stubMgmtPath,
+      "export interface paths {}\nexport interface components { schemas: Record<never, never>; }\n",
+    );
+    const probePath = join(dir, "probe.ts");
+    writeFileSync(
+      probePath,
+      [
+        'import type { AvailableSourceItem, AvailableSourcePageResponse, IngestionJobMetadataResponse, IngestionJobPageResponse, IngestionSubmitRequestBody, RawSnapshotMetadataResponse, RawSnapshotPageResponse } from "./ingestionTypes";',
+        "export type Check = [AvailableSourceItem, AvailableSourcePageResponse, IngestionJobMetadataResponse, IngestionJobPageResponse, IngestionSubmitRequestBody, RawSnapshotMetadataResponse, RawSnapshotPageResponse];",
+      ].join("\n"),
+    );
+    // Point relative import `../generated/management` to our ingestion-disabled stub via paths.
+    const shimPath = join(dir, "ingestionTypes.ts");
+    const realSource = resolve(process.cwd(), "src/api/management/ingestionTypes.ts");
+    writeFileSync(
+      shimPath,
+      `import type { components } from "./management";\n` +
+        readFileSync(realSource, "utf-8").replace(
+          /^import type \{ components \} from "\.\.\/generated\/management";\n/,
+          "",
+        ),
+    );
+    const tscBin = resolve(process.cwd(), "node_modules/.bin/tsc");
+    const res = spawnSync(tscBin, ["--noEmit", "--strict", "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "Bundler", probePath], {
+      cwd: dir,
+      encoding: "utf-8",
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
   });
 });

@@ -12,6 +12,10 @@ import type {
   paths as ManagementPaths,
 } from "../generated/management";
 import type { CatalogMetadataPageResponse } from "./catalogTypes";
+import type {
+  IngestionJobMetadataResponse,
+  RawSnapshotMetadataResponse,
+} from "./ingestionTypes";
 import { TransportError, type JsonResponse } from "../transport/httpClient";
 import {
   assertValidDatasetKey,
@@ -27,8 +31,6 @@ import {
 type DatasetBuildJob = ManagementComponents["schemas"]["BuildJobView"];
 type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
-type IngestionJobMetadataResponse = ManagementComponents["schemas"]["IngestionJobMetadata"];
-type RawSnapshotMetadataResponse = ManagementComponents["schemas"]["RawSnapshotMetadata"];
 
 export const SHA256_HEX_DIGEST = /^[0-9a-f]{64}$/;
 export const DATASET_BUILD_STATES = ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"] as const;

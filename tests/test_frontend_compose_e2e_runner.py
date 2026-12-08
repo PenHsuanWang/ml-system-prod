@@ -8,6 +8,7 @@ import json
 import shlex
 import socket
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -438,4 +439,18 @@ def test_teardown_preserves_work_dir_on_compose_down_failure_and_deletes_only_on
     )
     assert ok_pass is True
     assert not work_ok.exists()
+
+
+def test_direct_script_invocation_help_succeeds() -> None:
+    """Running scripts/run_frontend_compose_e2e.py directly works without PYTHONPATH."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "run_frontend_compose_e2e.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--report-json" in result.stdout
+
 

@@ -37,10 +37,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bootstrap.init_files import env_values
-from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from bootstrap.init_files import env_values  # noqa: E402
+from scripts.create_ml_env import operator_identity_url, publisher_identity_environment  # noqa: E402
+
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
 REQUIRED_CORE_SERVICES: tuple[str, ...] = (
