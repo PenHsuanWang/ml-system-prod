@@ -163,6 +163,95 @@ def test_oauth_m2m_connection_is_explicit_private_and_uses_safe_driver_options(c
     assert options["session_configuration"] == {"TIMEZONE": "UTC", "STATEMENT_TIMEOUT": "3"}
 
 
+def test_ingestion_oauth_retains_10s_socket_timeout_cap_for_long_limits(connection):
+    received: dict[str, object] = {}
+
+    def connect(**kwargs):
+        received.update(kwargs)
+        return Session(Cursor([]))
+
+    _connect_authenticated(
+        connection,
+        ExtractionLimits(timeout_seconds=80.0),
+        connect=connect,
+        config_factory=lambda **kw: kw,
+        oauth_provider=lambda value: {"Authorization": "Bearer example-header"},
+    )
+    assert received["_socket_timeout"] == 10.0
+    assert received["_retry_stop_after_attempts_count"] == 1
+    assert received["session_configuration"] == {"TIMEZONE": "UTC", "STATEMENT_TIMEOUT": "80"}
+
+
+@pytest.mark.parametrize("bad_cap", [0, -1, float("nan"), float("inf"), True, False, 301])
+def test_invalid_socket_timeout_cap_is_rejected(connection, bad_cap):
+    with pytest.raises(ValueError, match="Invalid Databricks socket timeout cap"):
+        _connect_authenticated(
+            connection,
+            ExtractionLimits(timeout_seconds=30.0),
+            connect=lambda **kw: Session(Cursor([])),
+            config_factory=lambda **kw: kw,
+            oauth_provider=lambda value: value,
+            socket_timeout_cap=bad_cap,
+        )
+
+
+def _ingestion_timeout_error_producer(*args):
+    raise TimeoutError("SECRET ingestion timeout")
+    yield b""
+
+
+def _ingestion_max_retry_duration_producer(*args):
+    from databricks.sql.exc import MaxRetryDurationError
+
+    raise MaxRetryDurationError("SECRET connector retry budget")
+    yield b""
+
+
+def _ingestion_wrapped_timeout_cause_producer(*args):
+    err = RuntimeError("SECRET wrapper")
+    err.__cause__ = TimeoutError("SECRET inner")
+    raise err
+    yield b""
+
+
+def test_ingestion_preserves_original_error_classification_for_timeouts_and_transient(
+    connection, template
+):
+    from databricks.sql.exc import MaxRetryDurationError
+
+    from src.infrastructure.databricks.sql_runtime import error_kind
+
+    wrapped = RuntimeError("SECRET wrapper")
+    wrapped.__cause__ = TimeoutError("SECRET inner")
+    assert error_kind(TimeoutError("SECRET")) == b"TIMEOUT"
+    assert error_kind(MaxRetryDurationError("SECRET")) == b"TRANSIENT"
+    assert error_kind(wrapped) == b"TRANSIENT"
+
+    # End-to-end Ingestion child process mappings remain unchanged:
+    # TimeoutError -> AcquisitionDeadline; MaxRetryDurationError & wrapped -> AcquisitionFailed
+    with pytest.raises(AcquisitionDeadline):
+        list(
+            DatabricksSQLClient(producer=_ingestion_timeout_error_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    with pytest.raises(AcquisitionFailed) as retry_err:
+        list(
+            DatabricksSQLClient(producer=_ingestion_max_retry_duration_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    assert type(retry_err.value) is AcquisitionFailed
+    with pytest.raises(AcquisitionFailed) as cause_err:
+        list(
+            DatabricksSQLClient(producer=_ingestion_wrapped_timeout_cause_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    assert type(cause_err.value) is AcquisitionFailed
+    _assert_no_runtime_children()
+
+
 @pytest.mark.parametrize("case", ["public", "empty", "oversize", "utf8", "symlink", "missing"])
 def test_secret_files_fail_closed_without_returning_secret_details(connection, tmp_path, case):
     path = connection.client_secret_file

@@ -78,3 +78,44 @@ def test_malformed_policy_denied(discovery, mutate):
     with pytest.raises(Forbidden, match="policy is unavailable"):
         service.connections(actor)
     assert provider.calls == []
+
+
+def _delayed_table_fetch(config, query, scopes):
+    import time
+
+    time.sleep(0.4)
+    return (MetadataItem("trace", table_type="MANAGED", data_format="DELTA"),)
+
+
+def test_delayed_spawned_query_revoked_mid_execution_discloses_nothing(discovery):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.application.catalog.service import CatalogService
+    from src.infrastructure.catalog.databricks_metadata import DatabricksMetadataProvider
+
+    service, actor, data, _, config = discovery
+    real_provider = DatabricksMetadataProvider(
+        {"warehouse": config}, timeout=5.0, capacity=1, fetch=_delayed_table_fetch
+    )
+    real_service = CatalogService(service.policy, real_provider)
+
+    started = threading.Event()
+    original_fetch = real_provider.fetch
+
+    def tracked_fetch(*args, **kwargs):
+        started.set()
+        return original_fetch(*args, **kwargs)
+
+    real_provider.fetch = tracked_fetch  # type: ignore[method-assign]
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(
+            real_service.browse, actor, "warehouse", MetadataQuery("tables", ("synthetic", "fdc"))
+        )
+        assert started.wait(timeout=2.0)
+        time.sleep(0.05)
+        data["grants"] = []
+        with pytest.raises(Forbidden, match="Discovery access is not authorized"):
+            future.result(timeout=5.0)

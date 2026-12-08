@@ -332,14 +332,91 @@ above; never assume zero/latest. Discovery neither approves extraction nor prove
 live table schema compatibility. Views/unsupported table types may be browsed,
 but the existing fixed-Delta ingestion contract still governs registration/execution.
 
-Limits are 1–100 items (default 50), offset 0–1,000,000, 256 KiB response, two
-physical operations per Management process and a 12-second hard request budget
-plus bounded process cleanup. Connector statement timeout is 10 seconds, with a
-single attempt. Sync routes run in the HTTP threadpool. Child termination and
-pipe-reader shutdown precede capacity release, even after client cancellation.
-Local capacity exhaustion returns 429; denied scope/permission returns 403;
-malformed input returns 422; sanitized provider/credential/metadata failures
-return 503 and timeout returns 504. No raw SDK errors are exposed.
+Limits are 1–100 items (default 50), offset 0–1,000,000, 256 KiB response, and two
+physical operations per Management process (per-process bounded semaphore, not a
+globally distributed quota). Sync routes run in the HTTP threadpool. Local capacity
+exhaustion returns 429 (`CAPACITY_EXCEEDED`); denied scope/permission returns 403;
+malformed input returns 422; sanitized provider/credential/metadata failures return
+503 (`CATALOG_UNAVAILABLE`, `retryable=false`); and deadline expiry returns 504
+(`CATALOG_TIMEOUT`, `retryable=true`). No raw SDK errors are exposed.
+
+### Catalog discovery deadline contract
+
+Remote metadata operations (`catalogs`, `schemas`, `tables`, `columns`) follow a
+fixed, aligned end-to-end deadline hierarchy designed to tolerate Databricks SQL
+Warehouse cold-start latency (~30–60 seconds) without weakening isolation or
+affecting Databricks Ingestion or ordinary Management routes:
+
+| Layer | Budget / default | Scope and semantics |
+| --- | ---: | --- |
+| Discovery SQL connector (`_socket_timeout` cap and `STATEMENT_TIMEOUT`) | 80 s | Discovery-only SQL budget (`_retry_stop_after_attempts_count=1`, `TIMEZONE=UTC`). Derived strictly below the outer provider deadline. Databricks Ingestion retains its existing 10 s socket timeout cap and approved `ExtractionLimits`. |
+| Backend Catalog provider (`DatabricksMetadataProvider`) | 90 s (hard max 120 s in test overrides) | Controlling wall-clock execution bound for the spawned child process (startup, OAuth/PAT auth, `OpenSession`, SQL query, decoding, pipe receipt). Cleanup (`stop_process` + pipe-reader join) runs before releasing capacity. |
+| Nginx reverse proxy (`frontend/nginx/default.conf.template`) | 110 s read (`5s` connect, `30s` send) | Scoped to `location ^~ /mgmt/api/v1/catalog/`. Exact `location = /mgmt/api/v1/catalog/connections` and ordinary `location ^~ /mgmt/api/v1/` retain `30s`; Prediction Gateway retains `60s`. |
+| Browser remote metadata read policy (`CATALOG_REMOTE_READ_RETRY_POLICY`) | 130 s total / 110 s per attempt | Single retry owner (`executeReadWithRetry`) across at most 2 attempts (`baseDelayMs=500`, `maxDelayMs=5000`). Total deadline never resets. Automatic retry requires at least 95 s remaining after backoff so a late 90 s / 110 s timeout requires manual retry instead of launching a second doomed query. Local `GET /api/v1/catalog/connections` retains the existing 8 s default read budget. |
+| Concurrency capacity | 2 slots per Management process | Non-blocking admission; occupied slots fail fast with HTTP 429 `CAPACITY_EXCEEDED`. Frontend Refresh runs selected remote tiers sequentially (joining already-pending identical queries rather than issuing duplicate parallel refreshes) to avoid capacity storms. |
+
+These defaults are fixed in code (not caller-supplied over HTTP). Constructor
+overrides exist for deterministic tests and reject non-finite, zero, negative,
+boolean, excessive, or inconsistent inner/outer combinations.
+
+**Cancellation, physical cleanup, and revocation:**
+- Browser cancellation aborts the client HTTP request immediately, discards any
+  late response, and shows a neutral cancelled state (not a system outage) stating
+  that the user stopped waiting for the request, backend execution remains bounded,
+  and the remote warehouse query may not stop immediately.
+  Backend execution remains bounded by the 90 s provider deadline.
+- Post-acquisition resource initialization (multiprocessing context, pipes, child
+  process, reader thread) is guarded by bounded cleanup. If initialization fails
+  before starting a child or reader and local resources close cleanly, capacity is
+  released. Child termination and pipe-reader shutdown precede capacity release. If
+  physical cleanup cannot be confirmed, the provider logs `stop_confirmed=false`,
+  returns 503 `CATALOG_UNAVAILABLE`, and intentionally retains the capacity slot
+  rather than risking oversubscription.
+- Policy grants are reloaded before and after every remote query (`Authorize ->
+  Bounded Query -> Revalidate -> Filter -> Return`). Revoking or changing a grant
+  mid-query rejects the response with HTTP 403 and discloses no unauthorized
+  metadata.
+
+**Local proxy runtime qualification (synthetic):**
+- Reproduce the real Nginx (`frontend/nginx/default.conf.template` + entrypoint)
+  to Management API to spawned `DatabricksMetadataProvider` deadline contract
+  locally with Docker using:
+
+~~~sh
+python -m scripts.qualify_catalog_runtime --output var/catalog-runtime-report.json
+~~~
+
+- Prerequisites: Python 3.12 runtime dependencies, Docker Engine, and the
+  unprivileged Nginx image (`--nginx-image`, default
+  `nginxinc/nginx-unprivileged:1.27-alpine`). The script scrubs ambient
+  platform/cloud/telemetry environment variables for the duration of the run,
+  uses disposable synthetic Management and Gateway components with a per-run
+  ephemeral bearer token on a task-owned Docker bridge network, publishes Nginx
+  strictly on an ephemeral loopback port as a non-root read-only container with
+  memory/PID limits, verifies 45 s / 60 s cold-start queries, 30 s ordinary
+  route timeout, capacity saturation, hard timeout recovery, in-flight
+  synchronized atomic policy revocation, and client cancellation, enforces
+  finite subprocess timeouts, verifies cleanup of all owned containers,
+  networks, servers, databases, and child processes, and reports only bounded
+  allowlisted diagnostics.
+
+**Operator troubleshooting and live qualification:**
+- `429 CAPACITY_EXCEEDED`: Two remote metadata queries are already occupying this
+  Management process's discovery slots; wait briefly and retry, or check logs for
+  `event="catalog.discovery.failed"` / `stop_confirmed=false` if slots remain held.
+- `504 CATALOG_TIMEOUT`: The SQL Warehouse did not complete startup and metadata
+  execution within the 90 s hard deadline (or 80 s inner SQL budget). Confirm
+  Warehouse state, network reachability, and discovery identity grants, then retry
+  manually.
+- `503 CATALOG_UNAVAILABLE`: Sanitized provider, credential, or invalid-metadata
+  failure (never auto-retried when `retryable=false`). Verify the dedicated
+  discovery credential and `system.information_schema` permissions.
+- Live enterprise qualification requires separately approved enterprise network
+  access, a dedicated discovery identity, approved connection/policy files, and
+  an approved test SQL Warehouse (do not stop or restart an enterprise Warehouse
+  without approval). Verify first-query latency, OAuth/PAT connectivity, all four
+  metadata endpoints, timeout handling, and deny-by-default scoping. Synthetic
+  delayed-provider tests do not substitute for live Warehouse qualification.
 
 ## Sources available to an ingestion client
 

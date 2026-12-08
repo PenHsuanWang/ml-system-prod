@@ -162,8 +162,12 @@ Require successful writer, version and independent reader artifact checks. Stop 
 permission, provenance or unsupported artifact proxy errors. Do not introduce direct S3
 credentials. Have the Databricks owner confirm warehouse permissions for the dedicated identities.
 Confirm extraction through the approved input jobs in section 8. Optional metadata discovery
-must verify both one scoped grant and one denied actor or scope. Login readiness does not test
-either external service.
+must verify both one scoped grant and one denied actor or scope. Remote discovery
+queries use the aligned bounded deadline contract (80 s discovery SQL / 90 s
+backend provider / 110 s Nginx read / 130 s browser total, capacity 2 per
+Management process) documented in
+[Catalog discovery deadline contract](../runtime-source-management.md#catalog-discovery-deadline-contract).
+Login readiness does not test either external service.
 
 ## 5. Start local dependencies, migration and backend
 

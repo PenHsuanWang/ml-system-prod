@@ -78,8 +78,9 @@ Proxy limits in [frontend/vite.config.ts](../../frontend/vite.config.ts) and [fr
 
 | Service | Body Limit | Connect Timeout | Upstream Read/Send Timeout |
 | --- | --- | --- | --- |
-| Management (`/mgmt/api/v1/*`) | `65,536` bytes (`64k`) | `5s` | `30s` |
-| Prediction Gateway (`/gateway/api/v1/*`) | `8,388,608` bytes (`8m`) | `5s` | `60s` |
+| Management (`/mgmt/api/v1/*`, including `= /mgmt/api/v1/catalog/connections`) | `65,536` bytes (`64k`) | `5s` | `30s` read / `30s` send |
+| Management remote Catalog metadata (`^~ /mgmt/api/v1/catalog/`, excluding `connections`) | `65,536` bytes (`64k`) | `5s` | `110s` read / `30s` send |
+| Prediction Gateway (`/gateway/api/v1/*`) | `8,388,608` bytes (`8m`) | `5s` | `60s` read / `60s` send |
 
 Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in Vite or Nginx `413`) are distinct from application-generated `PAYLOAD_TOO_LARGE` envelopes. Nginx sets `proxy_next_upstream off` and logs only method, URI path (without query strings), status, bytes, and elapsed time — never `Authorization` headers or cookies.
 

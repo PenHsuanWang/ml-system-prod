@@ -16,7 +16,7 @@
  */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
 import type {
@@ -35,7 +35,11 @@ import {
   type InterpretedPage,
 } from "../../shared/pagination/pagination";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
-import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
+import {
+  CATALOG_REMOTE_READ_RETRY_POLICY,
+  CATALOG_REMOTE_TOTAL_BUDGET_MS,
+  executeReadWithRetry,
+} from "../../shared/retry/retryPolicy";
 import {
   Button,
   EmptyState,
@@ -62,6 +66,93 @@ export interface CatalogExplorerPageProps {
 
 const DEFAULT_CATALOG_LIMIT = 50;
 const CATALOG_LIMIT_OPTIONS = [25, 50, 100] as const;
+const EXTENDED_WAIT_THRESHOLD_SECONDS = 5;
+const REMOTE_BUDGET_SECONDS = Math.round(CATALOG_REMOTE_TOTAL_BUDGET_MS / 1_000);
+
+type RemoteCatalogTier = "catalogs" | "schemas" | "tables" | "columns";
+
+const INITIAL_CANCELLED_TIERS: Record<RemoteCatalogTier, boolean> = {
+  catalogs: false,
+  schemas: false,
+  tables: false,
+  columns: false,
+};
+
+function CatalogRemoteLoadingState(props: {
+  readonly message: string;
+  readonly testId: string;
+  readonly cancelTestId: string;
+  readonly extendedWaitTestId: string;
+  readonly onCancel: () => void;
+}) {
+  const { message, testId, cancelTestId, extendedWaitTestId, onCancel } = props;
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    setElapsedSeconds(0);
+    const timer = setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [message]);
+
+  return (
+    <div role="status" aria-live="polite" className="ml-notice ml-notice-info" data-testid={testId}>
+      <div className="ml-state-row">
+        <div className="ml-state-body">
+          <div className="ml-state-message">{message}</div>
+          <p className="ml-state-meta" data-testid={`${testId}-elapsed`}>
+            Elapsed: <code>{elapsedSeconds}s</code> / <code>{REMOTE_BUDGET_SECONDS}s</code> waiting budget
+          </p>
+          {elapsedSeconds >= EXTENDED_WAIT_THRESHOLD_SECONDS && (
+            <p className="ml-state-meta" data-testid={extendedWaitTestId}>
+              The warehouse may be starting or responding slowly. This operation has a bounded
+              waiting period.
+            </p>
+          )}
+          <div className="ml-state-actions">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={onCancel}
+              data-testid={cancelTestId}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CatalogCancelledState(props: {
+  readonly tierLabel: string;
+  readonly onRetry: () => void;
+  readonly testId: string;
+}) {
+  const { tierLabel, onRetry, testId } = props;
+  return (
+    <div role="status" aria-live="polite" className="ml-notice ml-notice-info" data-testid={testId}>
+      <div className="ml-state-row">
+        <div className="ml-state-body">
+          <strong className="ml-state-title">Metadata Request Cancelled</strong>
+          <p className="ml-state-message">
+            You stopped waiting for this {tierLabel} metadata request. Backend execution remains
+            bounded, but the remote warehouse query may not stop immediately.
+          </p>
+          <div className="ml-state-actions">
+            <Button size="sm" onClick={onRetry} data-testid={`${testId}-retry`}>
+              Retry
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 type InterpretedResult<T> =
   | { readonly ok: true; readonly page: InterpretedPage<T> }
@@ -178,6 +269,7 @@ function renderCatalogError(
   failure: ApiFailure,
   onRetry: () => void,
   testId: string,
+  tierLabel = "catalog",
 ) {
   if (failure.status === 403) {
     return (
@@ -191,6 +283,9 @@ function renderCatalogError(
       />
     );
   }
+  if (failure.causeKind === "aborted") {
+    return <CatalogCancelledState tierLabel={tierLabel} onRetry={onRetry} testId={testId} />;
+  }
   if (isCatalogOptionalProfileUnavailable(failure)) {
     return (
       <UnavailableState
@@ -202,7 +297,33 @@ function renderCatalogError(
       />
     );
   }
-  if (failure.outcome === "unavailable" || failure.status === 503 || failure.status === 504 || failure.status === 429) {
+  if (failure.status === 429 || failure.code === "CAPACITY_EXCEEDED") {
+    return (
+      <UnavailableState
+        title="Catalog Discovery Capacity Busy"
+        message="Bounded concurrent catalog discovery slots are currently occupied. Wait briefly and retry."
+        failure={failure}
+        onRetry={onRetry}
+        testId={testId}
+      />
+    );
+  }
+  if (
+    failure.status === 504 ||
+    failure.code === "CATALOG_TIMEOUT" ||
+    failure.causeKind === "timeout"
+  ) {
+    return (
+      <UnavailableState
+        title="Catalog Metadata Request Timed Out"
+        message="The metadata request exceeded its bounded waiting period before the warehouse responded. Retry manually when ready."
+        failure={failure}
+        onRetry={onRetry}
+        testId={testId}
+      />
+    );
+  }
+  if (failure.outcome === "unavailable" || failure.status === 503) {
     return (
       <UnavailableState
         title="Catalog Metadata Temporarily Unavailable"
@@ -244,6 +365,39 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
   const [selectedTable, setSelectedTable] = useState<CatalogMetadataItem | null>(null);
 
   const [columnOffset, setColumnOffset] = useState<number>(0);
+  const [cancelledTiers, setCancelledTiers] = useState<Record<RemoteCatalogTier, boolean>>(
+    INITIAL_CANCELLED_TIERS,
+  );
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const refreshSeqRef = useRef<number>(0);
+  const refreshInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+
+  const invalidateRefreshSequence = useCallback(() => {
+    refreshSeqRef.current += 1;
+    refreshInFlightRef.current = false;
+    setIsRefreshing(false);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      refreshInFlightRef.current = false;
+    };
+  }, []);
+
+  const clearCancelledTiers = useCallback((tiers: readonly RemoteCatalogTier[]) => {
+    setCancelledTiers((prev) => {
+      if (tiers.every((tier) => !prev[tier])) return prev;
+      const next = { ...prev };
+      for (const tier of tiers) {
+        next[tier] = false;
+      }
+      return next;
+    });
+  }, []);
 
   const scopePrefix = useMemo(
     () =>
@@ -291,8 +445,10 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     }
   }, [queryClient, scopePrefix]);
 
-  // Reset local selections when session epoch / principal changes.
+  // Reset local selections when session epoch / principal / auth status changes.
   useEffect(() => {
+    invalidateRefreshSequence();
+    setCancelledTiers(INITIAL_CANCELLED_TIERS);
     setConnOffset(0);
     setSelectedConnection(null);
     setCatalogOffset(0);
@@ -302,7 +458,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     setTableOffset(0);
     setSelectedTable(null);
     setColumnOffset(0);
-  }, [session.epoch, principal?.tenant_id, principal?.user_id]);
+  }, [session.epoch, session.status, principal?.tenant_id, principal?.user_id, invalidateRefreshSequence]);
 
   // Query 1: Connections
   const connectionsQuery = useQuery<{
@@ -358,9 +514,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
           runtime.managementClient.listCatalogs(
             selectedConnection!,
             { limit, offset: catalogOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return { raw: res.data, requestId: res.requestId };
     },
@@ -392,9 +548,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
           runtime.managementClient.listCatalogSchemas(
             selectedConnection!,
             { catalog: selectedCatalog!, limit, offset: schemaOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return { raw: res.data, requestId: res.requestId };
     },
@@ -432,9 +588,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
               limit,
               offset: tableOffset,
             },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return { raw: res.data, requestId: res.requestId };
     },
@@ -481,9 +637,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
               limit,
               offset: columnOffset,
             },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return { raw: res.data, requestId: res.requestId };
     },
@@ -514,6 +670,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
       tablesFailure?.status === 403 ||
       columnsFailure?.status === 403;
     if (anyForbidden) {
+      invalidateRefreshSequence();
+      setCancelledTiers(INITIAL_CANCELLED_TIERS);
       setSelectedConnection(null);
       setSelectedCatalog(null);
       setSelectedSchema(null);
@@ -527,14 +685,32 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     tablesFailure?.status,
     columnsFailure?.status,
     clearCatalogProtectedCache,
+    invalidateRefreshSequence,
   ]);
+
+  const handleCancelRemoteTier = (tier: RemoteCatalogTier) => {
+    invalidateRefreshSequence();
+    cancelCatalogTier(`catalog-${tier}`);
+    setCancelledTiers((prev) => ({ ...prev, [tier]: true }));
+  };
+
+  const handleRetryRemoteTier = (
+    tier: RemoteCatalogTier,
+    refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>,
+  ) => {
+    invalidateRefreshSequence();
+    clearCancelledTiers([tier]);
+    void refetch({ cancelRefetch: false });
+  };
 
   const handleSelectConnection = (conn: string) => {
     if (conn === selectedConnection) return;
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-catalogs");
     cancelCatalogTier("catalog-schemas");
     cancelCatalogTier("catalog-tables");
     cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
     setSelectedConnection(conn);
     setCatalogOffset(0);
     setSelectedCatalog(null);
@@ -547,9 +723,11 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectCatalog = (cat: string) => {
     if (cat === selectedCatalog) return;
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-schemas");
     cancelCatalogTier("catalog-tables");
     cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["schemas", "tables", "columns"]);
     setSelectedCatalog(cat);
     setSchemaOffset(0);
     setSelectedSchema(null);
@@ -560,8 +738,10 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectSchema = (sch: string) => {
     if (sch === selectedSchema) return;
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-tables");
     cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["tables", "columns"]);
     setSelectedSchema(sch);
     setTableOffset(0);
     setSelectedTable(null);
@@ -570,12 +750,37 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectTable = (table: CatalogMetadataItem) => {
     if (table.name === selectedTable?.name) return;
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["columns"]);
     setSelectedTable(table);
     setColumnOffset(0);
   };
 
+  const handleConnectionsPageChange = (nextOffset: number) => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-connections");
+    setConnOffset(nextOffset);
+  };
+
+  const handlePageChange = (tier: RemoteCatalogTier, nextOffset: number) => {
+    invalidateRefreshSequence();
+    cancelCatalogTier(`catalog-${tier}`);
+    clearCancelledTiers([tier]);
+    if (tier === "catalogs") setCatalogOffset(nextOffset);
+    else if (tier === "schemas") setSchemaOffset(nextOffset);
+    else if (tier === "tables") setTableOffset(nextOffset);
+    else setColumnOffset(nextOffset);
+  };
+
   const handleLimitChange = (nextLimit: number) => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-connections");
+    cancelCatalogTier("catalog-catalogs");
+    cancelCatalogTier("catalog-schemas");
+    cancelCatalogTier("catalog-tables");
+    cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
     setLimit(nextLimit);
     setConnOffset(0);
     setCatalogOffset(0);
@@ -584,13 +789,46 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     setColumnOffset(0);
   };
 
-  const handleRefreshAll = () => {
-    void connectionsQuery.refetch();
-    if (selectedConnection) void catalogsQuery.refetch();
-    if (selectedConnection && selectedCatalog) void schemasQuery.refetch();
-    if (selectedConnection && selectedCatalog && selectedSchema) void tablesQuery.refetch();
-    if (selectedConnection && selectedCatalog && selectedSchema && selectedTable) {
-      void columnsQuery.refetch();
+  // Sequential Refresh All avoids fanning out all selected tiers concurrently (while
+  // remaining independent of user-initiated navigation or manual retries). Passing
+  // cancelRefetch: false joins any identical already-pending query instead of duplicating it.
+  const handleRefreshAll = async () => {
+    if (refreshInFlightRef.current || session.status !== "authenticated" || !principal) return;
+    const seq = (refreshSeqRef.current += 1);
+    const startingEpoch = session.epoch;
+    refreshInFlightRef.current = true;
+    setIsRefreshing(true);
+    clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
+
+    const isStillCurrent = (): boolean => {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return false;
+      const snap = runtime.sessionManager.getSnapshot();
+      return snap.status === "authenticated" && snap.epoch === startingEpoch;
+    };
+
+    try {
+      const connRes = await connectionsQuery.refetch({ cancelRefetch: false });
+      if (!isStillCurrent() || connRes.isError) return;
+      if (selectedConnection) {
+        const catRes = await catalogsQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || catRes.isError) return;
+      }
+      if (selectedConnection && selectedCatalog) {
+        const schRes = await schemasQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || schRes.isError) return;
+      }
+      if (selectedConnection && selectedCatalog && selectedSchema) {
+        const tblRes = await tablesQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || tblRes.isError) return;
+      }
+      if (selectedConnection && selectedCatalog && selectedSchema && selectedTable) {
+        await columnsQuery.refetch({ cancelRefetch: false });
+      }
+    } finally {
+      if (mountedRef.current && refreshSeqRef.current === seq) {
+        refreshInFlightRef.current = false;
+        setIsRefreshing(false);
+      }
     }
   };
 
@@ -707,8 +945,12 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
         subtitle="Governed, metadata-only catalog discovery (Connection → Catalog → Schema → Table → Columns). Read-only metadata inspection does not grant SQL execution, row previews, or ingestion admission."
         actions={
           <div style={{ display: "flex", gap: 8 }}>
-            <Button onClick={handleRefreshAll} data-testid="catalog-refresh-button">
-              Refresh
+            <Button
+              onClick={() => void handleRefreshAll()}
+              disabled={isRefreshing}
+              data-testid="catalog-refresh-button"
+            >
+              {isRefreshing ? "Refreshing..." : "Refresh"}
             </Button>
             {hasIngestionSubmit && (
               <AppLink to="/studio/sources" className="ml-btn ml-btn-primary">
@@ -789,8 +1031,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                     limit={limit}
                     onLimitChange={handleLimitChange}
                     page={connectionsInterpreted?.ok ? connectionsInterpreted.page : null}
-                    onFirstPage={() => setConnOffset(0)}
-                    onNextPage={(next) => setConnOffset(next)}
+                    onFirstPage={() => handleConnectionsPageChange(0)}
+                    onNextPage={(next) => handleConnectionsPageChange(next)}
                     testIdPrefix="catalog-connections"
                   />
                 </div>
@@ -805,16 +1047,35 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                   <p className="ml-muted" style={{ fontSize: 13 }}>
                     Select a discovery connection to inspect authorized catalogs.
                   </p>
-                ) : catalogsQuery.isPending ? (
-                  <LoadingState message="Loading catalogs..." testId="catalog-catalogs-loading" />
+                ) : cancelledTiers.catalogs && !catalogsQuery.isFetching ? (
+                  <CatalogCancelledState
+                    tierLabel="catalog"
+                    onRetry={() =>
+                      handleRetryRemoteTier("catalogs", (opts) => catalogsQuery.refetch(opts))
+                    }
+                    testId="catalog-catalogs-cancelled"
+                  />
+                ) : catalogsQuery.isPending || catalogsQuery.isFetching ? (
+                  <CatalogRemoteLoadingState
+                    message="Loading catalogs..."
+                    testId="catalog-catalogs-loading"
+                    cancelTestId="catalog-catalogs-cancel"
+                    extendedWaitTestId="catalog-catalogs-extended-wait"
+                    onCancel={() => handleCancelRemoteTier("catalogs")}
+                  />
                 ) : catalogsFailure ? (
-                  renderCatalogError(catalogsFailure, () => void catalogsQuery.refetch(), "catalog-catalogs-error")
+                  renderCatalogError(
+                    catalogsFailure,
+                    () => handleRetryRemoteTier("catalogs", (opts) => catalogsQuery.refetch(opts)),
+                    "catalog-catalogs-error",
+                    "catalog",
+                  )
                 ) : catalogsInterpreted && !catalogsInterpreted.ok ? (
                   <ErrorState
                     title="Invalid Catalogs Pagination"
                     message={catalogsInterpreted.message}
                     onRetry={() => {
-                      setCatalogOffset(0);
+                      handlePageChange("catalogs", 0);
                       void catalogsQuery.refetch();
                     }}
                     testId="catalog-catalogs-pagination-error"
@@ -851,8 +1112,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                         offset={catalogOffset}
                         limit={limit}
                         page={catalogsInterpreted?.ok ? catalogsInterpreted.page : null}
-                        onFirstPage={() => setCatalogOffset(0)}
-                        onNextPage={(next) => setCatalogOffset(next)}
+                        onFirstPage={() => handlePageChange("catalogs", 0)}
+                        onNextPage={(next) => handlePageChange("catalogs", next)}
                         testIdPrefix="catalog-catalogs"
                       />
                     </div>
@@ -869,16 +1130,35 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                   <p className="ml-muted" style={{ fontSize: 13 }}>
                     Select a catalog to inspect authorized schemas.
                   </p>
-                ) : schemasQuery.isPending ? (
-                  <LoadingState message="Loading schemas..." testId="catalog-schemas-loading" />
+                ) : cancelledTiers.schemas && !schemasQuery.isFetching ? (
+                  <CatalogCancelledState
+                    tierLabel="schema"
+                    onRetry={() =>
+                      handleRetryRemoteTier("schemas", (opts) => schemasQuery.refetch(opts))
+                    }
+                    testId="catalog-schemas-cancelled"
+                  />
+                ) : schemasQuery.isPending || schemasQuery.isFetching ? (
+                  <CatalogRemoteLoadingState
+                    message="Loading schemas..."
+                    testId="catalog-schemas-loading"
+                    cancelTestId="catalog-schemas-cancel"
+                    extendedWaitTestId="catalog-schemas-extended-wait"
+                    onCancel={() => handleCancelRemoteTier("schemas")}
+                  />
                 ) : schemasFailure ? (
-                  renderCatalogError(schemasFailure, () => void schemasQuery.refetch(), "catalog-schemas-error")
+                  renderCatalogError(
+                    schemasFailure,
+                    () => handleRetryRemoteTier("schemas", (opts) => schemasQuery.refetch(opts)),
+                    "catalog-schemas-error",
+                    "schema",
+                  )
                 ) : schemasInterpreted && !schemasInterpreted.ok ? (
                   <ErrorState
                     title="Invalid Schemas Pagination"
                     message={schemasInterpreted.message}
                     onRetry={() => {
-                      setSchemaOffset(0);
+                      handlePageChange("schemas", 0);
                       void schemasQuery.refetch();
                     }}
                     testId="catalog-schemas-pagination-error"
@@ -915,8 +1195,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                         offset={schemaOffset}
                         limit={limit}
                         page={schemasInterpreted?.ok ? schemasInterpreted.page : null}
-                        onFirstPage={() => setSchemaOffset(0)}
-                        onNextPage={(next) => setSchemaOffset(next)}
+                        onFirstPage={() => handlePageChange("schemas", 0)}
+                        onNextPage={(next) => handlePageChange("schemas", next)}
                         testIdPrefix="catalog-schemas"
                       />
                     </div>
@@ -941,16 +1221,35 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                 <p className="ml-muted" style={{ fontSize: 13 }}>
                   Select a schema to list authorized tables.
                 </p>
-              ) : tablesQuery.isPending ? (
-                <LoadingState message="Loading tables..." testId="catalog-tables-loading" />
+              ) : cancelledTiers.tables && !tablesQuery.isFetching ? (
+                <CatalogCancelledState
+                  tierLabel="table"
+                  onRetry={() =>
+                    handleRetryRemoteTier("tables", (opts) => tablesQuery.refetch(opts))
+                  }
+                  testId="catalog-tables-cancelled"
+                />
+              ) : tablesQuery.isPending || tablesQuery.isFetching ? (
+                <CatalogRemoteLoadingState
+                  message="Loading tables..."
+                  testId="catalog-tables-loading"
+                  cancelTestId="catalog-tables-cancel"
+                  extendedWaitTestId="catalog-tables-extended-wait"
+                  onCancel={() => handleCancelRemoteTier("tables")}
+                />
               ) : tablesFailure ? (
-                renderCatalogError(tablesFailure, () => void tablesQuery.refetch(), "catalog-tables-error")
+                renderCatalogError(
+                  tablesFailure,
+                  () => handleRetryRemoteTier("tables", (opts) => tablesQuery.refetch(opts)),
+                  "catalog-tables-error",
+                  "table",
+                )
               ) : tablesInterpreted && !tablesInterpreted.ok ? (
                 <ErrorState
                   title="Invalid Tables Pagination"
                   message={tablesInterpreted.message}
                   onRetry={() => {
-                    setTableOffset(0);
+                    handlePageChange("tables", 0);
                     void tablesQuery.refetch();
                   }}
                   testId="catalog-tables-pagination-error"
@@ -973,8 +1272,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                       offset={tableOffset}
                       limit={limit}
                       page={tablesInterpreted?.ok ? tablesInterpreted.page : null}
-                      onFirstPage={() => setTableOffset(0)}
-                      onNextPage={(next) => setTableOffset(next)}
+                      onFirstPage={() => handlePageChange("tables", 0)}
+                      onNextPage={(next) => handlePageChange("tables", next)}
                       testIdPrefix="catalog-tables"
                     />
                   }
@@ -1019,20 +1318,35 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                     </dd>
                   </dl>
 
-                  {columnsQuery.isPending ? (
-                    <LoadingState message="Loading column metadata..." testId="catalog-columns-loading" />
+                  {cancelledTiers.columns && !columnsQuery.isFetching ? (
+                    <CatalogCancelledState
+                      tierLabel="column"
+                      onRetry={() =>
+                        handleRetryRemoteTier("columns", (opts) => columnsQuery.refetch(opts))
+                      }
+                      testId="catalog-columns-cancelled"
+                    />
+                  ) : columnsQuery.isPending || columnsQuery.isFetching ? (
+                    <CatalogRemoteLoadingState
+                      message="Loading column metadata..."
+                      testId="catalog-columns-loading"
+                      cancelTestId="catalog-columns-cancel"
+                      extendedWaitTestId="catalog-columns-extended-wait"
+                      onCancel={() => handleCancelRemoteTier("columns")}
+                    />
                   ) : columnsFailure ? (
                     renderCatalogError(
                       columnsFailure,
-                      () => void columnsQuery.refetch(),
+                      () => handleRetryRemoteTier("columns", (opts) => columnsQuery.refetch(opts)),
                       "catalog-columns-error",
+                      "column",
                     )
                   ) : columnsInterpreted && !columnsInterpreted.ok ? (
                     <ErrorState
                       title="Invalid Columns Pagination"
                       message={columnsInterpreted.message}
                       onRetry={() => {
-                        setColumnOffset(0);
+                        handlePageChange("columns", 0);
                         void columnsQuery.refetch();
                       }}
                       testId="catalog-columns-pagination-error"
@@ -1055,8 +1369,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                           offset={columnOffset}
                           limit={limit}
                           page={columnsInterpreted?.ok ? columnsInterpreted.page : null}
-                          onFirstPage={() => setColumnOffset(0)}
-                          onNextPage={(next) => setColumnOffset(next)}
+                          onFirstPage={() => handlePageChange("columns", 0)}
+                          onNextPage={(next) => handlePageChange("columns", next)}
                           testIdPrefix="catalog-columns"
                         />
                       }

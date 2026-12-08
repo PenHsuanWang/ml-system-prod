@@ -30,6 +30,7 @@ FIELDS = frozenset(
         "tracker_backend",
         "image_digest",
         "training_timeout_seconds",
+        "catalog_timeout_seconds",
         "max_pending",
         "outcome",
         "elapsed_ms",
