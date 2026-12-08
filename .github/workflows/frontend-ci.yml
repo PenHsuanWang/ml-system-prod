@@ -612,7 +612,7 @@ jobs:
           status=0
           args=()
           if [[ "$CATALOG_MODE" == "empty" ]]; then args+=(--empty-catalog); fi
-          python -m scripts.run_ebm_full_browser_e2e "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
+          python -m scripts.run_ebm_full_browser_e2e --observe-training "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
           jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
             "$RUNNER_TEMP/shared-runtime.json"
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
@@ -624,6 +624,12 @@ jobs:
               dataset_build: .scenarios["C3-V24"].status, failed_dataset_build,
               browser_build: .browser.evidence["build-diagnostic"],
               training: .scenarios["C3-V30"].status, failed_training, browser_stage: .browser.stage,
+              runtime_training: {
+                first_failure: .training_runtime.first_failure_event,
+                final_sql: .training_runtime.timeline[-1], physical: .training_runtime.execution_files,
+                supervisor: .training_runtime.supervisor, process: .training_runtime.supervisor_process,
+                control: .training_runtime.control, control_process: .training_runtime.control_process
+              },
               browser_training: (.browser.evidence["training-diagnostic-1"] // .browser.evidence["training-diagnostic-2"])
             }' "$RUNNER_TEMP/shared-runtime.json")
             echo "::error title=C3 shared runtime::$failure"

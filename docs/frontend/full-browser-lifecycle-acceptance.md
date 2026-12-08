@@ -83,6 +83,20 @@ The failure report includes the attempted scenario, sanitized error code, and co
 
 On failure or interrupt the runner closes its owned browser process and stops only the uniquely named Compose project. It verifies that project-labeled containers, networks and volumes are gone before removing its private runtime. If cleanup fails, keep the mounted files and run the argument array in `cleanup_compose_arguments` with `down --volumes --remove-orphans` appended, on the same host and project. Retain sanitized reports only. Keep raw Playwright output, credentials and tokens out of issue trackers and Git.
 
+## Diagnose training ownership in an isolated runtime
+
+Add `--observe-training` to the C3 command to capture the first training attempt's SQL heartbeat, ownership transitions, execution marker and tracking phase. On failure it collects bounded, allowlisted events from the owned Supervisor, Control and compute process before cleanup. An unavailable process or a mismatched PID scope provides no proof of a physical stop.
+
+For a narrower comparison, run the following commands from the repository root on a host that satisfies the prerequisites above. Use each enrolled checkout in turn and allocate new private reports. The observer reuses the C2 ingestion, dataset, training, binding and tracking checks. The second command stops only its own Supervisor before admission, reads the admitted job while the Supervisor is stopped and resumes the same container. These commands qualify training only.
+
+```sh
+python -m scripts.qualify_ebm_training_runtime --report "$evidence_dir/training-normal.json"
+python -m scripts.qualify_ebm_training_runtime \
+  --hold-supervisor --report "$evidence_dir/training-restarted.json"
+```
+
+The opt-in `training-runtime-comparison` job runs both variants for the candidate and the specified master SHA. It compares separate projects using equivalent synthetic workloads and retains sanitized observations for each.
+
 ## Enterprise handoff
 
 C4 needs the target Kubernetes environment, actual external Databricks and MLflow, self-managed RabbitMQ, deployment-site storage and persistence, network and identity enrollment, measured resource limits, and an enterprise lifecycle with recovery evidence. The bundled File Batch fixture establishes no connectivity to those services.

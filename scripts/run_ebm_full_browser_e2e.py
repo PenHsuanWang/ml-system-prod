@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 
@@ -44,6 +45,7 @@ from scripts.fixtures.ebm_public_api import (
     wait_ready,
 )
 from scripts.prepare_backend_acceptance import StartupError, service_states
+from scripts.qualify_ebm_training_runtime import Observation
 from scripts.run_ebm_public_api_e2e import (
     ROOT,
     Stack,
@@ -1069,6 +1071,11 @@ def run_browser(
     dataset = None
     held_out = None
     next_sample = time.monotonic()
+    training_evidence = (
+        Observation(stack, hold=True) if stack.report.get("observe_training") else None
+    )
+    if training_evidence is not None:
+        stack.report["training_runtime"] = training_evidence.report
     try:
         while process.poll() is None:
             require(time.monotonic() < deadline, "C3_BROWSER_DEADLINE")
@@ -1090,6 +1097,10 @@ def run_browser(
                     job_id = verify_held_job(
                         roles["producer"], read_capped(resume_request, 4096), progress["training-1"]
                     )
+                    if training_evidence is not None:
+                        training_evidence.job = str(UUID(job_id))
+                        training_evidence.report["job_id"] = job_id
+                        training_evidence.snapshot(force=True)
                     restore_supervisor(stack)
                     hold_deadline = None
                     restored = True
@@ -1141,6 +1152,8 @@ def run_browser(
                     )
                     completed.add(n)
                     stack.report.pop("active_scenario", None)
+            if training_evidence is not None:
+                training_evidence.snapshot()
             if time.monotonic() >= next_sample:
                 sample_resources(stack)
                 next_sample = time.monotonic() + 20
@@ -1161,6 +1174,19 @@ def run_browser(
         if process.returncode:
             diagnose_failed_dataset_build(stack.report, roles["producer"])
             diagnose_failed_training(stack.report, roles["producer"])
+            if training_evidence is not None and training_evidence.job is not None:
+                try:
+                    training_evidence.model()
+                    training_evidence.diagnostics()
+                except (
+                    Failure,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    KeyboardInterrupt,
+                ) as error:
+                    stack.report.setdefault("diagnostic_errors", []).append(failure_code(error))
     require(process.returncode == 0, "C3_BROWSER_FAILED")
     stack.report["active_scenario"] = 68
     require(
@@ -1578,6 +1604,11 @@ def main() -> int:
         action="store_true",
         help="Validate effective configuration and exit without starting services",
     )
+    parser.add_argument(
+        "--observe-training",
+        action="store_true",
+        help="Capture bounded training ownership evidence for the disposable C3 job",
+    )
     args = parser.parse_args()
     report_path = args.report.resolve()
     if report_path.is_relative_to(ROOT):
@@ -1594,6 +1625,7 @@ def main() -> int:
         "fixture_version": "ebm-canonical-ten-lot-v1",
         "profile": PROFILE,
         "environment": "disposable-compose-dev",
+        "observe_training": args.observe_training,
         "project": project,
         "started_at": datetime.now(UTC).isoformat(),
         "status": "NOT_RUN",
@@ -1631,6 +1663,8 @@ def main() -> int:
             report["owned_project"] = True
             stack = Stack(work, project, [18010, 18011, args.mlflow_port], report)
             report["active_scenario"] = 4
+            if args.observe_training:
+                stack.env["ML_LOG_LEVEL"] = "DEBUG"
             configure(stack, args.port, args.mlflow_port, empty_catalog=args.empty_catalog)
             if not args.check_config:
                 report["active_scenario"] = 2
