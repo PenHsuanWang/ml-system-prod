@@ -13,6 +13,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict
 from multiprocessing.connection import Connection
+from multiprocessing.process import BaseProcess
 from typing import Any
 
 from src.domain.catalog.models import (
@@ -215,6 +216,26 @@ def _accepts_timeout_seconds(fetch: MetadataFetch) -> bool:
     return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values())
 
 
+_DISCOVERY_TIMEOUT_ERROR_NAMES = frozenset(
+    {"MaxRetryDurationError", "ReadTimeoutError", "ConnectTimeoutError", "TimeoutError"}
+)
+
+
+def discovery_error_kind(error: Exception) -> bytes:
+    """Classify discovery child failures without altering shared Ingestion error semantics."""
+    kind = error_kind(error)
+    if kind != b"TRANSIENT":
+        return kind
+    cause = error.__cause__
+    if (
+        type(error).__name__ in _DISCOVERY_TIMEOUT_ERROR_NAMES
+        or isinstance(cause, TimeoutError)
+        or (cause is not None and type(cause).__name__ in _DISCOVERY_TIMEOUT_ERROR_NAMES)
+    ):
+        return b"TIMEOUT"
+    return kind
+
+
 def _metadata_child(
     sender: Connection,
     config: ConnectionConfig,
@@ -240,7 +261,7 @@ def _metadata_child(
             sender.send_bytes(b"D" + data)
         except Exception as error:
             with suppress(BrokenPipeError, EOFError, OSError):
-                sender.send_bytes(b"E" + error_kind(error))
+                sender.send_bytes(b"E" + discovery_error_kind(error))
         finally:
             sender.close()
 
@@ -322,21 +343,10 @@ class DatabricksMetadataProvider:
                 error_code="CAPACITY_EXCEEDED",
             )
             raise CapacityExceeded("Discovery capacity is occupied")
-        context = multiprocessing.get_context("spawn")
-        receiver, sender = context.Pipe(duplex=False)
-        process = context.Process(
-            target=_metadata_child,
-            args=(sender, config, query, scopes, self.fetcher, self.sql_timeout),
-        )
-        messages: queue.Queue[bytes | None] = queue.Queue(maxsize=1)
-
-        def receive() -> None:
-            try:
-                messages.put(receiver.recv_bytes(MAX_BYTES + 1))
-            except (OSError, EOFError):
-                messages.put(None)
-
-        reader = threading.Thread(target=receive, daemon=True)
+        receiver: Connection | None = None
+        sender: Connection | None = None
+        process: BaseProcess | None = None
+        reader: threading.Thread | None = None
         started = False
         reading = False
         outcome = "failed"
@@ -344,13 +354,31 @@ class DatabricksMetadataProvider:
         deadline = started_at + self.timeout
         try:
             try:
+                context = multiprocessing.get_context("spawn")
+                receiver, sender = context.Pipe(duplex=False)
+                process = context.Process(
+                    target=_metadata_child,
+                    args=(sender, config, query, scopes, self.fetcher, self.sql_timeout),
+                )
+                messages: queue.Queue[bytes | None] = queue.Queue(maxsize=1)
+
+                def receive() -> None:
+                    assert receiver is not None
+                    try:
+                        messages.put(receiver.recv_bytes(MAX_BYTES + 1))
+                    except (OSError, EOFError):
+                        messages.put(None)
+
+                reader = threading.Thread(target=receive, daemon=True)
                 process.start()
-            except OSError:
+                started = True
+                sender.close()
+                sender = None
+                reader.start()
+                reading = True
+            except (OSError, RuntimeError, ValueError):
+                outcome, error_code = "failed", "CATALOG_UNAVAILABLE"
                 raise DiscoveryFailed("Metadata request failed") from None
-            started = True
-            sender.close()
-            reader.start()
-            reading = True
             try:
                 data = messages.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty:
@@ -373,25 +401,30 @@ class DatabricksMetadataProvider:
                 outcome, error_code = "invalid_response", "CATALOG_UNAVAILABLE"
                 raise DiscoveryFailed("Metadata response is invalid") from None
         finally:
-            # Keep the slot until the physical child AND pipe reader have stopped.
-            # Cleanup failure deliberately retains capacity, preventing oversubscription.
+            # Keep the slot until any started physical child AND pipe reader have stopped,
+            # and all initialized pipe endpoints have been closed cleanly.
             process_stopped = True
+            pipes_closed = True
             try:
-                if started:
+                if started and process is not None:
                     try:
                         stop_process(process)
                     except AcquisitionFailed:
                         process_stopped = False
-                else:
+                elif process is not None:
                     with suppress(ValueError, OSError):
                         process.close()
             finally:
-                sender.close()
-                receiver.close()
-                if reading:
+                for endpoint in (sender, receiver):
+                    if endpoint is not None:
+                        try:
+                            endpoint.close()
+                        except OSError:
+                            pipes_closed = False
+                if reading and reader is not None:
                     reader.join(timeout=1)
-            reader_stopped = not (reading and reader.is_alive())
-            stop_confirmed = process_stopped and reader_stopped
+            reader_stopped = not (reading and reader is not None and reader.is_alive())
+            stop_confirmed = process_stopped and reader_stopped and pipes_closed
             self._log_outcome(
                 level=logging.INFO
                 if outcome == "succeeded" and stop_confirmed

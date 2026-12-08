@@ -353,7 +353,7 @@ affecting Databricks Ingestion or ordinary Management routes:
 | Backend Catalog provider (`DatabricksMetadataProvider`) | 90 s (hard max 120 s in test overrides) | Controlling wall-clock execution bound for the spawned child process (startup, OAuth/PAT auth, `OpenSession`, SQL query, decoding, pipe receipt). Cleanup (`stop_process` + pipe-reader join) runs before releasing capacity. |
 | Nginx reverse proxy (`frontend/nginx/default.conf.template`) | 110 s read (`5s` connect, `30s` send) | Scoped to `location ^~ /mgmt/api/v1/catalog/`. Exact `location = /mgmt/api/v1/catalog/connections` and ordinary `location ^~ /mgmt/api/v1/` retain `30s`; Prediction Gateway retains `60s`. |
 | Browser remote metadata read policy (`CATALOG_REMOTE_READ_RETRY_POLICY`) | 130 s total / 110 s per attempt | Single retry owner (`executeReadWithRetry`) across at most 2 attempts (`baseDelayMs=500`, `maxDelayMs=5000`). Total deadline never resets. Automatic retry requires at least 95 s remaining after backoff so a late 90 s / 110 s timeout requires manual retry instead of launching a second doomed query. Local `GET /api/v1/catalog/connections` retains the existing 8 s default read budget. |
-| Concurrency capacity | 2 slots per Management process | Non-blocking admission; occupied slots fail fast with HTTP 429 `CAPACITY_EXCEEDED`. Frontend Refresh runs selected remote tiers sequentially (at most 1 remote query in flight) to avoid capacity storms. |
+| Concurrency capacity | 2 slots per Management process | Non-blocking admission; occupied slots fail fast with HTTP 429 `CAPACITY_EXCEEDED`. Frontend Refresh runs selected remote tiers sequentially (joining already-pending identical queries rather than issuing duplicate parallel refreshes) to avoid capacity storms. |
 
 These defaults are fixed in code (not caller-supplied over HTTP). Constructor
 overrides exist for deterministic tests and reject non-finite, zero, negative,
@@ -361,17 +361,40 @@ boolean, excessive, or inconsistent inner/outer combinations.
 
 **Cancellation, physical cleanup, and revocation:**
 - Browser cancellation aborts the client HTTP request immediately, discards any
-  late response, and shows a neutral cancelled state (not a system outage).
-  Aborting an HTTP request does not guarantee immediate remote SQL cancellation
-  on Databricks; backend execution remains bounded by the 90 s provider deadline.
-- Child termination and pipe-reader shutdown precede capacity release. If physical
-  cleanup cannot be confirmed, the provider logs `stop_confirmed=false`, returns
-  503 `CATALOG_UNAVAILABLE`, and intentionally retains the capacity slot rather
-  than risking oversubscription.
+  late response, and shows a neutral cancelled state (not a system outage) stating
+  that the user stopped waiting for the request, backend execution remains bounded,
+  and the remote warehouse query may not stop immediately.
+  Backend execution remains bounded by the 90 s provider deadline.
+- Post-acquisition resource initialization (multiprocessing context, pipes, child
+  process, reader thread) is guarded by bounded cleanup. If initialization fails
+  before starting a child or reader and local resources close cleanly, capacity is
+  released. Child termination and pipe-reader shutdown precede capacity release. If
+  physical cleanup cannot be confirmed, the provider logs `stop_confirmed=false`,
+  returns 503 `CATALOG_UNAVAILABLE`, and intentionally retains the capacity slot
+  rather than risking oversubscription.
 - Policy grants are reloaded before and after every remote query (`Authorize ->
   Bounded Query -> Revalidate -> Filter -> Return`). Revoking or changing a grant
   mid-query rejects the response with HTTP 403 and discloses no unauthorized
   metadata.
+
+**Local proxy runtime qualification (synthetic):**
+- Reproduce the real Nginx (`frontend/nginx/default.conf.template` + entrypoint)
+  to Management API to spawned `DatabricksMetadataProvider` deadline contract
+  locally with Docker using:
+
+~~~sh
+python -m scripts.qualify_catalog_runtime --output var/catalog-runtime-report.json
+~~~
+
+- Prerequisites: Python 3.12 runtime dependencies, Docker Engine, and the
+  unprivileged Nginx image (`--nginx-image`, default
+  `nginxinc/nginx-unprivileged:1.27-alpine`). The script uses synthetic
+  configuration and synthetic delayed metadata responses only, binds ephemeral
+  loopback ports, runs Nginx as a non-root read-only container with memory/PID
+  limits, verifies 45 s / 60 s cold-start queries, 30 s ordinary route timeout,
+  capacity saturation, hard timeout recovery, atomic mid-query policy revocation,
+  and client cancellation, and cleans up all spawned processes and containers on
+  exit.
 
 **Operator troubleshooting and live qualification:**
 - `429 CAPACITY_EXCEEDED`: Two remote metadata queries are already occupying this

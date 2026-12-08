@@ -140,8 +140,8 @@ function CatalogCancelledState(props: {
         <div className="ml-state-body">
           <strong className="ml-state-title">Metadata Request Cancelled</strong>
           <p className="ml-state-message">
-            You cancelled the {tierLabel} metadata request. Any in-flight backend query stops within
-            its bounded execution deadline.
+            You stopped waiting for this {tierLabel} metadata request. Backend execution remains
+            bounded, but the remote warehouse query may not stop immediately.
           </p>
           <div className="ml-state-actions">
             <Button size="sm" onClick={onRetry} data-testid={`${testId}-retry`}>
@@ -370,13 +370,21 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
   );
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const refreshSeqRef = useRef<number>(0);
+  const refreshInFlightRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
+
+  const invalidateRefreshSequence = useCallback(() => {
+    refreshSeqRef.current += 1;
+    refreshInFlightRef.current = false;
+    setIsRefreshing(false);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       refreshSeqRef.current += 1;
+      refreshInFlightRef.current = false;
     };
   }, []);
 
@@ -437,10 +445,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     }
   }, [queryClient, scopePrefix]);
 
-  // Reset local selections when session epoch / principal changes.
+  // Reset local selections when session epoch / principal / auth status changes.
   useEffect(() => {
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     setCancelledTiers(INITIAL_CANCELLED_TIERS);
     setConnOffset(0);
     setSelectedConnection(null);
@@ -451,7 +458,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     setTableOffset(0);
     setSelectedTable(null);
     setColumnOffset(0);
-  }, [session.epoch, principal?.tenant_id, principal?.user_id]);
+  }, [session.epoch, session.status, principal?.tenant_id, principal?.user_id, invalidateRefreshSequence]);
 
   // Query 1: Connections
   const connectionsQuery = useQuery<{
@@ -663,8 +670,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
       tablesFailure?.status === 403 ||
       columnsFailure?.status === 403;
     if (anyForbidden) {
-      refreshSeqRef.current += 1;
-      setIsRefreshing(false);
+      invalidateRefreshSequence();
       setCancelledTiers(INITIAL_CANCELLED_TIERS);
       setSelectedConnection(null);
       setSelectedCatalog(null);
@@ -679,24 +685,27 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     tablesFailure?.status,
     columnsFailure?.status,
     clearCatalogProtectedCache,
+    invalidateRefreshSequence,
   ]);
 
   const handleCancelRemoteTier = (tier: RemoteCatalogTier) => {
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier(`catalog-${tier}`);
     setCancelledTiers((prev) => ({ ...prev, [tier]: true }));
   };
 
-  const handleRetryRemoteTier = (tier: RemoteCatalogTier, refetch: () => Promise<unknown>) => {
+  const handleRetryRemoteTier = (
+    tier: RemoteCatalogTier,
+    refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>,
+  ) => {
+    invalidateRefreshSequence();
     clearCancelledTiers([tier]);
-    void refetch();
+    void refetch({ cancelRefetch: false });
   };
 
   const handleSelectConnection = (conn: string) => {
     if (conn === selectedConnection) return;
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-catalogs");
     cancelCatalogTier("catalog-schemas");
     cancelCatalogTier("catalog-tables");
@@ -714,8 +723,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectCatalog = (cat: string) => {
     if (cat === selectedCatalog) return;
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-schemas");
     cancelCatalogTier("catalog-tables");
     cancelCatalogTier("catalog-columns");
@@ -730,8 +738,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectSchema = (sch: string) => {
     if (sch === selectedSchema) return;
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-tables");
     cancelCatalogTier("catalog-columns");
     clearCancelledTiers(["tables", "columns"]);
@@ -743,17 +750,21 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
 
   const handleSelectTable = (table: CatalogMetadataItem) => {
     if (table.name === selectedTable?.name) return;
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier("catalog-columns");
     clearCancelledTiers(["columns"]);
     setSelectedTable(table);
     setColumnOffset(0);
   };
 
+  const handleConnectionsPageChange = (nextOffset: number) => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-connections");
+    setConnOffset(nextOffset);
+  };
+
   const handlePageChange = (tier: RemoteCatalogTier, nextOffset: number) => {
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
     cancelCatalogTier(`catalog-${tier}`);
     clearCancelledTiers([tier]);
     if (tier === "catalogs") setCatalogOffset(nextOffset);
@@ -763,8 +774,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
   };
 
   const handleLimitChange = (nextLimit: number) => {
-    refreshSeqRef.current += 1;
-    setIsRefreshing(false);
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-connections");
     cancelCatalogTier("catalog-catalogs");
     cancelCatalogTier("catalog-schemas");
     cancelCatalogTier("catalog-tables");
@@ -778,33 +789,44 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     setColumnOffset(0);
   };
 
-  // Sequential refresh bounds in-flight remote metadata requests to at most 1 at a time
-  // (preventing request storms against backend capacity=2) and ignores duplicate clicks.
+  // Sequential Refresh All avoids fanning out all selected tiers concurrently (while
+  // remaining independent of user-initiated navigation or manual retries). Passing
+  // cancelRefetch: false joins any identical already-pending query instead of duplicating it.
   const handleRefreshAll = async () => {
-    if (isRefreshing) return;
+    if (refreshInFlightRef.current || session.status !== "authenticated" || !principal) return;
     const seq = (refreshSeqRef.current += 1);
+    const startingEpoch = session.epoch;
+    refreshInFlightRef.current = true;
     setIsRefreshing(true);
     clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
+
+    const isStillCurrent = (): boolean => {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return false;
+      const snap = runtime.sessionManager.getSnapshot();
+      return snap.status === "authenticated" && snap.epoch === startingEpoch;
+    };
+
     try {
-      const connRes = await connectionsQuery.refetch();
-      if (!mountedRef.current || refreshSeqRef.current !== seq || connRes.isError) return;
+      const connRes = await connectionsQuery.refetch({ cancelRefetch: false });
+      if (!isStillCurrent() || connRes.isError) return;
       if (selectedConnection) {
-        const catRes = await catalogsQuery.refetch();
-        if (!mountedRef.current || refreshSeqRef.current !== seq || catRes.isError) return;
+        const catRes = await catalogsQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || catRes.isError) return;
       }
       if (selectedConnection && selectedCatalog) {
-        const schRes = await schemasQuery.refetch();
-        if (!mountedRef.current || refreshSeqRef.current !== seq || schRes.isError) return;
+        const schRes = await schemasQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || schRes.isError) return;
       }
       if (selectedConnection && selectedCatalog && selectedSchema) {
-        const tblRes = await tablesQuery.refetch();
-        if (!mountedRef.current || refreshSeqRef.current !== seq || tblRes.isError) return;
+        const tblRes = await tablesQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || tblRes.isError) return;
       }
       if (selectedConnection && selectedCatalog && selectedSchema && selectedTable) {
-        await columnsQuery.refetch();
+        await columnsQuery.refetch({ cancelRefetch: false });
       }
     } finally {
       if (mountedRef.current && refreshSeqRef.current === seq) {
+        refreshInFlightRef.current = false;
         setIsRefreshing(false);
       }
     }
@@ -1009,8 +1031,8 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                     limit={limit}
                     onLimitChange={handleLimitChange}
                     page={connectionsInterpreted?.ok ? connectionsInterpreted.page : null}
-                    onFirstPage={() => setConnOffset(0)}
-                    onNextPage={(next) => setConnOffset(next)}
+                    onFirstPage={() => handleConnectionsPageChange(0)}
+                    onNextPage={(next) => handleConnectionsPageChange(next)}
                     testIdPrefix="catalog-connections"
                   />
                 </div>
@@ -1028,7 +1050,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                 ) : cancelledTiers.catalogs && !catalogsQuery.isFetching ? (
                   <CatalogCancelledState
                     tierLabel="catalog"
-                    onRetry={() => handleRetryRemoteTier("catalogs", () => catalogsQuery.refetch())}
+                    onRetry={() =>
+                      handleRetryRemoteTier("catalogs", (opts) => catalogsQuery.refetch(opts))
+                    }
                     testId="catalog-catalogs-cancelled"
                   />
                 ) : catalogsQuery.isPending || catalogsQuery.isFetching ? (
@@ -1042,7 +1066,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                 ) : catalogsFailure ? (
                   renderCatalogError(
                     catalogsFailure,
-                    () => handleRetryRemoteTier("catalogs", () => catalogsQuery.refetch()),
+                    () => handleRetryRemoteTier("catalogs", (opts) => catalogsQuery.refetch(opts)),
                     "catalog-catalogs-error",
                     "catalog",
                   )
@@ -1109,7 +1133,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                 ) : cancelledTiers.schemas && !schemasQuery.isFetching ? (
                   <CatalogCancelledState
                     tierLabel="schema"
-                    onRetry={() => handleRetryRemoteTier("schemas", () => schemasQuery.refetch())}
+                    onRetry={() =>
+                      handleRetryRemoteTier("schemas", (opts) => schemasQuery.refetch(opts))
+                    }
                     testId="catalog-schemas-cancelled"
                   />
                 ) : schemasQuery.isPending || schemasQuery.isFetching ? (
@@ -1123,7 +1149,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                 ) : schemasFailure ? (
                   renderCatalogError(
                     schemasFailure,
-                    () => handleRetryRemoteTier("schemas", () => schemasQuery.refetch()),
+                    () => handleRetryRemoteTier("schemas", (opts) => schemasQuery.refetch(opts)),
                     "catalog-schemas-error",
                     "schema",
                   )
@@ -1198,7 +1224,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
               ) : cancelledTiers.tables && !tablesQuery.isFetching ? (
                 <CatalogCancelledState
                   tierLabel="table"
-                  onRetry={() => handleRetryRemoteTier("tables", () => tablesQuery.refetch())}
+                  onRetry={() =>
+                    handleRetryRemoteTier("tables", (opts) => tablesQuery.refetch(opts))
+                  }
                   testId="catalog-tables-cancelled"
                 />
               ) : tablesQuery.isPending || tablesQuery.isFetching ? (
@@ -1212,7 +1240,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
               ) : tablesFailure ? (
                 renderCatalogError(
                   tablesFailure,
-                  () => handleRetryRemoteTier("tables", () => tablesQuery.refetch()),
+                  () => handleRetryRemoteTier("tables", (opts) => tablesQuery.refetch(opts)),
                   "catalog-tables-error",
                   "table",
                 )
@@ -1293,7 +1321,9 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                   {cancelledTiers.columns && !columnsQuery.isFetching ? (
                     <CatalogCancelledState
                       tierLabel="column"
-                      onRetry={() => handleRetryRemoteTier("columns", () => columnsQuery.refetch())}
+                      onRetry={() =>
+                        handleRetryRemoteTier("columns", (opts) => columnsQuery.refetch(opts))
+                      }
                       testId="catalog-columns-cancelled"
                     />
                   ) : columnsQuery.isPending || columnsQuery.isFetching ? (
@@ -1307,7 +1337,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
                   ) : columnsFailure ? (
                     renderCatalogError(
                       columnsFailure,
-                      () => handleRetryRemoteTier("columns", () => columnsQuery.refetch()),
+                      () => handleRetryRemoteTier("columns", (opts) => columnsQuery.refetch(opts)),
                       "catalog-columns-error",
                       "column",
                     )

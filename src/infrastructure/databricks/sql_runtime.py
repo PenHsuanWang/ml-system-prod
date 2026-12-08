@@ -214,11 +214,7 @@ def error_kind(error: Exception) -> bytes:
         return b"AUTH"
     if name in {"ProgrammingError", "NotSupportedError", "ServerOperationError"}:
         return b"SOURCE"
-    if (
-        isinstance(error, TimeoutError)
-        or name == "MaxRetryDurationError"
-        or isinstance(error.__cause__, TimeoutError)
-    ):
+    if isinstance(error, TimeoutError):
         return b"TIMEOUT"
     return b"TRANSIENT"
 

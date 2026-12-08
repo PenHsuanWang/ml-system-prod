@@ -904,8 +904,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 19311,
-      "sha256": "ea194e3b5494212f1d03e77e482ea7de457db9d3bc72c45fb112ced624d7ac5f"
+      "bytes": 19495,
+      "sha256": "2a45938e3539b9bd0f3fbd73de5bfa5845879eb10b61586da8ca8ef79cb02136"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -1009,8 +1009,8 @@
     },
     {
       "path": "docs/runtime-source-management.md",
-      "bytes": 23322,
-      "sha256": "79719a2f875af1b0fa8abe04e2097ebc140a994ea0a2672f367b8f4e1a2d42b0"
+      "bytes": 24634,
+      "sha256": "5e528d24de4296906516c917ca784cee6a9ce8766e8727137d308bb6aea56458"
     },
     {
       "path": "docs/serving-runtime-recovery.md",
@@ -1239,8 +1239,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 51486,
-      "sha256": "45843cd475311081ab33698b1a92eb2ebe130316d66ef87a4158b0c9bd009753"
+      "bytes": 52740,
+      "sha256": "43258c4b93189faaea7cb4de706061b2239072305127b965cc33df37fdd04fa5"
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
@@ -1744,8 +1744,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 110683,
-      "sha256": "aaa297d709d3b831a7fdf8632e7475922d9090355d7b94d3436556d60a1f70a6"
+      "bytes": 123535,
+      "sha256": "343a8f2356a94bb274f697b401e2889696ff1a47b579544ccfcfcec4fa53edac"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
@@ -2196,6 +2196,11 @@
       "path": "scripts/prepare_backend_acceptance.py",
       "bytes": 9804,
       "sha256": "162711a38932099d142e3e23b9094827549eb7427c11bc3c9a4a7c7557b440d0"
+    },
+    {
+      "path": "scripts/qualify_catalog_runtime.py",
+      "bytes": 28315,
+      "sha256": "ed1edf3d2099eb6b57f68e4b33a868d2000482f45ef34d61ca8e0e218580b365"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -3119,8 +3124,8 @@
     },
     {
       "path": "src/infrastructure/catalog/databricks_metadata.py",
-      "bytes": 15751,
-      "sha256": "c1b9fe22b3630f126eb8d506eaca5bf909b814909ca48f4acdbf08523bc87bf4"
+      "bytes": 17254,
+      "sha256": "8c94315cc9c4e6ff8031addacb678e6098da231ca879e8cb948c3b8c607857c0"
     },
     {
       "path": "src/infrastructure/catalog/policy.py",
@@ -3134,8 +3139,8 @@
     },
     {
       "path": "src/infrastructure/databricks/sql_runtime.py",
-      "bytes": 8113,
-      "sha256": "d9b975584f384dd71103a89826d2e90b167c19ba30aa00fda00867d2eb45646c"
+      "bytes": 8001,
+      "sha256": "60c738f39257075ff7f5efee056f8c7ac4953479d6d09b06a1c8bd68f39be617"
     },
     {
       "path": "src/infrastructure/datasets/__init__.py",
@@ -3804,8 +3809,8 @@
     },
     {
       "path": "tests/ml/catalog/test_databricks_metadata.py",
-      "bytes": 17886,
-      "sha256": "bdddcf1eaa4995aeab94197dab08ae29ad478c910d5be994326fbf8a258ad56e"
+      "bytes": 22824,
+      "sha256": "f5dd6f2f53454bcfad33b6e87ee7d3cc927c9d47e8d07dd421b02504e767ed45"
     },
     {
       "path": "tests/ml/conftest.py",
@@ -3949,8 +3954,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_databricks_client.py",
-      "bytes": 12785,
-      "sha256": "6aa0812ec64d3afa396b8b0ca8b1d451f63b22335b3a86ecc80cb831ef1194af"
+      "bytes": 14887,
+      "sha256": "d4829852de71f958c328ef23ef6b20bcb31a8cb47e0e311193c87c2ee8126734"
     },
     {
       "path": "tests/ml/ingestion/test_databricks_contract.py",

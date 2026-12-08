@@ -195,6 +195,63 @@ def test_invalid_socket_timeout_cap_is_rejected(connection, bad_cap):
         )
 
 
+def _ingestion_timeout_error_producer(*args):
+    raise TimeoutError("SECRET ingestion timeout")
+    yield b""
+
+
+def _ingestion_max_retry_duration_producer(*args):
+    from databricks.sql.exc import MaxRetryDurationError
+
+    raise MaxRetryDurationError("SECRET connector retry budget")
+    yield b""
+
+
+def _ingestion_wrapped_timeout_cause_producer(*args):
+    err = RuntimeError("SECRET wrapper")
+    err.__cause__ = TimeoutError("SECRET inner")
+    raise err
+    yield b""
+
+
+def test_ingestion_preserves_original_error_classification_for_timeouts_and_transient(
+    connection, template
+):
+    from databricks.sql.exc import MaxRetryDurationError
+
+    from src.infrastructure.databricks.sql_runtime import error_kind
+
+    wrapped = RuntimeError("SECRET wrapper")
+    wrapped.__cause__ = TimeoutError("SECRET inner")
+    assert error_kind(TimeoutError("SECRET")) == b"TIMEOUT"
+    assert error_kind(MaxRetryDurationError("SECRET")) == b"TRANSIENT"
+    assert error_kind(wrapped) == b"TRANSIENT"
+
+    # End-to-end Ingestion child process mappings remain unchanged:
+    # TimeoutError -> AcquisitionDeadline; MaxRetryDurationError & wrapped -> AcquisitionFailed
+    with pytest.raises(AcquisitionDeadline):
+        list(
+            DatabricksSQLClient(producer=_ingestion_timeout_error_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    with pytest.raises(AcquisitionFailed) as retry_err:
+        list(
+            DatabricksSQLClient(producer=_ingestion_max_retry_duration_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    assert type(retry_err.value) is AcquisitionFailed
+    with pytest.raises(AcquisitionFailed) as cause_err:
+        list(
+            DatabricksSQLClient(producer=_ingestion_wrapped_timeout_cause_producer).stream(
+                connection, template, ExtractionLimits(timeout_seconds=5.0), Control()
+            )
+        )
+    assert type(cause_err.value) is AcquisitionFailed
+    _assert_no_runtime_children()
+
+
 @pytest.mark.parametrize("case", ["public", "empty", "oversize", "utf8", "symlink", "missing"])
 def test_secret_files_fail_closed_without_returning_secret_details(connection, tmp_path, case):
     path = connection.client_secret_file

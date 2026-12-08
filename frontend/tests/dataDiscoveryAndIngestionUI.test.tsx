@@ -2514,4 +2514,300 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       vi.useRealTimers();
     }
   });
+
+  it("IRH03-F04: covers all 7 refresh/cancel race conditions and honest remote-query cancellation wording", async () => {
+    activeDom = installMiniDom();
+    const requestLog: string[] = [];
+    let holdCatalogs = false;
+    let releaseCatalogs: ((res: Response) => void) | null = null;
+    let holdSchemas = false;
+    const releaseSchemasRef: { current: ((res: Response) => void) | null } = { current: null };
+    const resolvePendingSchemas = (res: Response) => {
+      releaseSchemasRef.current?.(res);
+    };
+    let failSchemasOnce = false;
+
+    activeRuntime = await createAuthedRuntime(async (url, init) => {
+      const pathOnly = new URL(url, ORIGIN).pathname + new URL(url, ORIGIN).search;
+      requestLog.push(pathOnly);
+      if (url.includes("/api/v1/catalog/connections")) {
+        return jsonRes({ items: ["wh-1", "wh-2"], limit: 50, next_offset: null, has_more: false });
+      }
+      if (url.includes("/api/v1/catalog/wh-1/catalogs")) {
+        if (holdCatalogs) {
+          return await new Promise<Response>((resolve, reject) => {
+            releaseCatalogs = resolve;
+            init?.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        }
+        const isPage2 = url.includes("offset=50");
+        return jsonRes({
+          items: [{ name: isPage2 ? "cat_1_p2" : "cat_1" }],
+          limit: 50,
+          next_offset: isPage2 ? null : 50,
+          has_more: !isPage2,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-2/catalogs")) {
+        return jsonRes({
+          items: [{ name: "cat_2" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-1/schemas")) {
+        if (failSchemasOnce) {
+          failSchemasOnce = false;
+          return jsonRes(
+            { code: "CATALOG_UNAVAILABLE", message: "Transient unavailable", request_id: "r-sch", retryable: false },
+            503,
+            "r-sch",
+          );
+        }
+        if (holdSchemas) {
+          return await new Promise<Response>((resolve, reject) => {
+            releaseSchemasRef.current = resolve;
+            init?.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        }
+        return jsonRes({
+          items: [{ name: "sch_1" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      if (url.includes("/api/v1/catalog/wh-1/tables")) {
+        return jsonRes({
+          items: [{ name: "tbl_1", table_type: "MANAGED", data_format: "DELTA" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        });
+      }
+      return jsonRes({ code: "NOT_FOUND" }, 404);
+    });
+
+    const renderPage = async () => {
+      const snap = activeRuntime!.sessionManager.getSnapshot();
+      await act(async () => {
+        activeRoot!.render(
+          <StrictMode>
+            <RouterProvider initialPath="/studio/catalog">
+              <QueryClientProvider client={activeRuntime!.queryCache.getSnapshot().client}>
+                <CapabilitiesProvider
+                  runtime={activeRuntime!}
+                  session={snap}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCapabilities(["catalog"])}
+                >
+                  <CatalogExplorerPage runtime={activeRuntime!} session={snap} />
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+    };
+
+    activeRoot = createRoot(activeDom.container as unknown as Element);
+    await renderPage();
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-connection-wh-1") !== null);
+
+    // Case 1 & 6: Refresh while Catalog query is ALREADY pending joins without duplicate request,
+    // and synchronous rapid repeated Refresh clicks do not start duplicate sequences.
+    holdCatalogs = true;
+    await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-1")!);
+    await waitForCondition(() => releaseCatalogs !== null);
+    const beforePendingRefresh = requestLog.filter((u) => u.includes("/wh-1/catalogs")).length;
+    expect(beforePendingRefresh).toBe(1);
+    const refreshBtn = findByTestId(activeDom!.container, "catalog-refresh-button")!;
+    // Fire two clicks synchronously in the same act() tick before React re-renders disabled state
+    await act(async () => {
+      invokeReactProp(refreshBtn, "onClick", {
+        preventDefault() {},
+        stopPropagation() {},
+        target: refreshBtn,
+        currentTarget: refreshBtn,
+      });
+      invokeReactProp(refreshBtn, "onClick", {
+        preventDefault() {},
+        stopPropagation() {},
+        target: refreshBtn,
+        currentTarget: refreshBtn,
+      });
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    // Must still have only 1 in-flight /wh-1/catalogs request (joined via cancelRefetch: false)
+    expect(requestLog.filter((u) => u.includes("/wh-1/catalogs")).length).toBe(1);
+    holdCatalogs = false;
+    await act(async () => {
+      releaseCatalogs!(
+        jsonRes({
+          items: [{ name: "cat_1" }],
+          limit: 50,
+          next_offset: 50,
+          has_more: true,
+          version_discovery: "unavailable",
+        }),
+      );
+    });
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_1") !== null);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-refresh-button")!.disabled === false);
+
+    // Select cat_1 -> sch_1 -> tbl_1 to establish deep hierarchy
+    await clickNode(findByTestId(activeDom!.container, "catalog-item-cat_1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-sch_1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-schema-sch_1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-table-select-tbl_1") !== null);
+
+    // Case 4: Explicit cancellation during sequential refresh stops waiting calmly with honest wording
+    // and prevents refresh continuation from advancing to schemas/tables.
+    requestLog.length = 0;
+    holdCatalogs = true;
+    releaseCatalogs = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(
+      () =>
+        releaseCatalogs !== null &&
+        findByTestId(activeDom!.container, "catalog-catalogs-cancel") !== null,
+    );
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-cancel")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-catalogs-cancelled") !== null);
+    const cancelText = findByTestId(activeDom!.container, "catalog-catalogs-cancelled")!.textContent;
+    expect(cancelText).toContain("You stopped waiting for this catalog metadata request.");
+    expect(cancelText).toContain("Backend execution remains bounded, but the remote warehouse query may not stop immediately.");
+    expect(findByTestId(activeDom!.container, "catalog-catalogs-cancelled")!.getAttribute("role")).toBe("status");
+    expect(requestLog.some((u) => u.includes("/wh-1/schemas"))).toBe(false);
+    expect(requestLog.some((u) => u.includes("/wh-1/tables"))).toBe(false);
+
+    // Case 3: Manual retry during sequential refresh invalidates refresh sequence
+    holdCatalogs = false;
+    failSchemasOnce = true;
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-cancelled-retry")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_1") !== null);
+    // Force schemas into error state, then start Refresh (held on catalogs) and click Retry on schemas
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schemas-error") !== null);
+    requestLog.length = 0;
+    holdCatalogs = true;
+    releaseCatalogs = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => releaseCatalogs !== null);
+    const schemaRetryBtn = findByTestId(activeDom!.container, "catalog-schemas-error")!
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Retry"))!;
+    await clickNode(schemaRetryBtn);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-sch_1") !== null);
+    // Releasing the earlier catalogs fetch must NOT continue the invalidated refresh into tables
+    holdCatalogs = false;
+    await act(async () => {
+      releaseCatalogs!(
+        jsonRes({
+          items: [{ name: "cat_1" }],
+          limit: 50,
+          next_offset: 50,
+          has_more: true,
+          version_discovery: "unavailable",
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(requestLog.some((u) => u.includes("/wh-1/tables"))).toBe(false);
+
+    // Case 7: Pagination reset while another query is pending
+    holdSchemas = true;
+    releaseSchemasRef.current = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => releaseSchemasRef.current !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-next-page")!);
+    await waitForCondition(
+      () =>
+        requestLog.some((u) => u.includes("/wh-1/catalogs") && u.includes("offset=50")) &&
+        findByTestId(activeDom!.container, "catalog-catalogs-first-page") !== null,
+    );
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-first-page")!);
+    holdSchemas = false;
+    resolvePendingSchemas(
+      jsonRes({
+        items: [{ name: "sch_1" }],
+        limit: 50,
+        next_offset: null,
+        has_more: false,
+        version_discovery: "unavailable",
+      }),
+    );
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_1") !== null);
+
+    // Case 2: Parent selection change during sequential refresh prevents stale continuation for wh-1
+    requestLog.length = 0;
+    holdCatalogs = true;
+    releaseCatalogs = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => releaseCatalogs !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-2")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_2") !== null);
+    holdCatalogs = false;
+    await act(async () => {
+      releaseCatalogs!(
+        jsonRes({
+          items: [{ name: "cat_1" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(requestLog.some((u) => u.includes("/wh-1/schemas"))).toBe(false);
+    expect(requestLog.some((u) => u.includes("/wh-1/tables"))).toBe(false);
+    expect(findByTestId(activeDom!.container, "catalog-item-cat_2")).not.toBeNull();
+
+    // Case 5: Session termination during sequential refresh stops continuation before further tiers
+    await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_1") !== null);
+    await clickNode(findByTestId(activeDom!.container, "catalog-item-cat_1")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-sch_1") !== null);
+    requestLog.length = 0;
+    holdCatalogs = true;
+    releaseCatalogs = null;
+    await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
+    await waitForCondition(() => releaseCatalogs !== null);
+    await act(async () => {
+      await activeRuntime!.sessionManager.logout();
+    });
+    await renderPage();
+    holdCatalogs = false;
+    await act(async () => {
+      releaseCatalogs!(
+        jsonRes({
+          items: [{ name: "cat_1" }],
+          limit: 50,
+          next_offset: null,
+          has_more: false,
+          version_discovery: "unavailable",
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(requestLog.some((u) => u.includes("/wh-1/schemas"))).toBe(false);
+    expect(findByTestId(activeDom!.container, "catalog-item-cat_1")).toBeNull();
+  });
 });
