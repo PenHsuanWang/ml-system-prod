@@ -388,13 +388,17 @@ python -m scripts.qualify_catalog_runtime --output var/catalog-runtime-report.js
 
 - Prerequisites: Python 3.12 runtime dependencies, Docker Engine, and the
   unprivileged Nginx image (`--nginx-image`, default
-  `nginxinc/nginx-unprivileged:1.27-alpine`). The script uses synthetic
-  configuration and synthetic delayed metadata responses only, binds ephemeral
-  loopback ports, runs Nginx as a non-root read-only container with memory/PID
-  limits, verifies 45 s / 60 s cold-start queries, 30 s ordinary route timeout,
-  capacity saturation, hard timeout recovery, atomic mid-query policy revocation,
-  and client cancellation, and cleans up all spawned processes and containers on
-  exit.
+  `nginxinc/nginx-unprivileged:1.27-alpine`). The script scrubs ambient
+  platform/cloud/telemetry environment variables for the duration of the run,
+  uses disposable synthetic Management and Gateway components with a per-run
+  ephemeral bearer token on a task-owned Docker bridge network, publishes Nginx
+  strictly on an ephemeral loopback port as a non-root read-only container with
+  memory/PID limits, verifies 45 s / 60 s cold-start queries, 30 s ordinary
+  route timeout, capacity saturation, hard timeout recovery, in-flight
+  synchronized atomic policy revocation, and client cancellation, enforces
+  finite subprocess timeouts, verifies cleanup of all owned containers,
+  networks, servers, databases, and child processes, and reports only bounded
+  allowlisted diagnostics.
 
 **Operator troubleshooting and live qualification:**
 - `429 CAPACITY_EXCEEDED`: Two remote metadata queries are already occupying this

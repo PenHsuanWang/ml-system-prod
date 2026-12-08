@@ -1009,8 +1009,8 @@
     },
     {
       "path": "docs/runtime-source-management.md",
-      "bytes": 24634,
-      "sha256": "5e528d24de4296906516c917ca784cee6a9ce8766e8727137d308bb6aea56458"
+      "bytes": 24939,
+      "sha256": "7de128339cb2d5e1cc2ff1ccefa639671dc2685598655595e5d83675dd649f2e"
     },
     {
       "path": "docs/serving-runtime-recovery.md",
@@ -2199,8 +2199,8 @@
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
-      "bytes": 28315,
-      "sha256": "ed1edf3d2099eb6b57f68e4b33a868d2000482f45ef34d61ca8e0e218580b365"
+      "bytes": 42025,
+      "sha256": "3ee4094d4262ffdf54bc60370e844aa561cd984efc24f1fcf72f0ffdd35d30c4"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -3811,6 +3811,11 @@
       "path": "tests/ml/catalog/test_databricks_metadata.py",
       "bytes": 22824,
       "sha256": "f5dd6f2f53454bcfad33b6e87ee7d3cc927c9d47e8d07dd421b02504e767ed45"
+    },
+    {
+      "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
+      "bytes": 15725,
+      "sha256": "73efc8fac90150e83adb68745f5b027605bfeded486e2569c07758637701edb5"
     },
     {
       "path": "tests/ml/conftest.py",
