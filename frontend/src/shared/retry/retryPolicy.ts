@@ -182,6 +182,7 @@ export const OPERATION_RETRY_POLICIES: Readonly<Record<ManagedOperation, Operati
 export interface ReadAttemptContext {
   readonly signal: AbortSignal;
   readonly remainingMs: number;
+  readonly attemptTimeoutMs: number;
   readonly deadlineAtMs: number;
 }
 
@@ -191,10 +192,44 @@ export interface ReadRetryOptions {
   readonly baseDelayMs?: number;
   readonly maxDelayMs?: number;
   readonly maxTotalElapsedMs?: number;
+  /** Optional per-attempt timeout cap (ms), bounded by remaining total budget. */
+  readonly maxAttemptTimeoutMs?: number;
+  /**
+   * Optional minimum remaining total budget (ms) required after backoff wait to launch
+   * another attempt. Prevents late timeouts from starting an insufficient-budget retry.
+   */
+  readonly minRemainingMsForRetry?: number;
   readonly signal?: AbortSignal | undefined;
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
+
+/**
+ * Bounded deadline and retry contract for remote Catalog metadata queries
+ * (listCatalogs, listCatalogSchemas, listCatalogTables, listCatalogColumns).
+ *
+ * Aligns with the 90s backend hard deadline and 110s Nginx proxy read timeout:
+ * - Total operation budget: 130s (never reset across attempts)
+ * - Per-attempt HTTP cap: 110s
+ * - Max automatic attempts: 2 (at most 1 automatic retry)
+ * - Minimum remaining budget for auto-retry: 95s (prevents a late 90s/110s timeout
+ *   from automatically launching a second doomed full-length warehouse query)
+ */
+export const CATALOG_REMOTE_TOTAL_BUDGET_MS = 130_000;
+export const CATALOG_REMOTE_ATTEMPT_TIMEOUT_MS = 110_000;
+export const CATALOG_REMOTE_MIN_RETRY_REMAINING_MS = 95_000;
+export const CATALOG_REMOTE_MAX_ATTEMPTS = 2;
+export const CATALOG_REMOTE_BASE_DELAY_MS = 500;
+export const CATALOG_REMOTE_MAX_DELAY_MS = 5_000;
+
+export const CATALOG_REMOTE_READ_RETRY_POLICY = Object.freeze({
+  maxAttempts: CATALOG_REMOTE_MAX_ATTEMPTS,
+  baseDelayMs: CATALOG_REMOTE_BASE_DELAY_MS,
+  maxDelayMs: CATALOG_REMOTE_MAX_DELAY_MS,
+  maxTotalElapsedMs: CATALOG_REMOTE_TOTAL_BUDGET_MS,
+  maxAttemptTimeoutMs: CATALOG_REMOTE_ATTEMPT_TIMEOUT_MS,
+  minRemainingMsForRetry: CATALOG_REMOTE_MIN_RETRY_REMAINING_MS,
+});
 
 const RETRYABLE_READ_STATUSES = new Set([429, 503, 504]);
 
@@ -297,6 +332,17 @@ export async function executeReadWithRetry<T>(
   const baseDelayMs = options.baseDelayMs ?? 200;
   const maxDelayMs = options.maxDelayMs ?? 2_000;
   const maxTotalElapsedMs = options.maxTotalElapsedMs ?? 8_000;
+  const maxAttemptTimeoutMs = options.maxAttemptTimeoutMs;
+  const minRemainingMsForRetry = options.minRemainingMsForRetry ?? 0;
+  if (
+    maxAttemptTimeoutMs !== undefined &&
+    (!Number.isFinite(maxAttemptTimeoutMs) || maxAttemptTimeoutMs <= 0)
+  ) {
+    throw new Error("maxAttemptTimeoutMs must be a positive finite number");
+  }
+  if (!Number.isFinite(minRemainingMsForRetry) || minRemainingMsForRetry < 0) {
+    throw new Error("minRemainingMsForRetry must be a non-negative finite number");
+  }
   const now = options.now ?? (() => Date.now());
   const sleep = options.sleep ?? defaultSleep;
   const startedAt = now();
@@ -313,6 +359,10 @@ export async function executeReadWithRetry<T>(
     if (remainingBeforeAttempt <= 0) {
       throw lastError ?? makeRetryTimeoutError(maxTotalElapsedMs);
     }
+    const attemptTimeoutMs =
+      maxAttemptTimeoutMs !== undefined
+        ? Math.min(remainingBeforeAttempt, maxAttemptTimeoutMs)
+        : remainingBeforeAttempt;
 
     const deadlineController = new AbortController();
     let deadlineExceeded = false;
@@ -327,6 +377,7 @@ export async function executeReadWithRetry<T>(
         operation(attempt, {
           signal: combined.signal,
           remainingMs: remainingBeforeAttempt,
+          attemptTimeoutMs,
           deadlineAtMs: deadlineAt,
         }),
         combined.signal,
@@ -368,7 +419,8 @@ export async function executeReadWithRetry<T>(
         waitMs = exponentialDelay;
       }
 
-      if (waitMs <= 0 || waitMs >= remaining) {
+      const remainingAfterWait = remaining - waitMs;
+      if (waitMs <= 0 || remainingAfterWait <= 0 || remainingAfterWait < minRemainingMsForRetry) {
         throw error;
       }
 
@@ -384,7 +436,8 @@ export async function executeReadWithRetry<T>(
       if (options.signal?.aborted) {
         throw makeRetryAbortError("Read retry cancelled after backoff");
       }
-      if (deadlineAt - now() <= 0) {
+      const remainingAfterSleep = deadlineAt - now();
+      if (remainingAfterSleep <= 0 || remainingAfterSleep < minRemainingMsForRetry) {
         throw error;
       }
 
