@@ -1,4 +1,4 @@
-"""Deterministic unit & fault-injection regressions for IRH-PR04 preflight and harness (F01-F06)."""
+"""Deterministic unit & fault-injection regressions for IRH-PR04 preflight and harness (F01-F09)."""
 
 from __future__ import annotations
 
@@ -99,6 +99,7 @@ def test_f01_failed_or_malformed_volume_inspection_never_produces_fresh_install(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     env = _complete_compose_env()
 
     # 1. Volume ls permission/daemon failure -> UNVERIFIED (NOT FRESH_INSTALL)
@@ -210,6 +211,8 @@ def test_f01_failed_or_malformed_volume_inspection_never_produces_fresh_install(
 def test_f01_remote_docker_endpoint_and_explicit_volume_and_pgdata_fail_closed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     env = _complete_compose_env()
 
     # Remote DOCKER_HOST -> UNVERIFIED
@@ -437,6 +440,8 @@ def test_f03_trust_auth_rejection_and_f04_missing_object_and_privilege_timeout()
     def missing_obj_q(_cid: str, *, role: str, password: str, sql: str, timeout: float):
         if "current_database()" in sql:
             return vlu.CommandResult(0, "ml|ml\n", "")
+        if sql == "SHOW data_directory;":
+            return vlu.CommandResult(0, "/var/lib/postgresql/data\n", "")
         if "pg_catalog.pg_roles" in sql:
             return vlu.CommandResult(
                 0, "\n".join(f"{r}|t|f|f|f|f|f|f|0" for r in vlu.LOCAL_ROLE_NAMES) + "\n", ""
@@ -473,6 +478,8 @@ def test_f03_trust_auth_rejection_and_f04_missing_object_and_privilege_timeout()
     def timeout_priv_q(_cid: str, *, role: str, password: str, sql: str, timeout: float):
         if "current_database()" in sql:
             return vlu.CommandResult(0, "ml|ml\n", "")
+        if sql == "SHOW data_directory;":
+            return vlu.CommandResult(0, "/var/lib/postgresql/data\n", "")
         if "pg_catalog.pg_roles" in sql:
             return vlu.CommandResult(
                 0, "\n".join(f"{r}|t|f|f|f|f|f|f|0" for r in vlu.LOCAL_ROLE_NAMES) + "\n", ""
@@ -614,3 +621,503 @@ def test_run_preflight_rejects_unsupported_profile(tmp_path: Path) -> None:
     assert code == vlu.STATUS_EXIT_CODES["TARGET_MISMATCH"]
     assert report["status"] == "TARGET_MISMATCH"
     assert report["mutation_performed"] is False
+
+
+# ---------------------------------------------------------------------------
+# F07 — Docker Endpoint Selector Resolution & Conflict Rejection
+# ---------------------------------------------------------------------------
+
+
+def test_f07_docker_endpoint_selectors_and_conflict_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+
+    # 1. Local DOCKER_HOST only -> PASS
+    calls: list[list[str]] = []
+
+    def fake_local_host(args: list[str], **kwargs: Any) -> vlu.CommandResult:
+        calls.append(args)
+        if args[:2] == ["docker", "version"]:
+            return vlu.CommandResult(0, "29.1.3\n", "")
+        raise AssertionError(f"Unexpected cmd: {args}")
+
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setattr(vlu, "_run_subprocess", fake_local_host)
+    assert vlu.verify_local_docker_endpoint(10.0) == (True, "env:DOCKER_HOST", None)
+    assert calls == [["docker", "version", "--format", "{{.Server.Version}}"]]
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+
+    # 2. Local DOCKER_CONTEXT only -> PASS (inspects that exact context, never calls context show)
+    calls.clear()
+
+    def fake_local_ctx(args: list[str], **kwargs: Any) -> vlu.CommandResult:
+        calls.append(args)
+        if args[:3] == ["docker", "context", "inspect"] and args[3] == "local-dev":
+            return vlu.CommandResult(0, "unix:///run/user/1000/docker.sock\n", "")
+        if args[:2] == ["docker", "version"]:
+            return vlu.CommandResult(0, "29.1.3\n", "")
+        raise AssertionError(f"Unexpected cmd: {args}")
+
+    monkeypatch.setenv("DOCKER_CONTEXT", "local-dev")
+    monkeypatch.setattr(vlu, "_run_subprocess", fake_local_ctx)
+    assert vlu.verify_local_docker_endpoint(10.0) == (True, "local-dev", None)
+    assert calls[0][:4] == ["docker", "context", "inspect", "local-dev"]
+
+    # 3. Remote DOCKER_CONTEXT -> UNSUPPORTED_REMOTE_DOCKER_TARGET (never contacts daemon)
+    calls.clear()
+
+    def fake_remote_ctx(args: list[str], **kwargs: Any) -> vlu.CommandResult:
+        calls.append(args)
+        if args[:3] == ["docker", "context", "inspect"] and args[3] == "remote-prod":
+            return vlu.CommandResult(0, "ssh://ops@remote.example.invalid\n", "")
+        raise AssertionError(f"Must not contact daemon on remote context: {args}")
+
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote-prod")
+    monkeypatch.setattr(vlu, "_run_subprocess", fake_remote_ctx)
+    assert vlu.verify_local_docker_endpoint(10.0) == (
+        False,
+        "remote-prod",
+        "UNSUPPORTED_REMOTE_DOCKER_TARGET",
+    )
+    assert len(calls) == 1
+
+    # 4. Simultaneous local DOCKER_HOST and remote DOCKER_CONTEXT -> CONFLICTING (zero CLI calls)
+    def forbid_all(args: list[str], **kwargs: Any) -> vlu.CommandResult:
+        raise AssertionError(f"No Docker CLI call permitted on conflicting selectors: {args}")
+
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote-prod")
+    monkeypatch.setattr(vlu, "_run_subprocess", forbid_all)
+    assert vlu.verify_local_docker_endpoint(10.0) == (
+        False,
+        None,
+        "CONFLICTING_DOCKER_ENDPOINT_SELECTORS",
+    )
+
+    # 5. Simultaneous local DOCKER_HOST and local DOCKER_CONTEXT -> still rejected fail-closed
+    monkeypatch.setenv("DOCKER_CONTEXT", "default")
+    assert vlu.verify_local_docker_endpoint(10.0) == (
+        False,
+        None,
+        "CONFLICTING_DOCKER_ENDPOINT_SELECTORS",
+    )
+
+    # 6. Unverifiable selectors (whitespace DOCKER_HOST, malformed/unknown DOCKER_CONTEXT)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("DOCKER_HOST", "   ")
+    assert vlu.verify_local_docker_endpoint(10.0) == (False, None, "DOCKER_ENDPOINT_UNVERIFIED")
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+
+    monkeypatch.setenv("DOCKER_CONTEXT", "--bad-flag")
+    assert vlu.verify_local_docker_endpoint(10.0) == (False, None, "DOCKER_ENDPOINT_UNVERIFIED")
+
+    monkeypatch.setenv("DOCKER_CONTEXT", "missing-context")
+    monkeypatch.setattr(
+        vlu,
+        "_run_subprocess",
+        lambda args, **kw: vlu.CommandResult(1, "", "context not found"),
+    )
+    assert vlu.verify_local_docker_endpoint(10.0) == (
+        False,
+        "missing-context",
+        "DOCKER_ENDPOINT_UNVERIFIED",
+    )
+
+
+def test_f07_qualification_rejects_remote_and_conflicting_selectors_before_mutation_or_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mutating_or_docker_calls: list[list[str]] = []
+    cleanup_calls: list[str] = []
+
+    monkeypatch.setattr(
+        qlu,
+        "_run_cmd",
+        lambda args, **kw: (mutating_or_docker_calls.append(args), vlu.CommandResult(0, "", ""))[1],
+    )
+    monkeypatch.setattr(qlu, "_cleanup_project", lambda p, *a: cleanup_calls.append(p))
+
+    # Case A: Simultaneous local DOCKER_HOST + remote DOCKER_CONTEXT
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote-prod")
+    rep_conflict, code_conflict = qlu.execute_qualification(qlu.DEFAULT_POSTGRES_IMAGE)
+    assert code_conflict == 1
+    assert rep_conflict["status"] == "FAIL"
+    assert rep_conflict["failure_stage"] == "preflight"
+    assert rep_conflict["error_category"] == "CONFLICTING_DOCKER_ENDPOINT_SELECTORS"
+    assert mutating_or_docker_calls == []
+    assert cleanup_calls == []
+
+    # Case B: Remote DOCKER_CONTEXT only
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote-prod")
+    monkeypatch.setattr(
+        vlu,
+        "_run_subprocess",
+        lambda args, **kw: (
+            vlu.CommandResult(0, "tcp://10.255.255.9:2376\n", "")
+            if args[:3] == ["docker", "context", "inspect"]
+            else (_ for _ in ()).throw(AssertionError(f"Unexpected cmd: {args}"))
+        ),
+    )
+    rep_remote, code_remote = qlu.execute_qualification(qlu.DEFAULT_POSTGRES_IMAGE)
+    assert code_remote == 1
+    assert rep_remote["status"] == "FAIL"
+    assert rep_remote["failure_stage"] == "preflight"
+    assert rep_remote["error_category"] == "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+    assert mutating_or_docker_calls == []
+    assert cleanup_calls == []
+
+
+# ---------------------------------------------------------------------------
+# F08 — Complete Reference Compose Database & Scoped Identity Binding Coverage
+# ---------------------------------------------------------------------------
+
+
+def _reference_rendered_compose(
+    env: dict[str, str],
+    *,
+    include_ingestion: bool = False,
+    include_dataset_build: bool = False,
+) -> dict[str, Any]:
+    def dsn(user: str, pw_key: str) -> str:
+        return f"postgresql+psycopg://{user}:{env[pw_key]}@postgres:5432/ml"
+
+    runtime_dsn = dsn("ml_db_runtime", "ML_DB_RUNTIME_PASSWORD")
+    services: dict[str, Any] = {
+        "postgres": {
+            "environment": {
+                "POSTGRES_DB": "ml",
+                "POSTGRES_USER": "ml",
+                "POSTGRES_PASSWORD": env["ML_DB_PASSWORD"],
+                **{k: env[k] for k in POSTGRES_ROLE_PASSWORDS},
+            },
+            "volumes": [
+                {"type": "volume", "source": "app-db", "target": "/var/lib/postgresql/data"},
+                {"type": "bind", "source": "s", "target": vlu.ENROLL_SCRIPT_DEST},
+                {"type": "bind", "source": "q", "target": vlu.ENROLL_SQL_DEST},
+            ],
+        },
+        "migrate": {
+            "environment": {"ML_DATABASE_URL": dsn("ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD")}
+        },
+        "management": {
+            "environment": {
+                "ML_DATABASE_URL": runtime_dsn,
+                "APP_IDENTITY_DATABASE_URL": dsn(
+                    "ml_identity_management", "ML_IDENTITY_MANAGEMENT_PASSWORD"
+                ),
+            }
+        },
+        "relay": {"environment": {"ML_DATABASE_URL": runtime_dsn}},
+        "supervisor": {"environment": {"ML_DATABASE_URL": runtime_dsn}},
+        "control": {
+            "environment": {
+                "ML_DATABASE_URL": runtime_dsn,
+                "ML_LOCAL_SERVING_IDENTITY_DATABASE_URL": dsn(
+                    "ml_identity_serving", "ML_IDENTITY_SERVING_PASSWORD"
+                ),
+            }
+        },
+        "gateway": {
+            "environment": {
+                "ML_DATABASE_URL": runtime_dsn,
+                "APP_IDENTITY_DATABASE_URL": dsn(
+                    "ml_identity_gateway", "ML_IDENTITY_GATEWAY_PASSWORD"
+                ),
+            }
+        },
+    }
+    if include_ingestion:
+        services["ingestion-worker"] = {"environment": {"ML_DATABASE_URL": runtime_dsn}}
+    if include_dataset_build:
+        services["dataset-build-worker"] = {
+            "environment": {
+                "ML_DATABASE_URL": runtime_dsn,
+                "APP_IDENTITY_DATABASE_URL": dsn(
+                    "ml_identity_builder", "ML_IDENTITY_BUILDER_PASSWORD"
+                ),
+            }
+        }
+    return {"services": services, "volumes": {"app-db": {"name": "ml-ref_app-db"}}}
+
+
+def test_f08_reference_compose_db_bindings_all_enabled_services_and_drift_detection() -> None:
+    env = _complete_compose_env()
+
+    # 1. Standard Reference configuration succeeds without optional workers enabled
+    base = _reference_rendered_compose(env)
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=base, dotenv=env, hybrid_role_dir=None
+    ) == (None, None)
+
+    # 2. Optional ingestion-worker and dataset-build-worker succeed when enabled
+    full = _reference_rendered_compose(env, include_ingestion=True, include_dataset_build=True)
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=full, dotenv=env, hybrid_role_dir=None
+    ) == (None, None)
+
+    # 3. Gateway Identity DSN drift rejected (host/query redirect and password drift)
+    gw_drift = _reference_rendered_compose(env)
+    gw_drift["services"]["gateway"]["environment"]["APP_IDENTITY_DATABASE_URL"] = (
+        f"postgresql+psycopg://ml_identity_gateway:{env['ML_IDENTITY_GATEWAY_PASSWORD']}"
+        "@postgres:5432/ml?host=evil.invalid"
+    )
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=gw_drift, dotenv=env, hybrid_role_dir=None
+    ) == ("TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT")
+
+    gw_pw = _reference_rendered_compose(env)
+    gw_pw["services"]["gateway"]["environment"]["APP_IDENTITY_DATABASE_URL"] = (
+        "postgresql+psycopg://ml_identity_gateway:wrong-pass@postgres:5432/ml"
+    )
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=gw_pw, dotenv=env, hybrid_role_dir=None
+    ) == ("CREDENTIAL_MISMATCH", "COMPOSE_DB_PASSWORD_DRIFT")
+
+    # 4. Control serving Identity DSN drift rejected
+    ctrl_drift = _reference_rendered_compose(env)
+    ctrl_drift["services"]["control"]["environment"]["ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"] = (
+        f"postgresql+psycopg://ml_identity_gateway:{env['ML_IDENTITY_SERVING_PASSWORD']}"
+        "@postgres:5432/ml"
+    )
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=ctrl_drift, dotenv=env, hybrid_role_dir=None
+    ) == ("TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT")
+
+    # 5. Runtime service DB host or role drift rejected (relay, supervisor, optional workers)
+    for svc_name in ("relay", "supervisor", "ingestion-worker", "dataset-build-worker"):
+        drifted = _reference_rendered_compose(
+            env, include_ingestion=True, include_dataset_build=True
+        )
+        drifted["services"][svc_name]["environment"]["ML_DATABASE_URL"] = (
+            f"postgresql+psycopg://ml_db_migrator:{env['ML_DB_RUNTIME_PASSWORD']}@postgres:5432/ml"
+        )
+        assert vlu._verify_compose_db_bindings(
+            profile="compose", rendered=drifted, dotenv=env, hybrid_role_dir=None
+        ) == ("TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT")
+
+        ext_host = _reference_rendered_compose(
+            env, include_ingestion=True, include_dataset_build=True
+        )
+        ext_host["services"][svc_name]["environment"]["ML_DATABASE_URL"] = (
+            f"postgresql+psycopg://ml_db_runtime:{env['ML_DB_RUNTIME_PASSWORD']}"
+            "@external-pg.invalid:5432/ml"
+        )
+        assert vlu._verify_compose_db_bindings(
+            profile="compose", rendered=ext_host, dotenv=env, hybrid_role_dir=None
+        ) == ("TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT")
+
+    # 6. Optional dataset-build-worker builder Identity DSN drift rejected when enabled
+    bld_drift = _reference_rendered_compose(env, include_dataset_build=True)
+    bld_drift["services"]["dataset-build-worker"]["environment"]["APP_IDENTITY_DATABASE_URL"] = (
+        f"postgresql+psycopg://ml_identity_management:{env['ML_IDENTITY_BUILDER_PASSWORD']}"
+        "@postgres:5432/ml"
+    )
+    assert vlu._verify_compose_db_bindings(
+        profile="compose", rendered=bld_drift, dotenv=env, hybrid_role_dir=None
+    ) == ("TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT")
+
+
+# ---------------------------------------------------------------------------
+# F09 — Effective PostgreSQL Data Directory Consistency
+# ---------------------------------------------------------------------------
+
+
+def _container_inspect_json(
+    env: dict[str, str],
+    *,
+    project: str = "ml-test",
+    volume: str = "ml-test_app-db",
+    pgdata: str | None = "/var/lib/postgresql/data",
+    running: bool = True,
+) -> str:
+    ctr_env = [
+        "POSTGRES_DB=ml",
+        "POSTGRES_USER=ml",
+        f"POSTGRES_PASSWORD={env['ML_DB_PASSWORD']}",
+        *(f"{k}={env[k]}" for k in POSTGRES_ROLE_PASSWORDS),
+    ]
+    if pgdata is not None:
+        ctr_env.append(f"PGDATA={pgdata}")
+    return json.dumps(
+        [
+            {
+                "Config": {
+                    "Labels": {
+                        "com.docker.compose.project": project,
+                        "com.docker.compose.service": "postgres",
+                    },
+                    "Env": ctr_env,
+                },
+                "Mounts": [
+                    {
+                        "Type": "volume",
+                        "Name": volume,
+                        "Destination": "/var/lib/postgresql/data",
+                    },
+                    {"Type": "bind", "Destination": vlu.ENROLL_SCRIPT_DEST},
+                    {"Type": "bind", "Destination": vlu.ENROLL_SQL_DEST},
+                ],
+                "State": {"Running": running},
+            }
+        ]
+    )
+
+
+def test_f09_pgdata_matching_paths_mismatched_subdirs_and_unavailable_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    env = _complete_compose_env()
+    vol_insp = vlu.CommandResult(
+        0,
+        json.dumps(
+            [{"Name": "ml-test_app-db", "Labels": {"com.docker.compose.project": "ml-test"}}]
+        ),
+        "",
+    )
+
+    # 1. Matching stock default PGDATA (/var/lib/postgresql/data) -> target OK
+    monkeypatch.setattr(
+        vlu,
+        "_run_subprocess",
+        _local_docker_ok_handler(
+            vol_ls=vlu.CommandResult(0, "ml-test_app-db\n", ""),
+            vol_inspect=vol_insp,
+            ps_res=vlu.CommandResult(0, "cid1\n", ""),
+            ctr_inspect=vlu.CommandResult(0, _container_inspect_json(env), ""),
+        ),
+    )
+    ok_default = vlu.inspect_docker_target(
+        project_name="ml-test",
+        expected_volume="ml-test_app-db",
+        dotenv=env,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data",
+    )
+    assert ok_default.status is None
+    assert ok_default.container_pgdata == "/var/lib/postgresql/data"
+
+    # 2. Matching subdirectory inside named volume (with trailing slash normalization) -> OK
+    monkeypatch.setattr(
+        vlu,
+        "_run_subprocess",
+        _local_docker_ok_handler(
+            vol_ls=vlu.CommandResult(0, "ml-test_app-db\n", ""),
+            vol_inspect=vol_insp,
+            ps_res=vlu.CommandResult(0, "cid1\n", ""),
+            ctr_inspect=vlu.CommandResult(
+                0, _container_inspect_json(env, pgdata="/var/lib/postgresql/data/pgdata/"), ""
+            ),
+        ),
+    )
+    ok_sub = vlu.inspect_docker_target(
+        project_name="ml-test",
+        expected_volume="ml-test_app-db",
+        dotenv=env,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data/pgdata",
+    )
+    assert ok_sub.status is None
+    assert ok_sub.container_pgdata == "/var/lib/postgresql/data/pgdata"
+
+    # 3. Mismatched subdirectory between Compose and running container -> TARGET_MISMATCH
+    mismatch_sub = vlu.inspect_docker_target(
+        project_name="ml-test",
+        expected_volume="ml-test_app-db",
+        dotenv=env,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data",
+    )
+    assert mismatch_sub.status == "TARGET_MISMATCH"
+    assert mismatch_sub.reason == "PGDATA_MISMATCH"
+
+    # 4. Missing container PGDATA -> UNVERIFIED (unavailable directory evidence)
+    monkeypatch.setattr(
+        vlu,
+        "_run_subprocess",
+        _local_docker_ok_handler(
+            vol_ls=vlu.CommandResult(0, "ml-test_app-db\n", ""),
+            vol_inspect=vol_insp,
+            ps_res=vlu.CommandResult(0, "cid1\n", ""),
+            ctr_inspect=vlu.CommandResult(0, _container_inspect_json(env, pgdata=None), ""),
+        ),
+    )
+    missing_ctr_pgdata = vlu.inspect_docker_target(
+        project_name="ml-test",
+        expected_volume="ml-test_app-db",
+        dotenv=env,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data",
+    )
+    assert missing_ctr_pgdata.status == "UNVERIFIED"
+    assert missing_ctr_pgdata.reason == "CONTAINER_PGDATA_UNAVAILABLE"
+
+    # 5. Live PostgreSQL SHOW data_directory mismatch -> TARGET_MISMATCH
+    known_revs = frozenset({"0011_training_liveness", "0012_identity"})
+
+    def mismatched_dd_q(_cid: str, *, role: str, password: str, sql: str, timeout: float):
+        if "current_database()" in sql:
+            return vlu.CommandResult(0, "ml|ml\n", "")
+        if sql == "SHOW data_directory;":
+            return vlu.CommandResult(0, "/var/lib/postgresql/data/other-subdir\n", "")
+        raise AssertionError(sql)
+
+    res_dd_mismatch = vlu.inspect_postgres(
+        container_id="cid1",
+        dotenv=env,
+        alembic_head="0012_identity",
+        known_revisions=known_revs,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data",
+        query_fn=mismatched_dd_q,
+    )
+    assert res_dd_mismatch["status"] == "TARGET_MISMATCH"
+    assert res_dd_mismatch["reason"] == "DATA_DIRECTORY_MISMATCH"
+    assert res_dd_mismatch["actual_data_directory"] == "/var/lib/postgresql/data/other-subdir"
+
+    # 6. Live PostgreSQL SHOW data_directory timeout/unavailable -> UNVERIFIED
+    def unavailable_dd_q(_cid: str, *, role: str, password: str, sql: str, timeout: float):
+        if "current_database()" in sql:
+            return vlu.CommandResult(0, "ml|ml\n", "")
+        if sql == "SHOW data_directory;":
+            return vlu.CommandResult(124, "", "", timed_out=True)
+        raise AssertionError(sql)
+
+    res_dd_unavail = vlu.inspect_postgres(
+        container_id="cid1",
+        dotenv=env,
+        alembic_head="0012_identity",
+        known_revisions=known_revs,
+        timeout=10.0,
+        expected_pgdata="/var/lib/postgresql/data",
+        query_fn=unavailable_dd_q,
+    )
+    assert res_dd_unavail["status"] == "UNVERIFIED"
+    assert res_dd_unavail["reason"] == "DATA_DIRECTORY_UNAVAILABLE"
+
+    # 7. Explicit empty Compose PGDATA="" rejected fail-closed
+    rendered = _reference_rendered_compose(env)
+    rendered["services"]["postgres"]["environment"]["PGDATA"] = ""
+    monkeypatch.setattr(
+        vlu, "_run_subprocess", lambda *a, **kw: vlu.CommandResult(0, json.dumps(rendered), "")
+    )
+    empty_pgdata = vlu.inspect_compose(
+        profile="compose",
+        project_dir=tmp_path,
+        project_name="ml-ref",
+        env_files=(tmp_path / ".env.ml",),
+        compose_files=(tmp_path / "compose.ml.yaml",),
+        compose_profiles=(),
+        dotenv=env,
+        explicit_volume_name=None,
+        hybrid_role_dir=None,
+        timeout=10.0,
+    )
+    assert not empty_pgdata.ok
+    assert empty_pgdata.status == "TARGET_MISMATCH"
+    assert empty_pgdata.reason == "UNSUPPORTED_PGDATA_PATH"

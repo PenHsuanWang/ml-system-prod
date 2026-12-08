@@ -88,6 +88,8 @@ ALLOWED_ERROR_CATEGORIES = frozenset(
     {
         "DOCKER_UNAVAILABLE",
         "UNSUPPORTED_REMOTE_DOCKER_TARGET",
+        "CONFLICTING_DOCKER_ENDPOINT_SELECTORS",
+        "DOCKER_ENDPOINT_UNVERIFIED",
         "IMAGE_UNAVAILABLE",
         "PREFLIGHT_CONFLICT",
         "POSTGRES_NOT_READY",
@@ -898,8 +900,8 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
         endpoint_ok, _ctx, endpoint_reason = vlu.verify_local_docker_endpoint(15.0)
         if not endpoint_ok:
             cat = (
-                "UNSUPPORTED_REMOTE_DOCKER_TARGET"
-                if endpoint_reason == "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+                endpoint_reason
+                if endpoint_reason in ALLOWED_ERROR_CATEGORIES
                 else "DOCKER_UNAVAILABLE"
             )
             raise UpgradeQualificationError("preflight", cat)
@@ -1003,7 +1005,10 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             _require(
                 code_post_fresh == 0
                 and post_fresh["status"] == "READY"
-                and post_fresh["auth_mechanism"] == "scram-sha-256",
+                and post_fresh["auth_mechanism"] == "scram-sha-256"
+                and post_fresh["data_directory"]["consistent"] is True
+                and post_fresh["data_directory"]["actual_data_directory"]
+                == vlu.DATA_MOUNT_DESTINATION,
                 "fresh_install",
                 "fresh_ready",
             )
@@ -1013,6 +1018,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "preflight_after_init": pre_fresh_mig["status"],
                 "preflight_after_migrate": post_fresh["status"],
                 "auth_mechanism": post_fresh["auth_mechanism"],
+                "data_directory": post_fresh["data_directory"],
                 "migration_revision": post_fresh["migration"]["current_revision"],
                 "checked_catalog_privileges": post_fresh["privileges"]["checked_catalog_items"],
                 "roles_ok": len([v for v in post_fresh["roles"].values() if v == "OK"]),
@@ -1441,6 +1447,9 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             _require(
                 code_post_upgrade == 0
                 and post_upgrade["status"] == "READY"
+                and post_upgrade["data_directory"]["consistent"] is True
+                and post_upgrade["data_directory"]["actual_data_directory"]
+                == vlu.DATA_MOUNT_DESTINATION
                 and post_upgrade["migration"]["current_revision"] == TARGET_HEAD
                 and post_upgrade["ownership"]["bootstrap_owned_count"] == 0
                 and post_upgrade["ownership"]["missing_objects"] == []

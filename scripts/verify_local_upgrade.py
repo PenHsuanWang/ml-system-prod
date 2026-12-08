@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -207,31 +209,26 @@ def load_alembic_graph(project_dir: Path) -> tuple[str, frozenset[str]]:
     return heads[0], revisions
 
 
+_DOCKER_CONTEXT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
 def _is_local_docker_endpoint(endpoint: str) -> bool:
-    normalized = endpoint.strip().lower()
-    return normalized.startswith(("unix://", "npipe://"))
+    normalized = endpoint.strip()
+    if not normalized or any(c.isspace() or ord(c) < 32 for c in normalized):
+        return False
+    lower = normalized.lower()
+    if lower.startswith("unix://"):
+        return len(normalized) > len("unix://") and normalized[len("unix://") :].startswith("/")
+    if lower.startswith("npipe://"):
+        return len(normalized) > len("npipe://")
+    return False
 
 
-def verify_local_docker_endpoint(timeout: float) -> tuple[bool, str | None, str | None]:
-    """Verify the active Docker endpoint is local and reachable without switching contexts."""
-    docker_host = os.environ.get("DOCKER_HOST", "").strip()
-    if docker_host:
-        if not _is_local_docker_endpoint(docker_host):
-            return False, None, "UNSUPPORTED_REMOTE_DOCKER_TARGET"
-        ver = _run_subprocess(
-            ["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout
-        )
-        if ver.timed_out or ver.returncode != 0:
-            return False, None, "DOCKER_UNAVAILABLE"
-        return True, "env:DOCKER_HOST", None
-
-    ctx_res = _run_subprocess(["docker", "context", "show"], timeout=timeout)
-    if ctx_res.timed_out or ctx_res.returncode != 0:
-        return False, None, "DOCKER_UNAVAILABLE"
-    context_name = ctx_res.stdout.strip()
-    if not context_name:
+def _verify_docker_context_endpoint(
+    context_name: str, timeout: float
+) -> tuple[bool, str | None, str | None]:
+    if not _DOCKER_CONTEXT_NAME_RE.fullmatch(context_name):
         return False, None, "DOCKER_ENDPOINT_UNVERIFIED"
-
     ep_res = _run_subprocess(
         ["docker", "context", "inspect", context_name, "--format", "{{.Endpoints.docker.Host}}"],
         timeout=timeout,
@@ -239,22 +236,72 @@ def verify_local_docker_endpoint(timeout: float) -> tuple[bool, str | None, str 
     if ep_res.timed_out or ep_res.returncode != 0:
         return False, context_name, "DOCKER_ENDPOINT_UNVERIFIED"
     endpoint = ep_res.stdout.strip()
-    if not endpoint or not _is_local_docker_endpoint(endpoint):
+    if not endpoint:
+        return False, context_name, "DOCKER_ENDPOINT_UNVERIFIED"
+    if not _is_local_docker_endpoint(endpoint):
         return False, context_name, "UNSUPPORTED_REMOTE_DOCKER_TARGET"
-
     ver = _run_subprocess(["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout)
     if ver.timed_out or ver.returncode != 0:
         return False, context_name, "DOCKER_UNAVAILABLE"
     return True, context_name, None
 
 
+def verify_local_docker_endpoint(timeout: float) -> tuple[bool, str | None, str | None]:
+    """Verify the effective Docker target is local and unambiguous without switching contexts."""
+    raw_host = os.environ.get("DOCKER_HOST")
+    raw_context = os.environ.get("DOCKER_CONTEXT")
+    host_set = raw_host is not None and raw_host != ""
+    context_set = raw_context is not None and raw_context != ""
+
+    if host_set and context_set:
+        return False, None, "CONFLICTING_DOCKER_ENDPOINT_SELECTORS"
+
+    if host_set:
+        assert raw_host is not None
+        docker_host = raw_host.strip()
+        if not docker_host:
+            return False, None, "DOCKER_ENDPOINT_UNVERIFIED"
+        if not _is_local_docker_endpoint(docker_host):
+            return False, None, "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+        ver = _run_subprocess(
+            ["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout
+        )
+        if ver.timed_out or ver.returncode != 0:
+            return False, "env:DOCKER_HOST", "DOCKER_UNAVAILABLE"
+        return True, "env:DOCKER_HOST", None
+
+    if context_set:
+        assert raw_context is not None
+        return _verify_docker_context_endpoint(raw_context.strip(), timeout)
+
+    ctx_res = _run_subprocess(["docker", "context", "show"], timeout=timeout)
+    if ctx_res.timed_out or ctx_res.returncode != 0:
+        return False, None, "DOCKER_UNAVAILABLE"
+    context_name = ctx_res.stdout.strip()
+    if not context_name:
+        return False, None, "DOCKER_ENDPOINT_UNVERIFIED"
+    return _verify_docker_context_endpoint(context_name, timeout)
+
+
+def _normalize_pgdata(raw: str | None, *, default_if_absent: bool = False) -> str | None:
+    if raw is None:
+        return DATA_MOUNT_DESTINATION if default_if_absent else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    if any(c.isspace() or ord(c) < 32 for c in raw):
+        return None
+    if not raw.startswith("/") or raw.startswith("//"):
+        return None
+    if ".." in PurePosixPath(raw).parts:
+        return None
+    normalized = posixpath.normpath(raw)
+    if normalized == DATA_MOUNT_DESTINATION or normalized.startswith(DATA_MOUNT_DESTINATION + "/"):
+        return normalized
+    return None
+
+
 def _is_supported_pgdata(pgdata: str | None) -> bool:
-    if not pgdata:
-        return True
-    if "\x00" in pgdata or ".." in Path(pgdata).parts:
-        return False
-    cleaned = pgdata.rstrip("/")
-    return cleaned == DATA_MOUNT_DESTINATION or cleaned.startswith(DATA_MOUNT_DESTINATION + "/")
+    return _normalize_pgdata(pgdata, default_if_absent=True) is not None
 
 
 def _check_local_dsn(dsn: str, expected_user: str, expected_password: str | None) -> str | None:
@@ -484,6 +531,7 @@ class ComposeInspection:
     compose_env_matches_dotenv: bool
     enrollment_mounts_declared: bool
     db_bindings_verified: bool
+    expected_pgdata: str | None = DATA_MOUNT_DESTINATION
 
 
 def inspect_compose(
@@ -565,7 +613,9 @@ def inspect_compose(
             False,
             False,
         )
-    if not _is_supported_pgdata(pg_env.get("PGDATA")):
+    raw_compose_pgdata = pg_env.get("PGDATA") if "PGDATA" in pg_env else None
+    expected_pgdata = _normalize_pgdata(raw_compose_pgdata, default_if_absent=True)
+    if expected_pgdata is None:
         return ComposeInspection(
             False,
             "TARGET_MISMATCH",
@@ -575,6 +625,7 @@ def inspect_compose(
             False,
             False,
             False,
+            None,
         )
 
     env_matches = pg_env.get("POSTGRES_PASSWORD") == dotenv.get(BOOTSTRAP_PASSWORD_KEY) and all(
@@ -663,6 +714,7 @@ def inspect_compose(
         compose_env_matches_dotenv=env_matches,
         enrollment_mounts_declared=enrollment_mounts,
         db_bindings_verified=True,
+        expected_pgdata=expected_pgdata,
     )
 
 
@@ -675,29 +727,29 @@ def _verify_compose_db_bindings(
 ) -> tuple[str | None, str | None]:
     services = rendered.get("services") or {}
     if profile == "compose":
-        expected_env_dsns = (
-            ("migrate", "ML_DATABASE_URL", "ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD"),
-            ("management", "ML_DATABASE_URL", "ml_db_runtime", "ML_DB_RUNTIME_PASSWORD"),
-            (
-                "management",
-                "APP_IDENTITY_DATABASE_URL",
-                "ml_identity_management",
-                "ML_IDENTITY_MANAGEMENT_PASSWORD",
-            ),
-        )
-        for svc_name, env_key, exp_user, pw_key in expected_env_dsns:
+        for svc_name in ROLES:
             svc = services.get(svc_name)
             if not isinstance(svc, dict):
                 continue
             svc_env = svc.get("environment") or {}
-            dsn = svc_env.get(env_key)
-            if not isinstance(dsn, str):
-                return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
-            issue = _check_local_dsn(dsn, exp_user, dotenv.get(pw_key))
-            if issue is not None:
-                if issue == "password_mismatch":
-                    return "CREDENTIAL_MISMATCH", "COMPOSE_DB_PASSWORD_DRIFT"
-                return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
+            checks: list[tuple[str, str, str]] = []
+            if "ML_DATABASE_URL" in REQUIRED.get(svc_name, ()):
+                if svc_name == "migrate":
+                    checks.append(("ML_DATABASE_URL", "ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD"))
+                else:
+                    checks.append(("ML_DATABASE_URL", "ml_db_runtime", "ML_DB_RUNTIME_PASSWORD"))
+            scoped = HYBRID_ROLE_EXPECTED_LOGIN.get(svc_name)
+            if scoped is not None and scoped[0] != "ML_DATABASE_URL":
+                checks.append(scoped)
+            for env_key, exp_user, pw_key in checks:
+                dsn = svc_env.get(env_key)
+                if not isinstance(dsn, str):
+                    return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
+                issue = _check_local_dsn(dsn, exp_user, dotenv.get(pw_key))
+                if issue is not None:
+                    if issue == "password_mismatch":
+                        return "CREDENTIAL_MISMATCH", "COMPOSE_DB_PASSWORD_DRIFT"
+                    return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
         return None, None
 
     # Hybrid profile: verify secrets map directly to inspected ML_DEPLOYMENT_CONFIG_DIR/<role>.json
@@ -748,6 +800,7 @@ class DockerTargetInspection:
     container_missing_env_keys: tuple[str, ...]
     container_mismatched_env_keys: tuple[str, ...]
     enrollment_mounts_present: bool | None
+    container_pgdata: str | None = None
 
 
 def _inspect_named_volume(
@@ -808,25 +861,30 @@ def inspect_docker_target(
     expected_volume: str,
     dotenv: Mapping[str, str],
     timeout: float,
+    expected_pgdata: str = DATA_MOUNT_DESTINATION,
+    verified_docker_context: str | None = None,
 ) -> DockerTargetInspection:
     """Verify local Docker endpoint, Compose project/service container, data mount, and volume."""
-    endpoint_ok, docker_context, endpoint_reason = verify_local_docker_endpoint(timeout)
-    if not endpoint_ok:
-        return DockerTargetInspection(
-            docker_context,
-            False,
-            "UNVERIFIED",
-            endpoint_reason or "DOCKER_UNAVAILABLE",
-            "UNKNOWN",
-            None,
-            None,
-            False,
-            None,
-            None,
-            (),
-            (),
-            None,
-        )
+    if verified_docker_context is not None:
+        docker_context: str | None = verified_docker_context
+    else:
+        endpoint_ok, docker_context, endpoint_reason = verify_local_docker_endpoint(timeout)
+        if not endpoint_ok:
+            return DockerTargetInspection(
+                docker_context,
+                False,
+                "UNVERIFIED",
+                endpoint_reason or "DOCKER_UNAVAILABLE",
+                "UNKNOWN",
+                None,
+                None,
+                False,
+                None,
+                None,
+                (),
+                (),
+                None,
+            )
 
     volume_state, vol_fail_status, vol_fail_reason = _inspect_named_volume(
         expected_volume=expected_volume, project_name=project_name, timeout=timeout
@@ -1062,7 +1120,25 @@ def inspect_docker_target(
             k, v = item.split("=", 1)
             container_env[k] = v
 
-    if not _is_supported_pgdata(container_env.get("PGDATA")):
+    if "PGDATA" not in container_env:
+        return DockerTargetInspection(
+            docker_context,
+            False,
+            "UNVERIFIED",
+            "CONTAINER_PGDATA_UNAVAILABLE",
+            volume_state,
+            True,
+            container_id,
+            bool((info.get("State") or {}).get("Running")),
+            actual_volume,
+            None,
+            (),
+            (),
+            enrollment_mounts,
+            None,
+        )
+    container_pgdata = _normalize_pgdata(container_env.get("PGDATA"), default_if_absent=False)
+    if container_pgdata is None:
         return DockerTargetInspection(
             docker_context,
             False,
@@ -1071,12 +1147,30 @@ def inspect_docker_target(
             volume_state,
             True,
             container_id,
-            False,
+            bool((info.get("State") or {}).get("Running")),
             actual_volume,
             None,
             (),
             (),
             enrollment_mounts,
+            None,
+        )
+    if container_pgdata != expected_pgdata:
+        return DockerTargetInspection(
+            docker_context,
+            False,
+            "TARGET_MISMATCH",
+            "PGDATA_MISMATCH",
+            volume_state,
+            True,
+            container_id,
+            bool((info.get("State") or {}).get("Running")),
+            actual_volume,
+            None,
+            (),
+            (),
+            enrollment_mounts,
+            container_pgdata,
         )
 
     missing_env: list[str] = []
@@ -1109,6 +1203,7 @@ def inspect_docker_target(
             tuple(missing_env),
             tuple(mismatched_env),
             enrollment_mounts,
+            container_pgdata,
         )
 
     return DockerTargetInspection(
@@ -1125,6 +1220,7 @@ def inspect_docker_target(
         tuple(missing_env),
         tuple(mismatched_env),
         enrollment_mounts,
+        container_pgdata,
     )
 
 
@@ -1208,6 +1304,7 @@ def inspect_postgres(
     alembic_head: str,
     known_revisions: frozenset[str],
     timeout: float,
+    expected_pgdata: str = DATA_MOUNT_DESTINATION,
     query_fn: Callable[..., CommandResult] = _psql_tcp_query,
 ) -> dict[str, Any]:
     """Run read-only SCRAM TCP bootstrap, 7-role, ownership, migration, and grant checks."""
@@ -1267,6 +1364,78 @@ def inspect_postgres(
             "privileges": {},
         }
 
+    # 1b. Verify live PostgreSQL data_directory matches Compose & container PGDATA inside volume
+    dd_res = query_fn(
+        container_id,
+        role=BOOTSTRAP_USER,
+        password=bootstrap_pw,
+        sql="SHOW data_directory;",
+        timeout=timeout,
+    )
+    if dd_res.returncode != 0 or dd_res.timed_out:
+        return {
+            "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": None,
+            "status": "UNVERIFIED",
+            "reason": "DATA_DIRECTORY_UNAVAILABLE",
+            "roles": {},
+            "ownership": {},
+            "migration": {},
+            "privileges": {},
+        }
+    dd_lines = [line.strip() for line in dd_res.stdout.splitlines() if line.strip()]
+    if len(dd_lines) != 1:
+        return {
+            "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": None,
+            "status": "UNVERIFIED",
+            "reason": "DATA_DIRECTORY_UNAVAILABLE",
+            "roles": {},
+            "ownership": {},
+            "migration": {},
+            "privileges": {},
+        }
+    raw_actual_dd = dd_lines[0]
+    actual_data_directory = _normalize_pgdata(raw_actual_dd, default_if_absent=False)
+    if actual_data_directory is None:
+        if raw_actual_dd.startswith("/"):
+            return {
+                "bootstrap_authentication": "PASS",
+                "auth_mechanism": "scram-sha-256",
+                "actual_data_directory": raw_actual_dd,
+                "status": "TARGET_MISMATCH",
+                "reason": "DATA_DIRECTORY_MISMATCH",
+                "roles": {},
+                "ownership": {},
+                "migration": {},
+                "privileges": {},
+            }
+        return {
+            "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": None,
+            "status": "UNVERIFIED",
+            "reason": "DATA_DIRECTORY_UNAVAILABLE",
+            "roles": {},
+            "ownership": {},
+            "migration": {},
+            "privileges": {},
+        }
+    if actual_data_directory != expected_pgdata:
+        return {
+            "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": actual_data_directory,
+            "status": "TARGET_MISMATCH",
+            "reason": "DATA_DIRECTORY_MISMATCH",
+            "roles": {},
+            "ownership": {},
+            "migration": {},
+            "privileges": {},
+        }
+
     # 2. Inventory seven fixed roles & safety attributes (never reading rolpassword / pg_authid)
     role_list_sql = ",".join(f"'{name}'" for name in LOCAL_ROLE_NAMES)
     roles_res = query_fn(
@@ -1286,6 +1455,7 @@ def inspect_postgres(
         return {
             "bootstrap_authentication": "PASS",
             "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": actual_data_directory,
             "status": "UNVERIFIED",
             "reason": "ROLE_CATALOG_QUERY_FAILED",
             "roles": {},
@@ -1386,6 +1556,7 @@ def inspect_postgres(
         return {
             "bootstrap_authentication": "PASS",
             "auth_mechanism": "scram-sha-256",
+            "actual_data_directory": actual_data_directory,
             "status": "UNVERIFIED",
             "reason": "OWNERSHIP_QUERY_FAILED",
             "roles": role_statuses,
@@ -1529,6 +1700,7 @@ def inspect_postgres(
     return {
         "bootstrap_authentication": "PASS",
         "auth_mechanism": "UNVERIFIED" if auth_method_unverified_roles else "scram-sha-256",
+        "actual_data_directory": actual_data_directory,
         "status": status,
         "reason": reason,
         "roles": role_statuses,
@@ -1995,7 +2167,13 @@ def _next_action_for(status: str, reason: str) -> str:
         "TARGET_MISMATCH": "STOP_AND_VERIFY_COMPOSE_PROJECT_AND_VOLUME",
         "UNVERIFIED": (
             "VERIFY_LOCAL_DOCKER_ENDPOINT_AND_SCRAM_AUTH"
-            if reason in {"UNSUPPORTED_REMOTE_DOCKER_TARGET", "AUTH_METHOD_NOT_SCRAM"}
+            if reason
+            in {
+                "UNSUPPORTED_REMOTE_DOCKER_TARGET",
+                "CONFLICTING_DOCKER_ENDPOINT_SELECTORS",
+                "DOCKER_ENDPOINT_UNVERIFIED",
+                "AUTH_METHOD_NOT_SCRAM",
+            }
             else "START_VERIFIED_POSTGRES_ONLY_AND_REVERIFY"
         ),
     }.get(status, "STOP_AND_INVESTIGATE")
@@ -2092,9 +2270,16 @@ def run_preflight(
     if cfg.status == "TARGET_MISMATCH":
         return _finalize(report, "TARGET_MISMATCH", cfg.reason or "TARGET_MISMATCH")
 
-    # Always derive Compose data volume & DB bindings when configuration is valid.
+    # Always verify local Docker endpoint before running Compose or Docker inspection.
     expected_volume = explicit_volume_name
+    expected_pgdata = DATA_MOUNT_DESTINATION
+    verified_docker_context: str | None = None
     if cfg.ok:
+        ep_ok, ep_ctx, ep_reason = verify_local_docker_endpoint(timeout)
+        report["docker_context"] = ep_ctx
+        if not ep_ok:
+            return _finalize(report, "UNVERIFIED", ep_reason or "DOCKER_UNAVAILABLE")
+        verified_docker_context = ep_ctx
         compose_info = inspect_compose(
             profile=profile,
             project_dir=project_dir,
@@ -2114,6 +2299,7 @@ def run_preflight(
                 compose_info.reason or "COMPOSE_CHECK_FAILED",
             )
         expected_volume = compose_info.expected_volume
+        expected_pgdata = compose_info.expected_pgdata or DATA_MOUNT_DESTINATION
         report["expected_volume"] = expected_volume
         if not compose_info.compose_env_matches_dotenv:
             return _finalize(report, "TARGET_MISMATCH", "COMPOSE_ENV_DRIFT_FROM_DOTENV")
@@ -2130,12 +2316,21 @@ def run_preflight(
         expected_volume=expected_volume,
         dotenv=cfg.env_values,
         timeout=timeout,
+        expected_pgdata=expected_pgdata,
+        verified_docker_context=verified_docker_context,
     )
     report["docker_context"] = target.docker_context
     report["target_verified"] = target.target_verified
     report["volume_state"] = target.volume_state
     report["existing_volume"] = target.existing_volume
     report["actual_volume"] = target.actual_volume
+    report["data_directory"] = {
+        "mount_destination": DATA_MOUNT_DESTINATION,
+        "compose_pgdata": expected_pgdata,
+        "container_pgdata": target.container_pgdata,
+        "actual_data_directory": None,
+        "consistent": False,
+    }
     report["container"] = {
         "present": target.container_id is not None,
         "running": target.container_running,
@@ -2164,10 +2359,16 @@ def run_preflight(
         alembic_head=alembic_head,
         known_revisions=known_revisions,
         timeout=timeout,
+        expected_pgdata=expected_pgdata,
         query_fn=query_fn,
     )
     report["bootstrap_authentication"] = pg["bootstrap_authentication"]
     report["auth_mechanism"] = pg.get("auth_mechanism", "UNVERIFIED")
+    actual_dd = pg.get("actual_data_directory")
+    report["data_directory"]["actual_data_directory"] = actual_dd
+    report["data_directory"]["consistent"] = (
+        target.container_pgdata == expected_pgdata and actual_dd == expected_pgdata
+    )
     report["roles"] = pg["roles"]
     report["ownership"] = pg["ownership"]
     report["migration"] = pg["migration"]
@@ -2175,7 +2376,12 @@ def run_preflight(
 
     pg_status = pg["status"]
     pg_reason = pg["reason"]
-    if pg_status in {"UNSAFE_ROLE_CONFIGURATION", "CREDENTIAL_MISMATCH", "UNVERIFIED"}:
+    if pg_status in {
+        "UNSAFE_ROLE_CONFIGURATION",
+        "CREDENTIAL_MISMATCH",
+        "UNVERIFIED",
+        "TARGET_MISMATCH",
+    }:
         return _finalize(report, pg_status, pg_reason)
 
     if target.container_env_matches is False or target.enrollment_mounts_present is False:

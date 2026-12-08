@@ -100,20 +100,25 @@ python -m scripts.verify_local_upgrade \
   --compose-file compose.ml.hybrid.yaml
 ```
 
-Preflight fails closed on non-local (`tcp://`, `ssh://`) or unverifiable Docker
-endpoints without switching contexts, always derives the expected
-`/var/lib/postgresql/data` named volume and `PGDATA` from the rendered Compose
-model (treating `--volume-name` strictly as an additional assertion), and
-classifies volume existence into three states (`PRESENT`, `ABSENT_CONFIRMED`,
-`UNKNOWN`) so Docker errors can never masquerade as a fresh install.
+Preflight fails closed on non-local (`tcp://`, `ssh://`), conflicting
+(`DOCKER_HOST` + `DOCKER_CONTEXT`), or unverifiable Docker endpoints without
+switching contexts, always derives the expected `/var/lib/postgresql/data` named
+volume and effective `PGDATA` from the rendered Compose model (treating
+`--volume-name` strictly as an additional assertion), verifies that Compose
+`PGDATA`, running container `PGDATA`, and live PostgreSQL `SHOW data_directory`
+all agree within the verified named volume, and classifies volume existence into
+three states (`PRESENT`, `ABSENT_CONFIRMED`, `UNKNOWN`) so Docker errors can
+never masquerade as a fresh install.
 
 It validates dotenv and Hybrid private role JSONs (`ML_DATABASE_URL` and scoped
 `APP_IDENTITY_DATABASE_URL` / `ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`) under a
 strict local DSN contract that rejects query/fragment redirects (`?host=`,
 `?hostaddr=`, `?service=`), non-5432 ports, or external hosts, and checks
-effective Compose `migrate`/`management` bindings and Hybrid `runtime_<role>`
-secret mounts. Against the running `postgres` container, it enforces
-`PGREQUIREAUTH=scram-sha-256` over the container's non-loopback IP for
+effective Compose database/Identity bindings across all enabled Reference
+services (`migrate`, `management`, `relay`, `supervisor`, `control`, `gateway`,
+and optional `ingestion-worker` / `dataset-build-worker`) as well as Hybrid
+`runtime_<role>` secret mounts. Against the running `postgres` container, it
+enforces `PGREQUIREAUTH=scram-sha-256` over the container's non-loopback IP for
 bootstrap and all seven logins (passing passwords privately over stdin, never
 in argv/logs; `trust` authentication fails closed as `UNVERIFIED`), verifies
 role safety flags/memberships, confirms all 28 required ML and Identity objects
@@ -122,15 +127,15 @@ all 22 ML runtime tables and Identity table/column grants.
 
 | Status | Exit | Meaning & required operator action |
 | --- | ---: | --- |
-| `READY` | `0` | Local Docker target, volume, effective Compose bindings, all 7 SCRAM-verified roles, 28 head objects, ownership, and exhaustive scoped grants verified. Safe to start application services. |
+| `READY` | `0` | Local Docker target, volume, data directory, effective Compose bindings, all 7 SCRAM-verified roles, 28 head objects, ownership, and exhaustive scoped grants verified. Safe to start application services. |
 | `FRESH_INSTALL` | `0` | Zero project `postgres` containers and expected named volume positively confirmed absent (`ABSENT_CONFIRMED`). Safe for fresh Compose initialization. |
 | `UPGRADE_REQUIRED` | `10` | Missing/invalid role configuration fields or running `postgres` container lacks updated env/enrollment mounts. Update configuration or recreate only `postgres` (preserving volume), then re-run preflight. |
 | `ENROLLMENT_REQUIRED` | `11` | Verified volume and SCRAM bootstrap auth passed, but required roles are missing or migration objects remain bootstrap-owned. Follow the explicit enrollment sequence below. |
 | `MIGRATION_REQUIRED` | `12` | All 7 roles exist and authenticate over SCRAM and ownership is adopted, but Alembic head or one or more required scoped runtime grants are missing. Run the one-shot `migrate` service. |
 | `CREDENTIAL_MISMATCH` | `4` | Bootstrap or existing role SCRAM TCP authentication failed, or Hybrid private role JSON password disagrees with `.env.ml.hybrid`. **Stop** — preflight never rotates passwords automatically; reconcile credentials via operator-approved procedures before continuing. |
 | `UNSAFE_ROLE_CONFIGURATION` | `3` | Superuser/createrole/createdb/replication/bypassrls/membership violation, unexpected object owner/kind, missing required head objects, unknown Alembic revision, or overprivileged runtime role. **Stop and audit**; do not auto-repair or downgrade. |
-| `TARGET_MISMATCH` | `2` | Ambiguous/external target, strict local DSN violation (including query/fragment redirects), Hybrid secret mount mismatch, multiple `postgres` containers, non-standard `PGDATA`, or actual vs. expected/asserted data volume mismatch. **Stop** and verify project/volume identity. |
-| `UNVERIFIED` | `20` | Remote/unverifiable Docker endpoint, Docker volume inspection error (`UNKNOWN`), PostgreSQL unavailable/timeout, `trust`/non-SCRAM authentication (`AUTH_METHOD_NOT_SCRAM`), or existing volume with a stopped/absent container (never assumed fresh). Start only the verified local `postgres` service and re-run preflight. |
+| `TARGET_MISMATCH` | `2` | Ambiguous/external target, strict local DSN violation (including query/fragment redirects), Reference/Hybrid binding or secret mount mismatch, multiple `postgres` containers, `PGDATA`/`data_directory` mismatch, or actual vs. expected/asserted data volume mismatch. **Stop** and verify project/volume identity. |
+| `UNVERIFIED` | `20` | Remote/conflicting/unverifiable Docker endpoint, Docker volume inspection error (`UNKNOWN`), unavailable `PGDATA`/`data_directory` evidence, PostgreSQL unavailable/timeout, `trust`/non-SCRAM authentication (`AUTH_METHOD_NOT_SCRAM`), or existing volume with a stopped/absent container (never assumed fresh). Start only the verified local `postgres` service and re-run preflight. |
 
 ### 3. Maintenance, explicit enrollment, and migration
 

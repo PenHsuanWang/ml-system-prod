@@ -774,8 +774,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
-      "bytes": 17839,
-      "sha256": "fc36483d40ee0a0b33f6378ca59b3ff9937e044f0d07912d926476760f9de391"
+      "bytes": 18323,
+      "sha256": "bf7864da414d0c126acfa8e65ee1c90f4963a54e665a6f0a7fe5de8f066a4c2b"
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
@@ -2249,8 +2249,8 @@
     },
     {
       "path": "scripts/qualify_local_upgrade.py",
-      "bytes": 87944,
-      "sha256": "f8236e41c5a8da9858e95429eead2815554f82c1491fe931d2962712989eaf29"
+      "bytes": 88452,
+      "sha256": "69868b0dde08c839feaceeb3a44be1afa7dcd301258d35845355bb7eb4fad206"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2339,8 +2339,8 @@
     },
     {
       "path": "scripts/verify_local_upgrade.py",
-      "bytes": 80909,
-      "sha256": "bb24a8184dd5571a54d9161e1cc32a49f765909e93e9e7d5ca8ee0e8efb836e6"
+      "bytes": 88721,
+      "sha256": "d554535135e235986243e17a0bd78136d539cf119c458a2aa76f3d6771aae260"
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
@@ -4149,8 +4149,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_verify_local_upgrade.py",
-      "bytes": 24797,
-      "sha256": "75f88eb12b7e3063de7b769ae4ccb47673fc5d68ce701e334ee5a14e324435e8"
+      "bytes": 45662,
+      "sha256": "d17560cd2c40f7fc3256caa3cdbfcb7585f3dae047f26802aa260f493f59036f"
     },
     {
       "path": "tests/ml/integration/test_backend_stack.py",
