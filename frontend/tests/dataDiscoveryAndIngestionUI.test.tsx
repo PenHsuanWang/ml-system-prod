@@ -720,12 +720,12 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(findByTestId(activeDom!.container, "catalog-item-mfg_cat")).not.toBeNull();
     expect(findByTestId(activeDom!.container, "catalog-item-stale_conn_a_cat")).toBeNull();
 
-    // B2-V09: Select mfg_cat -> empty filtered page with Next Page enabled -> advance to fab_schema
+    // B2-V09: Select mfg_cat -> empty filtered page with Load More enabled -> advance to fab_schema
     await clickNode(findByTestId(activeDom!.container, "catalog-item-mfg_cat")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schemas-empty") !== null);
-    const nextSchemasBtn = findByTestId(activeDom!.container, "catalog-schemas-next-page")!;
-    expect(nextSchemasBtn.disabled).toBe(false);
-    await clickNode(nextSchemasBtn);
+    const loadMoreSchemasBtn = findByTestId(activeDom!.container, "catalog-schemas-load-more")!;
+    expect(loadMoreSchemasBtn.disabled).toBe(false);
+    await clickNode(loadMoreSchemasBtn);
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-fab_schema") !== null);
 
     // Select schema -> table -> columns (B2-V05, B2-V07)
@@ -2318,8 +2318,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-connection-wh-cold") !== null);
     expect(observedTimeouts.get("connections")).toBeLessThanOrEqual(8_000);
 
-    // 2. Select connection -> remote catalogs uses 110s attempt cap + immediate loading feedback + Cancel
-    await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-cold")!);
+    // 2. Complete single connection auto-expands -> remote catalogs uses 110s attempt cap + immediate loading feedback + Cancel
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-catalogs-loading") !== null);
     expect(observedTimeouts.get("catalogs")).toBe(110_000);
     expect(findByTestId(activeDom!.container, "catalog-catalogs-loading-elapsed")!.textContent).toContain("130s");
@@ -2467,12 +2466,9 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
         );
       });
 
+      // Complete single connection wh-slow auto-expands immediately into remote catalogs loading
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      await clickNode(findByTestId(activeDom!.container, "catalog-connection-wh-slow")!);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
+        await vi.advanceTimersByTimeAsync(100);
       });
       expect(findByTestId(activeDom!.container, "catalog-catalogs-loading")).not.toBeNull();
       expect(findByTestId(activeDom!.container, "catalog-catalogs-extended-wait")).toBeNull();
@@ -2731,18 +2727,18 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     });
     expect(requestLog.some((u) => u.includes("/wh-1/tables"))).toBe(false);
 
-    // Case 7: Pagination reset while another query is pending
+    // Case 7: Load More pagination supersedes active sequential refresh while another tier is pending
+    requestLog.length = 0;
     holdSchemas = true;
     releaseSchemasRef.current = null;
     await clickNode(findByTestId(activeDom!.container, "catalog-refresh-button")!);
     await waitForCondition(() => releaseSchemasRef.current !== null);
-    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-next-page")!);
+    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-load-more")!);
     await waitForCondition(
       () =>
         requestLog.some((u) => u.includes("/wh-1/catalogs") && u.includes("offset=50")) &&
-        findByTestId(activeDom!.container, "catalog-catalogs-first-page") !== null,
+        findByTestId(activeDom!.container, "catalog-item-cat_1_p2") !== null,
     );
-    await clickNode(findByTestId(activeDom!.container, "catalog-catalogs-first-page")!);
     holdSchemas = false;
     resolvePendingSchemas(
       jsonRes({
@@ -2753,7 +2749,13 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
         version_discovery: "unavailable",
       }),
     );
-    await waitForCondition(() => findByTestId(activeDom!.container, "catalog-item-cat_1") !== null);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    // Because Load More invalidated the Refresh sequence, resolving schemas must NOT continue to tables
+    expect(requestLog.some((u) => u.includes("/wh-1/tables"))).toBe(false);
+    expect(findByTestId(activeDom!.container, "catalog-item-cat_1")).not.toBeNull();
+    expect(findByTestId(activeDom!.container, "catalog-item-cat_1_p2")).not.toBeNull();
 
     // Case 2: Parent selection change during sequential refresh prevents stale continuation for wh-1
     requestLog.length = 0;
