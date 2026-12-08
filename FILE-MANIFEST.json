@@ -898,9 +898,14 @@
       "sha256": "edf7eed6517d2582e10acd99be16a866927895a0c309513e42ff11e7432c2318"
     },
     {
+      "path": "docs/frontend/data-discovery-experience.md",
+      "bytes": 18458,
+      "sha256": "01ff7763ada800c73c774f6a7372882ef382db02a8d88d1fa0525ff5cc2b2eea"
+    },
+    {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 17862,
-      "sha256": "41174d570b6b9f0af07852249a7f49a10ca878b1aba9c398c2464fcaecf1a057"
+      "bytes": 18539,
+      "sha256": "3246009c6f9409e6429128743fb9b974cf9ebb2a228f977216bef4fc21a55157"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -1229,8 +1234,33 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 40632,
-      "sha256": "2833b11be2ad03eab4c0c88bb4370ea02b2e7838f11ff95318f2756d8cf51630"
+      "bytes": 8053,
+      "sha256": "7da49b96a968abd7e21dd2befc82f4fa2ec8839dd98c3a5b4a30efcec3c2e15f"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/CatalogHierarchy.tsx",
+      "bytes": 33527,
+      "sha256": "2c7e794e310c7498109eff53dd0e4c8f9576fb5774c935359c6eee20ea1c5fbd"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/CatalogTableInspector.tsx",
+      "bytes": 19635,
+      "sha256": "ced8e522aecda0bea73175277838dbe7f8e440058afde45467bd163b7569ab71"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/catalogExplorer.css",
+      "bytes": 10362,
+      "sha256": "023669c13b4ee5aead8e408cb102515811568ab7837f755efde2b3f0ea8483c8"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/catalogExplorerDomain.ts",
+      "bytes": 21396,
+      "sha256": "64fdbe4964791d8a2a22bf2b109c45e1b30d9456241dd44a475b5ae58ff033df"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/useCatalogExplorer.ts",
+      "bytes": 40246,
+      "sha256": "1b07b67d29aafe83b169966d1cb7015a03f5effed368f9a14b5b3a80d3dce1c1"
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
@@ -1734,8 +1764,13 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 94259,
-      "sha256": "6d81f599db2fa0bda3100158d1a7c9ccdc11c745f2e3a90d2fd3ad33b1294551"
+      "bytes": 94271,
+      "sha256": "5576c46681b4cb3a9096ca38d04706f7e7c63df38dea3153749410a6ceb44ff3"
+    },
+    {
+      "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
+      "bytes": 52157,
+      "sha256": "f45ad5c7e2cb83640b3e988ffd20ac7b8c11c6078b4d91e28c7bc1fa5b7bbe52"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",

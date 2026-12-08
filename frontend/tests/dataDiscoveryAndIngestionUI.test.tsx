@@ -720,12 +720,12 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(findByTestId(activeDom!.container, "catalog-item-mfg_cat")).not.toBeNull();
     expect(findByTestId(activeDom!.container, "catalog-item-stale_conn_a_cat")).toBeNull();
 
-    // B2-V09: Select mfg_cat -> empty filtered page with Next Page enabled -> advance to fab_schema
+    // B2-V09: Select mfg_cat -> empty filtered page with Load More enabled -> advance to fab_schema
     await clickNode(findByTestId(activeDom!.container, "catalog-item-mfg_cat")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schemas-empty") !== null);
-    const nextSchemasBtn = findByTestId(activeDom!.container, "catalog-schemas-next-page")!;
-    expect(nextSchemasBtn.disabled).toBe(false);
-    await clickNode(nextSchemasBtn);
+    const loadMoreSchemasBtn = findByTestId(activeDom!.container, "catalog-schemas-load-more")!;
+    expect(loadMoreSchemasBtn.disabled).toBe(false);
+    await clickNode(loadMoreSchemasBtn);
     await waitForCondition(() => findByTestId(activeDom!.container, "catalog-schema-fab_schema") !== null);
 
     // Select schema -> table -> columns (B2-V05, B2-V07)
