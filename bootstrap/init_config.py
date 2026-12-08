@@ -7,7 +7,7 @@ import os
 import re
 import secrets
 import ssl
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -208,6 +208,75 @@ class SetupSpec:
     discovery_secret: str | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True)
+class LocalUpgradeAssessment:
+    state: str
+    had_existing_env: bool
+    missing_role_passwords: tuple[str, ...]
+    empty_password_keys: tuple[str, ...]
+    missing_bootstrap_password: bool
+
+    @property
+    def requires_upgrade_preflight(self) -> bool:
+        return self.had_existing_env and (
+            bool(self.missing_role_passwords)
+            or bool(self.empty_password_keys)
+            or self.missing_bootstrap_password
+        )
+
+
+def assess_local_upgrade(
+    existing: Mapping[str, str],
+    *,
+    had_existing_env: bool,
+    password_keys: tuple[str, ...],
+) -> LocalUpgradeAssessment:
+    """Classify offline local dotenv state without making claims about persisted volumes."""
+    if not had_existing_env:
+        return LocalUpgradeAssessment(
+            state="fresh",
+            had_existing_env=False,
+            missing_role_passwords=(),
+            empty_password_keys=(),
+            missing_bootstrap_password=False,
+        )
+    empty = tuple(key for key in password_keys if key in existing and existing[key] == "")
+    missing_roles = tuple(key for key in POSTGRES_ROLE_PASSWORDS if not existing.get(key))
+    missing_bootstrap = not bool(existing.get("ML_DB_PASSWORD"))
+    if empty:
+        state = "empty_passwords"
+    elif missing_roles or missing_bootstrap:
+        state = "legacy_missing_roles"
+    else:
+        state = "complete"
+    return LocalUpgradeAssessment(
+        state=state,
+        had_existing_env=True,
+        missing_role_passwords=missing_roles,
+        empty_password_keys=empty,
+        missing_bootstrap_password=missing_bootstrap,
+    )
+
+
+def validate_existing_local_passwords(
+    existing: Mapping[str, str], password_keys: tuple[str, ...]
+) -> None:
+    """Reject empty or non-URL-safe saved local passwords without silently rewriting them."""
+    for key in password_keys:
+        if key not in existing:
+            continue
+        value = existing[key]
+        if value == "":
+            raise SetupError(
+                "Existing password fields cannot be empty; restore the retained credential "
+                "or remove the blank entry before setup."
+            )
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", value):
+            raise SetupError(
+                "Local Compose passwords must be URL-safe; do not rewrite existing credentials."
+            )
+
+
 @dataclass(repr=False)
 class SetupPlan:
     outputs: dict[Path, bytes] = field(repr=False)
@@ -215,6 +284,7 @@ class SetupPlan:
     compose_files: tuple[str, ...]
     env_files: tuple[str, ...]
     pending_sources: bool
+    upgrade_assessment: LocalUpgradeAssessment | None = None
 
 
 def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
@@ -656,11 +726,19 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
 
 
 def local_defaults(existing: dict[str, str]) -> dict[str, str]:
+    validate_existing_local_passwords(existing, LOCAL_PASSWORDS)
     result = {k: existing.get(k) or secrets.token_hex(24) for k in LOCAL_PASSWORDS}
     # These interpolate into URIs as well as server passwords in the original Compose.
     if any(not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", value) for value in result.values()):
         raise SetupError(
             "Local Compose passwords must be URL-safe; do not rewrite existing credentials."
+        )
+    if len({result[k] for k in POSTGRES_ROLE_PASSWORDS}) != len(POSTGRES_ROLE_PASSWORDS):
+        raise SetupError("Local PostgreSQL roles require distinct passwords.")
+    if "APP_JWT_SECRET" in existing and existing["APP_JWT_SECRET"] == "":
+        raise SetupError(
+            "Existing APP_JWT_SECRET cannot be empty; restore the retained signing secret "
+            "or remove the blank entry before setup."
         )
     result.update(
         APP_JWT_SECRET=jwt_secret(existing.get("APP_JWT_SECRET") or secrets.token_hex(32)),
