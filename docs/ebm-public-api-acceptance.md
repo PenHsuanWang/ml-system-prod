@@ -19,10 +19,10 @@ python -m scripts.run_ebm_public_api_e2e \
 
 python -m scripts.run_ebm_public_api_e2e \
   --report /path/to/private-c2-evidence/c2-run.json \
-  --management-port 18010 --gateway-port 18011 --mlflow-port 18012
+  --management-port 18010 --gateway-port 18011 --mlflow-port 5000
 ```
 
-Supply an unused report path per command. The rendering mode starts no runtime and reports `NOT_RUN`. Full execution accepts only a clean source checkout, builds the existing images and uses a randomized project, private env and storage tree. PostgreSQL initialization and migration enroll the dedicated actor-view login for the dataset worker. The runner starts PostgreSQL, RabbitMQ, Redis, MinIO, MLflow, migration, Management, ingestion and build workers, Relay, Supervisor, Control and Gateway. The runner uses bounded readiness and job polling. Deployment and approval run once per intended request, with a readback after transport ambiguity and no automatic replay. [Runner](../scripts/run_ebm_public_api_e2e.py) · [Worker wiring](ml-runbook.md#worker-recovery-and-rollout)
+Reserve loopback port 5000 for the bundled MLflow HTTP API Host allowlist. If port 5000 is occupied, use a separate disposable host or wait until it is free. Supply an unused report path per command. The rendering mode starts no runtime and reports `NOT_RUN`. Full execution accepts only a clean source checkout, builds the existing images and uses a randomized project, private env and storage tree. PostgreSQL initialization and migration enroll the dedicated actor-view login for the dataset worker. The runner starts PostgreSQL, RabbitMQ, Redis, MinIO, MLflow, migration, Management, ingestion and build workers, Relay, Supervisor, Control and Gateway. The runner uses bounded readiness and job polling. Deployment and approval run once per intended request, with a readback after transport ambiguity and no automatic replay. [Runner](../scripts/run_ebm_public_api_e2e.py) · [Worker wiring](ml-runbook.md#worker-recovery-and-rollout)
 
 The runner generates ten Lots with 280 canonical FDC traces and 20 wafer targets, fixes the split seed to 17, and pins each JSONL file's SHA-256 in its File Batch source definition. The existing operator command enrolls sources in a read-only inbox; public ingestion creates every snapshot. The producer owns both raw snapshots and their build. Builder `ebm-dataset-builder@1.0.0` returns an immutable receipt and features `[N,7,4,9,31]`; approved recipe `ebm_poc_replay_v1@1.0.0`, architecture `ebm_cnn_v1` and `cpu-ebm-v1` consume that dataset. Native builder 2.0.0 remains covered independently by the existing native conversion, receipt, HTTP submission and train/serve cases. [Canonical fixture](../scripts/fixtures/ebm_public_api.py) · [Native regressions](../tests/ml/dataset_builder/test_native.py)
 
@@ -49,7 +49,7 @@ Default cleanup removes only the randomized project and its own private work dir
 
 ```bash
 C2_RUNTIME_DIR="$WORK/runtime" ML_INGESTION_INPUT_DIR="$WORK/inbox" \
-C2_MANAGEMENT_PORT=18010 C2_GATEWAY_PORT=18011 C2_MLFLOW_PORT=18012 \
+C2_MANAGEMENT_PORT=18010 C2_GATEWAY_PORT=18011 C2_MLFLOW_PORT=5000 \
 docker compose --project-directory "$PWD" --project-name "$PROJECT" \
   --env-file "$WORK/.env.ml" --profile ingestion --profile dataset-build \
   -f compose.ml.yaml -f compose.ml.ingestion.yaml -f compose.ml.dataset-build.yaml \

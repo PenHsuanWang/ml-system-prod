@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -88,6 +89,63 @@ def test_verification_cannot_substitute_for_persisted_approval():
             "actor-1",
             "never-used",
         )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_error"),
+    [
+        ("none", "TEST_PUBLICATION_REACHED"),
+        ("actor", "BROWSER_OPERATOR_APPROVAL"),
+        ("digest", "OPERATOR_APPROVAL_READBACK"),
+    ],
+)
+def test_publication_checks_write_actor_and_independent_approval_history(
+    stack, monkeypatch, change, expected_error
+):
+    job = {"job_id": "job-1", "binding_id": "binding-1", "evaluation_id": "eval-1"}
+    request = {**job, "approval_id": "approval-1"}
+    verified = {
+        **job,
+        "binding_digest": "b" * 64,
+        "report_digest": "c" * 64,
+        "manifest_digest": "d" * 64,
+    }
+    observed = {
+        "approval-1": {
+            "approval_id": "approval-1",
+            "evaluation_id": "eval-1",
+            "approver_id": "other-actor" if change == "actor" else "reviewer-1",
+        }
+    }
+    approval_record = {
+        "approval_id": "approval-1",
+        "model_binding_id": "binding-1",
+        "evaluation_id": "eval-1",
+        "binding_digest": "a" * 64 if change == "digest" else verified["binding_digest"],
+        "report_digest": verified["report_digest"],
+        "environment": "dev",
+        "created_at": 1.0,
+    }
+    publish = Mock(side_effect=Failure("TEST_PUBLICATION_REACHED"))
+    monkeypatch.setattr(stack, "publish_contract", publish)
+
+    def read_history(http_request):
+        assert http_request.method == "GET"
+        assert http_request.url.path.endswith("/model_registry/bindings/binding-1/approvals")
+        return httpx.Response(200, json={"items": [approval_record]})
+
+    with (
+        httpx.Client(base_url="http://test", transport=httpx.MockTransport(read_history)) as client,
+        pytest.raises(Failure, match=expected_error),
+    ):
+        runner.publish_for_browser(
+            stack, 1, request, verified, observed, client, "reviewer-1", "token"
+        )
+
+    if change == "none":
+        publish.assert_called_once_with("binding-1", "token")
+    else:
+        publish.assert_not_called()
 
 
 def test_evidence_only_keeps_known_resource_fields():
@@ -561,3 +619,98 @@ def test_acceptance_overlay_requires_a_canonical_runtime_before_compose_start():
         capture_output=True,
         timeout=10,
     )
+
+
+@pytest.mark.parametrize(
+    ("environment", "before", "after", "expected"),
+    [
+        ({}, {"verified": True}, None, None),
+        (
+            {},
+            {"verified": False, "error_code": "XMinioStorageFull"},
+            None,
+            "C3_ARTIFACT_STORAGE_EXHAUSTED",
+        ),
+        (
+            {
+                "C3_RECLAIM_DISPOSABLE_BUILD_CACHE": "1",
+                "GITHUB_ACTIONS": "true",
+                "RUNNER_ENVIRONMENT": "github-hosted",
+                "DOCKER_HOST": "tcp://foreign",
+            },
+            {"verified": False, "error_code": "XMinioStorageFull"},
+            None,
+            "C3_ARTIFACT_STORAGE_EXHAUSTED",
+        ),
+        (
+            {
+                "C3_RECLAIM_DISPOSABLE_BUILD_CACHE": "1",
+                "GITHUB_ACTIONS": "true",
+                "RUNNER_ENVIRONMENT": "github-hosted",
+            },
+            {"verified": False, "error_code": "XMinioStorageFull"},
+            {"verified": True},
+            None,
+        ),
+    ],
+)
+def test_artifact_storage_reclaims_only_on_the_owned_hosted_runner(
+    monkeypatch, environment, before, after, expected
+):
+    from types import SimpleNamespace
+
+    calls = []
+    stack = SimpleNamespace(
+        project="synthetic-owned",
+        env=environment,
+        report={},
+        run=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    monkeypatch.setattr(
+        runner,
+        "artifact_storage_probe",
+        lambda value, sample: {"s3": before if sample == "before" else after},
+    )
+
+    class TrackingClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def put(self, path, **_kwargs):
+            assert path.endswith("/hf01-capacity-probe/synthetic-owned/proxy")
+            return SimpleNamespace(status_code=500)
+
+    monkeypatch.setattr(runner.httpx, "Client", TrackingClient)
+    if expected:
+        with pytest.raises(runner.Failure, match=expected):
+            runner.ensure_artifact_storage(stack, "http://127.0.0.1:5000")
+    else:
+        runner.ensure_artifact_storage(stack, "http://127.0.0.1:5000")
+    if after:
+        assert calls == [
+            (
+                (
+                    "C3_HOSTED_BUILD_CACHE_RECLAIM",
+                    [
+                        "docker",
+                        "--host",
+                        "unix:///var/run/docker.sock",
+                        "builder",
+                        "prune",
+                        "--all",
+                        "--force",
+                    ],
+                ),
+                {"seconds": 120},
+            )
+        ]
+        assert stack.report["artifact_storage"]["after"]["s3"]["verified"]
+        assert stack.report["artifact_storage"]["proxy_status_before"] == 500
+    else:
+        assert not calls

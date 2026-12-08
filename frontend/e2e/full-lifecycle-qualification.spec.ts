@@ -533,7 +533,7 @@ async function approve(page: Page, owner: Page, trained: Awaited<ReturnType<type
   await capture(`approval-${n}`, {
     approval_id: approval.approval_id, evaluator_version: evaluation.evaluator_version, report_digest: evaluation.report_digest,
     binding_digest: approval.binding_digest, binding_id: bindingId, evaluation_id: approval.evaluation_id,
-    environment: "dev", approver_id: settings.accounts.reviewer.actor,
+    environment: "dev", approver_id: approval.approver_id,
   }, createdResponse);
   await capture(`publish-contract-${n}`);
   // The operator can publish only after independent verification and exact persisted reviewer approval.
