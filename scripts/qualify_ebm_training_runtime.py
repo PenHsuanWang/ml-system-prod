@@ -21,7 +21,8 @@ from scripts import run_ebm_public_api_e2e as c2
 from scripts.fixtures.ebm_public_api import Failure, public, require
 
 ROUTE = c2.WEB + "/training/jobs"
-PORTS = [18010, 18011, 18012]
+# The reference MLflow image accepts its HTTP API on literal loopback port 5000.
+PORTS = [18010, 18011, 5000]
 ROLES = ("supervisor", "control")
 PROCESS_PROBE = """import json
 from pathlib import Path

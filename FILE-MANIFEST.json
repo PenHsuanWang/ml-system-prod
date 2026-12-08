@@ -924,8 +924,8 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 11439,
-      "sha256": "176dc7d4e9a6a94ca8add140cb7fb0dadb990382ba0565394d4152496df5afd1"
+      "bytes": 11507,
+      "sha256": "3a110498f33520313400e7d56527e9ba4fb98af129107a7bb88842d74c51e98d"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -2199,8 +2199,8 @@
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
-      "bytes": 16130,
-      "sha256": "57692663c5eebbd2e549958f9129117c0eb8ce6b7d526706553ec844f6c90bfe"
+      "bytes": 16210,
+      "sha256": "77e1ae2b5988f7684742c4395424237ab14d44277da38f309b6db2d7d57cb599"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
