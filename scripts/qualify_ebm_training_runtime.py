@@ -19,14 +19,18 @@ import httpx
 
 from scripts import run_ebm_public_api_e2e as c2
 from scripts.fixtures.ebm_public_api import Failure, public, require
+from src.domain.ml import MLError
+from src.infrastructure.serving.materializer import verify_bundle
 
 ROUTE = c2.WEB + "/training/jobs"
 # The reference MLflow image accepts its HTTP API on literal loopback port 5000.
 PORTS = [18010, 18011, 5000]
 ROLES = ("supervisor", "control")
 PROCESS_PROBE = """import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 from src.infrastructure.execution.local_process import process_identity
 
 def read(path):
@@ -41,13 +45,31 @@ saved = read(root / "process.json")
 observer = process_identity(1)
 scope = all(saved.get(key) == observer[key] for key in ("host", "pid_namespace", "boot_id"))
 actual = process_identity(saved["pid"]) if scope and type(saved.get("pid")) is int else None
-memory = Path("/sys/fs/cgroup/memory.events")
-oom = {key: int(count) for key, count in (row.split() for row in memory.read_text().splitlines())
-       if key in {"oom", "oom_kill"}} if memory.is_file() else {}
+def counters(name, keys):
+    path = Path("/sys/fs/cgroup") / name
+    return {key: int(value) for key, value in (row.split() for row in path.read_text().splitlines())
+            if key in keys} if path.is_file() else {}
+
+def limit(name):
+    path = Path("/sys/fs/cgroup") / name
+    return path.read_text().strip() if path.is_file() else None
+
+temp = os.statvfs(tempfile.gettempdir())
+oom = counters("memory.events", {"oom", "oom_kill"})
+resources = {
+    "cpu": counters("cpu.stat", {"nr_throttled", "throttled_usec"}),
+    "pids": counters("pids.events", {"max"}),
+    "pids_current": limit("pids.current"),
+    "pids_limit": limit("pids.max"),
+    "memory_peak": limit("memory.peak"),
+    "temp_free_bytes": temp.f_frsize * temp.f_bavail,
+    "temp_free_inodes": temp.f_favail,
+}
 print(json.dumps({
     "pid_scope_matches": scope, "process_exists": actual is not None if scope else None,
     "process_identity_matches": actual["start_ticks"] == saved["start_ticks"] if actual else None,
     "process_state": actual["state"] if actual else None, "cgroup_oom_events": oom,
+    "resources": resources,
 }))
 """
 
@@ -85,8 +107,20 @@ def events(text: str, job: str | None, *, child: bool = False) -> list[dict[str,
                 "outcome",
                 "exception_type",
                 "stop_confirmed",
+                "run_id",
+                "failure_stage",
+                "dispatch_outcome",
+                "helper_exit_code",
+                "termination_signal",
+                "exception_category",
+                "sdk_error_code",
+                "http_status",
+                "failure_reason",
             )
             if isinstance(item := value.get(key), bool)
+            or key in {"helper_exit_code", "termination_signal", "http_status"}
+            and type(item) is int
+            and 0 <= item <= 599
             or isinstance(item, str)
             and re.fullmatch(r"[a-zA-Z0-9_.:+-]{1,128}", item)
         }
@@ -120,7 +154,12 @@ class Observation:
             'reconciliation_count', a.reconciliation_count, 'owner', md5(a.owner_token),
             'launch_intent', a.launch_intent, 'physical_stopped', a.physical_stopped,
             'execution_id', (a.execution_ref::jsonb)->>'execution_id',
-            'has_result', a.result_json IS NOT NULL, 'run_enrolled', a.run_id IS NOT NULL,
+            'has_result', a.result_json IS NOT NULL,
+            'run_id', a.run_id, 'manifest_digest', a.result_json::jsonb->>'manifest_digest',
+            'spec_digest', j.spec_digest,
+            'resources', j.spec_json::jsonb->>'resource_profile_id',
+            'dataset_digest', j.spec_json::jsonb#>>'{{dataset,content_digest}}',
+            'model', j.spec_json::jsonb->'model', 'training', j.spec_json::jsonb->'training',
             'tracking', (SELECT json_object_agg(kind, state)
                          FROM mlflow_tracking_operations WHERE attempt_id = a.id)
         )
@@ -153,6 +192,14 @@ class Observation:
             self.owner = owner
             if row.get("execution_id"):
                 row["execution_id"] = str(UUID(row["execution_id"]))
+            for key, pattern in (
+                ("run_id", r"[a-f0-9]{32}"),
+                ("manifest_digest", r"[a-f0-9]{64}"),
+                ("dataset_digest", r"[a-f0-9]{64}"),
+                ("spec_digest", r"[a-f0-9]{64}"),
+            ):
+                if row[key] is not None and not re.fullmatch(pattern, row[key]):
+                    raise ValueError
             history = self.report["timeline"]
             signature = (
                 "job_state",
@@ -278,11 +325,104 @@ class Observation:
                 )
                 self.report["supervisor_stopped"] = self.container("supervisor")
             c2_train(producer, *args, **kwargs)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                self.snapshot(force=True)
+                timeline = self.report["timeline"]
+                if timeline and (timeline[-1].get("tracking") or {}).get("FINISH") in {
+                    "DONE",
+                    "BLOCKED",
+                }:
+                    break
+                time.sleep(1)
         finally:
             producer.event_hooks["response"].remove(observe)
             if self.stopped:
                 self.resume()
         raise TrainingVerified
+
+    def artifact_evidence(self, row: dict[str, Any]) -> None:
+        expected = row.get("manifest_digest")
+        if expected and row.get("execution_id"):
+            bundle = self.stack.runtime / "executions" / row["execution_id"] / "bundle"
+            try:
+                manifest = verify_bundle(bundle, expected)
+                files = [path for path in bundle.iterdir() if path.is_file()]
+                self.report["local_bundle"] = {
+                    "manifest_digest": expected,
+                    "verified": bool(manifest),
+                    "file_count": len(files),
+                    "byte_count": sum(path.stat().st_size for path in files),
+                }
+            except (MLError, OSError, ValueError, KeyError, TypeError):
+                self.report["local_bundle"] = {"verified": False}
+        run = row.get("run_id")
+        if not run:
+            return
+        try:
+            origin = f"http://127.0.0.1:{int(self.stack.env['C2_MLFLOW_PORT'])}"
+            with httpx.Client(base_url=origin, trust_env=False, timeout=4) as tracking:
+                remote = tracking.get("/api/2.0/mlflow/runs/get", params={"run_id": run})
+                evidence = {"run_http_status": remote.status_code}
+                self.report["remote_artifacts"] = evidence
+                if remote.status_code == 200:
+                    details = remote.json()["run"]
+                    tags = {tag["key"]: tag["value"] for tag in details["data"].get("tags", [])}
+                    if (
+                        tags.get("attempt_id") != row["attempt_id"]
+                        or tags.get("training_job_id") != self.job
+                    ):
+                        return
+                    info = details["info"]
+                    evidence["artifact_uri_scheme"] = (
+                        "mlflow-artifacts"
+                        if info["artifact_uri"].startswith("mlflow-artifacts:/")
+                        else "other"
+                    )
+                    evidence["run_status"] = info["status"]
+                    listing = tracking.get(
+                        "/api/2.0/mlflow/artifacts/list", params={"run_id": run, "path": "bundle"}
+                    )
+                    evidence["artifact_list_http_status"] = listing.status_code
+                    if listing.status_code == 200:
+                        files = [
+                            item for item in listing.json().get("files", []) if not item["is_dir"]
+                        ]
+                        evidence["remote_file_count"] = len(files)
+                        evidence["remote_byte_count"] = sum(
+                            int(item["file_size"]) for item in files
+                        )
+        except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+            self.report["remote_artifact_probe_unavailable"] = True
+        request = re.compile(
+            r'"(?:PUT|POST) /api/2\.0/mlflow-artifacts/[^" ]+ HTTP/[0-9.]+" (\d{3})'
+        )
+        for role in ("mlflow", "minio"):
+            try:
+                self.report[role] = self.container(role)
+                output = self.stack.command(
+                    "TRACKING_SERVICE_LOGS",
+                    "logs",
+                    "--no-color",
+                    "--no-log-prefix",
+                    "--tail",
+                    "250",
+                    role,
+                    seconds=8,
+                )
+                lines = [line for line in output.splitlines() if run in line]
+                self.report[role + "_artifact_events"] = {
+                    "requests": [
+                        int(match[1]) for line in lines if (match := request.search(line))
+                    ][:20],
+                    "store_error_codes": [
+                        code
+                        for code in ("NoSuchBucket", "AccessDenied", "InsufficientStorage")
+                        if any(code in line for line in lines)
+                    ],
+                }
+            except (Failure, ValueError):
+                self.report[role + "_diagnostics_unavailable"] = True
 
     def diagnostics(self) -> None:
         self.snapshot(force=True)
@@ -352,6 +492,8 @@ class Observation:
             self.report["first_failure_event"] = min(
                 warnings, key=lambda row: row.get("timestamp", "")
             )
+        if timeline:
+            self.artifact_evidence(timeline[-1])
 
 
 c2_train = c2.train

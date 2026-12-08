@@ -121,6 +121,17 @@ Native MLflow dataset inputs are unsupported. See the [runbook](ml-runbook.md#tr
 for SQL fit-metric visibility and [runtime diagnostics](runtime-observability.md#diagnosing-training-and-mlflow-operation-failures)
 for reconciliation events.
 
+### Artifact upload observations
+
+A successful fit can retain its verified result and stable attempt while MLflow
+publication is interrupted. The REGISTER checkpoint precedes artifact upload,
+model version confirmation and binding creation. Use the persisted attempt and
+the first `mlflow.operation.failed` event to distinguish the failed operation
+from later reconciliation exhaustion. The isolated helper reports bounded
+diagnostic fields while preserving the existing deadline and mutating-call
+journal. Retry and adoption still depend on the authoritative evidence for the
+existing run and version. [Runtime failure fields](runtime-observability.md#diagnosing-training-and-mlflow-operation-failures)
+
 ## Operator procedure and migration
 
 1. Deploy the current Alembic head using the approved

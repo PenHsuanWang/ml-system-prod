@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 37628,
-      "sha256": "251d7f6afdc80c1e293c080d5fa573c4349bc6c75e1c7c4e8cf9b3595323302c"
+      "bytes": 39168,
+      "sha256": "fe2a2c59239fb4ddf9480cc96091e2760b959fbb3d3b5b78a7e20b3f6f093690"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -684,8 +684,8 @@
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 13394,
-      "sha256": "68efef84fbf63039ec8dfa9c116b3bd9870b95180c0c71f610adcf6a187c2aaf"
+      "bytes": 14099,
+      "sha256": "88d223659e6874f96b850ea0c3ec070ff88beb8d8f6ba91b6c1fe13545cda572"
     },
     {
       "path": "docs/deployment/compose-configuration-mounts.md",
@@ -704,8 +704,8 @@
     },
     {
       "path": "docs/deployment/enterprise-release-qualification.md",
-      "bytes": 14160,
-      "sha256": "4622688480b8d55a064359e51dc05c0c426e80102f4469dbe683be32c85410ce"
+      "bytes": 14158,
+      "sha256": "ea1f3b5c5be1dee4d1267cc9d63a14d3383d902fda490bfd100b6e921e357364"
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
@@ -784,8 +784,8 @@
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
-      "bytes": 15031,
-      "sha256": "d0309316a175f43e99c48df3cf743a5906e01a2ca353bc7b707f038cfdb1fa20"
+      "bytes": 15029,
+      "sha256": "c13baff6990d761937c87cd33f59ef687844995aa7c3edc028aa6f03b6e93ca3"
     },
     {
       "path": "docs/developer-guide.md",
@@ -879,8 +879,8 @@
     },
     {
       "path": "docs/ebm-public-api-acceptance.md",
-      "bytes": 8676,
-      "sha256": "36173dc9d790b987564db6f41fe0bdf56384d59a729b4b94badf059700f33831"
+      "bytes": 8832,
+      "sha256": "dbb2957856ffac1a9b2574a3ca44c956358b65f3f3b9bb4b6e4ebcf1c79ab483"
     },
     {
       "path": "docs/frontend-integration.md",
@@ -1004,8 +1004,8 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 19313,
-      "sha256": "429ec7e42b6b1aca1b646b2dc4e21efd06076c6b6d59db6986214d336076484c"
+      "bytes": 20397,
+      "sha256": "111c0ae4f9df36cea72f4e3fd1d54bace6588edef5364200a2f96e74a367dd1f"
     },
     {
       "path": "docs/runtime-source-management.md",
@@ -2199,8 +2199,8 @@
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
-      "bytes": 16390,
-      "sha256": "6eb805365bf307308336c7f912c30d16a7052f6fd3400118dd3e7926cddc750c"
+      "bytes": 22858,
+      "sha256": "facc11c3129f9cba0d19cd2f64c6b43c72c1cb92fced4489e01dd6f247ddc777"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2209,13 +2209,13 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 66293,
-      "sha256": "fbd1c6a0875b35176821a5d6fefcd92b6f4a5d465107371a94b2aeaa9db43adb"
+      "bytes": 66473,
+      "sha256": "2ab5fec3c14a81dc8d48dd70f3523aaa87e8aa88c8bafb085e88db324e179281"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
-      "bytes": 26321,
-      "sha256": "d8f84cab5eeb8354372aaf9821c9bd1125dd9f9d64eba39b48c0d8939f149c54"
+      "bytes": 26671,
+      "sha256": "2663b9d576795da8bf94d0b8499116715cd8d3dae32e6fadabf633a04761542a"
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
@@ -3379,8 +3379,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/diagnostics.py",
-      "bytes": 4609,
-      "sha256": "7234ecf695d53865de5f6fae485fd680ba5b27e39bec3edc7d240d5e348cf9ae"
+      "bytes": 6382,
+      "sha256": "5578dd18a5f95c8dcee4f84b74bfc0d85a844e830872b465e3c4d70e931eae72"
     },
     {
       "path": "src/infrastructure/mlflow/environment.py",
@@ -3399,8 +3399,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
-      "bytes": 12387,
-      "sha256": "0f3cf5201d51dcf576168052f0cdd78b6dcd93955bbe9944d40d3eb6e7635eaf"
+      "bytes": 15226,
+      "sha256": "b1df626894e04b71e81c88e494c8baf82f3554380bb7c97a9ccd6e10e475383f"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -3689,8 +3689,8 @@
     },
     {
       "path": "src/shared_models/runtime_logging.py",
-      "bytes": 1703,
-      "sha256": "0955041b62b962ce47593b4c9bf051c2ebfd583cd60819f03fce0a70ee9115a6"
+      "bytes": 1896,
+      "sha256": "2da2b24492b0d41ec9fd47b81769b17c0d4eaca2dd6aa9fe1f230eafdd27cb6e"
     },
     {
       "path": "src/shared_models/schemas.py",
@@ -4194,8 +4194,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
-      "bytes": 12648,
-      "sha256": "ebf79e76dce25693a003b8574b4d04a80fffb59437199e3c3a342453f0c7f429"
+      "bytes": 18365,
+      "sha256": "40456ef0ae3468576294ef1321cddce538c94e3d38c23462215f72cf100fb26d"
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",

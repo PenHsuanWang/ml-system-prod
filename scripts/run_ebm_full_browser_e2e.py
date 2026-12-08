@@ -47,6 +47,7 @@ from scripts.fixtures.ebm_public_api import (
 from scripts.prepare_backend_acceptance import StartupError, service_states
 from scripts.qualify_ebm_training_runtime import Observation
 from scripts.run_ebm_public_api_e2e import (
+    BUNDLED_MLFLOW_PORT,
     ROOT,
     Stack,
     check_ports,
@@ -1593,7 +1594,13 @@ def main() -> int:
         "--report", type=Path, required=True, help="Fresh JSON file outside the checkout"
     )
     parser.add_argument("--port", type=int, default=18080)
-    parser.add_argument("--mlflow-port", type=int, default=18012)
+    parser.add_argument(
+        "--mlflow-port",
+        type=int,
+        choices=(BUNDLED_MLFLOW_PORT,),
+        default=BUNDLED_MLFLOW_PORT,
+        help="Reserved loopback port allowed by the bundled tracker",
+    )
     parser.add_argument(
         "--empty-catalog",
         action="store_true",
