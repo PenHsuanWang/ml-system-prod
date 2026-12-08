@@ -26,6 +26,38 @@ TRAINING_CHECKS = (
     "redis_outage_preserves_terminal_sql_and_deferred_delivery",
     "normal_supervisor_pod_drain_confirms_stop_and_new_pod_identity",
 )
+TRAINING_FAULT_DIAGNOSTIC = "K8S_TRAINING_FAULT_FAILURE "
+TRAINING_FAULT_PHASES = (
+    "training_faults.invoke",
+    "training_faults.config",
+    "training_faults.operator_create",
+    "training_faults.operator_ready",
+    "training_faults.fixture_init",
+    "training_faults.scenario",
+    "training_faults.finalize",
+    "training_faults.validate",
+)
+TRAINING_FAULT_CATEGORIES = {
+    "configuration",
+    "dependency_error",
+    "import_error",
+    "kubernetes",
+    "subprocess_exit",
+    "timeout",
+    "validation",
+}
+TRAINING_FAULT_CODES = {
+    "CHILD_MODULE_IMPORT_FAILED",
+    "DEADLINE_EXCEEDED",
+    "INVALID_INVOCATION_OR_CONFIG",
+    "INVALID_TRAINING_RECEIPT",
+    "KUBERNETES_COMMAND_FAILED",
+    "MISSING_OPTIONAL_DEPENDENCY",
+    "MISSING_TRAINING_RECEIPT",
+    "OPERATOR_READINESS_FAILED",
+    "SUBPROCESS_FAILED",
+    "TRAINING_FAULT_ASSERTION_FAILED",
+}
 LINEAGE_ASSERTIONS = {
     "lineage.version_identity": "TRACKER_VERSION_RUN_MISMATCH",
     "lineage.manifest_digest": "TRACKER_MANIFEST_MISMATCH",
@@ -145,6 +177,95 @@ def parse_lineage_failure(stderr):
         if type(elapsed) is int and 0 <= elapsed <= TERMINAL_OBSERVATION_SECONDS * 1000:
             safe["terminal_elapsed_ms"] = elapsed
         return safe
+    return None
+
+
+def extract_completed_training_checks(training_report):
+    """Return only verified allowlisted checkpoint names present in a child training receipt."""
+    if not isinstance(training_report, dict):
+        return []
+    raw_checks = training_report.get("checks")
+    if not isinstance(raw_checks, list):
+        return []
+    allowed = set(TRAINING_CHECKS)
+    seen = set()
+    completed = []
+    for item in raw_checks:
+        if isinstance(item, str) and item in allowed and item not in seen:
+            completed.append(item)
+            seen.add(item)
+    return completed
+
+
+def parse_training_fault_failure(stderr, *, exit_code=None):
+    """Classify training-fault child failures using strictly allowlisted fields."""
+    tail = (stderr or "")[-65536:]
+    for line in reversed(tail.splitlines()):
+        if not line.startswith(TRAINING_FAULT_DIAGNOSTIC):
+            continue
+        payload = line[len(TRAINING_FAULT_DIAGNOSTIC) :]
+        if len(payload) > 512:
+            continue
+        try:
+            value = json.loads(payload)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            isinstance(value, dict)
+            and value.get("phase") in TRAINING_FAULT_PHASES
+            and value.get("exception_category") in TRAINING_FAULT_CATEGORIES
+            and value.get("error_code") in TRAINING_FAULT_CODES
+        ):
+            safe = {key: value[key] for key in ("phase", "exception_category", "error_code")}
+            failed_check = value.get("failed_check")
+            if isinstance(failed_check, str) and failed_check in TRAINING_CHECKS:
+                safe["failed_check"] = failed_check
+            return safe
+
+    if re.search(
+        r"ModuleNotFoundError:\s+No module named ['\"]scripts(?:\.[^'\"]*)?['\"]", tail
+    ) or ("ImportError:" in tail and "scripts." in tail):
+        return {
+            "phase": "training_faults.invoke",
+            "exception_category": "import_error",
+            "error_code": "CHILD_MODULE_IMPORT_FAILED",
+        }
+    if re.search(r"ModuleNotFoundError:\s+No module named ['\"][^'\"]+['\"]", tail):
+        return {
+            "phase": "training_faults.invoke",
+            "exception_category": "dependency_error",
+            "error_code": "MISSING_OPTIONAL_DEPENDENCY",
+        }
+    if exit_code == 2 and ("usage:" in tail or "error:" in tail):
+        return {
+            "phase": "training_faults.config",
+            "exception_category": "configuration",
+            "error_code": "INVALID_INVOCATION_OR_CONFIG",
+        }
+    if "training-qualification-operator" in tail and (
+        "Timed out" in tail or "TimeoutError" in tail
+    ):
+        return {
+            "phase": "training_faults.operator_ready",
+            "exception_category": "kubernetes",
+            "error_code": "OPERATOR_READINESS_FAILED",
+        }
+    if "AssertionError" in tail:
+        return {
+            "phase": "training_faults.scenario",
+            "exception_category": "validation",
+            "error_code": "TRAINING_FAULT_ASSERTION_FAILED",
+        }
+    if "TimeoutError" in tail:
+        return {
+            "exception_category": "timeout",
+            "error_code": "DEADLINE_EXCEEDED",
+        }
+    if "CalledProcessError" in tail and "kubectl" in tail:
+        return {
+            "exception_category": "kubernetes",
+            "error_code": "KUBERNETES_COMMAND_FAILED",
+        }
     return None
 
 

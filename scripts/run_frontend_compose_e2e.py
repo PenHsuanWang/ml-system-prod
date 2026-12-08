@@ -22,6 +22,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -37,10 +38,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from bootstrap.init_files import env_values
-from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from bootstrap.init_files import env_values  # noqa: E402
+from scripts.create_ml_env import operator_identity_url, publisher_identity_environment  # noqa: E402
+
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
 REQUIRED_CORE_SERVICES: tuple[str, ...] = (
@@ -767,13 +771,80 @@ def _publish_verified_contract(
                 pass
 
 
+_DOCKER_CONTAINER_ID_RE = re.compile(r"^[a-f0-9]{12,64}$")
+SUPERVISOR_TRIGGER_TIMEOUT_SECONDS = 30
+
+
+def _resolve_owned_supervisor_container_id(
+    compose: list[str],
+    compose_env: dict[str, str],
+    *,
+    project: str,
+    run_cmd: Any = subprocess.run,
+) -> str:
+    """Resolve and verify one stopped project-owned supervisor container ID."""
+    ps_res = run_cmd(
+        [*compose, "ps", "-aq", "supervisor"],
+        cwd=REPO_ROOT,
+        env=compose_env,
+        text=True,
+        capture_output=True,
+        timeout=SUPERVISOR_TRIGGER_TIMEOUT_SECONDS,
+        check=True,
+    )
+    container_ids = [line.strip() for line in (ps_res.stdout or "").splitlines() if line.strip()]
+    if len(container_ids) != 1:
+        raise RuntimeError(
+            f"Expected 1 supervisor container for project '{project}', found {len(container_ids)}."
+        )
+    container_id = container_ids[0]
+    if not _DOCKER_CONTAINER_ID_RE.fullmatch(container_id):
+        raise RuntimeError("Resolved supervisor container ID has an invalid format.")
+
+    inspect_res = run_cmd(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            '{{index .Config.Labels "com.docker.compose.project"}} '
+            '{{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}}',
+            container_id,
+        ],
+        cwd=REPO_ROOT,
+        env=compose_env,
+        text=True,
+        capture_output=True,
+        timeout=SUPERVISOR_TRIGGER_TIMEOUT_SECONDS,
+        check=True,
+    )
+    parts = (inspect_res.stdout or "").strip().split()
+    if len(parts) != 3 or parts[0] != project or parts[1] != "supervisor":
+        raise RuntimeError(
+            f"Container '{container_id[:12]}' is not project '{project}' service 'supervisor'."
+        )
+    if parts[2].lower() != "false":
+        raise RuntimeError(
+            f"Owned supervisor '{container_id[:12]}' must be stopped before S07 trigger."
+        )
+    return container_id
+
+
 def _start_supervisor_trigger_server(
     compose: list[str],
     compose_env: dict[str, str],
+    *,
+    supervisor_container_id: str,
+    run_cmd: Any = subprocess.run,
+    timeout_seconds: int = SUPERVISOR_TRIGGER_TIMEOUT_SECONDS,
 ) -> tuple[http.server.ThreadingHTTPServer, str]:
-    """Start a local loopback trigger hook that starts the real Compose supervisor once for S07."""
+    """Start a loopback trigger hook that starts the exact owned supervisor once for S07."""
+    if not isinstance(supervisor_container_id, str) or not _DOCKER_CONTAINER_ID_RE.fullmatch(
+        supervisor_container_id
+    ):
+        raise ValueError("A verified single owned supervisor container ID is required.")
     triggered = {"done": False}
     lock = threading.Lock()
+    start_cmd = ["docker", "start", supervisor_container_id]
 
     class TriggerHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -783,14 +854,20 @@ def _start_supervisor_trigger_server(
                 return
             with lock:
                 if not triggered["done"]:
-                    res = subprocess.run(
-                        [*compose, "start", "supervisor"],
-                        cwd=REPO_ROOT,
-                        env=compose_env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
+                    try:
+                        res = run_cmd(
+                            start_cmd,
+                            cwd=REPO_ROOT,
+                            env=compose_env,
+                            text=True,
+                            capture_output=True,
+                            timeout=timeout_seconds,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        self.send_response(504)
+                        self.end_headers()
+                        return
                     if res.returncode != 0:
                         self.send_response(500)
                         self.end_headers()
@@ -1185,11 +1262,14 @@ def main() -> int:
             # and expose a local loopback trigger so Playwright resumes real supervisor after verifying
             # nonterminal observation and Stop Observing (zero /cancel calls).
             _run([*compose, "stop", "supervisor"], env=compose_env)
+            supervisor_cid = _resolve_owned_supervisor_container_id(
+                compose, compose_env, project=project
+            )
             nonterminal_job_id = _submit_mlp_training_job_http(
                 base_url, alpha_trainer_token, f"spike-s07-{secrets.token_hex(6)}", seed=44
             )
             trigger_server, trigger_worker_url = _start_supervisor_trigger_server(
-                compose, compose_env
+                compose, compose_env, supervisor_container_id=supervisor_cid
             )
         finally:
             _logout_http(base_url, alpha_admin_token)

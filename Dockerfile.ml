@@ -61,7 +61,7 @@ COPY .gitignore .env.ml.production.example compose.ml*.yaml ./
 # COPY --chmod can also set the mode on newly created parent directories.
 RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
     chmod 0755 .github .github/workflows \
-    && sh /tmp/build-python-with-ca.sh pip install --no-cache-dir '.[dev,mongo,training,ebm,observability]'
+    && sh /tmp/build-python-with-ca.sh pip install --no-cache-dir '.[dev,mongo,training,ebm,observability,databricks]'
 USER mlapp
 CMD ["python", "scripts/verify_ml_acceptance.py", "--require-stack", "--output-dir", "/app/var/acceptance"]
 

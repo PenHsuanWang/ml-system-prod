@@ -79,8 +79,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 7155,
-      "sha256": "12dab3d7f325de9079c368539ff71863a17619f818e260f52d402b035dcf2f5f"
+      "bytes": 7166,
+      "sha256": "6185fe87b1e6605e7a32023c9968e8a0c573c3bc0d7b821b824661ff8ced7a39"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -89,8 +89,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 16436,
-      "sha256": "06b41f957cc3f8b7232bca761c471939d05636d5f14744a18d8284041b83128b"
+      "bytes": 16684,
+      "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
     },
     {
       "path": "alembic.ini",
@@ -594,8 +594,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 6285,
-      "sha256": "8eed0e60f7d78333f19ba0f5ed4efcd4e82bdbfd41145826feda3c90d34216b4"
+      "bytes": 6523,
+      "sha256": "48cd518c7fb2cc23281d162462d21dc680cddd43698030c7abda5c07ba001970"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -711,6 +711,11 @@
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 30524,
       "sha256": "94cd17873f69c49ee9d059fd54a53b59f75e81d92b1b7ef988adebcde54e2a67"
+    },
+    {
+      "path": "docs/deployment/integration-robustness-qualification.md",
+      "bytes": 18565,
+      "sha256": "ed05f4da2ca728925fe15a08948778ef497591788e0c5af6076107ec2d48f570"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -929,8 +934,8 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 12284,
-      "sha256": "631afacdcc45de206707585c62de51bf0c41d092c0bbf954ffd729f3ab75fa6e"
+      "bytes": 12367,
+      "sha256": "81983e007751f44440ce9d1dcf999ec7114bf10303f43b6a254e0de167558f7e"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -1179,13 +1184,18 @@
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 51119,
-      "sha256": "e89bca2889b728b841612d4876cdc2e4eeeaeb93d7d9ceb62de249096678f60f"
+      "bytes": 50599,
+      "sha256": "d5630dbe22a41fb898dc005f9038f044b328016f43fcac92ae37e0eb0c52c597"
+    },
+    {
+      "path": "frontend/src/api/management/ingestionTypes.ts",
+      "bytes": 2644,
+      "sha256": "39a5888b6ee343b5eabdc2db6747426889eea2aeee9aa75a0083109a1d474881"
     },
     {
       "path": "frontend/src/api/management/resourceValidation.ts",
-      "bytes": 15195,
-      "sha256": "1c9191c05a5cec15c854ab9e28a6bfe81dd651271a0b3bf83e0a5ef5a922d56a"
+      "bytes": 15115,
+      "sha256": "9da26a5621b6ddb4d30cc8dc15f110411f00bb5264855078c7475b49dc8588c9"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1769,8 +1779,8 @@
     },
     {
       "path": "frontend/tests/consumerIntegration.test.tsx",
-      "bytes": 20340,
-      "sha256": "b0ea4dd96f7f7e3fdb6cb4373805fc692e7285fe134979c408aa5681d36f6bf9"
+      "bytes": 20243,
+      "sha256": "90580938cf5e0ea4f6e74d469c688ebfeba933cc132b6b3cce7ee6048c733cdb"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
@@ -1799,8 +1809,8 @@
     },
     {
       "path": "frontend/tests/generateApi.test.ts",
-      "bytes": 6381,
-      "sha256": "bf734eb65391899fc0aed791678034ca2a0454571853714b51868ff20db12eaa"
+      "bytes": 8302,
+      "sha256": "1cc797dcc87e160ba99748dbd6704ca8fd099ed41f0f6251cca3648d3c7e2494"
     },
     {
       "path": "frontend/tests/helpers/reactStrictModeDom.ts",
@@ -2189,8 +2199,8 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 11291,
-      "sha256": "82c5c4f0c2c288c431cf57e03117861fb0bd4550079aa8901da327b38d18a0c2"
+      "bytes": 15589,
+      "sha256": "3295d6fcefdb6ba701e46d96c9c3fb5dc8f96e7a63f505e10be32ffc8afe9001"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
@@ -2239,8 +2249,8 @@
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
-      "bytes": 42025,
-      "sha256": "3ee4094d4262ffdf54bc60370e844aa561cd984efc24f1fcf72f0ffdd35d30c4"
+      "bytes": 43263,
+      "sha256": "5f845ccdf721d5bcbb9624bde2ca60e2b438371ec3b805ffe41b5bb2960d827f"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -2269,8 +2279,8 @@
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
-      "bytes": 45570,
-      "sha256": "cc8e1ce11cb12cfb6964264ceb2a4457e4d51d68026beac6349c134c2177fd79"
+      "bytes": 48504,
+      "sha256": "b1d9fcb14ec09c9e6c21e64abc1da83667ea0a5f19231679a7b3beeb93fb2c76"
     },
     {
       "path": "scripts/storage_contracts.py",
@@ -2314,8 +2324,8 @@
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
-      "bytes": 25898,
-      "sha256": "20a77b4ada5ddff322b983eef8273c7f7e30b423a55208cb866b3c251d702862"
+      "bytes": 28541,
+      "sha256": "787b683b6a5c147b38cee02d9f61e184df3d688cddfd96f1c112d5e31659b12c"
     },
     {
       "path": "scripts/verify_k8s_production_acceptance.py",
@@ -2334,8 +2344,8 @@
     },
     {
       "path": "scripts/verify_k8s_training.py",
-      "bytes": 14396,
-      "sha256": "0a2babf4e9ff1845c011c9743c6ae819a9515810f8b92ef77cea96b98b18dfa9"
+      "bytes": 17608,
+      "sha256": "3978a08b5b1c1cbe0140793ad1fc5f2669593c977cdcbe1511a38ffb93be9f27"
     },
     {
       "path": "scripts/verify_local_upgrade.py",
@@ -3859,13 +3869,13 @@
     },
     {
       "path": "tests/ml/catalog/test_databricks_metadata.py",
-      "bytes": 22824,
-      "sha256": "f5dd6f2f53454bcfad33b6e87ee7d3cc927c9d47e8d07dd421b02504e767ed45"
+      "bytes": 23486,
+      "sha256": "e5585e01639be1d176af08f63e37b34facc81195e8bea2824614293f3bd12519"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
-      "bytes": 15725,
-      "sha256": "73efc8fac90150e83adb68745f5b027605bfeded486e2569c07758637701edb5"
+      "bytes": 18687,
+      "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
     },
     {
       "path": "tests/ml/conftest.py",
@@ -4169,8 +4179,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 17210,
-      "sha256": "cdcf101a67802c7a79e724572482e789bf1aeef81bddfab791c2aee9ef2e7fa9"
+      "bytes": 27900,
+      "sha256": "7b1f9889b9ab8c4214746f11dbdee95fdbe0c259f5f375b4af15b831e7ff616b"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
@@ -4399,8 +4409,8 @@
     },
     {
       "path": "tests/test_frontend_compose_e2e_runner.py",
-      "bytes": 17091,
-      "sha256": "14b23184fc2ed51b0fb632f9c5a4732f8145a313a7d229bc5ed0c60101524f9d"
+      "bytes": 22277,
+      "sha256": "c821d5a902e124dc86f4d0ed5e142691b5400698f12a424ccceed2e33f133cc4"
     },
     {
       "path": "tests/test_health_boundary.py",

@@ -8,6 +8,16 @@ import type {
   components as ManagementComponents,
   paths as ManagementPaths,
 } from "../generated/management";
+import type {
+  AvailableSourceItem,
+  AvailableSourcePageResponse,
+  IngestionJobMetadataResponse,
+  IngestionJobPageResponse,
+  IngestionJobState,
+  IngestionSubmitRequestBody,
+  RawSnapshotMetadataResponse,
+  RawSnapshotPageResponse,
+} from "./ingestionTypes";
 import {
   fetchJson,
   TransportError,
@@ -176,33 +186,16 @@ export type TrainingJobSummary = ManagementComponents["schemas"]["JobSummary"];
 export type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
 
-export type AvailableSourcePageResponse =
-  ManagementPaths["/api/v1/ingestion/available-sources"]["get"]["responses"][200]["content"]["application/json"];
-
-export type AvailableSourceItem = ManagementComponents["schemas"]["AvailableSourceResponse"];
-
-export type IngestionSubmitRequestBody = ManagementComponents["schemas"]["IngestionSubmitRequest"];
-
-export type IngestionJobMetadataResponse = ManagementComponents["schemas"]["IngestionJobMetadata"];
-
-export type IngestionJobPageResponse =
-  ManagementPaths["/api/v1/ingestion/jobs"]["get"]["responses"][200]["content"]["application/json"];
-
-export type RawSnapshotMetadataResponse = ManagementComponents["schemas"]["RawSnapshotMetadata"];
-
-export type RawSnapshotPageResponse =
-  ManagementPaths["/api/v1/ingestion/snapshots"]["get"]["responses"][200]["content"]["application/json"];
-
-export type IngestionJobState =
-  | "QUEUED"
-  | "ACQUIRING"
-  | "VALIDATING"
-  | "PUBLISHING"
-  | "PUBLISHED"
-  | "RETRY_WAIT"
-  | "NEEDS_RECONCILIATION"
-  | "FAILED"
-  | "CANCELLED";
+export type {
+  AvailableSourceItem,
+  AvailableSourcePageResponse,
+  IngestionJobMetadataResponse,
+  IngestionJobPageResponse,
+  IngestionJobState,
+  IngestionSubmitRequestBody,
+  RawSnapshotMetadataResponse,
+  RawSnapshotPageResponse,
+};
 
 export interface IngestionJobListParams {
   readonly limit?: number;

@@ -17,7 +17,10 @@ from scripts.k8s_acceptance_contract import (
     CHECKS,
     LEGACY_LINEAGE_PHASES,
     LINEAGE_PHASES,
+    TRAINING_CHECKS,
+    extract_completed_training_checks,
     parse_lineage_failure,
+    parse_training_fault_failure,
     validate,
     validate_checkpoint,
     validate_ebm_lineage,
@@ -104,6 +107,9 @@ def verify(args, output, progress):
     source = settings.get("ML_CODE_REVISION", "")
     if isinstance(source, str) and re.fullmatch(r"[a-f0-9]{40}", source):
         progress["source_revision"] = source
+    image_digest = settings.get("ML_IMAGE_DIGEST", "")
+    if isinstance(image_digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", image_digest):
+        progress["runtime_image_digest"] = image_digest
     require(
         settings.get("ML_TRAINING_NAMESPACE") == NAMESPACE
         and settings.get("ML_SERVING_NAMESPACE") == NAMESPACE
@@ -548,30 +554,8 @@ def verify(args, output, progress):
         record("two_global_serving_reservations_remain_enforced")
 
         # Same immutable runtime, all roles active, no direct fit or SQL mutation.
-        progress["operation"] = "training_faults"
-        subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts/verify_k8s_training.py"),
-                "--namespace",
-                NAMESPACE,
-                "--output",
-                str(output / "training.json"),
-            ],
-            check=True,
-            text=True,
-            capture_output=True,
-            timeout=1200,
-        )
-        training = json.loads((output / "training.json").read_text())
-        require(
-            training["status"] == "POD_TRAINING_RUNTIME_PASSED"
-            and len(training["checks"]) == 7
-            and training["source_revision"] == report["source_revision"]
-            and training["runtime_image_digest"] == report["runtime_image_digest"],
-            "TRAINING_FAULT_GATE_FAILED",
-        )
-        report["training_faults"] = training
+        progress.update(operation="training_faults", phase="training_faults.invoke")
+        run_training_faults(output, report, progress)
         predict(rollback)
         predict(ebm, "ebm", "ebm-quality")
         record("same_stack_training_faults_do_not_change_active_serving")
@@ -600,6 +584,52 @@ def verify(args, output, progress):
     print(json.dumps({"status": report["status"], "checks": len(report["checks"])}))
 
 
+def _decode_subprocess_stream(value):
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def run_training_faults(output, report, progress):
+    """Invoke the same-stack training-fault runner as a module and validate its receipt."""
+    training_path = output / "training.json"
+    progress.update(operation="training_faults", phase="training_faults.invoke")
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.verify_k8s_training",
+            "--namespace",
+            NAMESPACE,
+            "--output",
+            str(training_path),
+        ],
+        cwd=ROOT,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=1200,
+    )
+    progress["phase"] = "training_faults.validate"
+    require(training_path.is_file(), "MISSING_TRAINING_RECEIPT")
+    try:
+        training = json.loads(training_path.read_text())
+    except (OSError, ValueError):
+        raise AcceptanceFailure("INVALID_TRAINING_RECEIPT") from None
+    require(
+        isinstance(training, dict)
+        and training.get("status") == "POD_TRAINING_RUNTIME_PASSED"
+        and training.get("checks") == list(TRAINING_CHECKS)
+        and training.get("source_revision") == report["source_revision"]
+        and training.get("runtime_image_digest") == report["runtime_image_digest"],
+        "INVALID_TRAINING_RECEIPT",
+    )
+    report["training_faults"] = training
+    return training
+
+
 def write_failure(output, progress, error):
     failure = {
         **{
@@ -610,6 +640,7 @@ def write_failure(output, progress, error):
                 "phase",
                 "qualification_revision",
                 "source_revision",
+                "runtime_image_digest",
                 "http_status",
             )
             if key in progress
@@ -619,8 +650,10 @@ def write_failure(output, progress, error):
         "exit_code": 1,
     }
     if isinstance(error, subprocess.CalledProcessError):
+        stderr_text = _decode_subprocess_stream(error.stderr)
+        stdout_text = _decode_subprocess_stream(error.stdout)
         private = output / "private-operation-error.log"
-        private.write_text((error.stderr or "") + (error.stdout or ""))
+        private.write_text(stderr_text + stdout_text)
         os.chmod(private, 0o600)
         failure.update(
             exception_category="subprocess_exit",
@@ -628,13 +661,41 @@ def write_failure(output, progress, error):
             exit_code=error.returncode,
         )
         if progress["operation"] == "lineage" and progress["phase"] == "operator.invoke":
-            failure.update(parse_lineage_failure(error.stderr) or {})
+            failure.update(parse_lineage_failure(stderr_text) or {})
+        elif progress["operation"] == "training_faults":
+            failure.update(
+                parse_training_fault_failure(stderr_text, exit_code=error.returncode) or {}
+            )
     elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        stderr_text = ""
+        if isinstance(error, subprocess.TimeoutExpired):
+            stderr_text = _decode_subprocess_stream(error.stderr)
+            stdout_text = _decode_subprocess_stream(error.stdout)
+            if stderr_text or stdout_text:
+                private = output / "private-operation-error.log"
+                private.write_text(stderr_text + stdout_text)
+                os.chmod(private, 0o600)
         failure.update(exception_category="timeout", error_code="DEADLINE_EXCEEDED")
+        if progress["operation"] == "training_faults" and stderr_text:
+            parsed = parse_training_fault_failure(stderr_text)
+            if parsed:
+                for key in ("phase", "failed_check"):
+                    if key in parsed:
+                        failure[key] = parsed[key]
     elif isinstance(error, AcceptanceFailure):
         failure.update(exception_category="validation", error_code=error.args[0])
     elif isinstance(error, (ValueError, KeyError, IndexError)):
         failure.update(exception_category="validation", error_code="INVALID_ACCEPTANCE_EVIDENCE")
+    if failure["operation"] == "training_faults":
+        training_path = output / "training.json"
+        training_receipt = None
+        if training_path.is_file():
+            try:
+                training_receipt = json.loads(training_path.read_text())
+            except (OSError, ValueError):
+                training_receipt = None
+        failure["training_receipt_present"] = training_path.is_file()
+        failure["completed_training_checks"] = extract_completed_training_checks(training_receipt)
     if failure["operation"] == "lineage":
         phase = failure["phase"]
         phases = (

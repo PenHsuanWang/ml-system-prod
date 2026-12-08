@@ -384,20 +384,33 @@ def test_connector_timeout_error_categories_are_scoped_to_catalog_discovery(disc
 
 def test_timeout_cleanup_recovers_capacity_for_subsequent_valid_query(discovery, caplog):
     before = {p.pid for p in multiprocessing.active_children()}
+    config = discovery[-1]
     provider = DatabricksMetadataProvider(
-        {"warehouse": discovery[-1]}, timeout=0.5, capacity=1, fetch=hanging_fetch
+        {"warehouse": config}, timeout=0.5, capacity=1, fetch=hanging_fetch
     )
     with caplog.at_level(logging.INFO, logger=databricks_metadata.__name__):
         with pytest.raises(DiscoveryTimeout):
             provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+        assert {p.pid for p in multiprocessing.active_children()} == before
+        assert provider.capacity.acquire(blocking=False)
+        provider.capacity.release()
+
+        # Keep the same provider and semaphore to verify capacity recovery, while giving the
+        # subsequent spawned child an explicit bounded budget that accommodates CI spawn startup.
+        provider.timeout = 5.0
+        provider.sql_timeout = derive_discovery_sql_timeout(5.0)
         provider.fetcher = fixture_fetch
         assert provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES) == (
             MetadataItem("trace"),
         )
     assert {p.pid for p in multiprocessing.active_children()} == before
+    assert provider.capacity.acquire(blocking=False)
+    provider.capacity.release()
     events = [(r.event, r.outcome, r.stop_confirmed, r.phase) for r in caplog.records]
     assert ("catalog.discovery.failed", "timeout", True, "catalogs") in events
     assert ("catalog.discovery.completed", "succeeded", True, "catalogs") in events
+    assert config.server_hostname not in caplog.text
+    assert config.http_path not in caplog.text
     for record in caplog.records:
         assert "warehouse" not in record.getMessage()
         assert "dbc-synthetic" not in record.getMessage()
