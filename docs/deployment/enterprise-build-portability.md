@@ -1,5 +1,7 @@
 # Enterprise build portability
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](compose-configuration-mounts.md).
+
 From the checkout root, use [Interactive Setup](interactive-setup.md) to prepare the Reference or Hybrid environment. Reference developers can use `docker compose --env-file .env.ml -f compose.ml.yaml up --build -d` with the public image and package defaults. Use the same overlay order as the selected profile. A current Docker Engine with BuildKit and Compose v2 is required. The frontend uses the builder's embedded Dockerfile parser, including `RUN --mount` and `COPY --from` with a named build context. Keep the existing Compose version requirements for `!reset` and `!override`.
 
 ## Build inventory

@@ -1,6 +1,6 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test, type Browser, type Page, type Response } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page, type Response } from "@playwright/test";
 
 import type {
   DatasetBuildJob, DatasetBuildResult, DatasetLineage, DatasetMetadata, DeploymentAccepted,
@@ -101,7 +101,7 @@ async function copy(page: Page, id: string) {
 }
 
 async function observeState(
-  page: Page, testId: string, success: string, budget: number,
+  page: Page, state: Locator, success: string, budget: number,
 ) {
   const start = button(page, "Start observing");
   const resume = button(page, "Resume observation");
@@ -111,7 +111,7 @@ async function observeState(
   let resumes = 0;
   let last: string | undefined;
   await expect.poll(async () => {
-    last = (await page.getByTestId(testId).allTextContents())[0]?.trim();
+    last = (await state.allTextContents())[0]?.trim();
     if (last && [success, "FAILED", "CANCELLED", "RETIRED"].includes(last)) return true;
     if (resumes < 3 && await resume.isVisible()) {
       resumes += 1;
@@ -219,18 +219,72 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   expect(job.job_id).toMatch(identity);
   await capture("build", { job_id: job.job_id, dataset_id: settings.dataset, builder_id: builder.id, version: "v1" }, accepted);
   await capture("build-complete");
-  const [resultHttp, dataHttp, lineageHttp] = await Promise.all([
-    observe(page, "GET", `${path}/${job.job_id}/result`, 210_000),
-    observe(page, "GET", datasetPath, 210_000),
-    observe(page, "GET", datasetPath + "/lineage", 210_000),
-    (async () => {
-      await link(page, "Open admitted build job").click();
-      await expect(button(page, "Start observing")).toBeVisible();
-      await observeState(page, "dataset-build-job-state", "SUCCEEDED", 185_000);
-      await capture("build-complete", { state: "SUCCEEDED" });
-      await capture("dataset");
-    })(),
+  const operations = new Map([
+    [`${path}/${job.job_id}`, "build_status"],
+    [`${path}/${job.job_id}/result`, "build_result"],
+    [datasetPath, "dataset_metadata"],
+    [datasetPath + "/lineage", "dataset_lineage"],
   ]);
+  const reads = new Map<string, Response>();
+  function noteRead(response: Response) {
+    const url = new URL(response.url());
+    const operation = operations.get(url.pathname);
+    if (operation && url.origin === new URL(page.url()).origin && response.request().method() === "GET") {
+      reads.set(operation, response);
+    }
+  }
+
+  // The detail row also contains an aria-hidden presentation symbol. Poll its exact state label.
+  const buildState = page.getByTestId("dataset-build-job-state")
+    .getByText(/^(QUEUED|RUNNING|SUCCEEDED|FAILED)$/);
+  let assertion = "open_build_job";
+  let resultHttp: Response, dataHttp: Response, lineageHttp: Response;
+  page.on("response", noteRead);
+  try {
+    [resultHttp, dataHttp, lineageHttp] = await Promise.all([
+      observe(page, "GET", `${path}/${job.job_id}/result`, 210_000),
+      observe(page, "GET", datasetPath, 210_000),
+      observe(page, "GET", datasetPath + "/lineage", 210_000),
+      (async () => {
+        await link(page, "Open admitted build job").click();
+        assertion = "observation_control";
+        await expect(button(page, "Start observing")).toBeVisible();
+        assertion = "terminal_state";
+        await observeState(page, buildState, "SUCCEEDED", 185_000);
+        await capture("build-complete", { state: "SUCCEEDED" });
+        await capture("dataset");
+        assertion = "result_metadata_lineage";
+      })(),
+    ]);
+  } catch (error) {
+    const details: Evidence = { job_id: job.job_id, assertion, expected_state: "SUCCEEDED" };
+    for (const operation of operations.values()) {
+      const response = reads.get(operation);
+      details[operation + "_http_status"] = response?.status() ?? 0;
+    }
+    const status = reads.get("build_status");
+    if (status) {
+      const body = await status.json().catch(() => null);
+      if (["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"].includes(body?.state)) {
+        details.observed_state = body.state;
+      }
+      if (typeof body?.error_code === "string" && /^BUILD_[A-Z_]{1,40}$/.test(body.error_code)) {
+        details.build_error_code = body.error_code;
+      }
+    }
+    const displayed = (await buildState.allTextContents())[0]?.trim();
+    if (displayed && ["QUEUED", "RUNNING", "SUCCEEDED", "FAILED"].includes(displayed)) {
+      details.displayed_state = displayed;
+    } else if (await page.getByText("Invalid build status response", { exact: true }).isVisible()) {
+      details.displayed_state = "invalid_status";
+    } else {
+      details.displayed_state = "absent";
+    }
+    await capture("build-diagnostic", details);
+    throw error;
+  } finally {
+    page.off("response", noteRead);
+  }
   for (const response of [resultHttp, dataHttp, lineageHttp]) expect(response.status()).toBe(200);
   const result: DatasetBuildResult = await resultHttp.json();
   const dataset: DatasetMetadata = await dataHttp.json();
@@ -326,10 +380,25 @@ async function train(page: Page, directory: string, input: Awaited<ReturnType<ty
     await operatorEvidence(directory, "resume-supervisor", "supervisor-resumed", { job_id: job.job_id }, "job_id", job.job_id, 45_000);
   }
   await capture(`trained-${n}`);
-  await observeState(page, "training-job-state", "SUCCEEDED", 360_000);
-  const finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
-  const final: TrainingJobDetailResponse = await finalResponse.json();
-  expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
+  const trainingState = page.getByTestId("training-job-state");
+  let assertion = "terminal_state";
+  let finalResponse: Response;
+  let final: TrainingJobDetailResponse;
+  try {
+    await observeState(page, trainingState, "SUCCEEDED", 360_000);
+    assertion = "terminal_readback";
+    finalResponse = await actOn(page, "GET", jobPath, () => button(page, "Resume observation").click());
+    final = await finalResponse.json();
+    expect(final).toMatchObject({ job_id: job.job_id, state: "SUCCEEDED" });
+  } catch (error) {
+    const displayed = (await trainingState.allTextContents())[0]?.trim();
+    await capture(`training-diagnostic-${n}`, {
+      job_id: job.job_id, assertion, expected_state: "SUCCEEDED",
+      displayed_state: displayed && /^(ACCEPTED|QUEUED|RUNNING|RETRY_WAIT|NEEDS_RECONCILIATION|CANCEL_REQUESTED|SUCCEEDED|FAILED|CANCELLED)$/.test(displayed)
+        ? displayed : "absent_or_unrecognized",
+    });
+    throw error;
+  }
   await capture(`trained-${n}`, { job_id: job.job_id, state: final.state }, finalResponse);
   if (n === 1) await capture("stop-observation", { job_id: job.job_id, state: final.state });
   await capture(`training-record-${n}`);
@@ -371,7 +440,7 @@ async function operatorEvidence(
   return reply;
 }
 
-async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, settings: Setup, dataset: DatasetMetadata, n: number, capture: Capture) {
+async function approve(page: Page, owner: Page, trained: Awaited<ReturnType<typeof train>>, settings: Setup, dataset: DatasetMetadata, n: number, capture: Capture) {
   await capture(`binding-handoff-${n}`);
   if (n === 2) await page.getByTestId("nav-link-studio-models").click();
   const bindingId = trained.job.model_binding_id!;
@@ -391,13 +460,19 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
   await capture(`binding-handoff-${n}`, {}, bindingResponse);
   await capture(`binding-lineage-${n}`);
   expect(lineageResponse.status()).toBe(200);
-  const lineage = await lineageResponse.json();
-  expect(lineage).toMatchObject({
+  expect(await lineageResponse.json()).toMatchObject({
+    binding_id: bindingId, manifest_digest: binding.manifest_digest,
+    status: "incomplete", training: null, dataset: null,
+  });
+  // The reviewer can approve the binding. Only the producer owns the training job.
+  const ownerLineage = await actOn(owner, "GET", path + "/lineage",
+    () => owner.getByTestId("training-model-handoff-link").click());
+  expect(await ownerLineage.json()).toMatchObject({
     binding_id: bindingId, manifest_digest: binding.manifest_digest, status: "complete",
     training: { job_id: trained.job.job_id, attempt_id: trained.job.attempt_id },
     dataset: { id: dataset.dataset_id, version: dataset.version, content_digest: dataset.content_digest },
   });
-  await capture(`binding-lineage-${n}`, {}, lineageResponse);
+  await capture(`binding-lineage-${n}`, {}, ownerLineage);
   await capture(`evaluation-${n}`);
   expect(evaluationsResponse.status()).toBe(200);
   const { items }: { items: TrainingEvaluation[] } = await evaluationsResponse.json();
@@ -458,7 +533,7 @@ async function approve(page: Page, trained: Awaited<ReturnType<typeof train>>, s
   await capture(`approval-${n}`, {
     approval_id: approval.approval_id, evaluator_version: evaluation.evaluator_version, report_digest: evaluation.report_digest,
     binding_digest: approval.binding_digest, binding_id: bindingId, evaluation_id: approval.evaluation_id,
-    environment: "dev", approver_id: settings.accounts.reviewer.actor,
+    environment: "dev", approver_id: approval.approver_id,
   }, createdResponse);
   await capture(`publish-contract-${n}`);
   // The operator can publish only after independent verification and exact persisted reviewer approval.
@@ -535,7 +610,7 @@ async function deploy(
   await capture(`active-${n}`);
   await link(page, "Observe admitted generation").click();
   await expect(button(page, "Start observing")).toBeVisible();
-  await observeState(page, "deployment-state", "ACTIVE", 270_000);
+  await observeState(page, page.getByTestId("deployment-state"), "ACTIVE", 270_000);
   await capture(`active-${n}`, { state: "ACTIVE" });
   await capture(`route-${n}`);
   await expect(page.getByTestId("deployment-route-verification")).toHaveText("Matching active SQL route");
@@ -675,7 +750,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     const input = await build(producer, settings, [first, second], capture);
     const firstTraining = await train(producer, settings.directory, input, 1, capture);
     const reviewer = await enter("reviewer", "/studio/models");
-    const primary = await approve(reviewer, firstTraining, settings, input.dataset, 1, capture);
+    const primary = await approve(reviewer, producer, firstTraining, settings, input.dataset, 1, capture);
     const deployer = await enter("deployer", "/studio/deployments");
     const initial = await deploy(deployer, settings, primary, 1, capture);
     const predictor = await enter("predictor", "/portal");
@@ -683,7 +758,7 @@ test("C3 full EBM lifecycle, replacement and rollback with real browser provenan
     await predict(predictor, settings, primary, initial, 1, capture);
 
     const secondTraining = await train(producer, settings.directory, input, 2, capture);
-    const secondary = await approve(reviewer, secondTraining, settings, input.dataset, 2, capture);
+    const secondary = await approve(reviewer, producer, secondTraining, settings, input.dataset, 2, capture);
     await capture("secondary-binding");
     expect(secondary.binding.binding_id).not.toBe(primary.binding.binding_id);
     expect(secondary.binding.registered_name).toBe(primary.binding.registered_name);

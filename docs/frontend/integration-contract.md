@@ -78,8 +78,9 @@ Proxy limits in [frontend/vite.config.ts](../../frontend/vite.config.ts) and [fr
 
 | Service | Body Limit | Connect Timeout | Upstream Read/Send Timeout |
 | --- | --- | --- | --- |
-| Management (`/mgmt/api/v1/*`) | `65,536` bytes (`64k`) | `5s` | `30s` |
-| Prediction Gateway (`/gateway/api/v1/*`) | `8,388,608` bytes (`8m`) | `5s` | `60s` |
+| Management (`/mgmt/api/v1/*`, including `= /mgmt/api/v1/catalog/connections`) | `65,536` bytes (`64k`) | `5s` | `30s` read / `30s` send |
+| Management remote Catalog metadata (`^~ /mgmt/api/v1/catalog/`, excluding `connections`) | `65,536` bytes (`64k`) | `5s` | `110s` read / `30s` send |
+| Prediction Gateway (`/gateway/api/v1/*`) | `8,388,608` bytes (`8m`) | `5s` | `60s` read / `60s` send |
 
 Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in Vite or Nginx `413`) are distinct from application-generated `PAYLOAD_TOO_LARGE` envelopes. Nginx sets `proxy_next_upstream off` and logs only method, URI path (without query strings), status, bytes, and elapsed time — never `Authorization` headers or cookies.
 
@@ -110,17 +111,17 @@ Proxy-enforced `413` responses (`PROXY_PAYLOAD_TOO_LARGE`, `source: "proxy"` in 
 
 ## 8. Opt-in Docker Compose Integration Procedure
 
-Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_FRONTEND_VAR_DIR`), and a dedicated writable parent directory (`ML_FRONTEND_CONTRACTS_ROOT`). The `contract-export` one-shot service mounts `ML_FRONTEND_CONTRACTS_ROOT` at `/app/contracts-out`, runs `python -m scripts.export_prefixed_compose_contracts` as non-root `${ML_UID}:${ML_GID}`, and atomically publishes and verifies the replaceable child bundle `/app/contracts-out/bundle` (so staging, atomic rename, and `--replace` backup all remain inside the same writable filesystem rather than targeting a mount root). The `frontend` service consumes `${ML_FRONTEND_CONTRACTS_ROOT}/bundle` via its BuildKit named context `contracts`.
+Use [compose.ml.frontend.yaml](../../compose.ml.frontend.yaml) with a unique Compose project name (`-p`), a dedicated disposable env file (never reusing or overwriting `.env.ml` in the repository root), isolated runtime directory (`ML_RUNTIME_ROOT`), and a dedicated writable parent directory (`ML_FRONTEND_CONTRACTS_ROOT`). The `contract-export` one-shot service mounts `ML_FRONTEND_CONTRACTS_ROOT` at `/app/contracts-out`, runs `python -m scripts.export_prefixed_compose_contracts` as non-root `${ML_UID}:${ML_GID}`, and atomically publishes and verifies the replaceable child bundle `/app/contracts-out/bundle` (so staging, atomic rename, and `--replace` backup all remain inside the same writable filesystem rather than targeting a mount root). The `frontend` service consumes `${ML_FRONTEND_CONTRACTS_ROOT}/bundle` via its BuildKit named context `contracts`. Catalog-disabled runtime bundles omit Catalog routes and their schemas. Code generation keeps the target contract intact. The Catalog client uses a compile-time rendering shape when the optional generated schemas are absent. Runtime availability continues to depend on the Management capability response and server authorization.
 
 ```sh
 # 1. Prepare isolated disposable directory and credentials (never touches repo .env.ml)
 export REPO_ROOT="$(pwd)"
 export ML_FE_PROJECT="ml-fe-dev-$(date +%s)"
 export ML_FE_WORK="${REPO_ROOT}/var/frontend-isolated-${ML_FE_PROJECT}"
-export ML_FRONTEND_VAR_DIR="${ML_FE_WORK}/runtime"
+export ML_RUNTIME_ROOT="${ML_FE_WORK}/runtime"
 export ML_FRONTEND_CONTRACTS_ROOT="${ML_FE_WORK}/contracts-out"
 export ML_FRONTEND_PORT=18080
-mkdir -p "$ML_FRONTEND_VAR_DIR" "$ML_FRONTEND_CONTRACTS_ROOT"
+mkdir -p "$ML_RUNTIME_ROOT" "$ML_FRONTEND_CONTRACTS_ROOT"
 (cd "$ML_FE_WORK" && python "${REPO_ROOT}/scripts/create_ml_env.py")
 export ML_FE_ENV="${ML_FE_WORK}/.env.ml"
 

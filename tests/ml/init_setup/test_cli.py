@@ -14,6 +14,7 @@ import pytest
 from bootstrap.init_cli import Cancelled, Prompt, configure, main
 from bootstrap.init_config import ROLE_SQL_INPUTS, build_plan
 from bootstrap.init_files import SetupError, env_values, merge_env
+from src.domain.ingestion.models import ExtractionLimits
 
 
 def answers(monkeypatch, mapping):
@@ -46,7 +47,7 @@ def test_local_wizard_keeps_secrets_out_of_terminal_and_retains_existing(
     answers(monkeypatch, {"Existing file": "backup", "Write these files": "y"})
     configure(project, project / ".local/ml-system", "compose", Prompt())
     assert path.read_bytes() == data
-    assert len(list(project.glob(".env.ml.bak-*"))) == 1
+    assert len(list((project / ".local/ml-system/backups").glob(".env.ml.bak-*"))) == 1
 
 
 def test_existing_cancel_does_not_modify_or_create_other_outputs(project, monkeypatch):
@@ -81,26 +82,30 @@ def test_databricks_wizard_outputs_compatible_secret_references(project, monkeyp
     answers(monkeypatch, values)
     plan = configure(project, project / ".local/ml-system", "compose", Prompt())
     env = env_values((project / ".env.ml.ingestion").read_text())
-    connection = json.loads((project / ".local/ml-system/databricks/connections.json").read_text())[
-        "warehouse-main"
-    ]
+    connection = json.loads(
+        (project / ".local/ml-system/databricks/config/connections.json").read_text()
+    )["warehouse-main"]
     captured = capsys.readouterr()
     assert token not in captured.out and "oauth-test-only" not in captured.out
     assert "Invalid value" in captured.err
     assert plan.pending_sources
-    assert json.loads((project / ".local/ml-system/databricks/sources.json").read_text()) == {}
-    assert json.loads((project / ".local/ml-system/databricks/access-policy.json").read_text()) == {
+    assert (
+        json.loads((project / ".local/ml-system/databricks/config/sources.json").read_text()) == {}
+    )
+    assert json.loads(
+        (project / ".local/ml-system/databricks/config/access-policy.json").read_text()
+    ) == {
         "contract": "databricks-access-v1",
         "grants": [],
     }
-    assert env["ML_DATABRICKS_POLICY_FILE"] == "/app/config/databricks-policy.json"
+    assert env["ML_DATABRICKS_POLICY_FILE"] == "/app/config/databricks/access-policy.json"
     if mode == "token":
         assert env["DATABRICKS_TOKEN"] == token
         assert connection["access_token_env"] == "DATABRICKS_TOKEN"
     else:
         assert connection["client_secret_file"] == "/run/secrets/databricks_client_secret"
         assert (
-            project / ".local/ml-system/databricks/oauth-secret"
+            project / ".local/ml-system/databricks/secrets/oauth-secret"
         ).read_text() == "oauth-test-only"
 
 
@@ -164,7 +169,7 @@ def test_switch_oauth_to_token_removes_stale_references(
         original.outputs, dict.fromkeys(original.outputs, "overwrite"), original.directories
     )
     path = project / original.env_files[-1]
-    oauth_path = setup.private / "databricks/oauth-secret"
+    oauth_path = setup.private / "databricks/secrets/oauth-secret"
     assert env_values(path.read_text())["ML_DATABRICKS_CLIENT_SECRET_FILE"] == str(oauth_path)
 
     answers(
@@ -184,7 +189,7 @@ def test_switch_oauth_to_token_removes_stale_references(
     else:
         assert "ML_DATABRICKS_CLIENT_SECRET_FILE" not in env
         assert plan.compose_files[-1] == "compose.ml.databricks-token.yaml"
-    connection = json.loads((setup.private / "databricks/connections.json").read_text())[
+    connection = json.loads((setup.private / "databricks/config/connections.json").read_text())[
         "warehouse-main"
     ]
     assert connection == {
@@ -493,6 +498,64 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
     env = env_values(rendered.read_text())
     assert env["ML_HYBRID_PROJECT"] == "hybrid-fixture"
     assert env["ML_FRONTEND_PORT"] == "18080"
+    legacy_discovery = private / "discovery"
+    legacy_discovery.mkdir(mode=0o700)
+    documents = {
+        "connections.json": {
+            "metadata": {
+                "server_hostname": "dbc-synthetic.cloud.databricks.com",
+                "http_path": "/sql/1.0/warehouses/abcd",
+                "client_id": "separate-discovery-principal",
+                "client_secret_file": "/run/secrets/discovery_client_secret",
+            },
+        },
+        "policy.json": {
+            "contract": "databricks-discovery-v1",
+            "grants": [
+                {
+                    "tenant_id": "fixture-tenant",
+                    "actor_ids": ["fixture-actor"],
+                    "connection_ref": "metadata",
+                    "table_scope": ["synthetic", "fdc"],
+                    "columns": ["temperature"],
+                },
+            ],
+        },
+    }
+    for name, document in documents.items():
+        path = legacy_discovery / name
+        path.write_text(json.dumps(document))
+        path.chmod(0o600)
+    credential = legacy_discovery / "oauth-secret"
+    credential.write_text("synthetic-existing-discovery-credential")
+    credential.chmod(0o600)
+    rendered.write_text(
+        merge_env(
+            rendered.read_text(),
+            {
+                "ML_CATALOG_CONNECTIONS_CONFIG": str(legacy_discovery / "connections.json"),
+                "ML_CATALOG_POLICY_CONFIG": str(legacy_discovery / "policy.json"),
+                "ML_DISCOVERY_CLIENT_SECRET_FILE": str(credential),
+            },
+        )
+    )
+    answers(monkeypatch, {"Existing file": "backup", "Write these files": "y"})
+    updated = configure(project, private, "hybrid", Prompt())
+    assert updated.compose_files == (
+        "compose.ml.external-mlflow.yaml",
+        "compose.ml.catalog.yaml",
+        "compose.ml.hybrid.yaml",
+    )
+    updated_env = env_values(rendered.read_text())
+    assert updated_env["ML_DB_PASSWORD"] == env["ML_DB_PASSWORD"]
+    assert updated_env["ML_CATALOG_CONFIG_DIR"] == str(legacy_discovery / "config")
+    assert "ML_CATALOG_CONNECTIONS_CONFIG" not in updated_env
+    assert "ML_CATALOG_POLICY_CONFIG" not in updated_env
+    for name, document in documents.items():
+        assert json.loads((legacy_discovery / "config" / name).read_text()) == document
+    assert {p.name for p in (legacy_discovery / "config").iterdir()} == set(documents)
+    assert (legacy_discovery / "secrets/oauth-secret").read_bytes() == credential.read_bytes()
+    assert credential.read_text() not in capsys.readouterr().out
     assert Path(env["ML_FRONTEND_CONTRACTS_ROOT"]) == project / "var/hybrid-contracts"
     assert all(
         Path(p).is_dir() for p in (env["ML_RUNTIME_ROOT"], env["ML_FRONTEND_CONTRACTS_ROOT"])
@@ -543,3 +606,166 @@ def test_hybrid_wizard_projects_local_roles_and_protects_runtime(
         project / "var/hybrid-contracts"
     )
     assert old_bundle.read_text() == "retained export" and sentinel.read_text() == "retained"
+
+
+@pytest.mark.parametrize("mode", ["oauth", "token"])
+def test_reinitialize_legacy_file_mounts_preserves_approved_configuration(
+    project, monkeypatch, mode
+):
+    private = project / ".local/ml-system"
+    private.mkdir(mode=0o700, parents=True)
+    legacy = private / "databricks"
+    legacy.mkdir(mode=0o700)
+    secret = legacy / "oauth-secret"
+    secret.write_text("existing-oauth-credential")
+    secret.chmod(0o600)
+    connection = {
+        "warehouse": {
+            "server_hostname": "dbc-synthetic.cloud.databricks.com",
+            "http_path": "/sql/1.0/warehouses/abcd",
+            **(
+                {"access_token_env": "DATABRICKS_TOKEN"}
+                if mode == "token"
+                else {
+                    "client_id": "test-principal",
+                    "client_secret_file": "/run/secrets/databricks_client_secret",
+                }
+            ),
+        }
+    }
+    template = {
+        "connection_ref": "warehouse",
+        "table": ["synthetic", "fdc", "trace"],
+        "delta_version": 1,
+        "projection": [{"name": "temperature", "type": "float"}],
+        "predicates": [],
+    }
+    policy = {
+        "contract": "databricks-access-v1",
+        "grants": [
+            {
+                "tenant_id": "tenant",
+                "manager_ids": ["manager"],
+                "actor_ids": ["actor"],
+                "template": template,
+                "table_scope": ["synthetic", "fdc"],
+                "limits": ExtractionLimits().to_dict(),
+            }
+        ],
+    }
+    documents = {
+        "connections.json": connection,
+        "sources.json": {"trace": template},
+        "access-policy.json": policy,
+    }
+    for name, document in documents.items():
+        path = legacy / name
+        path.write_text(json.dumps(document))
+        path.chmod(0o600)
+    settings = {
+        "ML_DATABRICKS_CONNECTIONS_CONFIG": str(legacy / "connections.json"),
+        "ML_DATABRICKS_SOURCES_CONFIG": str(legacy / "sources.json"),
+        "ML_DATABRICKS_POLICY_CONFIG": str(legacy / "access-policy.json"),
+        "ML_DATABRICKS_POLICY_FILE": "/app/config/databricks-policy.json",
+        "ML_INGESTION_INPUT_DIR": str(private / "inbox"),
+        "ML_PYTHON_BASE_IMAGE": "registry.example.invalid/python:3.12",
+        "HTTPS_PROXY": "http://proxy.example.invalid:3128",
+    }
+    settings.update(
+        {"ML_DATABRICKS_CLIENT_SECRET_FILE": str(secret)}
+        if mode == "oauth"
+        else {"DATABRICKS_TOKEN": "existing-pat"}
+    )
+    path = project / ".env.ml.ingestion"
+    original = merge_env("", settings)
+    path.write_text(original)
+    path.chmod(0o600)
+
+    answers(monkeypatch, {"Existing file": "backup", "Write these files": "y"})
+    configure(project, private, "compose", Prompt())
+
+    selected = env_values(path.read_text())
+    assert selected["ML_DATABRICKS_CONFIG_DIR"] == str(legacy / "config")
+    assert selected["ML_DATABRICKS_POLICY_FILE"] == "/app/config/databricks/access-policy.json"
+    assert selected["ML_PYTHON_BASE_IMAGE"] == settings["ML_PYTHON_BASE_IMAGE"]
+    assert selected["HTTPS_PROXY"] == settings["HTTPS_PROXY"]
+    assert not set(selected) & {
+        "ML_DATABRICKS_CONNECTIONS_CONFIG",
+        "ML_DATABRICKS_SOURCES_CONFIG",
+        "ML_DATABRICKS_POLICY_CONFIG",
+    }
+    assert set(p.name for p in (legacy / "config").iterdir()) == set(documents)
+    for name, document in documents.items():
+        assert json.loads((legacy / "config" / name).read_text()) == document
+        assert (legacy / name).read_text() == json.dumps(document)
+    assert secret.read_text() == "existing-oauth-credential"
+    if mode == "oauth":
+        assert (legacy / "secrets/oauth-secret").read_bytes() == secret.read_bytes()
+    else:
+        assert selected["DATABRICKS_TOKEN"] == "existing-pat"
+    (backup,) = (private / "backups").glob(".env.ml.ingestion.bak-*")
+    assert backup.read_text() == original and backup.stat().st_mode & 0o777 == 0o600
+
+    if mode == "oauth":
+        # An unexpected file in the approved config directory could expose credentials.
+        (legacy / "config/other-secret").write_text("synthetic")
+        with pytest.raises(SetupError, match="only the approved JSON"):
+            configure(project, private, "compose", Prompt())
+    else:
+        path.write_text(
+            merge_env(
+                path.read_text(),
+                {"ML_DATABRICKS_CONNECTIONS_CONFIG": str(legacy / "connections.json")},
+            )
+        )
+        with pytest.raises(SetupError, match="conflicting legacy"):
+            configure(project, private, "compose", Prompt())
+
+
+@pytest.mark.parametrize(
+    ("base_entries", "ingestion_entries", "expected"),
+    [
+        ({}, {}, "var"),
+        ({"ML_RUNTIME_ROOT": "configured"}, {}, "configured"),
+        ({"ML_FRONTEND_VAR_DIR": "frontend"}, {}, "frontend"),
+        ({"ML_ACCEPTANCE_VAR_DIR": "acceptance"}, {}, "acceptance"),
+        (
+            {"ML_RUNTIME_ROOT": "configured", "ML_FRONTEND_VAR_DIR": "frontend"},
+            {},
+            "configured",
+        ),
+        (
+            {"ML_RUNTIME_ROOT": "base"},
+            {"ML_RUNTIME_ROOT": "existing-ingestion"},
+            "existing-ingestion",
+        ),
+    ],
+)
+def test_reference_initializer_preserves_the_root_selected_by_its_env_files(
+    project, monkeypatch, base_entries, ingestion_entries, expected
+):
+    authoritative = project / expected
+    authoritative.mkdir(mode=0o700)
+    existing = authoritative / "existing-artifact"
+    existing.write_bytes(b"retained")
+    base = project / ".env.ml"
+    base.write_text(merge_env("", {**base_entries, "UNRELATED": "retained"}))
+    base.chmod(0o600)
+    if ingestion_entries:
+        ingestion = project / ".env.ml.ingestion"
+        ingestion.write_text(
+            merge_env("", {**ingestion_entries, "ML_INGESTION_INPUT_DIR": str(project / "inbox")})
+        )
+        ingestion.chmod(0o600)
+    monkeypatch.chdir(project.parent)
+    answers(monkeypatch, {"Existing file": "overwrite", "Write these files": "y"})
+    plan = configure(project, project / ".local/ml-system", "compose", Prompt())
+    assert plan.directories[0] == authoritative
+    assert existing.read_bytes() == b"retained"
+    resolved = {}
+    for name in plan.env_files:
+        resolved.update(env_values((project / name).read_text()))
+    assert all(
+        resolved[key] == value for key, value in {**base_entries, **ingestion_entries}.items()
+    )
+    assert resolved["UNRELATED"] == "retained"

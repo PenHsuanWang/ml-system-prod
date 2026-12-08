@@ -1,15 +1,19 @@
 """Bounded official SQL metadata queries with a separately configured identity."""
 
+import inspect
 import json
 import logging
+import math
 import multiprocessing
 import os
 import queue
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict
 from multiprocessing.connection import Connection
+from multiprocessing.process import BaseProcess
 from typing import Any
 
 from src.domain.catalog.models import (
@@ -20,10 +24,12 @@ from src.domain.catalog.models import (
     MetadataQuery,
     metadata_name,
 )
+from src.domain.ingestion.errors import AcquisitionFailed
 from src.domain.ingestion.models import ExtractionLimits
 from src.domain.ml import CapacityExceeded
 from src.infrastructure.databricks.sql_runtime import (
     ConnectFactory,
+    SQLConnection,
     connect_sql,
     error_kind,
     sql_kind,
@@ -31,10 +37,45 @@ from src.infrastructure.databricks.sql_runtime import (
 )
 from src.infrastructure.ingestion.adapters.databricks_contract import ConnectionConfig
 
+logger = logging.getLogger(__name__)
+
 MAX_BYTES = 256 * 1024
+DEFAULT_DISCOVERY_TIMEOUT_SECONDS = 90.0
+MAX_DISCOVERY_TIMEOUT_SECONDS = 120.0
+DEFAULT_DISCOVERY_SQL_TIMEOUT_SECONDS = 80.0
+DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS = 80.0
+DEFAULT_DISCOVERY_CAPACITY = 2
+MAX_DISCOVERY_CAPACITY = 8
 MetadataFetch = Callable[
     [ConnectionConfig, MetadataQuery, tuple[DiscoveryScope, ...]], tuple[MetadataItem, ...]
 ]
+
+
+def _validate_budget_seconds(value: float, *, maximum: float) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0 < value <= maximum
+    ):
+        raise ValueError("Invalid discovery execution budget")
+    return float(value)
+
+
+def derive_discovery_sql_timeout(provider_timeout: float) -> float:
+    """Derive a bounded inner SQL budget strictly smaller than the outer provider deadline."""
+    outer = _validate_budget_seconds(provider_timeout, maximum=MAX_DISCOVERY_TIMEOUT_SECONDS)
+    margin = min(10.0, outer * 0.2)
+    return min(DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS, outer - margin)
+
+
+def connect_discovery_sql(config: ConnectionConfig, limits: ExtractionLimits) -> SQLConnection:
+    """Connect with the discovery-specific socket timeout cap without affecting ingestion."""
+    return connect_sql(
+        config,
+        limits,
+        socket_timeout_cap=DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS,
+    )
 
 
 def build_metadata_query(
@@ -123,10 +164,16 @@ def fetch_sql_metadata(
     query: MetadataQuery,
     scopes: tuple[DiscoveryScope, ...],
     *,
-    connect: ConnectFactory = connect_sql,
+    connect: ConnectFactory = connect_discovery_sql,
+    timeout_seconds: float = DEFAULT_DISCOVERY_SQL_TIMEOUT_SECONDS,
 ) -> tuple[MetadataItem, ...]:
+    sql_budget = _validate_budget_seconds(
+        timeout_seconds, maximum=DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS
+    )
     sql, parameters = build_metadata_query(query, scopes)
-    limits = ExtractionLimits(max_bytes=MAX_BYTES, max_records=query.limit + 1, timeout_seconds=10)
+    limits = ExtractionLimits(
+        max_bytes=MAX_BYTES, max_records=query.limit + 1, timeout_seconds=sql_budget
+    )
     connection = connect(config, limits)
     cursor = None
     try:
@@ -154,19 +201,58 @@ def fetch_sql_metadata(
             connection.close()
 
 
+def _accepts_timeout_seconds(fetch: MetadataFetch) -> bool:
+    if fetch is fetch_sql_metadata:
+        return True
+    try:
+        parameters = inspect.signature(fetch).parameters
+    except (TypeError, ValueError):
+        return False
+    if "timeout_seconds" in parameters:
+        return parameters["timeout_seconds"].kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values())
+
+
+_DISCOVERY_TIMEOUT_ERROR_NAMES = frozenset(
+    {"MaxRetryDurationError", "ReadTimeoutError", "ConnectTimeoutError", "TimeoutError"}
+)
+
+
+def discovery_error_kind(error: Exception) -> bytes:
+    """Classify discovery child failures without altering shared Ingestion error semantics."""
+    kind = error_kind(error)
+    if kind != b"TRANSIENT":
+        return kind
+    cause = error.__cause__
+    if (
+        type(error).__name__ in _DISCOVERY_TIMEOUT_ERROR_NAMES
+        or isinstance(cause, TimeoutError)
+        or (cause is not None and type(cause).__name__ in _DISCOVERY_TIMEOUT_ERROR_NAMES)
+    ):
+        return b"TIMEOUT"
+    return kind
+
+
 def _metadata_child(
     sender: Connection,
     config: ConnectionConfig,
     query: MetadataQuery,
     scopes: tuple[DiscoveryScope, ...],
     fetch: MetadataFetch,
+    sql_timeout: float,
 ) -> None:
     logging.disable(logging.CRITICAL)
     with open(os.devnull, "w") as quiet:
         os.dup2(quiet.fileno(), 1)
         os.dup2(quiet.fileno(), 2)
         try:
-            values = fetch(config, query, scopes)
+            if _accepts_timeout_seconds(fetch):
+                values = fetch(config, query, scopes, timeout_seconds=sql_timeout)  # type: ignore[call-arg]
+            else:
+                values = fetch(config, query, scopes)
             if len(values) > query.limit + 1:
                 raise ValueError
             data = json.dumps([asdict(i) for i in values], allow_nan=False).encode()
@@ -174,7 +260,8 @@ def _metadata_child(
                 raise ValueError
             sender.send_bytes(b"D" + data)
         except Exception as error:
-            sender.send_bytes(b"E" + error_kind(error))
+            with suppress(BrokenPipeError, EOFError, OSError):
+                sender.send_bytes(b"E" + discovery_error_kind(error))
         finally:
             sender.close()
 
@@ -184,72 +271,175 @@ class DatabricksMetadataProvider:
         self,
         connections: dict[str, ConnectionConfig],
         *,
-        timeout: float = 12,
-        capacity: int = 2,
+        timeout: float = DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
+        sql_timeout: float | None = None,
+        capacity: int = DEFAULT_DISCOVERY_CAPACITY,
         fetch: MetadataFetch = fetch_sql_metadata,
     ) -> None:
-        if not 0 < timeout <= 30 or not 1 <= capacity <= 8:
+        validated_timeout = _validate_budget_seconds(timeout, maximum=MAX_DISCOVERY_TIMEOUT_SECONDS)
+        if type(capacity) is not int or not 1 <= capacity <= MAX_DISCOVERY_CAPACITY:
             raise ValueError("Invalid discovery execution budget")
-        self.connections, self.timeout, self.fetcher = dict(connections), timeout, fetch
+        if sql_timeout is None:
+            validated_sql_timeout = derive_discovery_sql_timeout(validated_timeout)
+        else:
+            validated_sql_timeout = _validate_budget_seconds(
+                sql_timeout, maximum=DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS
+            )
+            if validated_sql_timeout >= validated_timeout:
+                raise ValueError("Invalid discovery execution budget")
+        self.connections = dict(connections)
+        self.timeout = validated_timeout
+        self.sql_timeout = validated_sql_timeout
+        self.fetcher = fetch
         self.capacity = threading.BoundedSemaphore(capacity)
+
+    def _log_outcome(
+        self,
+        *,
+        level: int,
+        event: str,
+        query: MetadataQuery,
+        started_at: float,
+        outcome: str,
+        error_code: str | None = None,
+        stop_confirmed: bool | None = None,
+    ) -> None:
+        extra: dict[str, object] = {
+            "event": event,
+            "dependency": "databricks-catalog",
+            "phase": query.kind,
+            "catalog_timeout_seconds": self.timeout,
+            "elapsed_ms": max(0, int((time.monotonic() - started_at) * 1000)),
+            "outcome": outcome,
+        }
+        if error_code is not None:
+            extra["error_code"] = error_code
+        if stop_confirmed is not None:
+            extra["stop_confirmed"] = stop_confirmed
+        logger.log(level, "Catalog discovery %s", outcome, extra=extra)
 
     def fetch(
         self, connection_ref: str, query: MetadataQuery, scopes: tuple[DiscoveryScope, ...]
     ) -> tuple[MetadataItem, ...]:
+        started_at = time.monotonic()
         config = self.connections.get(connection_ref)
         if config is None:
+            self._log_outcome(
+                level=logging.WARNING,
+                event="catalog.discovery.rejected",
+                query=query,
+                started_at=started_at,
+                outcome="connection_unavailable",
+                error_code="CATALOG_UNAVAILABLE",
+            )
             raise DiscoveryFailed("Discovery connection is unavailable")
         if not self.capacity.acquire(blocking=False):
+            self._log_outcome(
+                level=logging.WARNING,
+                event="catalog.discovery.rejected",
+                query=query,
+                started_at=started_at,
+                outcome="capacity_exceeded",
+                error_code="CAPACITY_EXCEEDED",
+            )
             raise CapacityExceeded("Discovery capacity is occupied")
-        context = multiprocessing.get_context("spawn")
-        receiver, sender = context.Pipe(duplex=False)
-        process = context.Process(
-            target=_metadata_child, args=(sender, config, query, scopes, self.fetcher)
-        )
-        messages: queue.Queue[bytes | None] = queue.Queue(maxsize=1)
-
-        def receive() -> None:
-            try:
-                messages.put(receiver.recv_bytes(MAX_BYTES + 1))
-            except (OSError, EOFError):
-                messages.put(None)
-
-        reader = threading.Thread(target=receive, daemon=True)
+        receiver: Connection | None = None
+        sender: Connection | None = None
+        process: BaseProcess | None = None
+        reader: threading.Thread | None = None
         started = False
         reading = False
-        deadline = time.monotonic() + self.timeout
+        outcome = "failed"
+        error_code: str | None = "CATALOG_UNAVAILABLE"
+        deadline = started_at + self.timeout
         try:
-            process.start()
-            started = True
-            sender.close()
-            reader.start()
-            reading = True
+            try:
+                context = multiprocessing.get_context("spawn")
+                receiver, sender = context.Pipe(duplex=False)
+                process = context.Process(
+                    target=_metadata_child,
+                    args=(sender, config, query, scopes, self.fetcher, self.sql_timeout),
+                )
+                messages: queue.Queue[bytes | None] = queue.Queue(maxsize=1)
+
+                def receive() -> None:
+                    assert receiver is not None
+                    try:
+                        messages.put(receiver.recv_bytes(MAX_BYTES + 1))
+                    except (OSError, EOFError):
+                        messages.put(None)
+
+                reader = threading.Thread(target=receive, daemon=True)
+                process.start()
+                started = True
+                sender.close()
+                sender = None
+                reader.start()
+                reading = True
+            except (OSError, RuntimeError, ValueError):
+                outcome, error_code = "failed", "CATALOG_UNAVAILABLE"
+                raise DiscoveryFailed("Metadata request failed") from None
             try:
                 data = messages.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty:
+                outcome, error_code = "timeout", "CATALOG_TIMEOUT"
                 raise DiscoveryTimeout("Metadata request exceeded its deadline") from None
             if data is None or not data.startswith(b"D"):
                 if data == b"ETIMEOUT":
+                    outcome, error_code = "timeout", "CATALOG_TIMEOUT"
                     raise DiscoveryTimeout("Metadata request exceeded its deadline")
+                outcome, error_code = "failed", "CATALOG_UNAVAILABLE"
                 raise DiscoveryFailed("Metadata request failed")
             try:
                 values = json.loads(data[1:])
                 if not isinstance(values, list) or len(values) > query.limit + 1:
                     raise ValueError
-                return tuple(MetadataItem(**value) for value in values)
+                result = tuple(MetadataItem(**value) for value in values)
+                outcome, error_code = "succeeded", None
+                return result
             except (ValueError, TypeError):
+                outcome, error_code = "invalid_response", "CATALOG_UNAVAILABLE"
                 raise DiscoveryFailed("Metadata response is invalid") from None
         finally:
-            # Keep the slot until the physical child AND pipe reader have stopped.
-            # Cleanup failure deliberately retains capacity, preventing oversubscription.
+            # Keep the slot until any started physical child AND pipe reader have stopped,
+            # and all initialized pipe endpoints have been closed cleanly.
+            process_stopped = True
+            pipes_closed = True
             try:
-                if started:
-                    stop_process(process)
+                if started and process is not None:
+                    try:
+                        stop_process(process)
+                    except AcquisitionFailed:
+                        process_stopped = False
+                elif process is not None:
+                    with suppress(ValueError, OSError):
+                        process.close()
             finally:
-                sender.close()
-                receiver.close()
-                if reading:
+                for endpoint in (sender, receiver):
+                    if endpoint is not None:
+                        try:
+                            endpoint.close()
+                        except OSError:
+                            pipes_closed = False
+                if reading and reader is not None:
                     reader.join(timeout=1)
-            if reading and reader.is_alive():
+            reader_stopped = not (reading and reader is not None and reader.is_alive())
+            stop_confirmed = process_stopped and reader_stopped and pipes_closed
+            self._log_outcome(
+                level=logging.INFO
+                if outcome == "succeeded" and stop_confirmed
+                else logging.WARNING,
+                event=(
+                    "catalog.discovery.completed"
+                    if outcome == "succeeded" and stop_confirmed
+                    else "catalog.discovery.failed"
+                ),
+                query=query,
+                started_at=started_at,
+                outcome=outcome if stop_confirmed else "cleanup_incomplete",
+                error_code=error_code if stop_confirmed else "CATALOG_UNAVAILABLE",
+                stop_confirmed=stop_confirmed,
+            )
+            if not stop_confirmed:
                 raise DiscoveryFailed("Metadata cleanup is incomplete")
             self.capacity.release()

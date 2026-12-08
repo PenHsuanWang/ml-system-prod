@@ -14,13 +14,13 @@
     },
     {
       "path": ".env.ml.ingestion.example",
-      "bytes": 1312,
-      "sha256": "00d4b21678172461bcc601939e59a4648bc1f0b60a8523c6834cc917600a0925"
+      "bytes": 1169,
+      "sha256": "461630a561990b79ed53723b8760eb78bb6b18706514d5bf64bb5392bf15f403"
     },
     {
       "path": ".env.ml.production.example",
-      "bytes": 2768,
-      "sha256": "e72e4190a4122155a021f30ebd4ac29d807f50e2cbe0e9f68c6bc3b7613a84ba"
+      "bytes": 2633,
+      "sha256": "06cc0c005275df5b0597b63ef3189edd8d4e51a6127eb9416ce2816e9bd8ae2c"
     },
     {
       "path": ".github/pull_request_template.md",
@@ -34,8 +34,8 @@
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 29278,
-      "sha256": "760c8c25b2eedc9eed6d81eb109476ae64b11c7ba4e47f475c6afe4486f4211a"
+      "bytes": 40054,
+      "sha256": "499f417779a3901729ccf504183533017d7793fc9a84f8c5187c47159533dc98"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
@@ -49,8 +49,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 24954,
-      "sha256": "907969c18dc0eb59a90e1ea5ef5720fc3f7797dc62af89e237c51a8b6c65abe4"
+      "bytes": 26426,
+      "sha256": "71e77816365cc5e68a033cb9efe6e18cc9db2374ef09294c8320cb19dce65310"
     },
     {
       "path": ".gitignore",
@@ -89,8 +89,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 16100,
-      "sha256": "4b2ae3abcf4a40503927c9abc36c96569d6d0ff42c5d939e909708571f170b81"
+      "bytes": 16269,
+      "sha256": "f5003d4c72aa5b7c456458fb5ca30d2a90bc99b43e47d2447756c63b8b1d0fb2"
     },
     {
       "path": "alembic.ini",
@@ -174,18 +174,18 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 28498,
-      "sha256": "13eef9d3b9dbd857d0b558a6ddbd45a1e2441aed4f5124b9c46401ddb2d3bffd"
+      "bytes": 32357,
+      "sha256": "c5411a88b5934adf86c4e2aec0264991cf6fd42b74e82acaa63560ce8d50a776"
     },
     {
       "path": "bootstrap/init_config.py",
-      "bytes": 28258,
-      "sha256": "b0292771c8307711543aba72104b3c2c3f5c4c2a638810734ead811c3ca13c07"
+      "bytes": 29357,
+      "sha256": "4c06870da829db741240656363ffcf8853178a9c5006589d7d967221dc91b903"
     },
     {
       "path": "bootstrap/init_files.py",
-      "bytes": 14108,
-      "sha256": "154fc50cb63bf9033cb48fe9e11ba6161ad53b6c12d8887c6a6318c24428280e"
+      "bytes": 14486,
+      "sha256": "49d55b1b57a29c64edce0e8ededa487fffee0d572e14517880b8ba6cac368a5b"
     },
     {
       "path": "bootstrap/ml_api.py",
@@ -304,38 +304,38 @@
     },
     {
       "path": "compose.ml.acceptance.yaml",
-      "bytes": 3845,
-      "sha256": "3281bf46020255e31993bcb2159f7df9adf3ec6c34b6cafe71fb5f97766d8cd0"
+      "bytes": 3489,
+      "sha256": "d6ac0918d47a0501d031f87f611bfff5441dd9dec13ae5ca6a0a59404ce5e2e2"
     },
     {
       "path": "compose.ml.catalog.yaml",
-      "bytes": 1152,
-      "sha256": "4236d99cf05bd70201c1314dc097d5a8ed85e176ab3fa6b103be4e4c1fbb2bdb"
+      "bytes": 916,
+      "sha256": "2ddc2e69ff2d2213a564d0e26e0b97b526047f76366e5c1620e2fba2d48047f2"
     },
     {
       "path": "compose.ml.databricks-token.yaml",
-      "bytes": 1844,
-      "sha256": "816e87b6ef0c58f96bb4522588a8bbcb1774d4d584ae12c87ae204d1f84b9f5c"
+      "bytes": 1250,
+      "sha256": "cf81539201c21bc1c6e889c149480cb53c3c8a4a844b4c0f0b5725cde74b931c"
     },
     {
       "path": "compose.ml.databricks.yaml",
-      "bytes": 2076,
-      "sha256": "dd0718ba75cd0e0b2155739d3d20cfde145602ed8f79a6cb8af51de59056e73e"
+      "bytes": 1482,
+      "sha256": "02638da531f9fce6f2103efaa348a8eeb7fa4600c7cd430a1add17fae1035012"
     },
     {
       "path": "compose.ml.dataset-build.yaml",
-      "bytes": 1440,
-      "sha256": "2e5d6bf839c5541b21fc6f3a55df666a370dac5051551d107542550410c21945"
+      "bytes": 1713,
+      "sha256": "57649c100a12b3872ad6f9aa668e45cf41493d2347a125b31d5cca63c98697da"
     },
     {
       "path": "compose.ml.external-mlflow.yaml",
-      "bytes": 10370,
-      "sha256": "cb4f07196b270edc5670f74f0b2c93b63979d813981495a560a5109c55e3f610"
+      "bytes": 9739,
+      "sha256": "32d0e9509e10c1e0cea1709916cf2444108c208b42151db86fe71e6571af21db"
     },
     {
       "path": "compose.ml.frontend.yaml",
-      "bytes": 4561,
-      "sha256": "73ce22d9ab3e4b4e917f28360d99936570cbb88ebf66061229d1f87ff9dfd239"
+      "bytes": 3965,
+      "sha256": "494d537f15e12e333b7c708ac5908a094908a565e251927232c90985fb4f22e8"
     },
     {
       "path": "compose.ml.hybrid.yaml",
@@ -344,13 +344,13 @@
     },
     {
       "path": "compose.ml.ingestion.yaml",
-      "bytes": 1778,
-      "sha256": "6c029b33d23f994dea36d50342fb23cdfe2e8b54b1da82cdebcb713cb99fe9c6"
+      "bytes": 1973,
+      "sha256": "d401cf3d66696e6028aab08494aa6e4d78c78810f18125765bc0691fc51bcf3d"
     },
     {
       "path": "compose.ml.yaml",
-      "bytes": 7663,
-      "sha256": "6c0dac6a885a2f722e3ef6653dbb4121e78fa13c1a1f55713b12a507251ed8a7"
+      "bytes": 7969,
+      "sha256": "d200d79819c36a86a1ca79d80a24a1391c8486d439d5f59504f99e779818c8c7"
     },
     {
       "path": "compose.validation.yaml",
@@ -594,8 +594,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 6125,
-      "sha256": "6d5d187ba4d14ccd12c18e69946ffd0246103eb6c8143edbd3f608b7f000d63d"
+      "bytes": 6285,
+      "sha256": "8eed0e60f7d78333f19ba0f5ed4efcd4e82bdbfd41145826feda3c90d34216b4"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -669,48 +669,53 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 25364,
-      "sha256": "ab3872b42cb94e30db2c37ebae56a1412fc9801f86c57318d43cf49a7b6e7729"
+      "bytes": 26047,
+      "sha256": "f9b062ce5dbf6542a3e5d82dced75b3d6435ab449ed018bd583a234fdb40393e"
     },
     {
       "path": "docs/data-ingress-implementation.md",
-      "bytes": 21622,
-      "sha256": "808da2060868fdaafde6f820644edbe1c95ca6c70f9438a2b845518d3a4c76bf"
+      "bytes": 21795,
+      "sha256": "40ff754c4cc5e27a783f287b0735334d2d50e0ba4109185d8c31eaf8dfbb6171"
     },
     {
       "path": "docs/databricks-ingestion-runbook.md",
-      "bytes": 19721,
-      "sha256": "16a8ac671785b669b27eca987640f3fce5dfda7879d4889b48c19560a4118ce6"
+      "bytes": 20088,
+      "sha256": "a1555b40c00ce624b0c5a82fcb7607d62c328c6961954a47c8b2b6ef11432e3e"
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 13394,
-      "sha256": "68efef84fbf63039ec8dfa9c116b3bd9870b95180c0c71f610adcf6a187c2aaf"
+      "bytes": 14099,
+      "sha256": "88d223659e6874f96b850ea0c3ec070ff88beb8d8f6ba91b6c1fe13545cda572"
+    },
+    {
+      "path": "docs/deployment/compose-configuration-mounts.md",
+      "bytes": 12673,
+      "sha256": "c37955029fe8802c1ecd44dba47395a277305ac188253bb0c527acf17a5f676e"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 29077,
-      "sha256": "8d128cd30f7fff7507b153a4b8073a986ada4e9e228afe800225a49acbbe43c8"
+      "bytes": 29058,
+      "sha256": "72562fdf6c13c10d1cf051ac31841eaad025b8eeff69214bced2ef3b95af9dc6"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
-      "bytes": 11315,
-      "sha256": "a8521ce3a77dee2c1060efd3a78603ae938064ad4066ddc3538019381dbfb45d"
+      "bytes": 11477,
+      "sha256": "8417e5de0b096d8fd73b2d05b49b7a825f69ee1ca78cecdc42e788da3970509d"
     },
     {
       "path": "docs/deployment/enterprise-release-qualification.md",
-      "bytes": 14160,
-      "sha256": "4622688480b8d55a064359e51dc05c0c426e80102f4469dbe683be32c85410ce"
+      "bytes": 14158,
+      "sha256": "ea1f3b5c5be1dee4d1267cc9d63a14d3383d902fda490bfd100b6e921e357364"
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 29551,
-      "sha256": "0b156dc6cb80a24a4121224ea54557ee5479ffbcf3efd0da417433b4aa499379"
+      "bytes": 29945,
+      "sha256": "3c2ff1ccac467661872246c8caaa1a23efd8f784ca8bcba91e155a4a0e05206e"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
-      "bytes": 11947,
-      "sha256": "70c4a9a39199e1640dd45b318097376ecf2d087078a7e5777942f64afd8d7152"
+      "bytes": 12096,
+      "sha256": "4036b73dee17ab4e21a7ed0403f08cbe00072f44d45679cee7cd27f8e9af5651"
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
@@ -779,8 +784,8 @@
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
-      "bytes": 15031,
-      "sha256": "d0309316a175f43e99c48df3cf743a5906e01a2ca353bc7b707f038cfdb1fa20"
+      "bytes": 15029,
+      "sha256": "c13baff6990d761937c87cd33f59ef687844995aa7c3edc028aa6f03b6e93ca3"
     },
     {
       "path": "docs/developer-guide.md",
@@ -874,8 +879,8 @@
     },
     {
       "path": "docs/ebm-public-api-acceptance.md",
-      "bytes": 8676,
-      "sha256": "36173dc9d790b987564db6f41fe0bdf56384d59a729b4b94badf059700f33831"
+      "bytes": 8832,
+      "sha256": "dbb2957856ffac1a9b2574a3ca44c956358b65f3f3b9bb4b6e4ebcf1c79ab483"
     },
     {
       "path": "docs/frontend-integration.md",
@@ -899,13 +904,13 @@
     },
     {
       "path": "docs/frontend/data-discovery-experience.md",
-      "bytes": 18458,
-      "sha256": "01ff7763ada800c73c774f6a7372882ef382db02a8d88d1fa0525ff5cc2b2eea"
+      "bytes": 21831,
+      "sha256": "08ff5f3441e72f239c3eb85ca69beddc1b8427af0ee96bb8d152b63e67b0727a"
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 18539,
-      "sha256": "3246009c6f9409e6429128743fb9b974cf9ebb2a228f977216bef4fc21a55157"
+      "bytes": 20742,
+      "sha256": "f8cfc749d88b6ef3a72799b73b75ff3b4b766b82da10363de5e6d854715225bd"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -924,13 +929,13 @@
     },
     {
       "path": "docs/frontend/full-browser-lifecycle-acceptance.md",
-      "bytes": 9699,
-      "sha256": "1baed42595159c80660e4786a3cd9ebd973f047f7fa8c941bd08be286c9ffc89"
+      "bytes": 12284,
+      "sha256": "631afacdcc45de206707585c62de51bf0c41d092c0bbf954ffd729f3ab75fa6e"
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 37709,
-      "sha256": "f24b708fbbb3abe0738a45479a53538e8b3d13a5508c68017c57dcc1bb3593a1"
+      "bytes": 38263,
+      "sha256": "c6c90642bdd9a093ae40f2d433bebbeecd1afb5ea91a12bc4a69236e0b38b96d"
     },
     {
       "path": "docs/frontend/lifecycle-home.md",
@@ -974,8 +979,8 @@
     },
     {
       "path": "docs/ml-runbook.md",
-      "bytes": 52542,
-      "sha256": "2340531993e83f535d8c17e09a09e09cc946bd10f07898aa0cb4f4bad65f6af4"
+      "bytes": 52524,
+      "sha256": "6fccec4b48f3aaa63971f28142071f99a9495c7ba17b96284d81af398195c37b"
     },
     {
       "path": "docs/ml-runtime-compatibility.md",
@@ -1004,13 +1009,13 @@
     },
     {
       "path": "docs/runtime-observability.md",
-      "bytes": 19313,
-      "sha256": "429ec7e42b6b1aca1b646b2dc4e21efd06076c6b6d59db6986214d336076484c"
+      "bytes": 20397,
+      "sha256": "111c0ae4f9df36cea72f4e3fd1d54bace6588edef5364200a2f96e74a367dd1f"
     },
     {
       "path": "docs/runtime-source-management.md",
-      "bytes": 18823,
-      "sha256": "fe956e68e9bb6a79603d804b9193d03a5b1cd2a5a662726f784e8e1df81e5919"
+      "bytes": 24939,
+      "sha256": "7de128339cb2d5e1cc2ff1ccefa639671dc2685598655595e5d83675dd649f2e"
     },
     {
       "path": "docs/serving-runtime-recovery.md",
@@ -1089,8 +1094,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 41809,
-      "sha256": "134e96647f6fe36006c232286906351a9ffced53c33ea22b180945cd086b14b9"
+      "bytes": 45138,
+      "sha256": "6710727cf48ce39a5f790c67c5d60aee0d98347d23fa084487324b006ace3917"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -1124,8 +1129,8 @@
     },
     {
       "path": "frontend/nginx/default.conf.template",
-      "bytes": 6554,
-      "sha256": "c03d9c9ab2cc986bc1157ca5997937d74450b188d9fa16e24cc12b249b718902"
+      "bytes": 7667,
+      "sha256": "1f9ba8901048a7d9e3ad1802cacc34782cf0b8d8e8d8355d86e6a330fb785dae"
     },
     {
       "path": "frontend/nginx/nginx.conf",
@@ -1168,14 +1173,19 @@
       "sha256": "c5a6b61d394c2d49443eed91f47fc987105b7ed94d36eeafea20d86289950928"
     },
     {
+      "path": "frontend/src/api/management/catalogTypes.ts",
+      "bytes": 1044,
+      "sha256": "4433fb2d929561707118048f2c20dfd125aa8c3a9b494db5ce9908699e845694"
+    },
+    {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 51306,
-      "sha256": "c36a89fa796ce7fb7b265a942cacf196fbd6fbd696003dfcda5797c6a5ef64b5"
+      "bytes": 51119,
+      "sha256": "e89bca2889b728b841612d4876cdc2e4eeeaeb93d7d9ceb62de249096678f60f"
     },
     {
       "path": "frontend/src/api/management/resourceValidation.ts",
-      "bytes": 14355,
-      "sha256": "fcba16f230dced99c49de6d8061e4197fe772ab33d08bbe11b76ebeef2bfc60c"
+      "bytes": 15195,
+      "sha256": "1c9191c05a5cec15c854ab9e28a6bfe81dd651271a0b3bf83e0a5ef5a922d56a"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1234,33 +1244,38 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 8053,
-      "sha256": "7da49b96a968abd7e21dd2befc82f4fa2ec8839dd98c3a5b4a30efcec3c2e15f"
+      "bytes": 8044,
+      "sha256": "284cfd3feaa4df7cef78e7f727154e5cd184cd4568d2d88aec6f89cc0f63daad"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogHierarchy.tsx",
-      "bytes": 33527,
-      "sha256": "2c7e794e310c7498109eff53dd0e4c8f9576fb5774c935359c6eee20ea1c5fbd"
+      "bytes": 43310,
+      "sha256": "844e2cd938be0d2bb1e6471f87099610d9bc9a6e44300f47afd13b8250ccb8ee"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/CatalogRemoteStates.tsx",
+      "bytes": 4381,
+      "sha256": "80e803eb0f13ceea7227a5dac9e956d632b5f6abc7f5532b747735753d428a2b"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogTableInspector.tsx",
-      "bytes": 19635,
-      "sha256": "ced8e522aecda0bea73175277838dbe7f8e440058afde45467bd163b7569ab71"
+      "bytes": 21069,
+      "sha256": "52a86e7e74be1b55d94f4a6aef0927fa8b7f49f85e471478e67df0e8f39a95fe"
     },
     {
       "path": "frontend/src/features/data-discovery/catalogExplorer.css",
-      "bytes": 10362,
-      "sha256": "023669c13b4ee5aead8e408cb102515811568ab7837f755efde2b3f0ea8483c8"
+      "bytes": 10783,
+      "sha256": "0c5e063709fc060b37e6976bb70d489709377ca37876909afd1f046d26fba94f"
     },
     {
       "path": "frontend/src/features/data-discovery/catalogExplorerDomain.ts",
-      "bytes": 21396,
-      "sha256": "64fdbe4964791d8a2a22bf2b109c45e1b30d9456241dd44a475b5ae58ff033df"
+      "bytes": 22076,
+      "sha256": "c8198efe2f59e31b38fd678128051bd465e1b204145b811fd2ab86c678454380"
     },
     {
       "path": "frontend/src/features/data-discovery/useCatalogExplorer.ts",
-      "bytes": 40246,
-      "sha256": "1b07b67d29aafe83b169966d1cb7015a03f5effed368f9a14b5b3a80d3dce1c1"
+      "bytes": 71751,
+      "sha256": "9e11f79e8225531914f16268e06139017e4f7509ec7404012690d500b75d0736"
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
@@ -1614,8 +1629,8 @@
     },
     {
       "path": "frontend/src/shared/retry/retryPolicy.ts",
-      "bytes": 16157,
-      "sha256": "9f6f9589647ecd27ffbb3b92f26d9f049812175bbdb7fb7d1e7cbb7b49c7f91d"
+      "bytes": 18716,
+      "sha256": "7f3fd0051155bde82a1ca0ef12110464824156815559a949f76f17dd2d1d8fd4"
     },
     {
       "path": "frontend/src/shared/schema/configurationSchema.ts",
@@ -1764,18 +1779,18 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
-      "bytes": 94271,
-      "sha256": "5576c46681b4cb3a9096ca38d04706f7e7c63df38dea3153749410a6ceb44ff3"
+      "bytes": 123715,
+      "sha256": "ddc975058a9b3fd62cbea6d51737f494068d4656688cae88bee17287c9e4dcd7"
     },
     {
       "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
-      "bytes": 52157,
-      "sha256": "f45ad5c7e2cb83640b3e988ffd20ac7b8c11c6078b4d91e28c7bc1fa5b7bbe52"
+      "bytes": 65607,
+      "sha256": "d0bf2c7b11fb73f275da139a64159b93ff70c2e332d616c4b537a119193610a5"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
-      "bytes": 28761,
-      "sha256": "b74a75c4459c4669bfb818b396fb4167da4beeb68b6adcad7d87c0941a98a383"
+      "bytes": 28997,
+      "sha256": "57de9ee85b46ef66ae57aa08560f498ed2f254909a9933a71f1fec3a78f65e58"
     },
     {
       "path": "frontend/tests/deploymentWorkspace.test.tsx",
@@ -1834,8 +1849,8 @@
     },
     {
       "path": "frontend/tests/paginationAndRetry.test.ts",
-      "bytes": 18636,
-      "sha256": "e8e35eabb0f096419e5df32e12f2c5df324ec88a85ed0a8e39cf98d20cc2dec0"
+      "bytes": 25040,
+      "sha256": "7e0649766e713b01a3918b39877c35bc418f6fdf3ff57efc06fffaa89ecd2a08"
     },
     {
       "path": "frontend/tests/portalAcceptanceProfiles.test.ts",
@@ -2144,8 +2159,8 @@
     },
     {
       "path": "scripts/fixtures/ebm-public-api.compose.yaml",
-      "bytes": 787,
-      "sha256": "104e6c19471121a39e152e551efd38dce0493fcb4880fe3448be294ff27277b6"
+      "bytes": 306,
+      "sha256": "943e5f9151b7090e3f6a6ddd3df7f0bab849657728b6e4aeead910eafaa3c297"
     },
     {
       "path": "scripts/fixtures/ebm_public_api.py",
@@ -2219,8 +2234,18 @@
     },
     {
       "path": "scripts/prepare_backend_acceptance.py",
-      "bytes": 9299,
-      "sha256": "f19a0118b4dba6dd08bb384f0f0bb668be163115b18ae6bc925fec31d51f1140"
+      "bytes": 9804,
+      "sha256": "162711a38932099d142e3e23b9094827549eb7427c11bc3c9a4a7c7557b440d0"
+    },
+    {
+      "path": "scripts/qualify_catalog_runtime.py",
+      "bytes": 42025,
+      "sha256": "3ee4094d4262ffdf54bc60370e844aa561cd984efc24f1fcf72f0ffdd35d30c4"
+    },
+    {
+      "path": "scripts/qualify_ebm_training_runtime.py",
+      "bytes": 22858,
+      "sha256": "facc11c3129f9cba0d19cd2f64c6b43c72c1cb92fced4489e01dd6f247ddc777"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2229,18 +2254,18 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 59999,
-      "sha256": "3ee00739f9cfb5cb1d82c5d191d86f81178426a542b7784dad7b7e2af482d927"
+      "bytes": 70004,
+      "sha256": "0bd3d4a66255eb5644bd2f67e929c2b029279007d7704295bd6f9a945741080d"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
-      "bytes": 26320,
-      "sha256": "312fbffb6d60111b6144887476627755e957512fd8d4b422177da6c30d034b76"
+      "bytes": 26671,
+      "sha256": "2663b9d576795da8bf94d0b8499116715cd8d3dae32e6fadabf633a04761542a"
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
-      "bytes": 45578,
-      "sha256": "aa91d52de99ad2fc7b992ad08457709f822f711ca9f10d43c4e192181ca363ed"
+      "bytes": 45570,
+      "sha256": "cc8e1ce11cb12cfb6964264ceb2a4457e4d51d68026beac6349c134c2177fd79"
     },
     {
       "path": "scripts/storage_contracts.py",
@@ -2256,6 +2281,11 @@
       "path": "scripts/update_manifest.py",
       "bytes": 1783,
       "sha256": "b52bf17a2c8a444c23ba9cd5fba29ff417ef3ebaae356793fcc10ce4689c939e"
+    },
+    {
+      "path": "scripts/verify_compose_policy_reload.py",
+      "bytes": 11300,
+      "sha256": "0808783f6c3438009fe5213c5fe73edad98fee299af4b20aa4a02b9d8953ccdf"
     },
     {
       "path": "scripts/verify_deployment_image.py",
@@ -2274,8 +2304,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 24004,
-      "sha256": "b54a9f0418ca615182adf151d56d56005a13de789c4968f774b4e3c7a7482aee"
+      "bytes": 24130,
+      "sha256": "c7cd345419cc03da3fc1da540d5f719d40c39537305a75633c3f28328ad9f2c9"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
@@ -3134,8 +3164,8 @@
     },
     {
       "path": "src/infrastructure/catalog/databricks_metadata.py",
-      "bytes": 9452,
-      "sha256": "3e201af9c6d61458e741339319a50cdef610badea373cfa17cff7c4442fa8b2b"
+      "bytes": 17254,
+      "sha256": "8c94315cc9c4e6ff8031addacb678e6098da231ca879e8cb948c3b8c607857c0"
     },
     {
       "path": "src/infrastructure/catalog/policy.py",
@@ -3149,8 +3179,8 @@
     },
     {
       "path": "src/infrastructure/databricks/sql_runtime.py",
-      "bytes": 7078,
-      "sha256": "86bacbd7527129778c3ab1c4981558f7b5d3eb5feb33780500b5e092496bd7df"
+      "bytes": 8001,
+      "sha256": "60c738f39257075ff7f5efee056f8c7ac4953479d6d09b06a1c8bd68f39be617"
     },
     {
       "path": "src/infrastructure/datasets/__init__.py",
@@ -3394,8 +3424,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/diagnostics.py",
-      "bytes": 4609,
-      "sha256": "7234ecf695d53865de5f6fae485fd680ba5b27e39bec3edc7d240d5e348cf9ae"
+      "bytes": 6382,
+      "sha256": "5578dd18a5f95c8dcee4f84b74bfc0d85a844e830872b465e3c4d70e931eae72"
     },
     {
       "path": "src/infrastructure/mlflow/environment.py",
@@ -3414,8 +3444,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
-      "bytes": 12387,
-      "sha256": "0f3cf5201d51dcf576168052f0cdd78b6dcd93955bbe9944d40d3eb6e7635eaf"
+      "bytes": 15226,
+      "sha256": "b1df626894e04b71e81c88e494c8baf82f3554380bb7c97a9ccd6e10e475383f"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -3704,8 +3734,8 @@
     },
     {
       "path": "src/shared_models/runtime_logging.py",
-      "bytes": 1703,
-      "sha256": "0955041b62b962ce47593b4c9bf051c2ebfd583cd60819f03fce0a70ee9115a6"
+      "bytes": 1931,
+      "sha256": "283251260bd0907ba04cf1223fb2f5869d4cbff2f91dbbe2d78a8697f2a3c5ff"
     },
     {
       "path": "src/shared_models/schemas.py",
@@ -3804,23 +3834,28 @@
     },
     {
       "path": "tests/ml/catalog/test_catalog_api.py",
-      "bytes": 6246,
-      "sha256": "fe53fa641982421904ed7a5cdef9c12a450c197308cbdce5fe0afa022bba3bf2"
+      "bytes": 9338,
+      "sha256": "c8eeb7da71a09c7df5c589f840af46f18198a62af90fe88a77671664ea430987"
     },
     {
       "path": "tests/ml/catalog/test_catalog_authorization.py",
-      "bytes": 2970,
-      "sha256": "be834c1ce236c8761118d9e1660be898aaea437b8fec916749a7fc56ffd260dd"
+      "bytes": 4370,
+      "sha256": "cd1e58b63fc2cb46a6f4b60621a112de41e54a6e9e315566b2de4bc13ead6308"
     },
     {
       "path": "tests/ml/catalog/test_catalog_deployment.py",
-      "bytes": 2655,
-      "sha256": "cbcee2070a6e51c8ced0c58d1b61a92e39979f56c7a5c4af2735a85a5a4fe034"
+      "bytes": 4901,
+      "sha256": "719ce47635bc1ec3119df7243d4f6bfd5ca20114e305d227993d33167056edf4"
     },
     {
       "path": "tests/ml/catalog/test_databricks_metadata.py",
-      "bytes": 6424,
-      "sha256": "4af05034ab8b7f53cde6332a6367a7715c3cbddac185262f9be21cec9cdd1801"
+      "bytes": 22824,
+      "sha256": "f5dd6f2f53454bcfad33b6e87ee7d3cc927c9d47e8d07dd421b02504e767ed45"
+    },
+    {
+      "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
+      "bytes": 15725,
+      "sha256": "73efc8fac90150e83adb68745f5b027605bfeded486e2569c07758637701edb5"
     },
     {
       "path": "tests/ml/conftest.py",
@@ -3964,8 +3999,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_databricks_client.py",
-      "bytes": 11564,
-      "sha256": "2c0cfce193f30d758819c923a33f558d148fb781fad75da681be6ad0b994b51b"
+      "bytes": 14887,
+      "sha256": "d4829852de71f958c328ef23ef6b20bcb31a8cb47e0e311193c87c2ee8126734"
     },
     {
       "path": "tests/ml/ingestion/test_databricks_contract.py",
@@ -3984,8 +4019,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_databricks_token.py",
-      "bytes": 5448,
-      "sha256": "0aadd3c001c8322be2d40b30387ce89c41875d9a0897d8a63ff2e2b879936983"
+      "bytes": 6024,
+      "sha256": "03cb97c6ae2d893c043a9225e93dd4600e57d3cd755b3eb01e4eca1df24b1cfd"
     },
     {
       "path": "tests/ml/ingestion/test_databricks_wiring.py",
@@ -4004,8 +4039,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_ingestion_deployment.py",
-      "bytes": 16153,
-      "sha256": "5350b977c5345ef99a88621e16ee2ebc2cb7f30421e4dfbce3db6d07f09200d1"
+      "bytes": 16015,
+      "sha256": "e8833924757092bb1bf1a31ff722d00ec72068abd7ed930628bb8f2ba9383dc0"
     },
     {
       "path": "tests/ml/ingestion/test_ingestion_metrics.py",
@@ -4084,13 +4119,13 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 22691,
-      "sha256": "cc25c2838033757c8526fc39d6ff30048e1710bdb12a606c351708b547b6ab49"
+      "bytes": 31882,
+      "sha256": "87e968383b75cd555e13b666fb2259e0aea23a4492fc55084a761147baeb442c"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",
-      "bytes": 12424,
-      "sha256": "798bf59037b8973dd0879b182051b1bc8b1989ff8c98d7cfda93bf501730bb4a"
+      "bytes": 12512,
+      "sha256": "3b881139b6c35af1580189f1af4fb4177d6329f24c51dd7c199ceb007cb691fb"
     },
     {
       "path": "tests/ml/init_setup/test_files.py",
@@ -4194,8 +4229,8 @@
     },
     {
       "path": "tests/ml/test_governance_discovery.py",
-      "bytes": 25458,
-      "sha256": "9c23eb3d91e25d3a738a03eb556886aae1ae78082464b2105dc2d6a4ad43bb2e"
+      "bytes": 25745,
+      "sha256": "fde9b821830388ddfcf10c3bd8b50a23b118fe352a1baabe867ba17521c826b6"
     },
     {
       "path": "tests/ml/test_identity_sql.py",
@@ -4209,8 +4244,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
-      "bytes": 12648,
-      "sha256": "ebf79e76dce25693a003b8574b4d04a80fffb59437199e3c3a342453f0c7f429"
+      "bytes": 18365,
+      "sha256": "40456ef0ae3468576294ef1321cddce538c94e3d38c23462215f72cf100fb26d"
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",
@@ -4329,8 +4364,8 @@
     },
     {
       "path": "tests/test_ebm_full_browser_e2e_runner.py",
-      "bytes": 17539,
-      "sha256": "ed66de50362fdd8347e95dfc3952d71755f1321544f3bfe7ef2e10ba7b5bc069"
+      "bytes": 26373,
+      "sha256": "439f716eea69c2757cb5ed35dde66dc45535eff82c71d66b0aa0011977dfb65f"
     },
     {
       "path": "tests/test_execution.py",
@@ -4344,8 +4379,8 @@
     },
     {
       "path": "tests/test_frontend_compose_e2e_runner.py",
-      "bytes": 17099,
-      "sha256": "11ed8ee89ef32cd996b3a1290ed25a26bfe03573bde6ab89e35e7f2ea5051410"
+      "bytes": 17091,
+      "sha256": "14b23184fc2ed51b0fb632f9c5a4732f8145a313a7d229bc5ed0c60101524f9d"
     },
     {
       "path": "tests/test_health_boundary.py",

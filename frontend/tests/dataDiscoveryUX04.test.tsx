@@ -22,6 +22,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
+import { validateCatalogMetadataPage } from "../src/api/management/resourceValidation";
 import { App } from "../src/app/App";
 import { CapabilitiesProvider } from "../src/app/CapabilitiesContext";
 import type { DualCapabilityState } from "../src/app/routeGuard";
@@ -278,6 +279,7 @@ async function mountStandaloneCatalog(options: {
   const renderWith = async (
     nextCaps: DualCapabilityState,
     nextSession = runtime.sessionManager.getSnapshot(),
+    nextAdvertised = options.capabilityAdvertised ?? true,
   ) => {
     await act(async () => {
       root.render(
@@ -295,7 +297,7 @@ async function mountStandaloneCatalog(options: {
                 <CatalogExplorerPage
                   runtime={runtime}
                   session={nextSession}
-                  capabilityAdvertised={options.capabilityAdvertised ?? true}
+                  capabilityAdvertised={nextAdvertised}
                 />
               </CapabilitiesProvider>
             </QueryClientProvider>
@@ -888,27 +890,33 @@ describe("UX-PR04 Mounted <StrictMode> Explorer: Auto-select, Lazy Requests, Rac
       });
       await waitFor(() => byTestId(app.dom.container, "catalog-connection-conn-second") !== undefined);
 
-      // DISC-24: Refresh -> pending slow generation 1 -> second Refresh starts generation 2 -> late gen 1 ignored
+      // DISC-24 + F08: Normal Refresh deduplicates rapid clicks (single-flight mutex) and replaces
+      // multi-page accumulated connections cleanly with fresh offset=0 evidence.
       phase = "refresh1";
-      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      const reqsBeforeRefresh = app.requests.filter((r) => r.pathname.endsWith("/connections")).length;
+      const refreshBtn = byTestId(app.dom.container, "catalog-refresh-button")!;
+      await clickEl(refreshBtn);
       await waitFor(() => releaseStaleRefresh !== null);
-      phase = "refresh2";
-      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
-      await waitFor(() => byTestId(app.dom.container, "catalog-connection-conn-fresh-a") !== undefined);
+      // Duplicate click while Refresh is in flight must NOT start a second concurrent fetch
+      await clickEl(refreshBtn);
+      expect(
+        app.requests.filter((r) => r.pathname.endsWith("/connections")).length - reqsBeforeRefresh,
+      ).toBe(1);
 
-      // Resolve stale generation response late -> must NOT overwrite fresh connections!
       await act(async () => {
         releaseStaleRefresh!(
           jsonRes({
-            items: ["conn-stale-ghost"],
+            items: ["conn-fresh-a", "conn-fresh-b"],
             limit: 50,
             next_offset: null,
             has_more: false,
           }),
         );
       });
-      expect(byTestId(app.dom.container, "catalog-connection-conn-fresh-a")).toBeDefined();
-      expect(byTestId(app.dom.container, "catalog-connection-conn-stale-ghost")).toBeUndefined();
+      await waitFor(() => byTestId(app.dom.container, "catalog-connection-conn-fresh-a") !== undefined);
+      // Obsolete multi-page accumulated items replaced cleanly by fresh offset=0 reread
+      expect(byTestId(app.dom.container, "catalog-connection-conn-first")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-connection-conn-second")).toBeUndefined();
     } finally {
       await app.close();
     }
@@ -1350,6 +1358,299 @@ describe("UX-PR04 Mounted <StrictMode> Explorer: Auto-select, Lazy Requests, Rac
       });
       runtime.dispose();
       dom.teardown();
+    }
+  });
+});
+
+describe("UX-PR04-FIX F01–F08 & PR #77 Integration Regressions", () => {
+  it("F04: validateCatalogMetadataPage rejects malformed metadata field types while preserving Catalog-enabled/disabled compatibility", () => {
+    const valid = validateCatalogMetadataPage({
+      status: 200,
+      requestId: "req-ok",
+      contentType: "application/json",
+      data: {
+        items: [
+          {
+            name: "col_a",
+            table_type: null,
+            data_format: null,
+            native_type: "BIGINT",
+            nullable: false,
+            ingestion_type: "int64",
+            supported: true,
+          },
+          { name: "minimal_item" },
+        ],
+        limit: 50,
+        next_offset: null,
+        has_more: false,
+        version_discovery: "unavailable",
+      },
+    });
+    expect(valid.data.items).toHaveLength(2);
+
+    const malformedPayloads = [
+      [{ name: 42 }],
+      [{ name: "col_bad_nullable", nullable: "false" }],
+      [{ name: "col_bad_supported", supported: "yes" }],
+      [{ name: "tbl_bad_type", table_type: 99 }],
+      [{ name: "tbl_bad_format", data_format: true }],
+      [{ name: "col_bad_native", native_type: [] }],
+      [{ name: "col_bad_ingest", ingestion_type: {} }],
+      [null],
+    ];
+    for (const badItems of malformedPayloads) {
+      expect(() =>
+        validateCatalogMetadataPage({
+          status: 200,
+          requestId: "req-bad",
+          contentType: "application/json",
+          data: {
+            items: badItems as never,
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          },
+        }),
+      ).toThrow(/governed metadata contract/);
+    }
+  });
+
+  it("F01: fences advertised-to-unadvertised Catalog transition, clearing prior descendants and requiring fresh Connections evidence", async () => {
+    let connStatus = 200;
+    let connCalls = 0;
+
+    const app = await mountStandaloneCatalog({
+      mgmtCaps: ["catalog", "ingestion-submit"],
+      permissions: ["ml:catalog:read", "ml:ingest"],
+      capabilityAdvertised: true,
+      handler: (url) => {
+        if (url.pathname === "/mgmt/api/v1/catalog/connections") {
+          connCalls += 1;
+          if (connStatus === 404) {
+            return jsonRes({ detail: "Not Found" }, 404, "req-404");
+          }
+          return jsonRes({ items: ["conn-adv"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-adv/catalogs") {
+          return jsonRes({
+            items: [{ name: "adv_cat" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        return jsonRes({ items: [], limit: 50, next_offset: null, has_more: false, version_discovery: "unavailable" });
+      },
+    });
+    try {
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-adv_cat") !== undefined);
+      const connCallsBeforeTransition = connCalls;
+
+      // Transition from advertised -> unadvertised probe (same mounted component, ml:catalog:read still present)
+      connStatus = 404;
+      await app.renderWith(makeDualCaps(["ingestion-submit"]), app.runtime.sessionManager.getSnapshot(), false);
+
+      // Prior descendant data cleared immediately and a fresh 1-attempt connections check executes
+      expect(byTestId(app.dom.container, "catalog-item-adv_cat")).toBeUndefined();
+      await waitFor(() => byTestId(app.dom.container, "catalog-connections-error") !== undefined);
+      expect(connCalls).toBeGreaterThan(connCallsBeforeTransition);
+      expect(byTestId(app.dom.container, "catalog-connections-error")!.textContent).toContain(
+        "Optional Catalog Profile Unavailable",
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("F02 & F03: fails closed on invalid Load More pagination (disabling descendants and copy), and recovers cleanly at offset=0 without refetching abandoned offset=50", async () => {
+    let returnInvalidPage2 = true;
+    const catOffsetsRequested: string[] = [];
+
+    const app = await mountStandaloneCatalog({
+      handler: (url) => {
+        if (url.pathname === "/mgmt/api/v1/catalog/connections") {
+          return jsonRes({ items: ["conn-rec"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rec/catalogs") {
+          const offset = url.searchParams.get("offset") ?? "0";
+          catOffsetsRequested.push(offset);
+          if (offset === "0") {
+            return jsonRes({
+              items: [{ name: "cat_valid" }],
+              limit: 50,
+              next_offset: returnInvalidPage2 ? 50 : null,
+              has_more: returnInvalidPage2,
+              version_discovery: "unavailable",
+            });
+          }
+          // Invalid non-progressing offset=50 -> next_offset=50 with has_more=true!
+          return jsonRes({
+            items: [{ name: "cat_bad" }],
+            limit: 50,
+            next_offset: 50,
+            has_more: true,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rec/schemas") {
+          return jsonRes({
+            items: [{ name: "sch_valid" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rec/tables") {
+          return jsonRes({
+            items: [{ name: "tbl_valid", table_type: "MANAGED", data_format: "DELTA" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-rec/columns") {
+          return jsonRes({
+            items: [{ name: "id", native_type: "INT", nullable: false, ingestion_type: "int64", supported: true }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        return jsonRes({});
+      },
+    });
+    try {
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_valid") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-item-cat_valid")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_valid") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-schema-sch_valid")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-table-select-tbl_valid") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-table-select-tbl_valid")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-copy-reference-button") !== undefined);
+
+      // Trigger invalid pagination on Catalogs Load More (offset=50)
+      await clickEl(byTestId(app.dom.container, "catalog-catalogs-load-more")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-catalogs-pagination-error") !== undefined);
+
+      // F03: Descendants, continuation, and copy reference fail closed immediately!
+      expect(byTestId(app.dom.container, "catalog-copy-reference-button")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-catalogs-load-more")).toBeUndefined();
+      expect(byTestId(app.dom.container, "catalog-schemas-panel")).toBeUndefined();
+
+      // F02: Click Retry/Recover -> resets cleanly to offset=0 via new tierGen (ZERO extra offset=50 calls!)
+      returnInvalidPage2 = false;
+      const offset50CountBeforeRecover = catOffsetsRequested.filter((o) => o === "50").length;
+      let retryTarget: TestElement | undefined;
+      walk(byTestId(app.dom.container, "catalog-catalogs-pagination-error")!, (el) => {
+        if (!retryTarget && el.tagName === "BUTTON") retryTarget = el;
+      });
+      await clickEl(retryTarget!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-catalogs-pagination-error") === undefined);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_valid") !== undefined);
+      expect(catOffsetsRequested.filter((o) => o === "50")).toHaveLength(offset50CountBeforeRecover);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("F07 & F08: supports Load More cancellation preserving valid prior rows, retries cancelled offset, and stops Sequential Refresh when parent disappears", async () => {
+    let releasePage2Schemas: ((res: Response) => void) | null = null;
+    let dropCatOnRefresh = false;
+
+    const app = await mountStandaloneCatalog({
+      handler: async (url, init) => {
+        if (url.pathname === "/mgmt/api/v1/catalog/connections") {
+          return jsonRes({ items: ["conn-f78"], limit: 50, next_offset: null, has_more: false });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-f78/catalogs") {
+          return jsonRes({
+            items: dropCatOnRefresh ? [{ name: "cat_replacement" }] : [{ name: "cat_alpha" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-f78/schemas") {
+          if (url.searchParams.get("offset") === "50") {
+            if (!releasePage2Schemas) {
+              return await new Promise<Response>((resolve, reject) => {
+                releasePage2Schemas = resolve;
+                init?.signal?.addEventListener("abort", () => {
+                  const err = new Error("Aborted");
+                  err.name = "AbortError";
+                  reject(err);
+                });
+              });
+            }
+            return jsonRes({
+              items: [{ name: "sch_page2" }],
+              limit: 50,
+              next_offset: null,
+              has_more: false,
+              version_discovery: "unavailable",
+            });
+          }
+          return jsonRes({
+            items: [{ name: "sch_page1" }],
+            limit: 50,
+            next_offset: 50,
+            has_more: true,
+            version_discovery: "unavailable",
+          });
+        }
+        if (url.pathname === "/mgmt/api/v1/catalog/conn-f78/tables") {
+          return jsonRes({
+            items: [{ name: "tbl_1", table_type: "MANAGED", data_format: "DELTA" }],
+            limit: 50,
+            next_offset: null,
+            has_more: false,
+            version_discovery: "unavailable",
+          });
+        }
+        return jsonRes({ items: [], limit: 50, next_offset: null, has_more: false, version_discovery: "unavailable" });
+      },
+    });
+    try {
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_alpha") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-item-cat_alpha")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_page1") !== undefined);
+
+      // F07: Click Load More schemas -> Cancel -> valid prior row sch_page1 preserved + calm cancelled banner
+      await clickEl(byTestId(app.dom.container, "catalog-schemas-load-more")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schemas-cancel") !== undefined);
+      await clickEl(byTestId(app.dom.container, "catalog-schemas-cancel")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schemas-cancelled") !== undefined);
+      expect(byTestId(app.dom.container, "catalog-schema-sch_page1")).toBeDefined();
+      expect(byTestId(app.dom.container, "catalog-schemas-cancelled")!.textContent).toContain(
+        "Previously loaded rows remain visible.",
+      );
+
+      // Retry cancelled Load More targets exact offset=50 and appends sch_page2
+      await clickEl(byTestId(app.dom.container, "catalog-schemas-cancelled-retry")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-schema-sch_page2") !== undefined);
+      expect(byTestId(app.dom.container, "catalog-schema-sch_page1")).toBeDefined();
+
+      // Select sch_page1 -> tbl_1, then drop cat_alpha on Refresh -> Refresh stops before /schemas or /tables!
+      await clickEl(byTestId(app.dom.container, "catalog-schema-sch_page1")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-table-select-tbl_1") !== undefined);
+
+      dropCatOnRefresh = true;
+      const reqCountBeforeDropRefresh = app.requests.length;
+      await clickEl(byTestId(app.dom.container, "catalog-refresh-button")!);
+      await waitFor(() => byTestId(app.dom.container, "catalog-item-cat_replacement") !== undefined);
+      const postDropReqs = app.requests.slice(reqCountBeforeDropRefresh);
+      expect(postDropReqs.some((r) => r.pathname.endsWith("/schemas"))).toBe(false);
+      expect(postDropReqs.some((r) => r.pathname.endsWith("/tables"))).toBe(false);
+      expect(byTestId(app.dom.container, "catalog-schema-sch_page1")).toBeUndefined();
+    } finally {
+      await app.close();
     }
   });
 });

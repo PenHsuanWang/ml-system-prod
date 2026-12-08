@@ -22,6 +22,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 ## 部署、回歸與維運
 
+- [Compose configuration and mounts](deployment/compose-configuration-mounts.md) covers configuration directories, shared runtime, migration and policy reload.
 - [Enterprise build portability](deployment/enterprise-build-portability.md) covers default and restricted-network builds, approved mirrors and prebuilt releases.
 
 - [Day-1](deployment/day1-deployment-runbook.md), [interactive setup](deployment/interactive-setup.md), [runtime operations](ml-runbook.md), [observability](runtime-observability.md).

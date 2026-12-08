@@ -75,6 +75,29 @@ async def test_catalog_http_contract_auth_scope_and_redaction(components, discov
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_catalog_contract_and_capability_agree_with_the_runtime_profile(
+    components, discovery, enabled
+):
+    service, actor, _, _, _ = discovery
+    app = create_app(
+        services=components.services,
+        identity=Identity(actor),
+        catalog_service=service if enabled else None,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        headers = {"Authorization": "Bearer owner"}
+        contract = (await client.get("/openapi.json")).json()
+        path = "/api/v1/catalog/connections"
+        assert (path in contract["paths"]) is enabled
+        capabilities = (await client.get("/api/v1/platform/capabilities", headers=headers)).json()
+        assert any(item["id"] == "catalog" for item in capabilities["items"]) is enabled
+        assert (await client.get(path, headers=headers)).status_code == (200 if enabled else 404)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("permissions", [{"ml:source:manage"}, {"ml:ingest"}])
 async def test_no_implicit_discovery_permission(components, discovery, permissions):
     service, actor, _, provider, _ = discovery
@@ -151,5 +174,55 @@ def test_dedicated_oauth_identity_is_supported(monkeypatch, tmp_path):
     monkeypatch.delenv("ML_DATABRICKS_CONNECTIONS_FILE", raising=False)
     service = build_catalog()
     assert service.provider.connections["warehouse"].client_id == "discovery-client"
+    assert service.provider.timeout == 90.0
+    assert service.provider.sql_timeout == 80.0
     # Registration/startup must not read the secret. The bounded child reads it on demand.
     assert not (tmp_path / "discovery-secret").exists()
+
+
+@pytest.mark.asyncio
+async def test_catalog_http_timeout_capacity_and_mid_query_revocation(components, discovery):
+    from src.domain.catalog.models import DiscoveryTimeout
+    from src.domain.ml import CapacityExceeded
+
+    service, actor, data, provider, _ = discovery
+    app = create_app(
+        services=components.services, identity=Identity(actor), catalog_service=service
+    )
+    headers = {"Authorization": "Bearer owner"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # 504 CATALOG_TIMEOUT with retryable=True
+        def raise_timeout(*_args):
+            raise DiscoveryTimeout("Metadata request exceeded its deadline")
+
+        provider.fetch = raise_timeout
+        timeout_resp = await client.get("/api/v1/catalog/warehouse/catalogs", headers=headers)
+        assert timeout_resp.status_code == 504
+        timeout_body = timeout_resp.json()
+        assert timeout_body["code"] == "CATALOG_TIMEOUT"
+        assert timeout_body["retryable"] is True
+
+        # 429 CAPACITY_EXCEEDED
+        def raise_capacity(*_args):
+            raise CapacityExceeded("Discovery capacity is occupied")
+
+        provider.fetch = raise_capacity
+        cap_resp = await client.get("/api/v1/catalog/warehouse/catalogs", headers=headers)
+        assert cap_resp.status_code == 429
+        assert cap_resp.json()["code"] == "CAPACITY_EXCEEDED"
+
+        # 403 mid-query policy revocation discloses zero metadata
+        def revoke_mid_query(*_args):
+            data["grants"] = []
+            return (MetadataItem("secret_table", table_type="MANAGED", data_format="DELTA"),)
+
+        provider.fetch = revoke_mid_query
+        revoked_resp = await client.get(
+            "/api/v1/catalog/warehouse/tables",
+            params={"catalog": "synthetic", "schema": "fdc"},
+            headers=headers,
+        )
+        assert revoked_resp.status_code == 403
+        assert "secret_table" not in revoked_resp.text

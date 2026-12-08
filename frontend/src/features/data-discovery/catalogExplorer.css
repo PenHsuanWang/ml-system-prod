@@ -313,6 +313,27 @@
   border-radius: var(--ml-radius-sm);
 }
 
+/* PR #77 Remote Waiting & Cancelled States (branch-local & compact) */
+.ml-catalog-remote-state {
+  margin: 4px 0;
+  padding: 8px 10px;
+  font-size: var(--ml-text-caption);
+}
+
+.ml-catalog-remote-state-compact {
+  padding: 6px 8px;
+}
+
+.ml-catalog-remote-state .ml-state-meta {
+  margin: 3px 0 0 0;
+  font-size: 11px;
+  color: var(--ml-ink-secondary);
+}
+
+.ml-catalog-remote-state .ml-state-actions {
+  margin-top: 6px;
+}
+
 /* Right Inspector Pane */
 .ml-catalog-inspector {
   display: flex;

@@ -47,6 +47,7 @@ from scripts.prepare_backend_acceptance import SERVICES, ready, service_states
 from src.domain.ml import digest
 
 ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_MLFLOW_PORT = 5000
 PROFILES = (
     "compose.ml.yaml",
     "compose.ml.ingestion.yaml",
@@ -104,7 +105,7 @@ def check_ports(ports: list[int]) -> None:
             try:
                 sock.bind(("127.0.0.1", port))
             except OSError:
-                raise Failure("LOOPBACK_PORT_UNAVAILABLE") from None
+                raise Failure(f"LOOPBACK_PORT_UNAVAILABLE_{port}") from None
 
 
 class Stack:
@@ -127,7 +128,7 @@ class Stack:
             if not key.startswith(("ML_", "MLFLOW_", "APP_", "COMPOSE_", "OTEL_", "C2_"))
         }
         self.env.update(
-            C2_RUNTIME_DIR=str(self.runtime),
+            ML_RUNTIME_ROOT=str(self.runtime),
             C2_MANAGEMENT_PORT=str(ports[0]),
             C2_GATEWAY_PORT=str(ports[1]),
             C2_MLFLOW_PORT=str(ports[2]),
@@ -290,8 +291,12 @@ class Stack:
         try:
             self.command(
                 "TENANT_ADMIN_SETUP",
-                "run", "--rm", "--no-deps", "-T",
-                "-e", "APP_IDENTITY_DATABASE_URL",
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "-e",
+                "APP_IDENTITY_DATABASE_URL",
                 "management",
                 "python",
                 "manage.py",
@@ -356,8 +361,14 @@ class Stack:
             self.env.update(identity)
             result = self.command(
                 "TECHNICAL_PUBLICATION",
-                "run", "--rm", "--no-deps", "-T",
-                "-e", "APP_IDENTITY_DATABASE_URL", "-e", "APP_JWT_SECRET",
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "-e",
+                "APP_IDENTITY_DATABASE_URL",
+                "-e",
+                "APP_JWT_SECRET",
                 "supervisor",
                 "python",
                 "-m",
@@ -618,7 +629,13 @@ def main() -> int:
     )
     parser.add_argument("--management-port", type=int, default=18010)
     parser.add_argument("--gateway-port", type=int, default=18011)
-    parser.add_argument("--mlflow-port", type=int, default=18012)
+    parser.add_argument(
+        "--mlflow-port",
+        type=int,
+        choices=(BUNDLED_MLFLOW_PORT,),
+        default=BUNDLED_MLFLOW_PORT,
+        help="Reserved loopback port allowed by the bundled tracker",
+    )
     parser.add_argument(
         "--check-config", action="store_true", help="Render only; start no services"
     )

@@ -5,38 +5,24 @@ services:
     environment:
       ML_DATABRICKS_ENABLED: "true"
       ML_DATABRICKS_POLICY_FILE: ${ML_DATABRICKS_POLICY_FILE:-}
-      ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks-connections.json
-      ML_DATABRICKS_SOURCES_FILE: /app/config/databricks-sources.json
+      ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks/connections.json
+      ML_DATABRICKS_SOURCES_FILE: /app/config/databricks/sources.json
     volumes:
       - type: bind
-        source: ${ML_DATABRICKS_POLICY_CONFIG:-/dev/null}
-        target: /app/config/databricks-policy.json
+        source: ${ML_DATABRICKS_CONFIG_DIR:?set approved extraction configuration directory}
+        target: /app/config/databricks
         read_only: true
-      - type: bind
-        source: ${ML_DATABRICKS_CONNECTIONS_CONFIG:?set approved connection JSON file}
-        target: /app/config/databricks-connections.json
-        read_only: true
-      - type: bind
-        source: ${ML_DATABRICKS_SOURCES_CONFIG:?set approved source JSON file}
-        target: /app/config/databricks-sources.json
-        read_only: true
+        bind: {create_host_path: false}
   ingestion-worker:
     environment:
       DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:?set Databricks access token}
       ML_DATABRICKS_ENABLED: "true"
       ML_DATABRICKS_POLICY_FILE: ${ML_DATABRICKS_POLICY_FILE:-}
-      ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks-connections.json
-      ML_DATABRICKS_SOURCES_FILE: /app/config/databricks-sources.json
+      ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks/connections.json
+      ML_DATABRICKS_SOURCES_FILE: /app/config/databricks/sources.json
     volumes:
       - type: bind
-        source: ${ML_DATABRICKS_POLICY_CONFIG:-/dev/null}
-        target: /app/config/databricks-policy.json
+        source: ${ML_DATABRICKS_CONFIG_DIR:?set approved extraction configuration directory}
+        target: /app/config/databricks
         read_only: true
-      - type: bind
-        source: ${ML_DATABRICKS_CONNECTIONS_CONFIG:?set approved connection JSON file}
-        target: /app/config/databricks-connections.json
-        read_only: true
-      - type: bind
-        source: ${ML_DATABRICKS_SOURCES_CONFIG:?set approved source JSON file}
-        target: /app/config/databricks-sources.json
-        read_only: true
+        bind: {create_host_path: false}

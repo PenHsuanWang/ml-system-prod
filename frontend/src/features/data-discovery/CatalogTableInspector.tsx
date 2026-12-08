@@ -1,15 +1,9 @@
 /**
- * Right Inspector pane for UX-PR04 — Governed Data Discovery Experience.
+ * Right Inspector pane for UX-PR04 + PR #77 — Governed Data Discovery Experience.
  *
- * Displays strictly backend-supported table & column metadata:
- * - Separate discovery connection reference + validated copyable qualified table reference
- *   (`<catalog>.<schema>.<table>`, with race-safe clipboard handling).
- * - Exact `table_type` and `data_format` (`Unknown` when absent; zero fabricated statistics/owners/preview).
- * - Column Inspector (`ResourceTable`) with exact `nullable` (`false` != `Unknown`), `ingestion_type`,
- *   and `supported` (`Supported` | `Unsupported` | `Unknown`), local loaded-column filter, and
- *   bounded `Load more columns` continuation.
- * - Explicit `version_discovery = "unavailable"` limitation (no Delta version selector).
- * - Independently authorized navigation-only `Browse approved sources` handoff.
+ * Displays strictly backend-supported table & column metadata with PR #77 remote waiting feedback
+ * (elapsed timer, 5s extended-wait notice, Cancel) and calm cancelled states for Columns, plus
+ * F02 invalid-pagination recovery and F03 fail-closed copy authority gating.
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -20,7 +14,6 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  LoadingState,
   ResourceTable,
   StatusIndicator,
   UnavailableState,
@@ -30,6 +23,7 @@ import {
   classifyCatalogFailure,
   MAX_ACCUMULATED_PAGES_PER_SCOPE,
 } from "./catalogExplorerDomain";
+import { CatalogCancelledState, CatalogRemoteLoadingState } from "./CatalogRemoteStates";
 import type { CatalogExplorerController } from "./useCatalogExplorer";
 
 export interface CatalogTableInspectorProps {
@@ -45,6 +39,10 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
     validatedTableRef,
     observedVersionDiscovery,
     columnsState,
+    columnsInvalid,
+    cancelledTiers,
+    columnsLoadingScopeKey,
+    columnsFetching,
     columnsInitialLoading,
     columnsLoadingMore,
     columnsFailure,
@@ -52,7 +50,9 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
     hasApprovedSourcesAccess,
     isAccessBlocked,
     loadMoreColumns,
+    cancelRemoteTier,
     retryColumns,
+    recoverColumns,
   } = controller;
 
   const colFilterId = useId();
@@ -74,8 +74,6 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
     };
   }, []);
 
-  // Invalidate clipboard feedback & local column filter immediately whenever selected table or
-  // authorization changes so late clipboard completions cannot overwrite a new selection's UI.
   const activeRefKey = validatedTableRef
     ? `${validatedTableRef.connectionRef}::${validatedTableRef.qualifiedName}`
     : "";
@@ -257,7 +255,8 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
           <div className="ml-catalog-table-identity">
             <div className="ml-catalog-table-context">
               <span>
-                Connection: <code data-testid="catalog-inspector-connection">{selectedTable.connectionRef}</code>
+                Connection:{" "}
+                <code data-testid="catalog-inspector-connection">{selectedTable.connectionRef}</code>
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -372,14 +371,35 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
           </div>
         </div>
 
-        {columnsInitialLoading ? (
-          <LoadingState message="Loading column metadata..." testId="catalog-columns-loading" />
+        {cancelledTiers.columns &&
+        !columnsFetching &&
+        columnsState.items.length === 0 ? (
+          <CatalogCancelledState
+            tierLabel="column"
+            onRetry={retryColumns}
+            testId="catalog-columns-cancelled"
+          />
+        ) : columnsInitialLoading ? (
+          <CatalogRemoteLoadingState
+            message="Loading column metadata..."
+            scopeKey={columnsLoadingScopeKey}
+            testId="catalog-columns-loading"
+            cancelTestId="catalog-columns-cancel"
+            extendedWaitTestId="catalog-columns-extended-wait"
+            onCancel={() => cancelRemoteTier("columns")}
+          />
         ) : columnsFailure && columnsState.items.length === 0 && classifiedColumnsError ? (
-          classifiedColumnsError.kind === "unavailable" ||
-          classifiedColumnsError.kind === "dependency_unavailable" ||
-          classifiedColumnsError.kind === "catalog_unavailable" ||
-          classifiedColumnsError.kind === "catalog_timeout" ||
-          classifiedColumnsError.kind === "capacity_exceeded" ? (
+          classifiedColumnsError.kind === "aborted" ? (
+            <CatalogCancelledState
+              tierLabel="column"
+              onRetry={retryColumns}
+              testId="catalog-columns-cancelled"
+            />
+          ) : classifiedColumnsError.kind === "unavailable" ||
+            classifiedColumnsError.kind === "dependency_unavailable" ||
+            classifiedColumnsError.kind === "catalog_unavailable" ||
+            classifiedColumnsError.kind === "catalog_timeout" ||
+            classifiedColumnsError.kind === "capacity_exceeded" ? (
             <UnavailableState
               title={classifiedColumnsError.title}
               message={classifiedColumnsError.message}
@@ -392,7 +412,11 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
               title={classifiedColumnsError.title}
               message={classifiedColumnsError.message}
               failure={columnsFailure}
-              onRetry={classifiedColumnsError.retryable ? retryColumns : undefined}
+              onRetry={
+                classifiedColumnsError.retryable || classifiedColumnsError.kind === "invalid_response"
+                  ? retryColumns
+                  : undefined
+              }
               testId="catalog-columns-error"
             />
           )
@@ -400,14 +424,14 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
           <ErrorState
             title="Invalid Columns Pagination"
             message={columnsState.paginationError}
-            onRetry={retryColumns}
+            onRetry={recoverColumns}
             testId="catalog-columns-pagination-error"
           />
         ) : columnsState.contradictoryMetadataError ? (
           <ErrorState
             title="Contradictory Column Metadata"
             message={columnsState.contradictoryMetadataError}
-            onRetry={retryColumns}
+            onRetry={recoverColumns}
             testId="catalog-columns-contradictory-error"
           />
         ) : (
@@ -453,7 +477,7 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
                           ? " · More pages available"
                           : ""}
                   </span>
-                  {columnsState.nextOffset !== null && (
+                  {!columnsInvalid && columnsState.nextOffset !== null && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -467,6 +491,31 @@ export function CatalogTableInspector(props: CatalogTableInspectorProps) {
                 </div>
               }
             />
+
+            {columnsLoadingMore && (
+              <div style={{ marginTop: 10 }}>
+                <CatalogRemoteLoadingState
+                  compact
+                  message="Loading column metadata..."
+                  scopeKey={columnsLoadingScopeKey}
+                  testId="catalog-columns-loading"
+                  cancelTestId="catalog-columns-cancel"
+                  extendedWaitTestId="catalog-columns-extended-wait"
+                  onCancel={() => cancelRemoteTier("columns")}
+                />
+              </div>
+            )}
+
+            {cancelledTiers.columns && !columnsLoadingMore && columnsState.items.length > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <CatalogCancelledState
+                  tierLabel="column"
+                  onRetry={retryColumns}
+                  testId="catalog-columns-cancelled"
+                  preservedPriorRows
+                />
+              </div>
+            )}
 
             {columnsFailure && columnsState.items.length > 0 && classifiedColumnsError && (
               <div style={{ marginTop: 10 }}>

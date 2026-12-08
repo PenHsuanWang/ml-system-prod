@@ -1,15 +1,21 @@
 /**
- * Cohesive active-path orchestration hook for UX-PR04 — Governed Data Discovery Experience.
+ * Cohesive active-path orchestration hook for UX-PR04 + PR #77 — Governed Data Discovery Experience.
  *
- * Preserves:
- * - Lazy loading (initial connections read only; verified single-connection auto-select may trigger
- *   immediate catalogs read; subsequent levels require explicit user interaction).
- * - Parent-scoped filtered-offset accumulation (`Load More`) using `interpretFilteredOffsetPage`.
- * - Immediate descendant reset + `AbortSignal` cancellation + generation/scope fencing on parent
- *   switches and explicit Refresh.
- * - Synchronous render-time suppression and scoped `catalog-*` protected-cache cleanup on
- *   confirmed HTTP 403 or capability loss (never evicting unrelated Management or Portal queries).
- * - Preserved special one-attempt unadvertised Catalog verification when `capabilityAdvertised === false`.
+ * Integrates:
+ * - F01: Admission-mode transition fencing (`advertised` <-> `unadvertised_probe` <-> `blocked`)
+ *   requiring fresh Connections evidence before re-establishing descendant authority.
+ * - F02: Per-tier recovery epochs (never refetching an abandoned old-offset observer) and monotonic
+ *   `fetchToken` tracking distinguishing StrictMode duplicates from fresh authoritative rereads.
+ * - F03: Fail-closed invalid/contradictory parent evidence gating (disabling obsolete selection,
+ *   continuation, dependent queries, and copy authority).
+ * - F06: `CATALOG_REMOTE_READ_RETRY_POLICY` with `timeoutMs: ctx.attemptTimeoutMs` (110s attempt /
+ *   130s budget / 95s retry guard / max 2 attempts) on all four remote metadata tiers while keeping
+ *   Connections on the short default ~8s read budget (and 1-attempt unadvertised verification).
+ * - F07: Explicit per-tier remote cancellation (`cancelledTiers`), late-response fencing after
+ *   cancel, Load More cancellation preserving valid prior rows, and explicit Retry.
+ * - F08: Sequential top-level Refresh (`refreshSeqRef` + synchronous `refreshInFlightRef` mutex +
+ *   `cancelRefetch: false` joining + parent membership revalidation + sequence invalidation on any
+ *   superseding user/session/error event), cleanly separated from contract-invalid recovery.
  */
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,7 +35,10 @@ import { hasCapabilityGrant } from "../../shared/capabilities/capabilities";
 import { normalizeApiFailure, type ApiFailure } from "../../shared/errors/apiFailure";
 import { IMPLEMENTED_ROUTES } from "../../shared/navigation/routeContract";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
-import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
+import {
+  CATALOG_REMOTE_READ_RETRY_POLICY,
+  executeReadWithRetry,
+} from "../../shared/retry/retryPolicy";
 import {
   appendConnectionsPage,
   appendMetadataPage,
@@ -38,13 +47,35 @@ import {
   DEFAULT_CATALOG_PAGE_LIMIT,
   evaluateSingleConnectionAutoSelect,
   filterLoadedCatalogHierarchy,
+  interpretCatalogPageContract,
+  isTierEvidenceInvalid,
+  isValidCatalogIdentifierName,
+  isValidConnectionRef,
   type AccumulatedTierState,
   type LocalHierarchyFilterResult,
   type SelectedCatalogTable,
   type ValidatedQualifiedTableRef,
 } from "./catalogExplorerDomain";
+import type { RemoteCatalogTier } from "./CatalogRemoteStates";
 
 const APPROVED_SOURCES_ROUTE = IMPLEMENTED_ROUTES.find((r) => r.id === "studio-sources")!;
+
+type CatalogAdmissionMode = "advertised" | "unadvertised_probe" | "blocked";
+
+const INITIAL_CANCELLED_TIERS: Record<RemoteCatalogTier, boolean> = {
+  catalogs: false,
+  schemas: false,
+  tables: false,
+  columns: false,
+};
+
+interface TierFetchPayload<T> {
+  readonly raw: T;
+  readonly requestId: string | null;
+  readonly requestedOffset: number;
+  readonly scopeKey: string;
+  readonly fetchToken: number;
+}
 
 export interface UseCatalogExplorerParams {
   readonly runtime: FrontendRuntime;
@@ -60,6 +91,7 @@ export interface CatalogExplorerController {
   readonly confirmedForbiddenFailure: ApiFailure | null;
   readonly hasApprovedSourcesAccess: boolean;
   readonly observedVersionDiscovery: string;
+  readonly isRefreshing: boolean;
 
   // Active path & expansion
   readonly selectedConnection: string | null;
@@ -71,6 +103,12 @@ export interface CatalogExplorerController {
   readonly selectedTable: SelectedCatalogTable | null;
   readonly validatedTableRef: ValidatedQualifiedTableRef | null;
 
+  // Scope keys for timer reset & identity
+  readonly catalogsLoadingScopeKey: string;
+  readonly schemasLoadingScopeKey: string;
+  readonly tablesLoadingScopeKey: string;
+  readonly columnsLoadingScopeKey: string;
+
   // Accumulated tier states
   readonly connectionsState: AccumulatedTierState<string>;
   readonly catalogsState: AccumulatedTierState<CatalogMetadataItem>;
@@ -78,23 +116,37 @@ export interface CatalogExplorerController {
   readonly tablesState: AccumulatedTierState<CatalogMetadataItem>;
   readonly columnsState: AccumulatedTierState<CatalogMetadataItem>;
 
+  // Invalid-evidence fail-closed flags (F03)
+  readonly connectionsInvalid: boolean;
+  readonly catalogsInvalid: boolean;
+  readonly schemasInvalid: boolean;
+  readonly tablesInvalid: boolean;
+  readonly columnsInvalid: boolean;
+
+  // Explicit per-tier cancellation state (F07)
+  readonly cancelledTiers: Readonly<Record<RemoteCatalogTier, boolean>>;
+
   // Loading & error states per tier
   readonly connectionsInitialLoading: boolean;
   readonly connectionsLoadingMore: boolean;
   readonly connectionsFailure: ApiFailure | null;
 
+  readonly catalogsFetching: boolean;
   readonly catalogsInitialLoading: boolean;
   readonly catalogsLoadingMore: boolean;
   readonly catalogsFailure: ApiFailure | null;
 
+  readonly schemasFetching: boolean;
   readonly schemasInitialLoading: boolean;
   readonly schemasLoadingMore: boolean;
   readonly schemasFailure: ApiFailure | null;
 
+  readonly tablesFetching: boolean;
   readonly tablesInitialLoading: boolean;
   readonly tablesLoadingMore: boolean;
   readonly tablesFailure: ApiFailure | null;
 
+  readonly columnsFetching: boolean;
   readonly columnsInitialLoading: boolean;
   readonly columnsLoadingMore: boolean;
   readonly columnsFailure: ApiFailure | null;
@@ -117,12 +169,27 @@ export interface CatalogExplorerController {
   readonly loadMoreSchemas: () => void;
   readonly loadMoreTables: () => void;
   readonly loadMoreColumns: () => void;
+  readonly cancelRemoteTier: (tier: RemoteCatalogTier) => void;
   readonly retryConnections: () => void;
   readonly retryCatalogs: () => void;
   readonly retrySchemas: () => void;
   readonly retryTables: () => void;
   readonly retryColumns: () => void;
-  readonly refreshAll: () => void;
+  readonly recoverConnections: () => void;
+  readonly recoverCatalogs: () => void;
+  readonly recoverSchemas: () => void;
+  readonly recoverTables: () => void;
+  readonly recoverColumns: () => void;
+  readonly refreshAll: () => Promise<void>;
+}
+
+function isInvalidApiFailure(failure: ApiFailure | null): boolean {
+  if (!failure) return false;
+  return (
+    failure.causeKind === "invalid_response" ||
+    failure.code === "INVALID_CATALOG_METADATA_RESPONSE" ||
+    failure.code === "INVALID_RESPONSE"
+  );
 }
 
 export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExplorerController {
@@ -134,6 +201,13 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
   const limit = DEFAULT_CATALOG_PAGE_LIMIT;
   const [generation, setGeneration] = useState<number>(0);
+
+  // Per-tier contract-invalid recovery epochs (F02: never refetch an abandoned old-offset observer)
+  const [connTierGen, setConnTierGen] = useState<number>(0);
+  const [catTierGen, setCatTierGen] = useState<number>(0);
+  const [schTierGen, setSchTierGen] = useState<number>(0);
+  const [tblTierGen, setTblTierGen] = useState<number>(0);
+  const [colTierGen, setColTierGen] = useState<number>(0);
 
   // Active path & explicit expand/collapse state
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
@@ -157,39 +231,99 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
   // Local loaded-item filter
   const [filterQuery, setFilterQuery] = useState<string>("");
 
-  // Persisted 403 denial banner (survives child query eviction so user sees truthful denial notice)
+  // Persisted 403 denial banner (survives child query eviction)
   const [forbiddenLockFailure, setForbiddenLockFailure] = useState<ApiFailure | null>(null);
+
+  // Explicit per-tier remote cancellation state (F07)
+  const [cancelledTiers, setCancelledTiers] = useState<Record<RemoteCatalogTier, boolean>>(
+    INITIAL_CANCELLED_TIERS,
+  );
+  const cancelledAtTokenRef = useRef<Record<RemoteCatalogTier, number>>({
+    catalogs: 0,
+    schemas: 0,
+    tables: 0,
+    columns: 0,
+  });
+
+  // Sequential Refresh state and synchronous deduplication mutex (F08)
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const refreshSeqRef = useRef<number>(0);
+  const refreshInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const fetchTokenRef = useRef<number>(0);
 
   // One-time auto-selection and manual interaction guards per generation
   const autoSelectedGenRef = useRef<number | null>(null);
   const manualInteractionGenRef = useRef<number | null>(null);
 
-  // Determine whether live capabilities still permit Catalog queries.
-  // Preserves special unadvertised-Catalog initial check ONLY when `capabilityAdvertised === false`,
-  // Management is `available`, and the principal holds the Catalog grant.
+  const invalidateRefreshSequence = useCallback(() => {
+    refreshSeqRef.current += 1;
+    refreshInFlightRef.current = false;
+    setIsRefreshing(false);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      refreshInFlightRef.current = false;
+    };
+  }, []);
+
+  const clearCancelledTiers = useCallback((tiers: readonly RemoteCatalogTier[]) => {
+    setCancelledTiers((prev) => {
+      if (tiers.every((t) => !prev[t])) return prev;
+      const next = { ...prev };
+      for (const tier of tiers) {
+        next[tier] = false;
+      }
+      return next;
+    });
+  }, []);
+
+  // F01: Explicit Catalog admission mode separating advertised vs. unadvertised-probe vs. blocked
   const mgmtStatus = capabilities.management.status;
-  const liveCatalogAdvertised = capabilities.hasCapability("management", "catalog");
+  const liveCatalogAdvertised =
+    capabilityAdvertised && capabilities.hasCapability("management", "catalog");
   const hasCatalogGrant = Boolean(principal && hasCapabilityGrant("catalog", principal.permissions));
   const specialUnadvertisedCheckAllowed =
     !capabilityAdvertised && mgmtStatus === "available" && hasCatalogGrant;
+
+  const admissionMode: CatalogAdmissionMode = !isAuthenticated
+    ? "blocked"
+    : liveCatalogAdvertised
+      ? "advertised"
+      : specialUnadvertisedCheckAllowed
+        ? "unadvertised_probe"
+        : mgmtStatus === "idle" || mgmtStatus === "loading"
+          ? capabilityAdvertised
+            ? "advertised"
+            : "blocked"
+          : "blocked";
+
+  const admissionModeRef = useRef<CatalogAdmissionMode>(admissionMode);
+  const prevAdmissionModeRef = useRef<CatalogAdmissionMode>(admissionMode);
+  const isAdmissionTransitioning = prevAdmissionModeRef.current !== admissionMode;
+  admissionModeRef.current = admissionMode;
 
   const isCapabilityRevoked =
     isAuthenticated &&
     mgmtStatus !== "idle" &&
     mgmtStatus !== "loading" &&
-    !liveCatalogAdvertised &&
-    !specialUnadvertisedCheckAllowed;
+    admissionMode === "blocked";
 
   const queriesPermitted =
     isAuthenticated &&
     !isCapabilityRevoked &&
+    !isAdmissionTransitioning &&
     forbiddenLockFailure === null &&
-    (liveCatalogAdvertised || specialUnadvertisedCheckAllowed);
+    (admissionMode === "advertised" || admissionMode === "unadvertised_probe");
 
   const hasApprovedSourcesAccess =
     evaluateRouteAccess(APPROVED_SOURCES_ROUTE, capabilities).decision === "allow";
 
-  // Protected query scope prefix (scoped to profile, epoch, tenant, actor, management)
+  // Protected query scope prefix
   const scopePrefix = useMemo(
     () =>
       principal
@@ -205,15 +339,15 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     [principal, session.epoch],
   );
 
-  // Hierarchical scope keys for accumulated page state
+  // Hierarchical scope keys including admission mode & per-tier recovery epochs
   const sessionScopeId = principal
-    ? `${session.epoch}:${principal.tenant_id}:${principal.user_id}:g${generation}`
+    ? `${session.epoch}:${principal.tenant_id}:${principal.user_id}:${admissionMode}:g${generation}`
     : `anon:g${generation}`;
-  const connScopeKey = `${sessionScopeId}:conns`;
-  const catScopeKey = `${sessionScopeId}:conn=${selectedConnection ?? ""}`;
-  const schScopeKey = `${catScopeKey}:cat=${selectedCatalog ?? ""}`;
-  const tblScopeKey = `${schScopeKey}:sch=${selectedSchema ?? ""}`;
-  const colScopeKey = `${tblScopeKey}:tbl=${selectedTable?.item.name ?? ""}`;
+  const connScopeKey = `${sessionScopeId}:conns:t${connTierGen}`;
+  const catScopeKey = `${connScopeKey}:conn=${selectedConnection ?? ""}:t${catTierGen}`;
+  const schScopeKey = `${catScopeKey}:cat=${selectedCatalog ?? ""}:t${schTierGen}`;
+  const tblScopeKey = `${schScopeKey}:sch=${selectedSchema ?? ""}:t${tblTierGen}`;
+  const colScopeKey = `${tblScopeKey}:tbl=${selectedTable?.item.name ?? ""}:t${colTierGen}`;
 
   // Accumulated tier states (fenced by exact hierarchical scope key)
   const [connectionsAcc, setConnectionsAcc] = useState<AccumulatedTierState<string>>(() =>
@@ -267,8 +401,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     [queryClient, scopePrefix],
   );
 
-  // Reset all local state cleanly ONLY when session epoch, tenant, principal, or auth state
-  // actually transitions (never on initial mount, preserving 1-read initial lazy load).
+  // Reset all local state cleanly when session epoch, tenant, principal, or auth status transitions
   const currentSessionKey = `${session.epoch}:${principal?.tenant_id ?? ""}:${principal?.user_id ?? ""}:${isAuthenticated ? "1" : "0"}`;
   const prevSessionKeyRef = useRef<string>(currentSessionKey);
   useEffect(() => {
@@ -276,9 +409,12 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       return;
     }
     prevSessionKeyRef.current = currentSessionKey;
+    invalidateRefreshSequence();
+    clearCatalogProtectedCache(false);
     autoSelectedGenRef.current = null;
     manualInteractionGenRef.current = null;
     setForbiddenLockFailure(null);
+    setCancelledTiers(INITIAL_CANCELLED_TIERS);
     setFilterQuery("");
     setConnOffset(0);
     setSelectedConnection(null);
@@ -293,217 +429,335 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     setSelectedTable(null);
     setColumnOffset(0);
     setGeneration((g) => g + 1);
-  }, [currentSessionKey]);
+  }, [currentSessionKey, invalidateRefreshSequence, clearCatalogProtectedCache]);
 
-  // Clear Catalog-specific protected caches & bump generation when capability is revoked mid-session
-  const prevRevokedRef = useRef<boolean>(false);
+  // F01: Fence ANY admission-mode transition (including advertised -> unadvertised_probe!)
+  // Clears all prior connections/descendants/caches and requires fresh Connections evidence.
   useEffect(() => {
-    if (isCapabilityRevoked && !prevRevokedRef.current) {
-      prevRevokedRef.current = true;
-      setSelectedConnection(null);
-      setExpandedConnection(null);
-      setSelectedCatalog(null);
-      setExpandedCatalog(null);
-      setSelectedSchema(null);
-      setExpandedSchema(null);
-      setSelectedTable(null);
-      setConnOffset(0);
-      setCatalogOffset(0);
-      setSchemaOffset(0);
-      setTableOffset(0);
-      setColumnOffset(0);
-      clearCatalogProtectedCache(false);
-    } else if (!isCapabilityRevoked && prevRevokedRef.current) {
-      // Capability restored -> bump generation to require fresh authoritative evidence (DISC-57)
-      prevRevokedRef.current = false;
-      autoSelectedGenRef.current = null;
-      manualInteractionGenRef.current = null;
-      setGeneration((g) => g + 1);
+    if (prevAdmissionModeRef.current === admissionMode) {
+      return;
     }
-  }, [isCapabilityRevoked, clearCatalogProtectedCache]);
+    prevAdmissionModeRef.current = admissionMode;
+    invalidateRefreshSequence();
+    clearCatalogProtectedCache(false);
+    autoSelectedGenRef.current = null;
+    manualInteractionGenRef.current = null;
+    setForbiddenLockFailure(null);
+    setCancelledTiers(INITIAL_CANCELLED_TIERS);
+    setConnOffset(0);
+    setSelectedConnection(null);
+    setExpandedConnection(null);
+    setCatalogOffset(0);
+    setSelectedCatalog(null);
+    setExpandedCatalog(null);
+    setSchemaOffset(0);
+    setSelectedSchema(null);
+    setExpandedSchema(null);
+    setTableOffset(0);
+    setSelectedTable(null);
+    setColumnOffset(0);
+    setGeneration((g) => g + 1);
+  }, [admissionMode, invalidateRefreshSequence, clearCatalogProtectedCache]);
 
-  // Query 1: Connections
-  const connectionsQuery = useQuery<{
-    readonly raw: CatalogConnectionsResponse;
-    readonly requestId: string | null;
-    readonly requestedOffset: number;
-    readonly scopeKey: string;
-  }>({
-    queryKey: principal
-      ? buildProtectedQueryKeyFromPrincipal(
-          CONTRACT_BUILD_METADATA.deployment_profile,
-          session.epoch,
-          principal,
-          "management",
-          "catalog-connections",
-          [limit, connOffset, generation],
-        )
-      : ["anonymous", "catalog-connections"],
+  // Synchronous F03 invalid-evidence checks on accumulated state (prevents dependent queries)
+  const connectionsAccInvalid =
+    connectionsAcc.scopeKey === connScopeKey && isTierEvidenceInvalid(connectionsAcc);
+  const catalogsAccInvalid =
+    catalogsAcc.scopeKey === catScopeKey && isTierEvidenceInvalid(catalogsAcc);
+  const schemasAccInvalid =
+    schemasAcc.scopeKey === schScopeKey && isTierEvidenceInvalid(schemasAcc);
+  const tablesAccInvalid =
+    tablesAcc.scopeKey === tblScopeKey && isTierEvidenceInvalid(tablesAcc);
+  const columnsAccInvalid =
+    columnsAcc.scopeKey === colScopeKey && isTierEvidenceInvalid(columnsAcc);
+
+  // Query 1: Connections (local endpoint — preserves ~8s default budget & 1-attempt unadvertised check)
+  const connectionsQueryKey = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "management",
+            "catalog-connections",
+            [admissionMode, limit, connOffset, generation, connTierGen],
+          )
+        : (["anonymous", "catalog-connections"] as const),
+    [principal, session.epoch, admissionMode, limit, connOffset, generation, connTierGen],
+  );
+
+  const connectionsQuery = useQuery<TierFetchPayload<CatalogConnectionsResponse>>({
+    queryKey: connectionsQueryKey,
     enabled: queriesPermitted,
     queryFn: async ({ signal }) => {
+      const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.listCatalogConnections(
             { limit, offset: connOffset },
             { signal: ctx.signal, timeoutMs: ctx.remainingMs },
           ),
-        { service: "management", signal, maxAttempts: capabilityAdvertised ? 3 : 1 },
+        {
+          service: "management",
+          signal,
+          maxAttempts: admissionMode === "advertised" ? 3 : 1,
+        },
       );
       return {
         raw: res.data,
         requestId: res.requestId,
         requestedOffset: connOffset,
         scopeKey: connScopeKey,
+        fetchToken: token,
       };
     },
   });
 
-  // Query 2: Catalogs (lazy: only when a connection is selected)
-  const catalogsQuery = useQuery<{
-    readonly raw: CatalogMetadataPageResponse;
-    readonly requestId: string | null;
-    readonly requestedOffset: number;
-    readonly scopeKey: string;
-  }>({
-    queryKey: principal
-      ? buildProtectedQueryKeyFromPrincipal(
-          CONTRACT_BUILD_METADATA.deployment_profile,
-          session.epoch,
-          principal,
-          "management",
-          "catalog-catalogs",
-          [selectedConnection, limit, catalogOffset, generation],
-        )
-      : ["anonymous", "catalog-catalogs"],
-    enabled: queriesPermitted && selectedConnection !== null,
+  // Query 2: Catalogs (remote — F06: CATALOG_REMOTE_READ_RETRY_POLICY + ctx.attemptTimeoutMs)
+  const catalogsQueryKey = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "management",
+            "catalog-catalogs",
+            [admissionMode, selectedConnection, limit, catalogOffset, generation, connTierGen, catTierGen],
+          )
+        : (["anonymous", "catalog-catalogs"] as const),
+    [
+      principal,
+      session.epoch,
+      admissionMode,
+      selectedConnection,
+      limit,
+      catalogOffset,
+      generation,
+      connTierGen,
+      catTierGen,
+    ],
+  );
+
+  const catalogsQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
+    queryKey: catalogsQueryKey,
+    enabled: queriesPermitted && selectedConnection !== null && !connectionsAccInvalid,
     queryFn: async ({ signal }) => {
       const conn = selectedConnection!;
+      const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.listCatalogs(
             conn,
             { limit, offset: catalogOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return {
         raw: res.data,
         requestId: res.requestId,
         requestedOffset: catalogOffset,
         scopeKey: catScopeKey,
+        fetchToken: token,
       };
     },
   });
 
-  // Query 3: Schemas (lazy: only when connection + catalog are selected)
-  const schemasQuery = useQuery<{
-    readonly raw: CatalogMetadataPageResponse;
-    readonly requestId: string | null;
-    readonly requestedOffset: number;
-    readonly scopeKey: string;
-  }>({
-    queryKey: principal
-      ? buildProtectedQueryKeyFromPrincipal(
-          CONTRACT_BUILD_METADATA.deployment_profile,
-          session.epoch,
-          principal,
-          "management",
-          "catalog-schemas",
-          [selectedConnection, selectedCatalog, limit, schemaOffset, generation],
-        )
-      : ["anonymous", "catalog-schemas"],
-    enabled: queriesPermitted && selectedConnection !== null && selectedCatalog !== null,
+  // Query 3: Schemas (remote — F06)
+  const schemasQueryKey = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "management",
+            "catalog-schemas",
+            [
+              admissionMode,
+              selectedConnection,
+              selectedCatalog,
+              limit,
+              schemaOffset,
+              generation,
+              connTierGen,
+              catTierGen,
+              schTierGen,
+            ],
+          )
+        : (["anonymous", "catalog-schemas"] as const),
+    [
+      principal,
+      session.epoch,
+      admissionMode,
+      selectedConnection,
+      selectedCatalog,
+      limit,
+      schemaOffset,
+      generation,
+      connTierGen,
+      catTierGen,
+      schTierGen,
+    ],
+  );
+
+  const schemasQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
+    queryKey: schemasQueryKey,
+    enabled:
+      queriesPermitted &&
+      selectedConnection !== null &&
+      selectedCatalog !== null &&
+      !connectionsAccInvalid &&
+      !catalogsAccInvalid,
     queryFn: async ({ signal }) => {
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
+      const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.listCatalogSchemas(
             conn,
             { catalog: cat, limit, offset: schemaOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return {
         raw: res.data,
         requestId: res.requestId,
         requestedOffset: schemaOffset,
         scopeKey: schScopeKey,
+        fetchToken: token,
       };
     },
   });
 
-  // Query 4: Tables (lazy: only when connection + catalog + schema are selected)
-  const tablesQuery = useQuery<{
-    readonly raw: CatalogMetadataPageResponse;
-    readonly requestId: string | null;
-    readonly requestedOffset: number;
-    readonly scopeKey: string;
-  }>({
-    queryKey: principal
-      ? buildProtectedQueryKeyFromPrincipal(
-          CONTRACT_BUILD_METADATA.deployment_profile,
-          session.epoch,
-          principal,
-          "management",
-          "catalog-tables",
-          [selectedConnection, selectedCatalog, selectedSchema, limit, tableOffset, generation],
-        )
-      : ["anonymous", "catalog-tables"],
+  // Query 4: Tables (remote — F06)
+  const tablesQueryKey = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "management",
+            "catalog-tables",
+            [
+              admissionMode,
+              selectedConnection,
+              selectedCatalog,
+              selectedSchema,
+              limit,
+              tableOffset,
+              generation,
+              connTierGen,
+              catTierGen,
+              schTierGen,
+              tblTierGen,
+            ],
+          )
+        : (["anonymous", "catalog-tables"] as const),
+    [
+      principal,
+      session.epoch,
+      admissionMode,
+      selectedConnection,
+      selectedCatalog,
+      selectedSchema,
+      limit,
+      tableOffset,
+      generation,
+      connTierGen,
+      catTierGen,
+      schTierGen,
+      tblTierGen,
+    ],
+  );
+
+  const tablesQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
+    queryKey: tablesQueryKey,
     enabled:
       queriesPermitted &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
-      selectedSchema !== null,
+      selectedSchema !== null &&
+      !connectionsAccInvalid &&
+      !catalogsAccInvalid &&
+      !schemasAccInvalid,
     queryFn: async ({ signal }) => {
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
       const sch = selectedSchema!;
+      const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.listCatalogTables(
             conn,
             { catalog: cat, schema: sch, limit, offset: tableOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return {
         raw: res.data,
         requestId: res.requestId,
         requestedOffset: tableOffset,
         scopeKey: tblScopeKey,
+        fetchToken: token,
       };
     },
   });
 
-  // Query 5: Columns (lazy: only when a specific table is selected)
-  const columnsQuery = useQuery<{
-    readonly raw: CatalogMetadataPageResponse;
-    readonly requestId: string | null;
-    readonly requestedOffset: number;
-    readonly scopeKey: string;
-  }>({
-    queryKey: principal
-      ? buildProtectedQueryKeyFromPrincipal(
-          CONTRACT_BUILD_METADATA.deployment_profile,
-          session.epoch,
-          principal,
-          "management",
-          "catalog-columns",
-          [
-            selectedConnection,
-            selectedCatalog,
-            selectedSchema,
-            selectedTable?.item.name ?? null,
-            limit,
-            columnOffset,
-            generation,
-          ],
-        )
-      : ["anonymous", "catalog-columns"],
+  // Query 5: Columns (remote — F06)
+  const columnsQueryKey = useMemo(
+    () =>
+      principal
+        ? buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            session.epoch,
+            principal,
+            "management",
+            "catalog-columns",
+            [
+              admissionMode,
+              selectedConnection,
+              selectedCatalog,
+              selectedSchema,
+              selectedTable?.item.name ?? null,
+              limit,
+              columnOffset,
+              generation,
+              connTierGen,
+              catTierGen,
+              schTierGen,
+              tblTierGen,
+              colTierGen,
+            ],
+          )
+        : (["anonymous", "catalog-columns"] as const),
+    [
+      principal,
+      session.epoch,
+      admissionMode,
+      selectedConnection,
+      selectedCatalog,
+      selectedSchema,
+      selectedTable?.item.name,
+      limit,
+      columnOffset,
+      generation,
+      connTierGen,
+      catTierGen,
+      schTierGen,
+      tblTierGen,
+      colTierGen,
+    ],
+  );
+
+  const columnsQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
+    queryKey: columnsQueryKey,
     enabled:
       queriesPermitted &&
       selectedConnection !== null &&
@@ -512,31 +766,37 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       selectedTable !== null &&
       selectedTable.connectionRef === selectedConnection &&
       selectedTable.catalog === selectedCatalog &&
-      selectedTable.schema === selectedSchema,
+      selectedTable.schema === selectedSchema &&
+      !connectionsAccInvalid &&
+      !catalogsAccInvalid &&
+      !schemasAccInvalid &&
+      !tablesAccInvalid,
     queryFn: async ({ signal }) => {
       const conn = selectedConnection!;
       const cat = selectedCatalog!;
       const sch = selectedSchema!;
       const tbl = selectedTable!.item.name;
+      const token = (fetchTokenRef.current += 1);
       const res = await executeReadWithRetry(
         (_attempt, ctx) =>
           runtime.managementClient.listCatalogColumns(
             conn,
             { catalog: cat, schema: sch, table: tbl, limit, offset: columnOffset },
-            { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+            { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
           ),
-        { service: "management", signal },
+        { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
       );
       return {
         raw: res.data,
         requestId: res.requestId,
         requestedOffset: columnOffset,
         scopeKey: colScopeKey,
+        fetchToken: token,
       };
     },
   });
 
-  // Normalize query errors (memoized on error identity to keep downstream effects stable)
+  // Normalize query errors (memoized on error identity)
   const connectionsFailure = useMemo(
     () =>
       connectionsQuery.error
@@ -573,7 +833,65 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     [columnsQuery.error],
   );
 
-  // Synchronous render-boundary authorization-loss detection (never waits for delayed effect!)
+  // Full F03 invalid-evidence flags (combining pagination/contradiction errors AND invalid_response ApiFailures)
+  const connectionsInvalid = connectionsAccInvalid || isInvalidApiFailure(connectionsFailure);
+  const catalogsInvalid = catalogsAccInvalid || isInvalidApiFailure(catalogsFailure);
+  const schemasInvalid = schemasAccInvalid || isInvalidApiFailure(schemasFailure);
+  const tablesInvalid = tablesAccInvalid || isInvalidApiFailure(tablesFailure);
+  const columnsInvalid = columnsAccInvalid || isInvalidApiFailure(columnsFailure);
+
+  // F03: When any parent tier enters an invalid/contradictory state, cancel & clear descendants fail-closed
+  useEffect(() => {
+    if (connectionsInvalid) {
+      invalidateRefreshSequence();
+      cancelCatalogTier("catalog-catalogs");
+      cancelCatalogTier("catalog-schemas");
+      cancelCatalogTier("catalog-tables");
+      cancelCatalogTier("catalog-columns");
+      setSelectedConnection(null);
+      setExpandedConnection(null);
+      setSelectedCatalog(null);
+      setExpandedCatalog(null);
+      setSelectedSchema(null);
+      setExpandedSchema(null);
+      setSelectedTable(null);
+    }
+  }, [connectionsInvalid, invalidateRefreshSequence, cancelCatalogTier]);
+
+  useEffect(() => {
+    if (catalogsInvalid) {
+      invalidateRefreshSequence();
+      cancelCatalogTier("catalog-schemas");
+      cancelCatalogTier("catalog-tables");
+      cancelCatalogTier("catalog-columns");
+      setSelectedCatalog(null);
+      setExpandedCatalog(null);
+      setSelectedSchema(null);
+      setExpandedSchema(null);
+      setSelectedTable(null);
+    }
+  }, [catalogsInvalid, invalidateRefreshSequence, cancelCatalogTier]);
+
+  useEffect(() => {
+    if (schemasInvalid) {
+      invalidateRefreshSequence();
+      cancelCatalogTier("catalog-tables");
+      cancelCatalogTier("catalog-columns");
+      setSelectedSchema(null);
+      setExpandedSchema(null);
+      setSelectedTable(null);
+    }
+  }, [schemasInvalid, invalidateRefreshSequence, cancelCatalogTier]);
+
+  useEffect(() => {
+    if (tablesInvalid) {
+      invalidateRefreshSequence();
+      cancelCatalogTier("catalog-columns");
+      setSelectedTable(null);
+    }
+  }, [tablesInvalid, invalidateRefreshSequence, cancelCatalogTier]);
+
+  // Synchronous render-boundary authorization-loss detection
   const liveForbiddenFailure =
     connectionsFailure?.status === 403
       ? connectionsFailure
@@ -587,12 +905,18 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
               ? columnsFailure
               : null;
   const confirmedForbiddenFailure = liveForbiddenFailure ?? forbiddenLockFailure;
-  const isAccessBlocked = !isAuthenticated || isCapabilityRevoked || confirmedForbiddenFailure !== null;
+  const isAccessBlocked =
+    !isAuthenticated ||
+    isCapabilityRevoked ||
+    isAdmissionTransitioning ||
+    confirmedForbiddenFailure !== null;
 
   // Scoped Catalog-wide cleanup on confirmed 403 without disturbing unrelated session queries
   useEffect(() => {
     if (liveForbiddenFailure && forbiddenLockFailure === null) {
+      invalidateRefreshSequence();
       setForbiddenLockFailure(liveForbiddenFailure);
+      setCancelledTiers(INITIAL_CANCELLED_TIERS);
       setSelectedConnection(null);
       setExpandedConnection(null);
       setSelectedCatalog(null);
@@ -615,6 +939,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
   }, [
     liveForbiddenFailure,
     forbiddenLockFailure,
+    invalidateRefreshSequence,
     clearCatalogProtectedCache,
     connScopeKey,
     catScopeKey,
@@ -623,15 +948,15 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     colScopeKey,
   ]);
 
-  // Append newly arrived pages strictly when their scopeKey matches the active path & generation
+  // Apply query responses strictly when scopeKey matches AND response was not superseded by cancel
   useEffect(() => {
     if (isAccessBlocked || !connectionsQuery.data || connectionsQuery.data.scopeKey !== connScopeKey) {
       return;
     }
-    const { raw, requestedOffset } = connectionsQuery.data;
+    const { raw, requestedOffset, fetchToken } = connectionsQuery.data;
     setConnectionsAcc((prev) => {
       const base = prev.scopeKey === connScopeKey ? prev : createEmptyTierState<string>(connScopeKey);
-      return appendConnectionsPage(base, raw, requestedOffset);
+      return appendConnectionsPage(base, raw, requestedOffset, fetchToken);
     });
   }, [isAccessBlocked, connectionsQuery.data, connScopeKey]);
 
@@ -639,11 +964,12 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     if (isAccessBlocked || !catalogsQuery.data || catalogsQuery.data.scopeKey !== catScopeKey) {
       return;
     }
-    const { raw, requestedOffset } = catalogsQuery.data;
+    const { raw, requestedOffset, fetchToken } = catalogsQuery.data;
+    if (fetchToken <= cancelledAtTokenRef.current.catalogs) return;
     setCatalogsAcc((prev) => {
       const base =
         prev.scopeKey === catScopeKey ? prev : createEmptyTierState<CatalogMetadataItem>(catScopeKey);
-      return appendMetadataPage(base, raw, requestedOffset, "catalogs");
+      return appendMetadataPage(base, raw, requestedOffset, "catalogs", fetchToken);
     });
   }, [isAccessBlocked, catalogsQuery.data, catScopeKey]);
 
@@ -651,11 +977,12 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     if (isAccessBlocked || !schemasQuery.data || schemasQuery.data.scopeKey !== schScopeKey) {
       return;
     }
-    const { raw, requestedOffset } = schemasQuery.data;
+    const { raw, requestedOffset, fetchToken } = schemasQuery.data;
+    if (fetchToken <= cancelledAtTokenRef.current.schemas) return;
     setSchemasAcc((prev) => {
       const base =
         prev.scopeKey === schScopeKey ? prev : createEmptyTierState<CatalogMetadataItem>(schScopeKey);
-      return appendMetadataPage(base, raw, requestedOffset, "schemas");
+      return appendMetadataPage(base, raw, requestedOffset, "schemas", fetchToken);
     });
   }, [isAccessBlocked, schemasQuery.data, schScopeKey]);
 
@@ -663,11 +990,12 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     if (isAccessBlocked || !tablesQuery.data || tablesQuery.data.scopeKey !== tblScopeKey) {
       return;
     }
-    const { raw, requestedOffset } = tablesQuery.data;
+    const { raw, requestedOffset, fetchToken } = tablesQuery.data;
+    if (fetchToken <= cancelledAtTokenRef.current.tables) return;
     setTablesAcc((prev) => {
       const base =
         prev.scopeKey === tblScopeKey ? prev : createEmptyTierState<CatalogMetadataItem>(tblScopeKey);
-      return appendMetadataPage(base, raw, requestedOffset, "tables");
+      return appendMetadataPage(base, raw, requestedOffset, "tables", fetchToken);
     });
   }, [isAccessBlocked, tablesQuery.data, tblScopeKey]);
 
@@ -675,15 +1003,16 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     if (isAccessBlocked || !columnsQuery.data || columnsQuery.data.scopeKey !== colScopeKey) {
       return;
     }
-    const { raw, requestedOffset } = columnsQuery.data;
+    const { raw, requestedOffset, fetchToken } = columnsQuery.data;
+    if (fetchToken <= cancelledAtTokenRef.current.columns) return;
     setColumnsAcc((prev) => {
       const base =
         prev.scopeKey === colScopeKey ? prev : createEmptyTierState<CatalogMetadataItem>(colScopeKey);
-      return appendMetadataPage(base, raw, requestedOffset, "columns");
+      return appendMetadataPage(base, raw, requestedOffset, "columns", fetchToken);
     });
   }, [isAccessBlocked, columnsQuery.data, colScopeKey]);
 
-  // Synchronous scope-fenced projections: if scopeKey changed or access is blocked, never render stale items!
+  // Synchronous scope-fenced & F03 fail-closed projections
   const effectiveConnections = useMemo(
     () =>
       !isAccessBlocked && connectionsAcc.scopeKey === connScopeKey
@@ -693,38 +1022,79 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
   );
   const effectiveCatalogs = useMemo(
     () =>
-      !isAccessBlocked && selectedConnection !== null && catalogsAcc.scopeKey === catScopeKey
+      !isAccessBlocked &&
+      !connectionsInvalid &&
+      selectedConnection !== null &&
+      catalogsAcc.scopeKey === catScopeKey
         ? catalogsAcc
         : createEmptyTierState<CatalogMetadataItem>(catScopeKey),
-    [isAccessBlocked, selectedConnection, catalogsAcc, catScopeKey],
+    [isAccessBlocked, connectionsInvalid, selectedConnection, catalogsAcc, catScopeKey],
   );
   const effectiveSchemas = useMemo(
     () =>
       !isAccessBlocked &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
       schemasAcc.scopeKey === schScopeKey
         ? schemasAcc
         : createEmptyTierState<CatalogMetadataItem>(schScopeKey),
-    [isAccessBlocked, selectedConnection, selectedCatalog, schemasAcc, schScopeKey],
+    [
+      isAccessBlocked,
+      connectionsInvalid,
+      catalogsInvalid,
+      selectedConnection,
+      selectedCatalog,
+      schemasAcc,
+      schScopeKey,
+    ],
   );
   const effectiveTables = useMemo(
     () =>
       !isAccessBlocked &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
+      !schemasInvalid &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
       selectedSchema !== null &&
       tablesAcc.scopeKey === tblScopeKey
         ? tablesAcc
         : createEmptyTierState<CatalogMetadataItem>(tblScopeKey),
-    [isAccessBlocked, selectedConnection, selectedCatalog, selectedSchema, tablesAcc, tblScopeKey],
+    [
+      isAccessBlocked,
+      connectionsInvalid,
+      catalogsInvalid,
+      schemasInvalid,
+      selectedConnection,
+      selectedCatalog,
+      selectedSchema,
+      tablesAcc,
+      tblScopeKey,
+    ],
   );
   const effectiveColumns = useMemo(
     () =>
-      !isAccessBlocked && selectedTable !== null && columnsAcc.scopeKey === colScopeKey
+      !isAccessBlocked &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
+      !schemasInvalid &&
+      !tablesInvalid &&
+      selectedTable !== null &&
+      columnsAcc.scopeKey === colScopeKey
         ? columnsAcc
         : createEmptyTierState<CatalogMetadataItem>(colScopeKey),
-    [isAccessBlocked, selectedTable, columnsAcc, colScopeKey],
+    [
+      isAccessBlocked,
+      connectionsInvalid,
+      catalogsInvalid,
+      schemasInvalid,
+      tablesInvalid,
+      selectedTable,
+      columnsAcc,
+      colScopeKey,
+    ],
   );
 
   // Evidence-based one-time single-connection auto-selection (UX04-T03)
@@ -745,10 +1115,23 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     }
   }, [isAuthenticated, isAccessBlocked, effectiveConnections, connectionsFailure, generation]);
 
-  // Explicit user interactions
+  // Explicit per-tier remote cancellation (F07)
+  const cancelRemoteTier = useCallback(
+    (tier: RemoteCatalogTier) => {
+      invalidateRefreshSequence();
+      cancelledAtTokenRef.current[tier] = fetchTokenRef.current;
+      cancelCatalogTier(`catalog-${tier}`);
+      setCancelledTiers((prev) => ({ ...prev, [tier]: true }));
+    },
+    [invalidateRefreshSequence, cancelCatalogTier],
+  );
+
+  // Explicit user hierarchy interactions (each invalidates any active Refresh sequence)
   const toggleConnection = useCallback(
     (connectionRef: string) => {
+      if (connectionsInvalid) return;
       manualInteractionGenRef.current = generation;
+      invalidateRefreshSequence();
       if (expandedConnection === connectionRef) {
         setExpandedConnection(null);
         return;
@@ -761,6 +1144,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       cancelCatalogTier("catalog-schemas");
       cancelCatalogTier("catalog-tables");
       cancelCatalogTier("catalog-columns");
+      clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
       setSelectedConnection(connectionRef);
       setExpandedConnection(connectionRef);
       setCatalogOffset(0);
@@ -773,11 +1157,21 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       setSelectedTable(null);
       setColumnOffset(0);
     },
-    [generation, expandedConnection, selectedConnection, cancelCatalogTier],
+    [
+      connectionsInvalid,
+      generation,
+      invalidateRefreshSequence,
+      expandedConnection,
+      selectedConnection,
+      cancelCatalogTier,
+      clearCancelledTiers,
+    ],
   );
 
   const toggleCatalog = useCallback(
     (catalogName: string) => {
+      if (connectionsInvalid || catalogsInvalid) return;
+      invalidateRefreshSequence();
       if (expandedCatalog === catalogName) {
         setExpandedCatalog(null);
         return;
@@ -789,6 +1183,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       cancelCatalogTier("catalog-schemas");
       cancelCatalogTier("catalog-tables");
       cancelCatalogTier("catalog-columns");
+      clearCancelledTiers(["schemas", "tables", "columns"]);
       setSelectedCatalog(catalogName);
       setExpandedCatalog(catalogName);
       setSchemaOffset(0);
@@ -798,11 +1193,21 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       setSelectedTable(null);
       setColumnOffset(0);
     },
-    [expandedCatalog, selectedCatalog, cancelCatalogTier],
+    [
+      connectionsInvalid,
+      catalogsInvalid,
+      invalidateRefreshSequence,
+      expandedCatalog,
+      selectedCatalog,
+      cancelCatalogTier,
+      clearCancelledTiers,
+    ],
   );
 
   const toggleSchema = useCallback(
     (schemaName: string) => {
+      if (connectionsInvalid || catalogsInvalid || schemasInvalid) return;
+      invalidateRefreshSequence();
       if (expandedSchema === schemaName) {
         setExpandedSchema(null);
         return;
@@ -813,18 +1218,38 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       }
       cancelCatalogTier("catalog-tables");
       cancelCatalogTier("catalog-columns");
+      clearCancelledTiers(["tables", "columns"]);
       setSelectedSchema(schemaName);
       setExpandedSchema(schemaName);
       setTableOffset(0);
       setSelectedTable(null);
       setColumnOffset(0);
     },
-    [expandedSchema, selectedSchema, cancelCatalogTier],
+    [
+      connectionsInvalid,
+      catalogsInvalid,
+      schemasInvalid,
+      invalidateRefreshSequence,
+      expandedSchema,
+      selectedSchema,
+      cancelCatalogTier,
+      clearCancelledTiers,
+    ],
   );
 
   const selectTable = useCallback(
     (table: CatalogMetadataItem) => {
-      if (!selectedConnection || !selectedCatalog || !selectedSchema) return;
+      if (
+        connectionsInvalid ||
+        catalogsInvalid ||
+        schemasInvalid ||
+        tablesInvalid ||
+        !selectedConnection ||
+        !selectedCatalog ||
+        !selectedSchema
+      ) {
+        return;
+      }
       if (
         selectedTable &&
         selectedTable.connectionRef === selectedConnection &&
@@ -834,7 +1259,9 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       ) {
         return;
       }
+      invalidateRefreshSequence();
       cancelCatalogTier("catalog-columns");
+      clearCancelledTiers(["columns"]);
       setSelectedTable({
         connectionRef: selectedConnection,
         catalog: selectedCatalog,
@@ -843,71 +1270,154 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       });
       setColumnOffset(0);
     },
-    [selectedConnection, selectedCatalog, selectedSchema, selectedTable, cancelCatalogTier],
+    [
+      connectionsInvalid,
+      catalogsInvalid,
+      schemasInvalid,
+      tablesInvalid,
+      selectedConnection,
+      selectedCatalog,
+      selectedSchema,
+      selectedTable,
+      invalidateRefreshSequence,
+      cancelCatalogTier,
+      clearCancelledTiers,
+    ],
   );
 
-  // Duplicate-click-fenced parent-scoped Load More handlers (DISC-22)
+  // Duplicate-click-fenced parent-scoped Load More handlers (each invalidates active Refresh)
   const loadMoreConnections = useCallback(() => {
     if (
+      connectionsInvalid ||
       connectionsQuery.isFetching ||
       effectiveConnections.nextOffset === null ||
       connOffset === effectiveConnections.nextOffset
     ) {
       return;
     }
+    invalidateRefreshSequence();
     setConnOffset(effectiveConnections.nextOffset);
-  }, [connectionsQuery.isFetching, effectiveConnections.nextOffset, connOffset]);
+  }, [
+    connectionsInvalid,
+    connectionsQuery.isFetching,
+    effectiveConnections.nextOffset,
+    connOffset,
+    invalidateRefreshSequence,
+  ]);
 
   const loadMoreCatalogs = useCallback(() => {
     if (
+      connectionsInvalid ||
+      catalogsInvalid ||
       catalogsQuery.isFetching ||
       effectiveCatalogs.nextOffset === null ||
       catalogOffset === effectiveCatalogs.nextOffset
     ) {
       return;
     }
+    invalidateRefreshSequence();
+    clearCancelledTiers(["catalogs"]);
     setCatalogOffset(effectiveCatalogs.nextOffset);
-  }, [catalogsQuery.isFetching, effectiveCatalogs.nextOffset, catalogOffset]);
+  }, [
+    connectionsInvalid,
+    catalogsInvalid,
+    catalogsQuery.isFetching,
+    effectiveCatalogs.nextOffset,
+    catalogOffset,
+    invalidateRefreshSequence,
+    clearCancelledTiers,
+  ]);
 
   const loadMoreSchemas = useCallback(() => {
     if (
+      connectionsInvalid ||
+      catalogsInvalid ||
+      schemasInvalid ||
       schemasQuery.isFetching ||
       effectiveSchemas.nextOffset === null ||
       schemaOffset === effectiveSchemas.nextOffset
     ) {
       return;
     }
+    invalidateRefreshSequence();
+    clearCancelledTiers(["schemas"]);
     setSchemaOffset(effectiveSchemas.nextOffset);
-  }, [schemasQuery.isFetching, effectiveSchemas.nextOffset, schemaOffset]);
+  }, [
+    connectionsInvalid,
+    catalogsInvalid,
+    schemasInvalid,
+    schemasQuery.isFetching,
+    effectiveSchemas.nextOffset,
+    schemaOffset,
+    invalidateRefreshSequence,
+    clearCancelledTiers,
+  ]);
 
   const loadMoreTables = useCallback(() => {
     if (
+      connectionsInvalid ||
+      catalogsInvalid ||
+      schemasInvalid ||
+      tablesInvalid ||
       tablesQuery.isFetching ||
       effectiveTables.nextOffset === null ||
       tableOffset === effectiveTables.nextOffset
     ) {
       return;
     }
+    invalidateRefreshSequence();
+    clearCancelledTiers(["tables"]);
     setTableOffset(effectiveTables.nextOffset);
-  }, [tablesQuery.isFetching, effectiveTables.nextOffset, tableOffset]);
+  }, [
+    connectionsInvalid,
+    catalogsInvalid,
+    schemasInvalid,
+    tablesInvalid,
+    tablesQuery.isFetching,
+    effectiveTables.nextOffset,
+    tableOffset,
+    invalidateRefreshSequence,
+    clearCancelledTiers,
+  ]);
 
   const loadMoreColumns = useCallback(() => {
     if (
+      connectionsInvalid ||
+      catalogsInvalid ||
+      schemasInvalid ||
+      tablesInvalid ||
+      columnsInvalid ||
       columnsQuery.isFetching ||
       effectiveColumns.nextOffset === null ||
       columnOffset === effectiveColumns.nextOffset
     ) {
       return;
     }
+    invalidateRefreshSequence();
+    clearCancelledTiers(["columns"]);
     setColumnOffset(effectiveColumns.nextOffset);
-  }, [columnsQuery.isFetching, effectiveColumns.nextOffset, columnOffset]);
+  }, [
+    connectionsInvalid,
+    catalogsInvalid,
+    schemasInvalid,
+    tablesInvalid,
+    columnsInvalid,
+    columnsQuery.isFetching,
+    effectiveColumns.nextOffset,
+    columnOffset,
+    invalidateRefreshSequence,
+    clearCancelledTiers,
+  ]);
 
-  // Deterministic Refresh: cancels active generation, resets local state cleanly, re-reads connections
-  const refreshAll = useCallback(() => {
+  // F02 & F03: Contract-invalid recovery handlers (reset to offset=0 + bump tierGen;
+  // NEVER call refetch() on an abandoned old-offset QueryObserver!)
+  const recoverConnections = useCallback(() => {
+    invalidateRefreshSequence();
     clearCatalogProtectedCache(false);
     autoSelectedGenRef.current = null;
     manualInteractionGenRef.current = null;
     setForbiddenLockFailure(null);
+    setCancelledTiers(INITIAL_CANCELLED_TIERS);
     setSelectedConnection(null);
     setExpandedConnection(null);
     setSelectedCatalog(null);
@@ -920,54 +1430,484 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     setSchemaOffset(0);
     setTableOffset(0);
     setColumnOffset(0);
-    setGeneration((g) => g + 1);
-  }, [clearCatalogProtectedCache]);
+    setConnTierGen((g) => g + 1);
+  }, [invalidateRefreshSequence, clearCatalogProtectedCache]);
 
+  const recoverCatalogs = useCallback(() => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-catalogs");
+    cancelCatalogTier("catalog-schemas");
+    cancelCatalogTier("catalog-tables");
+    cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
+    setSelectedCatalog(null);
+    setExpandedCatalog(null);
+    setSelectedSchema(null);
+    setExpandedSchema(null);
+    setSelectedTable(null);
+    setCatalogOffset(0);
+    setSchemaOffset(0);
+    setTableOffset(0);
+    setColumnOffset(0);
+    setCatTierGen((g) => g + 1);
+  }, [invalidateRefreshSequence, cancelCatalogTier, clearCancelledTiers]);
+
+  const recoverSchemas = useCallback(() => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-schemas");
+    cancelCatalogTier("catalog-tables");
+    cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["schemas", "tables", "columns"]);
+    setSelectedSchema(null);
+    setExpandedSchema(null);
+    setSelectedTable(null);
+    setSchemaOffset(0);
+    setTableOffset(0);
+    setColumnOffset(0);
+    setSchTierGen((g) => g + 1);
+  }, [invalidateRefreshSequence, cancelCatalogTier, clearCancelledTiers]);
+
+  const recoverTables = useCallback(() => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-tables");
+    cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["tables", "columns"]);
+    setSelectedTable(null);
+    setTableOffset(0);
+    setColumnOffset(0);
+    setTblTierGen((g) => g + 1);
+  }, [invalidateRefreshSequence, cancelCatalogTier, clearCancelledTiers]);
+
+  const recoverColumns = useCallback(() => {
+    invalidateRefreshSequence();
+    cancelCatalogTier("catalog-columns");
+    clearCancelledTiers(["columns"]);
+    setColumnOffset(0);
+    setColTierGen((g) => g + 1);
+  }, [invalidateRefreshSequence, cancelCatalogTier, clearCancelledTiers]);
+
+  // Transient/Cancelled Retry handlers (target intended offset using cancelRefetch: false;
+  // contract-invalid states delegate to recover* so abandoned observers are never refetched)
   const retryConnections = useCallback(() => {
-    if (forbiddenLockFailure) {
-      refreshAll();
+    if (forbiddenLockFailure || connectionsInvalid) {
+      recoverConnections();
       return;
     }
-    if (effectiveConnections.paginationError || effectiveConnections.contradictoryMetadataError) {
-      refreshAll();
-      return;
-    }
-    void connectionsQuery.refetch();
-  }, [forbiddenLockFailure, effectiveConnections, refreshAll, connectionsQuery]);
+    invalidateRefreshSequence();
+    void connectionsQuery.refetch({ cancelRefetch: false });
+  }, [forbiddenLockFailure, connectionsInvalid, recoverConnections, invalidateRefreshSequence, connectionsQuery]);
 
   const retryCatalogs = useCallback(() => {
-    if (effectiveCatalogs.paginationError || effectiveCatalogs.contradictoryMetadataError) {
-      setCatalogOffset(0);
-      setCatalogsAcc(createEmptyTierState(catScopeKey));
+    if (catalogsInvalid) {
+      recoverCatalogs();
+      return;
     }
-    void catalogsQuery.refetch();
-  }, [effectiveCatalogs, catScopeKey, catalogsQuery]);
+    invalidateRefreshSequence();
+    clearCancelledTiers(["catalogs"]);
+    void catalogsQuery.refetch({ cancelRefetch: false });
+  }, [catalogsInvalid, recoverCatalogs, invalidateRefreshSequence, clearCancelledTiers, catalogsQuery]);
 
   const retrySchemas = useCallback(() => {
-    if (effectiveSchemas.paginationError || effectiveSchemas.contradictoryMetadataError) {
-      setSchemaOffset(0);
-      setSchemasAcc(createEmptyTierState(schScopeKey));
+    if (schemasInvalid) {
+      recoverSchemas();
+      return;
     }
-    void schemasQuery.refetch();
-  }, [effectiveSchemas, schScopeKey, schemasQuery]);
+    invalidateRefreshSequence();
+    clearCancelledTiers(["schemas"]);
+    void schemasQuery.refetch({ cancelRefetch: false });
+  }, [schemasInvalid, recoverSchemas, invalidateRefreshSequence, clearCancelledTiers, schemasQuery]);
 
   const retryTables = useCallback(() => {
-    if (effectiveTables.paginationError || effectiveTables.contradictoryMetadataError) {
-      setTableOffset(0);
-      setTablesAcc(createEmptyTierState(tblScopeKey));
+    if (tablesInvalid) {
+      recoverTables();
+      return;
     }
-    void tablesQuery.refetch();
-  }, [effectiveTables, tblScopeKey, tablesQuery]);
+    invalidateRefreshSequence();
+    clearCancelledTiers(["tables"]);
+    void tablesQuery.refetch({ cancelRefetch: false });
+  }, [tablesInvalid, recoverTables, invalidateRefreshSequence, clearCancelledTiers, tablesQuery]);
 
   const retryColumns = useCallback(() => {
-    if (effectiveColumns.paginationError || effectiveColumns.contradictoryMetadataError) {
-      setColumnOffset(0);
-      setColumnsAcc(createEmptyTierState(colScopeKey));
+    if (columnsInvalid) {
+      recoverColumns();
+      return;
     }
-    void columnsQuery.refetch();
-  }, [effectiveColumns, colScopeKey, columnsQuery]);
+    invalidateRefreshSequence();
+    clearCancelledTiers(["columns"]);
+    void columnsQuery.refetch({ cancelRefetch: false });
+  }, [columnsInvalid, recoverColumns, invalidateRefreshSequence, clearCancelledTiers, columnsQuery]);
 
-  const activeSelectedTable = isAccessBlocked ? null : selectedTable;
+  // F08: Sequential capacity-aware Refresh with synchronous mutex, cancelRefetch: false joining,
+  // accumulated-page consistency (offset-0 fresh reread when >0), and parent membership revalidation.
+  const refreshAll = useCallback(async () => {
+    if (refreshInFlightRef.current || !isAuthenticated || !principal || isCapabilityRevoked) {
+      return;
+    }
+    if (forbiddenLockFailure !== null || connectionsInvalid) {
+      recoverConnections();
+      return;
+    }
+
+    const seq = (refreshSeqRef.current += 1);
+    const startingEpoch = session.epoch;
+    const startingAdmission = admissionModeRef.current;
+    const snapConn = selectedConnection;
+    const snapCat = selectedCatalog;
+    const snapSch = selectedSchema;
+    const snapTbl = selectedTable;
+
+    refreshInFlightRef.current = true;
+    setIsRefreshing(true);
+    clearCancelledTiers(["catalogs", "schemas", "tables", "columns"]);
+
+    const isStillCurrent = (): boolean => {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return false;
+      if (admissionModeRef.current !== startingAdmission) return false;
+      const snap = runtime.sessionManager.getSnapshot();
+      return snap.status === "authenticated" && snap.epoch === startingEpoch;
+    };
+
+    try {
+      // 1. Connections (always refreshed first)
+      let freshConnsRaw: CatalogConnectionsResponse | undefined;
+      if (connOffset === 0) {
+        const connRes = await connectionsQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || connRes.isError || !connRes.data) return;
+        freshConnsRaw = connRes.data.raw;
+      } else {
+        setConnOffset(0);
+        const token = (fetchTokenRef.current += 1);
+        const res = await queryClient.fetchQuery({
+          queryKey: buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            startingEpoch,
+            principal,
+            "management",
+            "catalog-connections",
+            [startingAdmission, limit, 0, generation, connTierGen],
+          ),
+          queryFn: async ({ signal }) => {
+            const r = await executeReadWithRetry(
+              (_attempt, ctx) =>
+                runtime.managementClient.listCatalogConnections(
+                  { limit, offset: 0 },
+                  { signal: ctx.signal, timeoutMs: ctx.remainingMs },
+                ),
+              { service: "management", signal, maxAttempts: startingAdmission === "advertised" ? 3 : 1 },
+            );
+            return {
+              raw: r.data,
+              requestId: r.requestId,
+              requestedOffset: 0,
+              scopeKey: connScopeKey,
+              fetchToken: token,
+            };
+          },
+        });
+        if (!isStillCurrent()) return;
+        freshConnsRaw = res.raw;
+      }
+
+      const connPageCheck = interpretCatalogPageContract(freshConnsRaw, 0);
+      if (!connPageCheck.ok) return;
+
+      if (!snapConn) return;
+      const validConns = connPageCheck.page.items.filter(isValidConnectionRef);
+      if (!validConns.includes(snapConn)) {
+        // Selected connection no longer in fresh evidence -> clear descendants and stop (F08)
+        setSelectedConnection(null);
+        setExpandedConnection(null);
+        setSelectedCatalog(null);
+        setExpandedCatalog(null);
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        return;
+      }
+
+      // 2. Catalogs (sequential after Connections)
+      let freshCatsRaw: CatalogMetadataPageResponse | undefined;
+      if (catalogOffset === 0) {
+        const catRes = await catalogsQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || catRes.isError || !catRes.data) return;
+        freshCatsRaw = catRes.data.raw;
+      } else {
+        setCatalogOffset(0);
+        const token = (fetchTokenRef.current += 1);
+        const res = await queryClient.fetchQuery({
+          queryKey: buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            startingEpoch,
+            principal,
+            "management",
+            "catalog-catalogs",
+            [startingAdmission, snapConn, limit, 0, generation, connTierGen, catTierGen],
+          ),
+          queryFn: async ({ signal }) => {
+            const r = await executeReadWithRetry(
+              (_attempt, ctx) =>
+                runtime.managementClient.listCatalogs(
+                  snapConn,
+                  { limit, offset: 0 },
+                  { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
+                ),
+              { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
+            );
+            return {
+              raw: r.data,
+              requestId: r.requestId,
+              requestedOffset: 0,
+              scopeKey: catScopeKey,
+              fetchToken: token,
+            };
+          },
+        });
+        if (!isStillCurrent()) return;
+        freshCatsRaw = res.raw;
+      }
+
+      const catPageCheck = interpretCatalogPageContract(freshCatsRaw, 0);
+      if (!catPageCheck.ok || freshCatsRaw.version_discovery !== "unavailable") return;
+
+      if (!snapCat) return;
+      const catStillPresent = catPageCheck.page.items.some(
+        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapCat,
+      );
+      if (!catStillPresent) {
+        setSelectedCatalog(null);
+        setExpandedCatalog(null);
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        return;
+      }
+
+      // 3. Schemas (sequential after Catalogs)
+      let freshSchRaw: CatalogMetadataPageResponse | undefined;
+      if (schemaOffset === 0) {
+        const schRes = await schemasQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || schRes.isError || !schRes.data) return;
+        freshSchRaw = schRes.data.raw;
+      } else {
+        setSchemaOffset(0);
+        const token = (fetchTokenRef.current += 1);
+        const res = await queryClient.fetchQuery({
+          queryKey: buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            startingEpoch,
+            principal,
+            "management",
+            "catalog-schemas",
+            [startingAdmission, snapConn, snapCat, limit, 0, generation, connTierGen, catTierGen, schTierGen],
+          ),
+          queryFn: async ({ signal }) => {
+            const r = await executeReadWithRetry(
+              (_attempt, ctx) =>
+                runtime.managementClient.listCatalogSchemas(
+                  snapConn,
+                  { catalog: snapCat, limit, offset: 0 },
+                  { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
+                ),
+              { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
+            );
+            return {
+              raw: r.data,
+              requestId: r.requestId,
+              requestedOffset: 0,
+              scopeKey: schScopeKey,
+              fetchToken: token,
+            };
+          },
+        });
+        if (!isStillCurrent()) return;
+        freshSchRaw = res.raw;
+      }
+
+      const schPageCheck = interpretCatalogPageContract(freshSchRaw, 0);
+      if (!schPageCheck.ok || freshSchRaw.version_discovery !== "unavailable") return;
+
+      if (!snapSch) return;
+      const schStillPresent = schPageCheck.page.items.some(
+        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapSch,
+      );
+      if (!schStillPresent) {
+        setSelectedSchema(null);
+        setExpandedSchema(null);
+        setSelectedTable(null);
+        return;
+      }
+
+      // 4. Tables (sequential after Schemas)
+      let freshTblRaw: CatalogMetadataPageResponse | undefined;
+      if (tableOffset === 0) {
+        const tblRes = await tablesQuery.refetch({ cancelRefetch: false });
+        if (!isStillCurrent() || tblRes.isError || !tblRes.data) return;
+        freshTblRaw = tblRes.data.raw;
+      } else {
+        setTableOffset(0);
+        const token = (fetchTokenRef.current += 1);
+        const res = await queryClient.fetchQuery({
+          queryKey: buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            startingEpoch,
+            principal,
+            "management",
+            "catalog-tables",
+            [
+              startingAdmission,
+              snapConn,
+              snapCat,
+              snapSch,
+              limit,
+              0,
+              generation,
+              connTierGen,
+              catTierGen,
+              schTierGen,
+              tblTierGen,
+            ],
+          ),
+          queryFn: async ({ signal }) => {
+            const r = await executeReadWithRetry(
+              (_attempt, ctx) =>
+                runtime.managementClient.listCatalogTables(
+                  snapConn,
+                  { catalog: snapCat, schema: snapSch, limit, offset: 0 },
+                  { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
+                ),
+              { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
+            );
+            return {
+              raw: r.data,
+              requestId: r.requestId,
+              requestedOffset: 0,
+              scopeKey: tblScopeKey,
+              fetchToken: token,
+            };
+          },
+        });
+        if (!isStillCurrent()) return;
+        freshTblRaw = res.raw;
+      }
+
+      const tblPageCheck = interpretCatalogPageContract(freshTblRaw, 0);
+      if (!tblPageCheck.ok || freshTblRaw.version_discovery !== "unavailable") return;
+
+      if (!snapTbl) return;
+      const freshTblItem = tblPageCheck.page.items.find(
+        (i) => isValidCatalogIdentifierName(i.name) && i.name === snapTbl.item.name,
+      );
+      if (!freshTblItem) {
+        setSelectedTable(null);
+        return;
+      }
+      setSelectedTable({
+        connectionRef: snapConn,
+        catalog: snapCat,
+        schema: snapSch,
+        item: freshTblItem,
+      });
+
+      // 5. Columns (sequential after Tables)
+      if (columnOffset === 0) {
+        await columnsQuery.refetch({ cancelRefetch: false });
+      } else {
+        setColumnOffset(0);
+        const token = (fetchTokenRef.current += 1);
+        await queryClient.fetchQuery({
+          queryKey: buildProtectedQueryKeyFromPrincipal(
+            CONTRACT_BUILD_METADATA.deployment_profile,
+            startingEpoch,
+            principal,
+            "management",
+            "catalog-columns",
+            [
+              startingAdmission,
+              snapConn,
+              snapCat,
+              snapSch,
+              snapTbl.item.name,
+              limit,
+              0,
+              generation,
+              connTierGen,
+              catTierGen,
+              schTierGen,
+              tblTierGen,
+              colTierGen,
+            ],
+          ),
+          queryFn: async ({ signal }) => {
+            const r = await executeReadWithRetry(
+              (_attempt, ctx) =>
+                runtime.managementClient.listCatalogColumns(
+                  snapConn,
+                  { catalog: snapCat, schema: snapSch, table: snapTbl.item.name, limit, offset: 0 },
+                  { signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs },
+                ),
+              { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
+            );
+            return {
+              raw: r.data,
+              requestId: r.requestId,
+              requestedOffset: 0,
+              scopeKey: colScopeKey,
+              fetchToken: token,
+            };
+          },
+        });
+      }
+    } catch {
+      // Cancelled or failed queries during sequential Refresh are surfaced via query observer
+      // states (`cancelledTiers`, `error`) without leaking unhandled promise rejections.
+    } finally {
+      if (mountedRef.current && refreshSeqRef.current === seq) {
+        refreshInFlightRef.current = false;
+        setIsRefreshing(false);
+      }
+    }
+  }, [
+    isAuthenticated,
+    principal,
+    isCapabilityRevoked,
+    forbiddenLockFailure,
+    connectionsInvalid,
+    recoverConnections,
+    session.epoch,
+    selectedConnection,
+    selectedCatalog,
+    selectedSchema,
+    selectedTable,
+    clearCancelledTiers,
+    runtime,
+    connOffset,
+    connectionsQuery,
+    queryClient,
+    limit,
+    generation,
+    connTierGen,
+    connScopeKey,
+    catalogOffset,
+    catalogsQuery,
+    catTierGen,
+    catScopeKey,
+    schemaOffset,
+    schemasQuery,
+    schTierGen,
+    schScopeKey,
+    tableOffset,
+    tablesQuery,
+    tblTierGen,
+    tblScopeKey,
+    columnOffset,
+    columnsQuery,
+    colTierGen,
+    colScopeKey,
+  ]);
+
+  const anyAncestorInvalid =
+    connectionsInvalid || catalogsInvalid || schemasInvalid || tablesInvalid;
+  const activeSelectedTable = isAccessBlocked || anyAncestorInvalid ? null : selectedTable;
   const validatedTableRef = useMemo(
     () =>
       buildValidatedQualifiedTableRef(
@@ -977,9 +1917,16 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
           catalog: selectedCatalog,
           schema: selectedSchema,
         },
-        !isAccessBlocked,
+        !isAccessBlocked && !anyAncestorInvalid,
       ),
-    [activeSelectedTable, selectedConnection, selectedCatalog, selectedSchema, isAccessBlocked],
+    [
+      activeSelectedTable,
+      selectedConnection,
+      selectedCatalog,
+      selectedSchema,
+      isAccessBlocked,
+      anyAncestorInvalid,
+    ],
   );
 
   const filteredHierarchy = useMemo(
@@ -1041,15 +1988,27 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     confirmedForbiddenFailure,
     hasApprovedSourcesAccess,
     observedVersionDiscovery,
+    isRefreshing,
 
-    selectedConnection: isAccessBlocked ? null : selectedConnection,
-    expandedConnection: isAccessBlocked ? null : expandedConnection,
-    selectedCatalog: isAccessBlocked ? null : selectedCatalog,
-    expandedCatalog: isAccessBlocked ? null : expandedCatalog,
-    selectedSchema: isAccessBlocked ? null : selectedSchema,
-    expandedSchema: isAccessBlocked ? null : expandedSchema,
+    selectedConnection: isAccessBlocked || connectionsInvalid ? null : selectedConnection,
+    expandedConnection: isAccessBlocked || connectionsInvalid ? null : expandedConnection,
+    selectedCatalog: isAccessBlocked || connectionsInvalid || catalogsInvalid ? null : selectedCatalog,
+    expandedCatalog: isAccessBlocked || connectionsInvalid || catalogsInvalid ? null : expandedCatalog,
+    selectedSchema:
+      isAccessBlocked || connectionsInvalid || catalogsInvalid || schemasInvalid
+        ? null
+        : selectedSchema,
+    expandedSchema:
+      isAccessBlocked || connectionsInvalid || catalogsInvalid || schemasInvalid
+        ? null
+        : expandedSchema,
     selectedTable: activeSelectedTable,
     validatedTableRef,
+
+    catalogsLoadingScopeKey: `${catScopeKey}:off=${catalogOffset}`,
+    schemasLoadingScopeKey: `${schScopeKey}:off=${schemaOffset}`,
+    tablesLoadingScopeKey: `${tblScopeKey}:off=${tableOffset}`,
+    columnsLoadingScopeKey: `${colScopeKey}:off=${columnOffset}`,
 
     connectionsState: effectiveConnections,
     catalogsState: effectiveCatalogs,
@@ -1057,56 +2016,82 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     tablesState: effectiveTables,
     columnsState: effectiveColumns,
 
+    connectionsInvalid,
+    catalogsInvalid,
+    schemasInvalid,
+    tablesInvalid,
+    columnsInvalid,
+
+    cancelledTiers,
+
     connectionsInitialLoading:
       !isAccessBlocked && connectionsQuery.isPending && effectiveConnections.pagesLoaded === 0,
     connectionsLoadingMore:
       !isAccessBlocked && connectionsQuery.isFetching && effectiveConnections.pagesLoaded > 0,
     connectionsFailure,
 
+    catalogsFetching: !isAccessBlocked && selectedConnection !== null && catalogsQuery.isFetching,
     catalogsInitialLoading:
       !isAccessBlocked &&
       selectedConnection !== null &&
-      catalogsQuery.isPending &&
+      !connectionsInvalid &&
+      (catalogsQuery.isPending || catalogsQuery.isFetching) &&
       effectiveCatalogs.pagesLoaded === 0,
     catalogsLoadingMore:
       !isAccessBlocked &&
       selectedConnection !== null &&
+      !connectionsInvalid &&
       catalogsQuery.isFetching &&
       effectiveCatalogs.pagesLoaded > 0,
     catalogsFailure,
 
+    schemasFetching: !isAccessBlocked && selectedCatalog !== null && schemasQuery.isFetching,
     schemasInitialLoading:
       !isAccessBlocked &&
       selectedCatalog !== null &&
-      schemasQuery.isPending &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
+      (schemasQuery.isPending || schemasQuery.isFetching) &&
       effectiveSchemas.pagesLoaded === 0,
     schemasLoadingMore:
       !isAccessBlocked &&
       selectedCatalog !== null &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
       schemasQuery.isFetching &&
       effectiveSchemas.pagesLoaded > 0,
     schemasFailure,
 
+    tablesFetching: !isAccessBlocked && selectedSchema !== null && tablesQuery.isFetching,
     tablesInitialLoading:
       !isAccessBlocked &&
       selectedSchema !== null &&
-      tablesQuery.isPending &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
+      !schemasInvalid &&
+      (tablesQuery.isPending || tablesQuery.isFetching) &&
       effectiveTables.pagesLoaded === 0,
     tablesLoadingMore:
       !isAccessBlocked &&
       selectedSchema !== null &&
+      !connectionsInvalid &&
+      !catalogsInvalid &&
+      !schemasInvalid &&
       tablesQuery.isFetching &&
       effectiveTables.pagesLoaded > 0,
     tablesFailure,
 
+    columnsFetching: !isAccessBlocked && activeSelectedTable !== null && columnsQuery.isFetching,
     columnsInitialLoading:
       !isAccessBlocked &&
       activeSelectedTable !== null &&
-      columnsQuery.isPending &&
+      !anyAncestorInvalid &&
+      (columnsQuery.isPending || columnsQuery.isFetching) &&
       effectiveColumns.pagesLoaded === 0,
     columnsLoadingMore:
       !isAccessBlocked &&
       activeSelectedTable !== null &&
+      !anyAncestorInvalid &&
       columnsQuery.isFetching &&
       effectiveColumns.pagesLoaded > 0,
     columnsFailure,
@@ -1127,11 +2112,17 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     loadMoreSchemas,
     loadMoreTables,
     loadMoreColumns,
+    cancelRemoteTier,
     retryConnections,
     retryCatalogs,
     retrySchemas,
     retryTables,
     retryColumns,
+    recoverConnections,
+    recoverCatalogs,
+    recoverSchemas,
+    recoverTables,
+    recoverColumns,
     refreshAll,
   };
 }

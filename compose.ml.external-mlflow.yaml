@@ -65,27 +65,13 @@ x-ingestion-environment: &ingestion-environment
   ML_DATABRICKS_POLICY_FILE: ${ML_DATABRICKS_POLICY_FILE:-}
   ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots
   ML_INGESTION_FILE_ROOTS_JSON: '{}'
-  ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks-connections.json
-  ML_DATABRICKS_SOURCES_FILE: /app/config/databricks-sources.json
+  ML_DATABRICKS_CONNECTIONS_FILE: /app/config/databricks/connections.json
+  ML_DATABRICKS_SOURCES_FILE: /app/config/databricks/sources.json
 
-x-databricks-connections: &databricks-connections
+x-databricks-config: &databricks-config
   type: bind
-  source: ${ML_DATABRICKS_CONNECTIONS_CONFIG:?set approved connection JSON file}
-  target: /app/config/databricks-connections.json
-  read_only: true
-  bind: {create_host_path: false}
-
-x-databricks-sources: &databricks-sources
-  type: bind
-  source: ${ML_DATABRICKS_SOURCES_CONFIG:?set approved source JSON file}
-  target: /app/config/databricks-sources.json
-  read_only: true
-  bind: {create_host_path: false}
-
-x-databricks-policy: &databricks-policy
-  type: bind
-  source: ${ML_DATABRICKS_POLICY_CONFIG:-/dev/null}
-  target: /app/config/databricks-policy.json
+  source: ${ML_DATABRICKS_CONFIG_DIR:?set approved extraction configuration directory}
+  target: /app/config/databricks
   read_only: true
   bind: {create_host_path: false}
 
@@ -114,9 +100,7 @@ services:
         source: ${ML_RUNTIME_ROOT:?}
         target: /app/var
         bind: {create_host_path: false}
-      - *databricks-connections
-      - *databricks-sources
-      - *databricks-policy
+      - *databricks-config
     command: [uvicorn, "bootstrap.ml_api:create_app", --factory, --host, 0.0.0.0, --port, "8000", --limit-concurrency, "${ML_API_CONCURRENCY:?set approved API concurrency}"]
     ports: ["127.0.0.1:${ML_MANAGEMENT_PORT:?set local management port}:8000"]
     depends_on: {migrate: {condition: service_completed_successfully}}
@@ -172,9 +156,7 @@ services:
         source: ${ML_RUNTIME_ROOT:?}
         target: /app/var
         bind: {create_host_path: false}
-      - *databricks-connections
-      - *databricks-sources
-      - *databricks-policy
+      - *databricks-config
     command: [python, -m, bootstrap.ingestion_cli, work]
     depends_on: {migrate: {condition: service_completed_successfully}}
     healthcheck:
@@ -197,9 +179,7 @@ services:
         source: ${ML_RUNTIME_ROOT:?}
         target: /app/var
         bind: {create_host_path: false}
-      - *databricks-connections
-      - *databricks-sources
-      - *databricks-policy
+      - *databricks-config
       - *operator-definitions
     command: [python, -m, bootstrap.deployment_cli, preflight, --help]
     cpus: ${ML_OPERATOR_CPUS:?set approved operator CPU limit}

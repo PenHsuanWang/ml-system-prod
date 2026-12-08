@@ -293,3 +293,137 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
             sort_keys=True,
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "stage", "code", "extra"),
+    [
+        (None, "RESULT_READ", "UNEXPECTED_ERROR", {}),
+        ("marker-invalid-json", "RESULT_DECODE", "UNEXPECTED_ERROR", {}),
+        ("[]", "RESULT_DECODE", "UNEXPECTED_ERROR", {}),
+        ('{"value":null,"error":"marker"}', "RESULT_DECODE", "UNEXPECTED_ERROR", {}),
+        ('{"error":{"error_code":"marker"}}', "RESULT_DECODE", "UNEXPECTED_ERROR", {}),
+        (
+            '{"error":{"error_code":"UNEXPECTED_ERROR","exception_category":"RUNTIME",'
+            '"failure_reason":"THREAD_START_FAILED"}}',
+            "SDK_DISPATCH",
+            "UNEXPECTED_ERROR",
+            {"exception_category": "RUNTIME", "failure_reason": "THREAD_START_FAILED"},
+        ),
+        (
+            '{"error":{"error_code":"AUTHORIZATION_FAILURE","exception_category":"MLFLOW_SDK",'
+            '"sdk_error_code":"PERMISSION_DENIED","http_status":403}}',
+            "HTTP_RESPONSE",
+            "AUTHORIZATION_FAILURE",
+            {
+                "exception_category": "MLFLOW_SDK",
+                "sdk_error_code": "PERMISSION_DENIED",
+                "http_status": 403,
+            },
+        ),
+    ],
+)
+def test_mlflow_helper_result_envelope_is_bounded_and_safe(tmp_path, body, stage, code, extra):
+    from src.infrastructure.mlflow.transport import MAX_HELPER_RESULT_BYTES, _read_helper_result
+
+    output = tmp_path / "result.json"
+    if body is not None:
+        output.write_text(body)
+    with pytest.raises(RemoteFailure) as failure:
+        _read_helper_result(output)
+    assert failure.value.code == code
+    assert failure.value.evidence == {"failure_stage": stage, **extra}
+    assert "marker" not in str(failure.value)
+    output.write_text('{"value":null}' + " " * MAX_HELPER_RESULT_BYTES)
+    with pytest.raises(RemoteFailure) as oversized:
+        _read_helper_result(output)
+    assert oversized.value.evidence["failure_stage"] == "RESULT_DECODE"
+    output.write_text('{"value":{"value":17}}')
+    assert _read_helper_result(output) == {"value": 17}
+
+
+@pytest.mark.parametrize(
+    ("case", "failure_stage", "code", "details", "not_dispatched"),
+    [
+        ("configuration", "LOCAL_CONFIGURATION", "LOCAL_CONFIGURATION_INVALID", {}, True),
+        ("preflight", "PREFLIGHT", "LOCAL_PREFLIGHT_FAILED", {}, True),
+        ("missing", "SPAWN", "LOCAL_EXEC_FAILED", {}, True),
+        ("spawn", "SPAWN", "UNEXPECTED_ERROR", {}, False),
+        ("exit", "EXECUTION", "UNEXPECTED_ERROR", {"helper_exit_code": 23}, False),
+        ("signal", "EXECUTION", "UNEXPECTED_ERROR", {"termination_signal": 9}, False),
+        ("timeout", "DEADLINE", "DEPENDENCY_TIMEOUT", {"termination_signal": 9}, False),
+    ],
+)
+def test_mlflow_transport_failure_evidence_preserves_dispatch_semantics(
+    monkeypatch, caplog, tmp_path, case, failure_stage, code, details, not_dispatched
+):
+    import subprocess
+    import sys
+    import tempfile
+    import time
+
+    from src.infrastructure.mlflow.transport import NotDispatched
+    from src.utils.logging import JsonFormatter
+
+    spawned = []
+    launch = subprocess.Popen
+
+    def create(argv, **kwargs):
+        if case == "missing":
+            raise FileNotFoundError(2, "private-interpreter-input", sys.executable)
+        if case == "spawn":
+            raise OSError("private-spawn-input")
+        command = {
+            "exit": "import sys; sys.exit(23)",
+            "signal": "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+            "timeout": "import time; time.sleep(30)",
+        }[case]
+        assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+        child = launch([argv[0], "-c", command], **kwargs)
+        spawned.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", create)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "bad" if case == "configuration" else "5")
+    args = (object(),) if case == "preflight" else ("synthetic",)
+    deadline = time.time() + 0.25 if case == "timeout" else None
+    with pytest.raises(RemoteFailure) as failure:
+        MLflowTransport("http://127.0.0.1:5000").call("upload", *args, deadline=deadline)
+    assert failure.value.code == code
+    assert isinstance(failure.value, NotDispatched) is not_dispatched
+    assert failure.value.evidence == {"failure_stage": failure_stage, **details}
+    (record,) = [
+        row for row in caplog.records if getattr(row, "event", "") == "mlflow.operation.failed"
+    ]
+    evidence = json.loads(JsonFormatter().format(record))
+    assert evidence["failure_stage"] == failure_stage
+    assert evidence["dispatch_outcome"] == (
+        "NOT_DISPATCHED" if not_dispatched else "POSSIBLY_DISPATCHED"
+    )
+    assert "private-" not in json.dumps(evidence)
+    assert all(child.poll() is not None for child in spawned)
+    assert not list(tmp_path.iterdir())
+
+
+def test_sdk_evidence_retains_actual_http_status_and_never_exception_text():
+    import requests
+    from mlflow.exceptions import MlflowException
+
+    from src.infrastructure.mlflow.diagnostics import sdk_failure
+
+    response = requests.Response()
+    response.status_code = 413
+    original = requests.HTTPError("private-response", response=response)
+    error = MlflowException("private-sdk", error_code="INTERNAL_ERROR")
+    error.__cause__ = original
+    assert sdk_failure(error) == {
+        "exception_category": "MLFLOW_SDK",
+        "sdk_error_code": "INTERNAL_ERROR",
+        "http_status": 413,
+        "error_code": "UNEXPECTED_ERROR",
+    }
+    assert sdk_failure(RuntimeError("unclassified-private")) == {
+        "exception_category": "RUNTIME",
+        "error_code": "UNEXPECTED_ERROR",
+    }

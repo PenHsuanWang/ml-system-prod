@@ -1,19 +1,15 @@
 /**
- * UX-PR04 — Governed Data Discovery Experience (`/studio/catalog`, route ID `studio-catalog`).
+ * UX-PR04 + PR #77 — Governed Data Discovery Experience (`/studio/catalog`, route ID `studio-catalog`).
  *
- * Compact two-pane metadata-only Data Catalog Explorer:
- *   Left pane (`CatalogHierarchy`): lazy-loaded Connection -> Catalog -> Schema -> Table tree,
- *   evidence-based single-connection auto-selection, loaded-item filter, parent-scoped Load More.
- *   Right pane (`CatalogTableInspector`): selected table metadata, validated copyable qualified
- *   reference, Column Inspector, Delta version limitation, and independently authorized Approved
- *   Data Sources handoff.
- *
- * Strictly preserves:
- * - Existing ManagementApiClient operations and filtered-offset pagination (`interpretFilteredOffsetPage`).
- * - Special unadvertised-Catalog initial verification when `capabilityAdvertised === false`.
- * - Synchronous render-boundary suppression and Catalog-only protected cache cleanup on 403 or
- *   capability revocation without clearing unrelated Management or Portal queries.
- * - Metadata-only boundary (zero SQL execution, row previews, source registration, or mutations).
+ * Compact two-pane metadata-only Data Catalog Explorer integrating PR #77 runtime reliability:
+ * - Left pane (`CatalogHierarchy`): lazy-loaded Connection -> Catalog -> Schema -> Table tree,
+ *   evidence-based single-connection auto-selection, loaded-item filter, parent-scoped Load More,
+ *   and per-tier remote waiting/elapsed/extended-wait/Cancel states.
+ * - Right pane (`CatalogTableInspector`): selected table metadata, validated copyable qualified
+ *   reference, Column Inspector with remote waiting/Cancel, Delta version limitation, and
+ *   independently authorized Approved Data Sources handoff.
+ * - Top-level sequential Refresh (`isRefreshing` + synchronous mutex + `cancelRefetch: false`
+ *   joining), separated from contract-invalid recovery (`recoverConnections`).
  */
 
 import { AppLink } from "../../app/router";
@@ -58,12 +54,13 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
     confirmedForbiddenFailure,
     hasApprovedSourcesAccess,
     observedVersionDiscovery,
+    isRefreshing,
     connectionsInitialLoading,
     connectionsFailure,
     connectionsState,
-    isAnyFetching,
     refreshAll,
     retryConnections,
+    recoverConnections,
   } = controller;
 
   const rootFailureClassified =
@@ -148,7 +145,11 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
           title={rootFailureClassified.title}
           message={rootFailureClassified.message}
           failure={connectionsFailure}
-          onRetry={rootFailureClassified.retryable ? retryConnections : undefined}
+          onRetry={
+            rootFailureClassified.retryable || rootFailureClassified.kind === "invalid_response"
+              ? recoverConnections
+              : undefined
+          }
           testId="catalog-connections-error"
         />
       );
@@ -159,7 +160,7 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
         <ErrorState
           title="Invalid Catalog Pagination Response"
           message={connectionsState.paginationError}
-          onRetry={retryConnections}
+          onRetry={recoverConnections}
           testId="catalog-connections-pagination-error"
         />
       );
@@ -188,11 +189,12 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
           <Button
             size="sm"
             variant="secondary"
-            aria-busy={isAnyFetching}
-            onClick={refreshAll}
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+            onClick={() => void refreshAll()}
             data-testid="catalog-refresh-button"
           >
-            {isAnyFetching ? "Refreshing..." : "Refresh"}
+            {isRefreshing ? "Refreshing..." : "Refresh"}
           </Button>
           {hasApprovedSourcesAccess && (
             <AppLink

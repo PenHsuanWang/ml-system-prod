@@ -4,8 +4,11 @@
 #   ML_PREDICTION_UPSTREAM (e.g. control:8001 in Compose; independent Gateway Service in K8s)
 #
 # Precedence rules:
-#   - Exact (=) and specific prefix (^~ /mgmt/api/v1/, ^~ /mgmt/docs/, etc.) locations
-#     match allowlisted routes deterministically without regex shadowing.
+#   - Exact (=) and specific prefix (^~ /mgmt/api/v1/catalog/, ^~ /mgmt/api/v1/, ^~ /mgmt/docs/, etc.)
+#     locations match allowlisted routes deterministically without regex shadowing.
+#   - Local catalog connection enumeration (= /mgmt/api/v1/catalog/connections) keeps the
+#     30s Management read timeout; remote catalog metadata routes (^~ /mgmt/api/v1/catalog/)
+#     use a bounded 110s read timeout aligned with the 90s backend discovery deadline.
 #   - Catch-all (= /mgmt, ^~ /mgmt/, = /gateway, ^~ /gateway/, = /api, ^~ /api/)
 #     reject unknown API paths with JSON 404 while never matching prefix lookalikes
 #     such as /mgmt-other or /gateway-other.
@@ -28,6 +31,27 @@ server {
     proxy_set_header X-Forwarded-Proto $scheme;
 
     # ---------------- Management API (/mgmt -> management:8000) ----------------
+    # Local policy-backed connection enumeration keeps the standard 30s read timeout.
+    location = /mgmt/api/v1/catalog/connections {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 30s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
+    # Remote Databricks Catalog metadata routes allow bounded Warehouse startup/query time
+    # (90s backend hard deadline + response/cleanup margin = 110s proxy read timeout).
+    location ^~ /mgmt/api/v1/catalog/ {
+        client_max_body_size 64k;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 110s;
+        rewrite ^/mgmt(/.*)$ $1 break;
+        proxy_pass http://${ML_MANAGEMENT_UPSTREAM};
+    }
+
     location ^~ /mgmt/api/v1/ {
         client_max_body_size 64k;
         proxy_connect_timeout 5s;

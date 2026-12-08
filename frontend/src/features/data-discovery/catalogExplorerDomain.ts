@@ -1,16 +1,15 @@
 /**
- * Pure domain helpers for UX-PR04 — Governed Data Discovery Experience (`/studio/catalog`).
+ * Pure domain helpers for UX-PR04 + PR #77 — Governed Data Discovery Experience (`/studio/catalog`).
  *
  * Encapsulates:
  * - Authoritative identifier validation reusing `assertValidResourceIdentifier()` and
  *   `assertValidCatalogIdentifier()` (no second URL or schema validator).
  * - Filtered-offset page interpretation reusing `interpretFilteredOffsetPage()` with
- *   parent-scoped accumulation, duplicate handling, contradictory-metadata fail-closed checks,
- *   and documented frontend safety cap.
+ *   parent-scoped accumulation, fresh-reread replacement (`fetchToken`), duplicate handling,
+ *   contradictory-metadata fail-closed checks, and documented frontend safety cap.
  * - Evidence-based single-connection auto-selection predicate (complete offset-0 evidence only).
- * - Structured `ApiFailure` classification distinguishing initial connections 404 (unmounted
- *   optional profile) from ambiguous 503 `DEPENDENCY_UNAVAILABLE`, descendant 404,
- *   `CATALOG_UNAVAILABLE`, `CATALOG_TIMEOUT`, 429 capacity, 403 forbidden, and invalid responses.
+ * - Structured `ApiFailure` classification aligned with PR #77 timeout/capacity/cancellation
+ *   contracts and UX-PR04 optional-profile vs. ambiguous dependency distinctions.
  * - Pure local loaded-item filtering preserving ancestor hierarchy context.
  */
 
@@ -41,6 +40,7 @@ export type CatalogTier = "connections" | "catalogs" | "schemas" | "tables" | "c
 
 export type CatalogErrorKind =
   | "forbidden"
+  | "aborted"
   | "optional_profile_unavailable"
   | "not_found"
   | "dependency_unavailable"
@@ -80,6 +80,7 @@ export interface AccumulatedTierState<T> {
   readonly invalidEntryCount: number;
   readonly duplicateCount: number;
   readonly appliedOffsets: readonly number[];
+  readonly lastAppliedFetchToken: number;
   readonly loadedFromOffsetZero: boolean;
   readonly nextOffset: number | null;
   readonly ceilingReached: boolean;
@@ -97,6 +98,7 @@ export function createEmptyTierState<T>(scopeKey: string): AccumulatedTierState<
     invalidEntryCount: 0,
     duplicateCount: 0,
     appliedOffsets: [],
+    lastAppliedFetchToken: 0,
     loadedFromOffsetZero: false,
     nextOffset: null,
     ceilingReached: false,
@@ -106,6 +108,10 @@ export function createEmptyTierState<T>(scopeKey: string): AccumulatedTierState<
     paginationError: null,
     contradictoryMetadataError: null,
   };
+}
+
+export function isTierEvidenceInvalid<T>(state: AccumulatedTierState<T>): boolean {
+  return state.paginationError !== null || state.contradictoryMetadataError !== null;
 }
 
 export function isValidConnectionRef(value: unknown): value is string {
@@ -221,20 +227,31 @@ function isSameCatalogMetadataItem(a: CatalogMetadataItem, b: CatalogMetadataIte
 }
 
 /**
- * Append a validated connections page into the generation-scoped accumulator.
- * Rejects invalid pagination fail-closed, excludes malformed connection refs from actionable nodes,
- * and records duplicates so uniqueness is never falsely inferred.
+ * Append or freshly replace a validated connections page in the scoped accumulator (F02/F08).
+ *
+ * - Same `fetchToken`: idempotent no-op (prevents duplicate React StrictMode effect delivery).
+ * - New `fetchToken` at `requestedOffset === 0`: replaces accumulated state with fresh evidence
+ *   (so Sequential Refresh rereads never silently retain obsolete connections).
+ * - New `fetchToken` at `requestedOffset > 0`: appends contiguously from `current.nextOffset`.
+ * - Invalid pagination fails closed and clears continuation.
  */
 export function appendConnectionsPage(
   current: AccumulatedTierState<string>,
   raw: CatalogConnectionsResponse,
   requestedOffset: number,
+  fetchToken = current.lastAppliedFetchToken + 1,
 ): AccumulatedTierState<string> {
-  if (current.appliedOffsets.includes(requestedOffset)) {
+  if (fetchToken === current.lastAppliedFetchToken) {
     return current;
   }
-  // Ensure contiguous offset progression from current authoritative continuation.
-  const expectedOffset = current.pagesLoaded === 0 ? 0 : current.nextOffset;
+
+  const isFreshOffsetZeroReread = requestedOffset === 0 && current.pagesLoaded > 0;
+  const base = isFreshOffsetZeroReread ? createEmptyTierState<string>(current.scopeKey) : current;
+
+  if (!isFreshOffsetZeroReread && base.appliedOffsets.includes(requestedOffset)) {
+    return current;
+  }
+  const expectedOffset = base.pagesLoaded === 0 ? 0 : base.nextOffset;
   if (expectedOffset === null || requestedOffset !== expectedOffset) {
     return current;
   }
@@ -242,15 +259,17 @@ export function appendConnectionsPage(
   const interpreted = interpretCatalogPageContract(raw, requestedOffset);
   if (!interpreted.ok) {
     return {
-      ...current,
+      ...base,
+      lastAppliedFetchToken: fetchToken,
+      nextOffset: null,
       paginationError: interpreted.message,
     };
   }
 
-  const nextItems = [...current.items];
-  const seen = new Set(current.items);
-  let invalidEntryCount = current.invalidEntryCount;
-  let duplicateCount = current.duplicateCount;
+  const nextItems = [...base.items];
+  const seen = new Set(base.items);
+  let invalidEntryCount = base.invalidEntryCount;
+  let duplicateCount = base.duplicateCount;
 
   for (const candidate of interpreted.page.items) {
     if (!isValidConnectionRef(candidate)) {
@@ -265,7 +284,7 @@ export function appendConnectionsPage(
     nextItems.push(candidate);
   }
 
-  const nextPagesLoaded = current.pagesLoaded + 1;
+  const nextPagesLoaded = base.pagesLoaded + 1;
   const rawNextOffset =
     interpreted.page.continuation.kind === "offset"
       ? interpreted.page.continuation.nextOffset
@@ -276,12 +295,13 @@ export function appendConnectionsPage(
   const hitLocalPageCap = rawNextOffset !== null && nextPagesLoaded >= MAX_ACCUMULATED_PAGES_PER_SCOPE;
 
   return {
-    scopeKey: current.scopeKey,
+    scopeKey: base.scopeKey,
     items: nextItems,
     invalidEntryCount,
     duplicateCount,
-    appliedOffsets: [...current.appliedOffsets, requestedOffset],
-    loadedFromOffsetZero: current.loadedFromOffsetZero || requestedOffset === 0,
+    appliedOffsets: [...base.appliedOffsets, requestedOffset],
+    lastAppliedFetchToken: fetchToken,
+    loadedFromOffsetZero: base.loadedFromOffsetZero || requestedOffset === 0,
     nextOffset: hitLocalPageCap ? null : rawNextOffset,
     ceilingReached,
     hitLocalPageCap,
@@ -294,27 +314,41 @@ export function appendConnectionsPage(
 }
 
 /**
- * Append a validated metadata page (catalogs, schemas, tables, or columns) into its parent-scoped
- * accumulator. Deduplicates identical shifted items and fails closed on contradictory metadata for
- * the same identifier.
+ * Append or freshly replace a validated metadata page (catalogs, schemas, tables, or columns)
+ * in its parent-scoped accumulator (F02/F03/F08).
+ *
+ * Deduplicates identical shifted items and fails closed on contradictory metadata or invalid
+ * pagination (clearing continuation so dependent reads and copy authority fail closed).
  */
 export function appendMetadataPage(
   current: AccumulatedTierState<CatalogMetadataItem>,
   raw: CatalogMetadataPageResponse,
   requestedOffset: number,
   tier: Exclude<CatalogTier, "connections">,
+  fetchToken = current.lastAppliedFetchToken + 1,
 ): AccumulatedTierState<CatalogMetadataItem> {
-  if (current.appliedOffsets.includes(requestedOffset)) {
+  if (fetchToken === current.lastAppliedFetchToken) {
     return current;
   }
-  const expectedOffset = current.pagesLoaded === 0 ? 0 : current.nextOffset;
+
+  const isFreshOffsetZeroReread = requestedOffset === 0 && current.pagesLoaded > 0;
+  const base = isFreshOffsetZeroReread
+    ? createEmptyTierState<CatalogMetadataItem>(current.scopeKey)
+    : current;
+
+  if (!isFreshOffsetZeroReread && base.appliedOffsets.includes(requestedOffset)) {
+    return current;
+  }
+  const expectedOffset = base.pagesLoaded === 0 ? 0 : base.nextOffset;
   if (expectedOffset === null || requestedOffset !== expectedOffset) {
     return current;
   }
 
   if (!raw || typeof raw !== "object" || raw.version_discovery !== "unavailable") {
     return {
-      ...current,
+      ...base,
+      lastAppliedFetchToken: fetchToken,
+      nextOffset: null,
       paginationError: "Catalog metadata response did not report version_discovery='unavailable'.",
     };
   }
@@ -322,18 +356,20 @@ export function appendMetadataPage(
   const interpreted = interpretCatalogPageContract(raw, requestedOffset);
   if (!interpreted.ok) {
     return {
-      ...current,
+      ...base,
+      lastAppliedFetchToken: fetchToken,
+      nextOffset: null,
       paginationError: interpreted.message,
     };
   }
 
-  const nextItems = [...current.items];
+  const nextItems = [...base.items];
   const byName = new Map<string, CatalogMetadataItem>();
-  for (const existing of current.items) {
+  for (const existing of base.items) {
     byName.set(existing.name, existing);
   }
-  let invalidEntryCount = current.invalidEntryCount;
-  let duplicateCount = current.duplicateCount;
+  let invalidEntryCount = base.invalidEntryCount;
+  let duplicateCount = base.duplicateCount;
 
   const isValidName =
     tier === "columns" ? isValidColumnIdentifierName : isValidCatalogIdentifierName;
@@ -347,7 +383,9 @@ export function appendMetadataPage(
     if (existing) {
       if (!isSameCatalogMetadataItem(existing, item)) {
         return {
-          ...current,
+          ...base,
+          lastAppliedFetchToken: fetchToken,
+          nextOffset: null,
           contradictoryMetadataError: `Contradictory metadata returned for duplicate identifier '${item.name}'; page append blocked fail-closed.`,
         };
       }
@@ -358,7 +396,7 @@ export function appendMetadataPage(
     nextItems.push(item);
   }
 
-  const nextPagesLoaded = current.pagesLoaded + 1;
+  const nextPagesLoaded = base.pagesLoaded + 1;
   const rawNextOffset =
     interpreted.page.continuation.kind === "offset"
       ? interpreted.page.continuation.nextOffset
@@ -369,12 +407,13 @@ export function appendMetadataPage(
   const hitLocalPageCap = rawNextOffset !== null && nextPagesLoaded >= MAX_ACCUMULATED_PAGES_PER_SCOPE;
 
   return {
-    scopeKey: current.scopeKey,
+    scopeKey: base.scopeKey,
     items: nextItems,
     invalidEntryCount,
     duplicateCount,
-    appliedOffsets: [...current.appliedOffsets, requestedOffset],
-    loadedFromOffsetZero: current.loadedFromOffsetZero || requestedOffset === 0,
+    appliedOffsets: [...base.appliedOffsets, requestedOffset],
+    lastAppliedFetchToken: fetchToken,
+    loadedFromOffsetZero: base.loadedFromOffsetZero || requestedOffset === 0,
     nextOffset: hitLocalPageCap ? null : rawNextOffset,
     ceilingReached,
     hitLocalPageCap,
@@ -388,10 +427,6 @@ export function appendMetadataPage(
 
 /**
  * Evidence-based single-connection auto-selection predicate (UX04-T03).
- *
- * Returns the unique connection reference ONLY when complete, contiguous, validated evidence from
- * offset 0 proves exactly one valid connection exists with no continuation, ceiling, failure,
- * malformed entry, duplicate identity, or prior manual/auto interaction in this generation.
  */
 export function evaluateSingleConnectionAutoSelect(params: {
   readonly isAuthenticated: boolean;
@@ -414,9 +449,7 @@ export function evaluateSingleConnectionAutoSelect(params: {
   if (alreadyAttemptedForGeneration || hasManualInteractionInGeneration) return null;
   if (hasActiveFailure) return null;
   if (connections.pagesLoaded === 0 || !connections.loadedFromOffsetZero) return null;
-  if (connections.paginationError !== null || connections.contradictoryMetadataError !== null) {
-    return null;
-  }
+  if (isTierEvidenceInvalid(connections)) return null;
   if (connections.invalidEntryCount > 0 || connections.duplicateCount > 0) return null;
   if (connections.ceilingReached || connections.hitLocalPageCap || connections.nextOffset !== null) {
     return null;
@@ -428,15 +461,11 @@ export function evaluateSingleConnectionAutoSelect(params: {
 }
 
 /**
- * Classify a normalized `ApiFailure` strictly from structured HTTP status, error code, and tier
- * (never parsing human-readable error strings).
+ * Classify a normalized `ApiFailure` strictly from structured HTTP status, error code, causeKind,
+ * and tier (never parsing human-readable error strings).
  *
- * Crucially distinguishes:
- * - Initial `/catalog/connections` 404 -> Optional Catalog profile/route unmounted.
- * - Descendant 404 -> Context-specific metadata scope not found (not proof of profile absence).
- * - 503 `DEPENDENCY_UNAVAILABLE` -> Ambiguous dependency unavailability (may be unconfigured
- *   Catalog OR Identity service unavailability — never fabricates a single root cause).
- * - `CATALOG_UNAVAILABLE`, `CATALOG_TIMEOUT`, `429` capacity, `403` restricted, invalid response.
+ * Preserves PR #77 exact timeout/capacity/aborted semantics AND UX-PR04 optional-profile vs.
+ * ambiguous dependency distinctions.
  */
 export function classifyCatalogFailure(
   failure: ApiFailure,
@@ -448,6 +477,14 @@ export function classifyCatalogFailure(
       title: "Catalog Discovery Restricted",
       message: failure.message,
       retryable: false,
+    };
+  }
+  if (failure.causeKind === "aborted") {
+    return {
+      kind: "aborted",
+      title: "Metadata Request Cancelled",
+      message: "You stopped waiting for this catalog metadata request.",
+      retryable: true,
     };
   }
   if (failure.status === 404 && tier === "connections") {
@@ -471,18 +508,22 @@ export function classifyCatalogFailure(
   if (failure.status === 429 || failure.code === "CAPACITY_EXCEEDED") {
     return {
       kind: "capacity_exceeded",
-      title: "Catalog Discovery Busy",
+      title: "Catalog Discovery Capacity Busy",
       message:
-        "Bounded catalog discovery concurrency slots are currently occupied. Retry shortly with bounded backoff.",
+        "Bounded concurrent catalog discovery slots are currently occupied. Wait briefly and retry.",
       retryable: true,
     };
   }
-  if (failure.status === 504 || failure.code === "CATALOG_TIMEOUT") {
+  if (
+    failure.status === 504 ||
+    failure.code === "CATALOG_TIMEOUT" ||
+    failure.causeKind === "timeout"
+  ) {
     return {
       kind: "catalog_timeout",
-      title: "Catalog Metadata Query Timed Out",
+      title: "Catalog Metadata Request Timed Out",
       message:
-        "The bounded external metadata query exceeded its execution deadline. Retry with bounded backoff.",
+        "The metadata request exceeded its bounded waiting period before the warehouse responded. Retry manually when ready.",
       retryable: true,
     };
   }
@@ -492,7 +533,7 @@ export function classifyCatalogFailure(
       title: "External Metadata Service Unavailable",
       message:
         "The external metadata service or discovery connection failed to respond. Retry or verify connection availability.",
-      retryable: Boolean(failure.retryable),
+      retryable: true,
     };
   }
   if (failure.status === 503 && failure.code === "DEPENDENCY_UNAVAILABLE") {
@@ -557,8 +598,6 @@ export interface LocalHierarchyFilterResult {
 
 /**
  * Pure case-insensitive local filter over ALREADY-LOADED hierarchy items (UX04-T05).
- * Preserves ancestor nodes whenever any loaded descendant matches, never triggers network calls,
- * and reports whether the currently selected table falls outside the active filter.
  */
 export function filterLoadedCatalogHierarchy(
   input: LocalHierarchyFilterInput,
@@ -600,8 +639,6 @@ export function filterLoadedCatalogHierarchy(
     (conn) => matches(conn) || (conn === input.selectedConnection && anyCatalogMatched),
   );
 
-  // If a parent itself matches directly, keep its loaded children visible for context or show
-  // matching children; keeping ancestor-preserving matched lists keeps results crisp and truthful.
   const selectedTableOutsideFilter = Boolean(
     input.selectedTable &&
       !matches(input.selectedTable.item.name) &&

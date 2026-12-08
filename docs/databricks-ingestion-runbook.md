@@ -1,5 +1,7 @@
 # Databricks Batch Ingestion 操作手冊
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](deployment/compose-configuration-mounts.md).
+
 Live SQL Warehouse qualification requires an approved isolated environment.
 設計決策見 [ADR-016](adr/016-databricks-batch-ingestion.md)，目前工程驗收見
 [實作狀態](implementation-status.md)。
@@ -288,7 +290,10 @@ register immutable, policy-governed source versions through the Management API.
 Workers resolve exact SQL catalog definitions at execution. Legacy templates
 and worker-only credentials retain their existing contracts.
 See [runtime source management](runtime-source-management.md) for permissions,
-lifecycle behavior and separate external qualification requirements.
+lifecycle behavior, the aligned Catalog Discovery deadline contract (90 s provider /
+80 s discovery SQL budget, isolated from Databricks Batch Ingestion's 10 s socket
+timeout cap and approved `ExtractionLimits`), and separate external qualification
+requirements.
 
 ## Native EBM dataset builds
 

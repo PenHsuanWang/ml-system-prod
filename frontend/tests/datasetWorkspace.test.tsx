@@ -583,6 +583,10 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
     await ui.until(() =>
       expect(ui.id("dataset-complete-lineage")).toBeDefined(),
     );
+    const terminalState = ui.id("dataset-build-job-state");
+    expect(terminalState?.textContent).toBe("●SUCCEEDED");
+    expect(terminalState && find(terminalState, (node) => node.textContent === "SUCCEEDED"))
+      .toBeDefined();
     expect(ui.id("dataset-content-digest")?.textContent).toBe(
       metadata.content_digest,
     );

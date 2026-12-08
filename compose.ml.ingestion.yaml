@@ -31,8 +31,12 @@ services:
       ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots
       ML_INGESTION_FILE_ROOTS_JSON: '{"inbox":"/app/ingestion-input"}'
     volumes:
-      - ./var:/app/var
-      - ${ML_INGESTION_INPUT_DIR:?set approved input directory outside shared runtime volume}:/app/ingestion-input:ro
+      - "${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}:/app/var"
+      - type: bind
+        source: ${ML_INGESTION_INPUT_DIR:?set approved input directory outside shared runtime volume}
+        target: /app/ingestion-input
+        read_only: true
+        bind: {create_host_path: false}
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true

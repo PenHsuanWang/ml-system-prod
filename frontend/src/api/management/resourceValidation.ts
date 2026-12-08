@@ -11,6 +11,7 @@ import type {
   components as ManagementComponents,
   paths as ManagementPaths,
 } from "../generated/management";
+import type { CatalogMetadataPageResponse } from "./catalogTypes";
 import { TransportError, type JsonResponse } from "../transport/httpClient";
 import {
   assertValidDatasetKey,
@@ -26,8 +27,6 @@ import {
 type DatasetBuildJob = ManagementComponents["schemas"]["BuildJobView"];
 type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
-type CatalogMetadataPageResponse =
-  ManagementPaths["/api/v1/catalog/{connection_ref}/catalogs"]["get"]["responses"][200]["content"]["application/json"];
 type IngestionJobMetadataResponse = ManagementComponents["schemas"]["IngestionJobMetadata"];
 type RawSnapshotMetadataResponse = ManagementComponents["schemas"]["RawSnapshotMetadata"];
 
@@ -157,6 +156,30 @@ export function validateTrainingJob(
   }
 }
 
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isOptionalNullableBoolean(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "boolean";
+}
+
+function isValidCatalogMetadataItemShape(item: unknown): boolean {
+  if (typeof item !== "object" || item === null) {
+    return false;
+  }
+  const record = item as Record<string, unknown>;
+  return (
+    typeof record["name"] === "string" &&
+    isOptionalNullableString(record["table_type"]) &&
+    isOptionalNullableString(record["data_format"]) &&
+    isOptionalNullableString(record["native_type"]) &&
+    isOptionalNullableBoolean(record["nullable"]) &&
+    isOptionalNullableString(record["ingestion_type"]) &&
+    isOptionalNullableBoolean(record["supported"])
+  );
+}
+
 export function validateCatalogMetadataPage(
   response: JsonResponse<CatalogMetadataPageResponse>,
 ): JsonResponse<CatalogMetadataPageResponse> {
@@ -164,7 +187,8 @@ export function validateCatalogMetadataPage(
     typeof response.data !== "object" ||
     response.data === null ||
     !Array.isArray(response.data.items) ||
-    response.data.version_discovery !== "unavailable"
+    response.data.version_discovery !== "unavailable" ||
+    !response.data.items.every(isValidCatalogMetadataItemShape)
   ) {
     throw new TransportError({
       kind: "invalid_response",

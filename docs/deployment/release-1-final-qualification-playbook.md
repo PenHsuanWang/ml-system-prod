@@ -141,11 +141,11 @@ python -m scripts.run_ebm_public_api_e2e --check-config \
   --report "$PRIVATE_EVIDENCE/c2-config.json"
 python -m scripts.run_ebm_public_api_e2e \
   --report "$PRIVATE_EVIDENCE/c2.json" \
-  --management-port 18010 --gateway-port 18011 --mlflow-port 18012
+  --management-port 18010 --gateway-port 18011 --mlflow-port 5000
 python -m scripts.run_ebm_full_browser_e2e --check-config \
   --report "$PRIVATE_EVIDENCE/c3-config.json"
 python -m scripts.run_ebm_full_browser_e2e \
-  --report "$PRIVATE_EVIDENCE/c3.json" --port 18080 --mlflow-port 18012
+  --report "$PRIVATE_EVIDENCE/c3.json" --port 18080 --mlflow-port 5000
 ~~~
 
 C1 must attest actual same-origin proxy, identity, capabilities and unauthorized versus

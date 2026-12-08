@@ -16,6 +16,11 @@ import {
   reconcileGatewayCursorScope,
 } from "../src/shared/pagination/pagination";
 import {
+  CATALOG_REMOTE_ATTEMPT_TIMEOUT_MS,
+  CATALOG_REMOTE_MAX_ATTEMPTS,
+  CATALOG_REMOTE_MIN_RETRY_REMAINING_MS,
+  CATALOG_REMOTE_READ_RETRY_POLICY,
+  CATALOG_REMOTE_TOTAL_BUDGET_MS,
   createIdempotentSubmissionIntent,
   evaluateIdempotentReplay,
   executeReadWithRetry,
@@ -506,5 +511,196 @@ describe("F04 & F07 targeted retry deadline and filtered pagination ceiling regr
     expect(() =>
       interpretFilteredOffsetPage({ items: ["a"], limit: 50, has_more: false, next_offset: 50 }, 0),
     ).toThrow(PaginationContractError);
+  });
+
+  it("IRH03: enforces Catalog remote deadline hierarchy, late-timeout no-retry, Retry-After, and preserves ordinary defaults", async () => {
+    expect(CATALOG_REMOTE_TOTAL_BUDGET_MS).toBe(130_000);
+    expect(CATALOG_REMOTE_ATTEMPT_TIMEOUT_MS).toBe(110_000);
+    expect(CATALOG_REMOTE_MIN_RETRY_REMAINING_MS).toBe(95_000);
+    expect(CATALOG_REMOTE_MAX_ATTEMPTS).toBe(2);
+
+    // 1. Ordinary Management read default keeps 8s total budget and attemptTimeoutMs === remainingMs
+    let defaultCtx: { remainingMs: number; attemptTimeoutMs: number } | null = null;
+    await executeReadWithRetry(
+      async (_attempt, ctx) => {
+        defaultCtx = { remainingMs: ctx.remainingMs, attemptTimeoutMs: ctx.attemptTimeoutMs };
+        return "ok";
+      },
+      { service: "management", now: () => 1_000 },
+    );
+    expect(defaultCtx).toEqual({ remainingMs: 8_000, attemptTimeoutMs: 8_000 });
+
+    // 2. Fast transient 429 CAPACITY_EXCEEDED with Retry-After retries once within 130s total budget
+    let clock = 10_000;
+    const seenContexts: Array<{ attempt: number; remainingMs: number; attemptTimeoutMs: number; deadlineAtMs: number }> = [];
+    const sleeps: number[] = [];
+    const recovered = await executeReadWithRetry(
+      async (attempt, ctx) => {
+        seenContexts.push({
+          attempt,
+          remainingMs: ctx.remainingMs,
+          attemptTimeoutMs: ctx.attemptTimeoutMs,
+          deadlineAtMs: ctx.deadlineAtMs,
+        });
+        if (attempt === 1) {
+          clock += 250;
+          throw new TransportError({
+            kind: "http_error",
+            message: "Capacity occupied",
+            status: 429,
+            requestId: "r-429",
+            contentType: "application/json",
+            errorCode: "CAPACITY_EXCEEDED",
+            retryable: true,
+            retryAfterSeconds: 2,
+          });
+        }
+        return "catalog-ok";
+      },
+      {
+        service: "management",
+        ...CATALOG_REMOTE_READ_RETRY_POLICY,
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      },
+    );
+    expect(recovered).toBe("catalog-ok");
+    expect(sleeps).toEqual([2_000]);
+    expect(seenContexts).toHaveLength(2);
+    expect(seenContexts[0]).toEqual({
+      attempt: 1,
+      remainingMs: 130_000,
+      attemptTimeoutMs: 110_000,
+      deadlineAtMs: 140_000,
+    });
+    // Total deadline NEVER resets across attempts; attempt 2 stays capped at 110s
+    expect(seenContexts[1]).toEqual({
+      attempt: 2,
+      remainingMs: 127_750,
+      attemptTimeoutMs: 110_000,
+      deadlineAtMs: 140_000,
+    });
+
+    // 3. Late 504 CATALOG_TIMEOUT after 90s leaves 40s < 95s -> must NOT auto-retry
+    let lateClock = 100_000;
+    let lateAttempts = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          lateAttempts += 1;
+          lateClock += 90_000;
+          throw new TransportError({
+            kind: "http_error",
+            message: "Catalog timeout",
+            status: 504,
+            requestId: "r-504",
+            contentType: "application/json",
+            errorCode: "CATALOG_TIMEOUT",
+            retryable: true,
+          });
+        },
+        {
+          service: "management",
+          ...CATALOG_REMOTE_READ_RETRY_POLICY,
+          now: () => lateClock,
+          sleep: async () => {
+            throw new Error("Should not sleep after late timeout");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 504, errorCode: "CATALOG_TIMEOUT" });
+    expect(lateAttempts).toBe(1);
+
+    // 4. Late browser attempt timeout after 110s leaves 20s < 95s -> must NOT auto-retry
+    let clientTimeoutClock = 200_000;
+    let clientTimeoutAttempts = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          clientTimeoutAttempts += 1;
+          clientTimeoutClock += 110_000;
+          throw new TransportError({
+            kind: "timeout",
+            message: "Request timed out after 110000ms",
+            status: null,
+            requestId: null,
+            contentType: null,
+            errorCode: null,
+          });
+        },
+        {
+          service: "management",
+          ...CATALOG_REMOTE_READ_RETRY_POLICY,
+          now: () => clientTimeoutClock,
+          sleep: async () => {
+            throw new Error("Should not sleep after client timeout");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ kind: "timeout" });
+    expect(clientTimeoutAttempts).toBe(1);
+
+    // 5. Non-retryable 403 / 503(retryable=false) and user cancellation never retry
+    for (const err of [
+      new TransportError({
+        kind: "http_error",
+        message: "Forbidden",
+        status: 403,
+        requestId: "r-403",
+        contentType: "application/json",
+        errorCode: "FORBIDDEN",
+        retryable: false,
+      }),
+      new TransportError({
+        kind: "http_error",
+        message: "Catalog unavailable",
+        status: 503,
+        requestId: "r-503",
+        contentType: "application/json",
+        errorCode: "CATALOG_UNAVAILABLE",
+        retryable: false,
+      }),
+    ]) {
+      let count = 0;
+      await expect(
+        executeReadWithRetry(
+          async () => {
+            count += 1;
+            throw err;
+          },
+          { service: "management", ...CATALOG_REMOTE_READ_RETRY_POLICY, sleep: async () => undefined },
+        ),
+      ).rejects.toBe(err);
+      expect(count).toBe(1);
+    }
+
+    const abortController = new AbortController();
+    let cancelAttempts = 0;
+    await expect(
+      executeReadWithRetry(
+        async () => {
+          cancelAttempts += 1;
+          abortController.abort();
+          throw new TransportError({
+            kind: "aborted",
+            message: "Cancelled",
+            status: null,
+            requestId: null,
+            contentType: null,
+            errorCode: "REQUEST_ABORTED",
+          });
+        },
+        {
+          service: "management",
+          ...CATALOG_REMOTE_READ_RETRY_POLICY,
+          signal: abortController.signal,
+          sleep: async () => undefined,
+        },
+      ),
+    ).rejects.toMatchObject({ kind: "aborted", errorCode: "REQUEST_ABORTED" });
+    expect(cancelAttempts).toBe(1);
   });
 });

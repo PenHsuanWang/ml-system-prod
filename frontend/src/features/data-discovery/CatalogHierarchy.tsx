@@ -1,24 +1,26 @@
 /**
- * Left Explorer pane for UX-PR04 — Governed Data Discovery Experience.
+ * Left Explorer pane for UX-PR04 + PR #77 — Governed Data Discovery Experience.
  *
  * Implements an active-path lazy hierarchy:
  *   Discovery Connection -> Catalog -> Schema -> Table
  *
- * Uses native HTML disclosure buttons (`aria-expanded`, `aria-controls`) and nested `<ul>` lists
- * (no decorative `role="tree"` or keyboard traps), a local loaded-items-only filter, and
- * parent-scoped Load More controls preserving policy-filtered empty pages and offset ceilings.
+ * Preserves PR #77 remote waiting feedback (elapsed timer, 5s extended-wait notice, Cancel) and
+ * calm cancelled states on Catalogs, Schemas, and Tables (both initial loads and Load More /
+ * sequential Refresh without unmounting valid prior rows), plus F02/F03 invalid-evidence recovery.
  */
 
 import { useId } from "react";
 
 import type { ApiFailure } from "../../shared/errors/apiFailure";
-import { Button, ErrorState, LoadingState, UnavailableState } from "../../shared/ui";
+import { Button, ErrorState, UnavailableState } from "../../shared/ui";
 import { ShellIcon } from "../../shared/ui/NavIcons";
 import {
   classifyCatalogFailure,
+  isTierEvidenceInvalid,
   MAX_ACCUMULATED_PAGES_PER_SCOPE,
   type AccumulatedTierState,
 } from "./catalogExplorerDomain";
+import { CatalogCancelledState, CatalogRemoteLoadingState } from "./CatalogRemoteStates";
 import type { CatalogExplorerController } from "./useCatalogExplorer";
 
 export interface CatalogHierarchyProps {
@@ -29,8 +31,20 @@ function renderBranchFailure(
   failure: ApiFailure,
   onRetry: () => void,
   testId: string,
+  tierLabel: "catalog" | "schema" | "table",
+  preservedPriorRows = false,
 ) {
   const classified = classifyCatalogFailure(failure, "descendant");
+  if (classified.kind === "aborted") {
+    return (
+      <CatalogCancelledState
+        tierLabel={tierLabel}
+        onRetry={onRetry}
+        testId={testId}
+        preservedPriorRows={preservedPriorRows}
+      />
+    );
+  }
   if (
     classified.kind === "unavailable" ||
     classified.kind === "dependency_unavailable" ||
@@ -53,7 +67,7 @@ function renderBranchFailure(
       title={classified.title}
       message={classified.message}
       failure={failure}
-      onRetry={classified.retryable ? onRetry : undefined}
+      onRetry={classified.retryable || classified.kind === "invalid_response" ? onRetry : undefined}
       testId={testId}
     />
   );
@@ -63,18 +77,22 @@ function BranchPaginationFooter(props: {
   readonly state: AccumulatedTierState<unknown>;
   readonly itemLabelPlural: string;
   readonly loadingMore: boolean;
+  readonly invalidDisabled?: boolean;
   readonly onLoadMore: () => void;
-  readonly onRetryPagination: () => void;
+  readonly onRecoverInvalid: () => void;
   readonly testIdPrefix: string;
 }) {
   const {
     state,
     itemLabelPlural,
     loadingMore,
+    invalidDisabled = false,
     onLoadMore,
-    onRetryPagination,
+    onRecoverInvalid,
     testIdPrefix,
   } = props;
+
+  const isInvalid = invalidDisabled || isTierEvidenceInvalid(state);
 
   return (
     <>
@@ -89,7 +107,7 @@ function BranchPaginationFooter(props: {
         <ErrorState
           title="Invalid Pagination Response"
           message={state.paginationError}
-          onRetry={onRetryPagination}
+          onRetry={onRecoverInvalid}
           testId={`${testIdPrefix}-pagination-error`}
         />
       )}
@@ -98,32 +116,32 @@ function BranchPaginationFooter(props: {
         <ErrorState
           title="Contradictory Metadata Response"
           message={state.contradictoryMetadataError}
-          onRetry={onRetryPagination}
+          onRetry={onRecoverInvalid}
           testId={`${testIdPrefix}-contradictory-error`}
         />
       )}
 
-      {state.lastPageEmptyWithContinuation && state.items.length > 0 && (
+      {!isInvalid && state.lastPageEmptyWithContinuation && state.items.length > 0 && (
         <div className="ml-catalog-branch-notice" data-testid={`${testIdPrefix}-empty-continuation`}>
           Policy filtering returned zero visible {itemLabelPlural} on the latest page; additional
           pages may exist.
         </div>
       )}
 
-      {state.ceilingReached && (
+      {!isInvalid && state.ceilingReached && (
         <div className="ml-catalog-branch-notice" data-testid={`${testIdPrefix}-ceiling`}>
           Maximum offset ceiling (1,000,000) reached. Results are bounded, not guaranteed complete.
         </div>
       )}
 
-      {state.hitLocalPageCap && (
+      {!isInvalid && state.hitLocalPageCap && (
         <div className="ml-catalog-branch-notice" data-testid={`${testIdPrefix}-local-cap`}>
           Local display limit reached ({MAX_ACCUMULATED_PAGES_PER_SCOPE} loaded pages). Additional
           unloaded {itemLabelPlural} remain on the server.
         </div>
       )}
 
-      {(state.pagesLoaded > 0 || state.nextOffset !== null) && (
+      {!isInvalid && (state.pagesLoaded > 0 || state.nextOffset !== null) && (
         <div className="ml-catalog-branch-footer" data-testid={`${testIdPrefix}-footer`}>
           <span>
             {state.items.length} loaded
@@ -156,6 +174,11 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
     catalogsState,
     schemasState,
     tablesState,
+    connectionsInvalid,
+    catalogsInvalid,
+    schemasInvalid,
+    tablesInvalid,
+    cancelledTiers,
     expandedConnection,
     selectedConnection,
     expandedCatalog,
@@ -163,14 +186,20 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
     expandedSchema,
     selectedSchema,
     selectedTable,
+    catalogsLoadingScopeKey,
+    schemasLoadingScopeKey,
+    tablesLoadingScopeKey,
     connectionsLoadingMore,
     connectionsFailure,
+    catalogsFetching,
     catalogsInitialLoading,
     catalogsLoadingMore,
     catalogsFailure,
+    schemasFetching,
     schemasInitialLoading,
     schemasLoadingMore,
     schemasFailure,
+    tablesFetching,
     tablesInitialLoading,
     tablesLoadingMore,
     tablesFailure,
@@ -186,10 +215,15 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
     loadMoreCatalogs,
     loadMoreSchemas,
     loadMoreTables,
+    cancelRemoteTier,
     retryConnections,
     retryCatalogs,
     retrySchemas,
     retryTables,
+    recoverConnections,
+    recoverCatalogs,
+    recoverSchemas,
+    recoverTables,
   } = controller;
 
   const totalLoadedHierarchy =
@@ -253,7 +287,7 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
 
         {connectionsState.pagesLoaded > 0 &&
         connectionsState.items.length === 0 &&
-        !connectionsState.paginationError ? (
+        !connectionsInvalid ? (
           <div className="ml-catalog-branch-status" data-testid="catalog-connections-empty">
             <strong>No Authorized Connections on This Page</strong>
             <span>
@@ -269,14 +303,15 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
             data-testid="catalog-connections-list"
           >
             {filteredHierarchy.connections.map((conn) => {
-              const isConnExpanded = expandedConnection === conn;
-              const isConnSelected = selectedConnection === conn;
+              const isConnExpanded = !connectionsInvalid && expandedConnection === conn;
+              const isConnSelected = !connectionsInvalid && selectedConnection === conn;
               const connBranchId = `${baseId}-conn-${conn}`;
 
               return (
                 <li key={conn} className="ml-catalog-tree-item">
                   <button
                     type="button"
+                    disabled={connectionsInvalid}
                     className={
                       isConnSelected
                         ? "ml-catalog-tree-row ml-catalog-tree-row-active"
@@ -311,22 +346,58 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                       className="ml-catalog-tree-nested"
                       data-testid="catalog-catalogs-panel"
                     >
-                      {catalogsInitialLoading ? (
-                        <LoadingState
+                      {cancelledTiers.catalogs &&
+                      !catalogsFetching &&
+                      catalogsState.items.length === 0 ? (
+                        <CatalogCancelledState
+                          tierLabel="catalog"
+                          onRetry={retryCatalogs}
+                          testId="catalog-catalogs-cancelled"
+                        />
+                      ) : catalogsInitialLoading ? (
+                        <CatalogRemoteLoadingState
                           message="Loading catalogs..."
+                          scopeKey={catalogsLoadingScopeKey}
                           testId="catalog-catalogs-loading"
+                          cancelTestId="catalog-catalogs-cancel"
+                          extendedWaitTestId="catalog-catalogs-extended-wait"
+                          onCancel={() => cancelRemoteTier("catalogs")}
                         />
                       ) : catalogsFailure && catalogsState.items.length === 0 ? (
                         renderBranchFailure(
                           catalogsFailure,
                           retryCatalogs,
                           "catalog-catalogs-error",
+                          "catalog",
                         )
                       ) : (
                         <>
+                          {catalogsLoadingMore && (
+                            <CatalogRemoteLoadingState
+                              compact
+                              message="Loading catalogs..."
+                              scopeKey={catalogsLoadingScopeKey}
+                              testId="catalog-catalogs-loading"
+                              cancelTestId="catalog-catalogs-cancel"
+                              extendedWaitTestId="catalog-catalogs-extended-wait"
+                              onCancel={() => cancelRemoteTier("catalogs")}
+                            />
+                          )}
+
+                          {cancelledTiers.catalogs &&
+                            !catalogsLoadingMore &&
+                            catalogsState.items.length > 0 && (
+                              <CatalogCancelledState
+                                tierLabel="catalog"
+                                onRetry={retryCatalogs}
+                                testId="catalog-catalogs-cancelled"
+                                preservedPriorRows
+                              />
+                            )}
+
                           {catalogsState.pagesLoaded > 0 &&
                           catalogsState.items.length === 0 &&
-                          !catalogsState.paginationError ? (
+                          !catalogsInvalid ? (
                             <div
                               className="ml-catalog-branch-status"
                               data-testid="catalog-catalogs-empty"
@@ -343,14 +414,15 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                               aria-label={`Catalogs in ${conn}`}
                             >
                               {filteredHierarchy.catalogs.map((cat) => {
-                                const isCatExpanded = expandedCatalog === cat.name;
-                                const isCatSelected = selectedCatalog === cat.name;
+                                const isCatExpanded = !catalogsInvalid && expandedCatalog === cat.name;
+                                const isCatSelected = !catalogsInvalid && selectedCatalog === cat.name;
                                 const catBranchId = `${connBranchId}-cat-${cat.name}`;
 
                                 return (
                                   <li key={`${conn}::${cat.name}`} className="ml-catalog-tree-item">
                                     <button
                                       type="button"
+                                      disabled={catalogsInvalid}
                                       className={
                                         isCatSelected
                                           ? "ml-catalog-tree-row ml-catalog-tree-row-active"
@@ -385,22 +457,58 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                         className="ml-catalog-tree-nested"
                                         data-testid="catalog-schemas-panel"
                                       >
-                                        {schemasInitialLoading ? (
-                                          <LoadingState
+                                        {cancelledTiers.schemas &&
+                                        !schemasFetching &&
+                                        schemasState.items.length === 0 ? (
+                                          <CatalogCancelledState
+                                            tierLabel="schema"
+                                            onRetry={retrySchemas}
+                                            testId="catalog-schemas-cancelled"
+                                          />
+                                        ) : schemasInitialLoading ? (
+                                          <CatalogRemoteLoadingState
                                             message="Loading schemas..."
+                                            scopeKey={schemasLoadingScopeKey}
                                             testId="catalog-schemas-loading"
+                                            cancelTestId="catalog-schemas-cancel"
+                                            extendedWaitTestId="catalog-schemas-extended-wait"
+                                            onCancel={() => cancelRemoteTier("schemas")}
                                           />
                                         ) : schemasFailure && schemasState.items.length === 0 ? (
                                           renderBranchFailure(
                                             schemasFailure,
                                             retrySchemas,
                                             "catalog-schemas-error",
+                                            "schema",
                                           )
                                         ) : (
                                           <>
+                                            {schemasLoadingMore && (
+                                              <CatalogRemoteLoadingState
+                                                compact
+                                                message="Loading schemas..."
+                                                scopeKey={schemasLoadingScopeKey}
+                                                testId="catalog-schemas-loading"
+                                                cancelTestId="catalog-schemas-cancel"
+                                                extendedWaitTestId="catalog-schemas-extended-wait"
+                                                onCancel={() => cancelRemoteTier("schemas")}
+                                              />
+                                            )}
+
+                                            {cancelledTiers.schemas &&
+                                              !schemasLoadingMore &&
+                                              schemasState.items.length > 0 && (
+                                                <CatalogCancelledState
+                                                  tierLabel="schema"
+                                                  onRetry={retrySchemas}
+                                                  testId="catalog-schemas-cancelled"
+                                                  preservedPriorRows
+                                                />
+                                              )}
+
                                             {schemasState.pagesLoaded > 0 &&
                                             schemasState.items.length === 0 &&
-                                            !schemasState.paginationError ? (
+                                            !schemasInvalid ? (
                                               <div
                                                 className="ml-catalog-branch-status"
                                                 data-testid="catalog-schemas-empty"
@@ -417,8 +525,10 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                 aria-label={`Schemas in ${cat.name}`}
                                               >
                                                 {filteredHierarchy.schemas.map((sch) => {
-                                                  const isSchExpanded = expandedSchema === sch.name;
-                                                  const isSchSelected = selectedSchema === sch.name;
+                                                  const isSchExpanded =
+                                                    !schemasInvalid && expandedSchema === sch.name;
+                                                  const isSchSelected =
+                                                    !schemasInvalid && selectedSchema === sch.name;
                                                   const schBranchId = `${catBranchId}-sch-${sch.name}`;
 
                                                   return (
@@ -428,6 +538,7 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                     >
                                                       <button
                                                         type="button"
+                                                        disabled={schemasInvalid}
                                                         className={
                                                           isSchSelected
                                                             ? "ml-catalog-tree-row ml-catalog-tree-row-active"
@@ -469,10 +580,24 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                           className="ml-catalog-tree-nested"
                                                           data-testid="catalog-tables-panel"
                                                         >
-                                                          {tablesInitialLoading ? (
-                                                            <LoadingState
+                                                          {cancelledTiers.tables &&
+                                                          !tablesFetching &&
+                                                          tablesState.items.length === 0 ? (
+                                                            <CatalogCancelledState
+                                                              tierLabel="table"
+                                                              onRetry={retryTables}
+                                                              testId="catalog-tables-cancelled"
+                                                            />
+                                                          ) : tablesInitialLoading ? (
+                                                            <CatalogRemoteLoadingState
                                                               message="Loading tables..."
+                                                              scopeKey={tablesLoadingScopeKey}
                                                               testId="catalog-tables-loading"
+                                                              cancelTestId="catalog-tables-cancel"
+                                                              extendedWaitTestId="catalog-tables-extended-wait"
+                                                              onCancel={() =>
+                                                                cancelRemoteTier("tables")
+                                                              }
                                                             />
                                                           ) : tablesFailure &&
                                                             tablesState.items.length === 0 ? (
@@ -480,12 +605,38 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                               tablesFailure,
                                                               retryTables,
                                                               "catalog-tables-error",
+                                                              "table",
                                                             )
                                                           ) : (
                                                             <>
+                                                              {tablesLoadingMore && (
+                                                                <CatalogRemoteLoadingState
+                                                                  compact
+                                                                  message="Loading tables..."
+                                                                  scopeKey={tablesLoadingScopeKey}
+                                                                  testId="catalog-tables-loading"
+                                                                  cancelTestId="catalog-tables-cancel"
+                                                                  extendedWaitTestId="catalog-tables-extended-wait"
+                                                                  onCancel={() =>
+                                                                    cancelRemoteTier("tables")
+                                                                  }
+                                                                />
+                                                              )}
+
+                                                              {cancelledTiers.tables &&
+                                                                !tablesLoadingMore &&
+                                                                tablesState.items.length > 0 && (
+                                                                  <CatalogCancelledState
+                                                                    tierLabel="table"
+                                                                    onRetry={retryTables}
+                                                                    testId="catalog-tables-cancelled"
+                                                                    preservedPriorRows
+                                                                  />
+                                                                )}
+
                                                               {tablesState.pagesLoaded > 0 &&
                                                               tablesState.items.length === 0 &&
-                                                              !tablesState.paginationError ? (
+                                                              !tablesInvalid ? (
                                                                 <div
                                                                   className="ml-catalog-branch-status"
                                                                   data-testid="catalog-tables-empty"
@@ -504,6 +655,7 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                                   {filteredHierarchy.tables.map(
                                                                     (tbl) => {
                                                                       const isTableSelected =
+                                                                        !tablesInvalid &&
                                                                         selectedTable !== null &&
                                                                         selectedTable.connectionRef ===
                                                                           conn &&
@@ -521,6 +673,7 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                                         >
                                                                           <button
                                                                             type="button"
+                                                                            disabled={tablesInvalid}
                                                                             className={
                                                                               isTableSelected
                                                                                 ? "ml-catalog-tree-row ml-catalog-tree-row-active"
@@ -564,15 +717,18 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                                                 renderBranchFailure(
                                                                   tablesFailure,
                                                                   retryTables,
-                                                                  "catalog-tables-loadmore-error",
+                                                                  "catalog-tables-error",
+                                                                  "table",
+                                                                  true,
                                                                 )}
 
                                                               <BranchPaginationFooter
                                                                 state={tablesState}
                                                                 itemLabelPlural="tables"
                                                                 loadingMore={tablesLoadingMore}
+                                                                invalidDisabled={tablesInvalid}
                                                                 onLoadMore={loadMoreTables}
-                                                                onRetryPagination={retryTables}
+                                                                onRecoverInvalid={recoverTables}
                                                                 testIdPrefix="catalog-tables"
                                                               />
                                                             </>
@@ -590,15 +746,18 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                                               renderBranchFailure(
                                                 schemasFailure,
                                                 retrySchemas,
-                                                "catalog-schemas-loadmore-error",
+                                                "catalog-schemas-error",
+                                                "schema",
+                                                true,
                                               )}
 
                                             <BranchPaginationFooter
                                               state={schemasState}
                                               itemLabelPlural="schemas"
                                               loadingMore={schemasLoadingMore}
+                                              invalidDisabled={schemasInvalid}
                                               onLoadMore={loadMoreSchemas}
-                                              onRetryPagination={retrySchemas}
+                                              onRecoverInvalid={recoverSchemas}
                                               testIdPrefix="catalog-schemas"
                                             />
                                           </>
@@ -616,15 +775,18 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
                             renderBranchFailure(
                               catalogsFailure,
                               retryCatalogs,
-                              "catalog-catalogs-loadmore-error",
+                              "catalog-catalogs-error",
+                              "catalog",
+                              true,
                             )}
 
                           <BranchPaginationFooter
                             state={catalogsState}
                             itemLabelPlural="catalogs"
                             loadingMore={catalogsLoadingMore}
+                            invalidDisabled={catalogsInvalid}
                             onLoadMore={loadMoreCatalogs}
-                            onRetryPagination={retryCatalogs}
+                            onRecoverInvalid={recoverCatalogs}
                             testIdPrefix="catalog-catalogs"
                           />
                         </>
@@ -643,14 +805,17 @@ export function CatalogHierarchy(props: CatalogHierarchyProps) {
             connectionsFailure,
             retryConnections,
             "catalog-connections-loadmore-error",
+            "catalog",
+            true,
           )}
 
         <BranchPaginationFooter
           state={connectionsState}
           itemLabelPlural="connections"
           loadingMore={connectionsLoadingMore}
+          invalidDisabled={connectionsInvalid}
           onLoadMore={loadMoreConnections}
-          onRetryPagination={retryConnections}
+          onRecoverInvalid={recoverConnections}
           testIdPrefix="catalog-connections"
         />
       </div>

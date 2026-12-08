@@ -50,8 +50,9 @@ CatalogExplorerPage.tsx (.ml-catalog-page)
 
 Supporting modules:
 
-- [catalogExplorerDomain.ts](../../frontend/src/features/data-discovery/catalogExplorerDomain.ts): pure validation, pagination accumulation, single-connection auto-selection predicate, structured error classification, and local filtering.
-- [useCatalogExplorer.ts](../../frontend/src/features/data-discovery/useCatalogExplorer.ts): active-path lazy query orchestration, generation/scope fencing, duplicate-click fencing, Refresh, and fail-closed `403`/revocation cache cleanup.
+- [catalogExplorerDomain.ts](../../frontend/src/features/data-discovery/catalogExplorerDomain.ts): pure validation, pagination accumulation with fresh-reread replacement (`fetchToken`), single-connection auto-selection predicate, structured PR #77 + UX-PR04 error classification, and local filtering.
+- [useCatalogExplorer.ts](../../frontend/src/features/data-discovery/useCatalogExplorer.ts): active-path lazy query orchestration with `CATALOG_REMOTE_READ_RETRY_POLICY` (`ctx.attemptTimeoutMs`), sequential Refresh (`refreshSeqRef` / `refreshInFlightRef` / `cancelRefetch: false` joining + parent membership revalidation), explicit per-tier cancellation, admission-mode transition fencing (F01), per-tier invalid-evidence recovery epochs (F02/F03), and fail-closed `403`/revocation cache cleanup.
+- [CatalogRemoteStates.tsx](../../frontend/src/features/data-discovery/CatalogRemoteStates.tsx): shared feature-local `CatalogRemoteLoadingState` (elapsed timer against 130 s budget, 5 s extended-wait notice, Cancel) and `CatalogCancelledState` (truthful non-outage cancellation wording and explicit Retry).
 - [catalogExplorer.css](../../frontend/src/features/data-discovery/catalogExplorer.css): feature-local Design System 2.0 styles.
 
 `ApprovedSourcesPage.tsx` remains functionally unchanged in UX-PR04.
@@ -71,13 +72,13 @@ Supporting modules:
 
 Reuses existing [ManagementApiClient](../../frontend/src/api/management/client.ts) methods and generated OpenAPI types (`frontend/src/api/generated/management.ts`) with zero new backend endpoints:
 
-| Hierarchy Tier | Client Method | Browser-Facing Operation | Parent Context | Bound |
+| Hierarchy Tier | Client Method | Browser-Facing Operation | Parent Context | Bound & Retry Contract |
 | --- | --- | --- | --- | --- |
-| Connections | `listCatalogConnections` | `GET /mgmt/api/v1/catalog/connections` | Session principal | `limit=50`, `offset=0..1,000,000` |
-| Catalogs | `listCatalogs` | `GET /mgmt/api/v1/catalog/{connection_ref}/catalogs` | Validated `connection_ref` | `limit=50`, `offset=0..1,000,000` |
-| Schemas | `listCatalogSchemas` | `GET /mgmt/api/v1/catalog/{connection_ref}/schemas` | `connection_ref`, `catalog` | `limit=50`, `offset=0..1,000,000` |
-| Tables | `listCatalogTables` | `GET /mgmt/api/v1/catalog/{connection_ref}/tables` | `connection_ref`, `catalog`, `schema` | `limit=50`, `offset=0..1,000,000` |
-| Columns | `listCatalogColumns` | `GET /mgmt/api/v1/catalog/{connection_ref}/columns` | `connection_ref`, `catalog`, `schema`, `table` | `limit=50`, `offset=0..1,000,000` |
+| Connections | `listCatalogConnections` | `GET /mgmt/api/v1/catalog/connections` | Session principal | `limit=50`, `offset=0..1,000,000`; default short read budget (~8 s; 1 attempt when unadvertised) |
+| Catalogs | `listCatalogs` | `GET /mgmt/api/v1/catalog/{connection_ref}/catalogs` | Validated `connection_ref` | `limit=50`, `offset=0..1,000,000`; `CATALOG_REMOTE_READ_RETRY_POLICY` (130 s total / 110 s `ctx.attemptTimeoutMs` / max 2 attempts / 95 s min retry guard) |
+| Schemas | `listCatalogSchemas` | `GET /mgmt/api/v1/catalog/{connection_ref}/schemas` | `connection_ref`, `catalog` | Same `CATALOG_REMOTE_READ_RETRY_POLICY` + `validateCatalogMetadataPage()` runtime field-type checks |
+| Tables | `listCatalogTables` | `GET /mgmt/api/v1/catalog/{connection_ref}/tables` | `connection_ref`, `catalog`, `schema` | Same `CATALOG_REMOTE_READ_RETRY_POLICY` + `validateCatalogMetadataPage()` runtime field-type checks |
+| Columns | `listCatalogColumns` | `GET /mgmt/api/v1/catalog/{connection_ref}/columns` | `connection_ref`, `catalog`, `schema`, `table` | Same `CATALOG_REMOTE_READ_RETRY_POLICY` + `validateCatalogMetadataPage()` runtime field-type checks |
 
 ---
 
@@ -196,11 +197,23 @@ Structured classification in `classifyCatalogFailure()` ([catalogExplorerDomain.
 
 ---
 
-## 17. Refresh and Retry Semantics
+## 17. Refresh, Cancellation, and Recovery Semantics
 
-- Explicit **Refresh** cancels active catalog queries, removes prior catalog cache entries for the current session scope, clears selections/accumulators, increments `generation`, and performs a fresh authoritative connections read from `offset = 0` (clickable even during a slow pending read so stuck generations can be superseded).
-- Bounded read retries reuse `executeReadWithRetry` (`maxAttempts: 1` when `capabilityAdvertised === false`, bounded default otherwise) with zero automatic empty-page looping and zero mutations.
-- Transient failures on `Load More` preserve previously loaded valid rows alongside an inline retryable error banner; confirmed `403` and invalid responses always fail closed.
+UX-PR04 + PR #77 explicitly separates **Normal Sequential Refresh** from **Contract-Invalid Recovery**:
+
+- **Normal Sequential Refresh (`refreshAll`):**
+  - Guarded by a synchronous mutex (`refreshInFlightRef`) and monotonic sequence (`refreshSeqRef`) so rapid repeated clicks never fan out parallel warehouse queries.
+  - Executes strictly sequentially across the selected path: `Connections -> Catalogs -> Schemas -> Tables -> Columns`.
+  - When a tier is at `offset = 0`, calls `refetch({ cancelRefetch: false })` to join any identical already-pending query without duplicating it; when a tier had accumulated multiple pages (`offset > 0`), fetches a fresh authoritative `offset = 0` page so obsolete prior pages are replaced rather than silently retained.
+  - Revalidates parent membership from fresh evidence at every stage; if a previously selected connection, catalog, schema, or table is no longer present in fresh evidence, clears affected descendants and stops without scanning additional pages.
+  - Immediately invalidated on any superseding user or lifecycle event (parent selection/switch, Load More, Retry, explicit Cancel, admission-mode transition, 403/invalid response, session change, logout, unmount).
+- **Explicit Remote Cancellation (`CatalogRemoteStates.tsx`):**
+  - Each remote tier (`Catalogs`, `Schemas`, `Tables`, `Columns`) shows immediate branch-local waiting feedback (`Elapsed: Xs / 130s waiting budget`), an extended-wait notice after `5 s`, and an accessible `Cancel` button.
+  - Cancelling aborts the active `AbortSignal`, invalidates any active Refresh sequence, rejects late non-aborted responses via `cancelledAtTokenRef`, renders calm `Metadata Request Cancelled` wording (*"You stopped waiting for this <tier> metadata request. Backend execution remains bounded, but the remote warehouse query may not stop immediately."*), and preserves previously loaded valid rows when cancelling a `Load More` request.
+- **Transient Retry vs. Contract-Invalid Recovery (F02 / F03):**
+  - **Transient / Cancelled Retry (`retry*`):** Retries the intended current offset via `refetch({ cancelRefetch: false })` while preserving valid previously loaded rows on `Load More` failures.
+  - **Contract-Invalid Recovery (`recover*`):** Triggered when pagination or metadata evidence is invalid/contradictory. Cancels and clears all descendants fail-closed (disabling obsolete selection, continuation, dependent queries, and copy authority), resets `offset = 0`, and increments the tier's recovery epoch (`tierGen`) so a brand-new `offset = 0` observer mounts without ever refetching an abandoned old-offset observer.
+- **Admission-Mode Transition Fencing (F01):** Transitioning from advertised Catalog (`capabilityAdvertised={true}`) to unadvertised probe (`capabilityAdvertised={false}` with `ml:catalog:read`) synchronously invalidates active Refresh, clears all loaded metadata, selections, and `catalog-*` caches, and requires a fresh single-attempt Connections read before re-establishing descendant authority.
 
 ---
 

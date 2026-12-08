@@ -88,6 +88,8 @@ python scripts/create_ml_env.py
 docker compose --env-file .env.ml -f compose.ml.yaml up --build -d
 ```
 
+For operator-managed configuration, runtime-root selection and policy updates, see [Compose configuration and mounts](docs/deployment/compose-configuration-mounts.md).
+
 `create_ml_env.py` generates private credentials for this local reference stack and refuses to overwrite an existing file. It is not production secrets provisioning. This Compose file explicitly uses the built-in `http://mlflow:5000` endpoint and `dev` mode; adding an external URI to `.env.ml` alone does not replace those service settings or dependencies.
 
 Management is at `http://127.0.0.1:8000`; prediction ingress is at `http://127.0.0.1:8001`. Roles include management, relay, training supervisor and controller, backed by PostgreSQL, RabbitMQ quorum queues, Redis, PostgreSQL Identity, MLflow and MinIO. MLflow has its own metadata database. An explicit one-shot service applies migrations.

@@ -1,4 +1,8 @@
+import logging
+import math
 import multiprocessing
+import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,12 +15,24 @@ from src.domain.catalog.models import (
     MetadataItem,
     MetadataQuery,
 )
+from src.domain.ingestion.errors import AcquisitionFailed
+from src.domain.ingestion.models import ExtractionLimits
 from src.domain.ml import CapacityExceeded, SchemaMismatch
+from src.infrastructure.catalog import databricks_metadata
 from src.infrastructure.catalog.databricks_metadata import (
+    DEFAULT_DISCOVERY_CAPACITY,
+    DEFAULT_DISCOVERY_SQL_TIMEOUT_SECONDS,
+    DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
+    DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS,
     DatabricksMetadataProvider,
     build_metadata_query,
+    connect_discovery_sql,
+    derive_discovery_sql_timeout,
+    discovery_error_kind,
     fetch_sql_metadata,
 )
+from src.infrastructure.databricks.sql_runtime import connect_authenticated, error_kind
+from src.infrastructure.ingestion.adapters.databricks_contract import ConnectionConfig
 
 SCOPES = (DiscoveryScope(("synthetic", "fdc"), ("temperature", "unsupported")),)
 
@@ -181,3 +197,395 @@ def test_table_format_is_metadata_and_does_not_invent_delta_history(discovery, n
     )
     assert values[0].data_format == native
     assert values[0].table_type == ("MANAGED" if native else "VIEW")
+
+
+def delayed_fetch(config, query, scopes, *, timeout_seconds=None):
+    time.sleep(0.35)
+    return (MetadataItem(f"budget_{int(round(timeout_seconds or 0))}"),)
+
+
+def exit_without_response_fetch(config, query, scopes):
+    os._exit(2)
+
+
+def timeout_error_fetch(config, query, scopes):
+    raise TimeoutError("SECRET socket timeout")
+
+
+def test_default_production_deadline_contract_and_derivation(discovery):
+    provider = DatabricksMetadataProvider({"warehouse": discovery[-1]})
+    assert provider.timeout == DEFAULT_DISCOVERY_TIMEOUT_SECONDS == 90.0
+    assert provider.sql_timeout == DEFAULT_DISCOVERY_SQL_TIMEOUT_SECONDS == 80.0
+    assert provider.capacity._value == DEFAULT_DISCOVERY_CAPACITY == 2
+    assert derive_discovery_sql_timeout(90.0) == 80.0
+    assert derive_discovery_sql_timeout(120.0) == 80.0
+    assert 0 < derive_discovery_sql_timeout(0.6) < 0.6
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"timeout": 0},
+        {"timeout": -5},
+        {"timeout": math.nan},
+        {"timeout": math.inf},
+        {"timeout": -math.inf},
+        {"timeout": True},
+        {"timeout": False},
+        {"timeout": 121},
+        {"capacity": 0},
+        {"capacity": 9},
+        {"capacity": True},
+        {"timeout": 90, "sql_timeout": 90},
+        {"timeout": 90, "sql_timeout": 95},
+        {"timeout": 90, "sql_timeout": 81},
+        {"timeout": 90, "sql_timeout": 0},
+        {"timeout": 90, "sql_timeout": -1},
+        {"timeout": 90, "sql_timeout": math.nan},
+        {"timeout": 90, "sql_timeout": math.inf},
+        {"timeout": 90, "sql_timeout": True},
+    ],
+)
+def test_invalid_or_inconsistent_deadline_budgets_are_rejected(discovery, kwargs):
+    with pytest.raises(ValueError, match="Invalid discovery execution budget"):
+        DatabricksMetadataProvider({"warehouse": discovery[-1]}, **kwargs)
+
+
+def test_spawned_provider_propagates_coherent_sql_budget_and_handles_delay(discovery):
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]},
+        timeout=5.0,
+        sql_timeout=4.0,
+        fetch=delayed_fetch,
+    )
+    items = provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert items == (MetadataItem("budget_4"),)
+
+
+def test_fetch_sql_metadata_propagates_budget_and_discovery_connector_caps_at_80s(
+    discovery, monkeypatch, tmp_path
+):
+    captured_limits: list[ExtractionLimits] = []
+
+    def capture_connect(_config, limits):
+        captured_limits.append(limits)
+        return Connection([("synthetic",)])
+
+    items = fetch_sql_metadata(
+        discovery[-1],
+        MetadataQuery("catalogs"),
+        SCOPES,
+        connect=capture_connect,
+        timeout_seconds=75.0,
+    )
+    assert items == (MetadataItem("synthetic"),)
+    assert captured_limits[0].timeout_seconds == 75.0
+
+    # Discovery PAT connector uses the 80s socket timeout cap and STATEMENT_TIMEOUT=80.
+    monkeypatch.setenv("ML_DISCOVERY_DATABRICKS_TOKEN", "synthetic-discovery-pat")
+    pat_options: dict[str, object] = {}
+    connect_authenticated(
+        discovery[-1],
+        ExtractionLimits(timeout_seconds=80.0),
+        connect=lambda **kw: pat_options.update(kw) or Connection([]),
+        config_factory=lambda **kw: kw,
+        oauth_provider=lambda cfg: cfg,
+        socket_timeout_cap=DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS,
+    )
+    assert pat_options["access_token"] == "synthetic-discovery-pat"
+    assert pat_options["_socket_timeout"] == 80.0
+    assert pat_options["_retry_stop_after_attempts_count"] == 1
+    assert pat_options["use_inline_params"] is False
+    assert pat_options["use_cloud_fetch"] is False
+    assert pat_options["enable_telemetry"] is False
+    assert pat_options["force_enable_telemetry"] is False
+    assert pat_options["session_configuration"] == {"TIMEZONE": "UTC", "STATEMENT_TIMEOUT": "80"}
+
+    # Discovery OAuth connector uses the 80s socket timeout cap as well.
+    secret = tmp_path / "discovery-secret"
+    secret.write_text("synthetic-oauth-secret\n")
+    secret.chmod(0o600)
+    oauth_config = ConnectionConfig(
+        "dbc-synthetic.cloud.databricks.com",
+        "/sql/1.0/warehouses/abcd",
+        "discovery-client",
+        secret,
+    )
+    oauth_options: dict[str, object] = {}
+    connect_authenticated(
+        oauth_config,
+        ExtractionLimits(timeout_seconds=80.0),
+        connect=lambda **kw: oauth_options.update(kw) or Connection([]),
+        config_factory=lambda **kw: kw,
+        oauth_provider=lambda cfg: cfg,
+        socket_timeout_cap=DISCOVERY_SQL_SOCKET_TIMEOUT_CAP_SECONDS,
+    )
+    assert callable(oauth_options["credentials_provider"])
+    assert oauth_options["_socket_timeout"] == 80.0
+    assert oauth_options["session_configuration"] == {"TIMEZONE": "UTC", "STATEMENT_TIMEOUT": "80"}
+
+    # connect_discovery_sql wires the 80s cap into connect_sql.
+    seen_caps: list[float] = []
+
+    def fake_connect_sql(_cfg, _lim, *, socket_timeout_cap):
+        seen_caps.append(socket_timeout_cap)
+        return Connection([])
+
+    monkeypatch.setattr(databricks_metadata, "connect_sql", fake_connect_sql)
+    connect_discovery_sql(discovery[-1], ExtractionLimits(timeout_seconds=80.0))
+    assert seen_caps == [80.0]
+
+
+def _max_retry_duration_fetch(config, query, scopes):
+    from databricks.sql.exc import MaxRetryDurationError
+
+    raise MaxRetryDurationError("SECRET connector retry budget exceeded")
+
+
+def test_connector_timeout_error_categories_are_scoped_to_catalog_discovery(discovery):
+    from databricks.sql.exc import MaxRetryDurationError, RequestError
+
+    class PermissionDenied(Exception):
+        pass
+
+    class ProgrammingError(Exception):
+        pass
+
+    wrapped = RequestError("SECRET request error")
+    wrapped.__cause__ = TimeoutError("SECRET socket timeout")
+    auth_with_timeout_cause = PermissionDenied("SECRET denied")
+    auth_with_timeout_cause.__cause__ = TimeoutError("SECRET")
+    sql_with_timeout_cause = ProgrammingError("SECRET syntax")
+    sql_with_timeout_cause.__cause__ = TimeoutError("SECRET")
+
+    # Shared sql_runtime.error_kind preserves original Ingestion classification
+    assert error_kind(TimeoutError("SECRET")) == b"TIMEOUT"
+    assert error_kind(MaxRetryDurationError("SECRET")) == b"TRANSIENT"
+    assert error_kind(wrapped) == b"TRANSIENT"
+
+    # Catalog-scoped discovery_error_kind classifies connector timeouts without touching auth/SQL
+    assert discovery_error_kind(TimeoutError("SECRET")) == b"TIMEOUT"
+    assert discovery_error_kind(MaxRetryDurationError("SECRET")) == b"TIMEOUT"
+    assert discovery_error_kind(wrapped) == b"TIMEOUT"
+    assert discovery_error_kind(auth_with_timeout_cause) == b"AUTH"
+    assert discovery_error_kind(sql_with_timeout_cause) == b"SOURCE"
+    assert discovery_error_kind(RuntimeError("SECRET generic")) == b"TRANSIENT"
+
+    # End-to-end spawned child with real MaxRetryDurationError -> DiscoveryTimeout (504)
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=5.0, capacity=1, fetch=_max_retry_duration_fetch
+    )
+    with pytest.raises(DiscoveryTimeout) as exc_info:
+        provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert exc_info.value.status == 504
+    assert exc_info.value.code == "CATALOG_TIMEOUT"
+    assert "SECRET" not in str(exc_info.value)
+
+
+def test_timeout_cleanup_recovers_capacity_for_subsequent_valid_query(discovery, caplog):
+    before = {p.pid for p in multiprocessing.active_children()}
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=0.5, capacity=1, fetch=hanging_fetch
+    )
+    with caplog.at_level(logging.INFO, logger=databricks_metadata.__name__):
+        with pytest.raises(DiscoveryTimeout):
+            provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+        provider.fetcher = fixture_fetch
+        assert provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES) == (
+            MetadataItem("trace"),
+        )
+    assert {p.pid for p in multiprocessing.active_children()} == before
+    events = [(r.event, r.outcome, r.stop_confirmed, r.phase) for r in caplog.records]
+    assert ("catalog.discovery.failed", "timeout", True, "catalogs") in events
+    assert ("catalog.discovery.completed", "succeeded", True, "catalogs") in events
+    for record in caplog.records:
+        assert "warehouse" not in record.getMessage()
+        assert "dbc-synthetic" not in record.getMessage()
+
+
+def test_child_startup_failure_and_abrupt_exit_release_capacity_safely(discovery, monkeypatch):
+    # Child exit without writing to pipe
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=2.0, capacity=1, fetch=exit_without_response_fetch
+    )
+    with pytest.raises(DiscoveryFailed):
+        provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert provider.capacity.acquire(blocking=False)
+    provider.capacity.release()
+
+    # Child raises TimeoutError inside process -> sanitized DiscoveryTimeout
+    provider_timeout = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=2.0, capacity=1, fetch=timeout_error_fetch
+    )
+    with pytest.raises(DiscoveryTimeout) as exc_info:
+        provider_timeout.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert "SECRET" not in str(exc_info.value)
+
+    # Child process.start() fails with OSError -> sanitized DiscoveryFailed + capacity released
+    real_get_context = multiprocessing.get_context
+
+    class FailingStartProcess:
+        def start(self):
+            raise OSError("SECRET spawn path failure")
+
+        def close(self):
+            pass
+
+    class FailingContext:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def Pipe(self, duplex=False):
+            return self._inner.Pipe(duplex=duplex)
+
+        def Process(self, *args, **kwargs):
+            return FailingStartProcess()
+
+    monkeypatch.setattr(
+        databricks_metadata.multiprocessing,
+        "get_context",
+        lambda name: FailingContext(real_get_context(name)),
+    )
+    provider_start_fail = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=2.0, capacity=1, fetch=fixture_fetch
+    )
+    with pytest.raises(DiscoveryFailed) as start_err:
+        provider_start_fail.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert "SECRET" not in str(start_err.value)
+    assert provider_start_fail.capacity.acquire(blocking=False)
+    provider_start_fail.capacity.release()
+
+
+def test_unconfirmed_cleanup_retains_capacity_slot_safely(discovery, monkeypatch, caplog):
+    real_stop = databricks_metadata.stop_process
+
+    def failing_stop(process):
+        real_stop(process)
+        raise AcquisitionFailed("simulated stuck child")
+
+    monkeypatch.setattr(databricks_metadata, "stop_process", failing_stop)
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=2.0, capacity=1, fetch=fixture_fetch
+    )
+    with caplog.at_level(logging.WARNING, logger=databricks_metadata.__name__):
+        with pytest.raises(DiscoveryFailed, match="cleanup is incomplete"):
+            provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    # Slot must NOT be released when cleanup is unconfirmed.
+    with pytest.raises(CapacityExceeded):
+        provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert any(
+        getattr(r, "outcome", None) == "cleanup_incomplete"
+        and getattr(r, "stop_confirmed", None) is False
+        for r in caplog.records
+    )
+
+
+def test_stuck_pipe_reader_retains_capacity_slot_safely(discovery, monkeypatch):
+    gate = threading.Event()
+    original_thread = databricks_metadata.threading.Thread
+
+    class StuckReaderThread(original_thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(target=lambda: gate.wait(timeout=3.0), daemon=True)
+
+        def join(self, timeout=None):
+            # Simulate reader refusing to stop within 1s join allowance.
+            super().join(timeout=0.01)
+
+    monkeypatch.setattr(databricks_metadata.threading, "Thread", StuckReaderThread)
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=0.2, capacity=1, fetch=hanging_fetch
+    )
+    try:
+        with pytest.raises(DiscoveryFailed, match="cleanup is incomplete"):
+            provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+        with pytest.raises(CapacityExceeded):
+            provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize(
+    "failure_stage",
+    ["get_context", "pipe_alloc", "process_init", "reader_init", "reader_start"],
+)
+def test_post_acquisition_init_failures_close_resources_and_recover_capacity(
+    discovery, monkeypatch, failure_stage
+):
+    before_children = {p.pid for p in multiprocessing.active_children()}
+    real_get_context = multiprocessing.get_context
+    real_thread = databricks_metadata.threading.Thread
+    closed_endpoints: list[str] = []
+
+    class TrackedPipeEnd:
+        def __init__(self, inner, label: str):
+            self._inner = inner
+            self._label = label
+
+        def close(self):
+            closed_endpoints.append(self._label)
+            return self._inner.close()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class FailingContext:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def Pipe(self, duplex=False):
+            if failure_stage == "pipe_alloc":
+                raise OSError("SECRET EMFILE pipe allocation failure")
+            recv, send = self._inner.Pipe(duplex=duplex)
+            if failure_stage in {"process_init", "reader_init"}:
+                return TrackedPipeEnd(recv, "receiver"), TrackedPipeEnd(send, "sender")
+            return recv, send
+
+        def Process(self, *args, **kwargs):
+            if failure_stage == "process_init":
+                raise RuntimeError("SECRET process init failure")
+            return self._inner.Process(*args, **kwargs)
+
+    if failure_stage == "get_context":
+        monkeypatch.setattr(
+            databricks_metadata.multiprocessing,
+            "get_context",
+            lambda _name: (_ for _ in ()).throw(ValueError("SECRET bad context")),
+        )
+    else:
+        monkeypatch.setattr(
+            databricks_metadata.multiprocessing,
+            "get_context",
+            lambda name: FailingContext(real_get_context(name)),
+        )
+
+    if failure_stage == "reader_init":
+        monkeypatch.setattr(
+            databricks_metadata.threading,
+            "Thread",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("SECRET thread init")),
+        )
+    elif failure_stage == "reader_start":
+
+        class FailingStartThread(real_thread):
+            def start(self):
+                raise RuntimeError("SECRET cannot start thread")
+
+        monkeypatch.setattr(databricks_metadata.threading, "Thread", FailingStartThread)
+
+    provider = DatabricksMetadataProvider(
+        {"warehouse": discovery[-1]}, timeout=2.0, capacity=1, fetch=hanging_fetch
+    )
+    with pytest.raises(DiscoveryFailed) as caught:
+        provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES)
+    assert "SECRET" not in str(caught.value)
+    assert {p.pid for p in multiprocessing.active_children()} == before_children
+    if failure_stage in {"process_init", "reader_init"}:
+        assert set(closed_endpoints) == {"receiver", "sender"}
+
+    # Restore normal primitives and verify capacity slot was safely released for subsequent query
+    monkeypatch.undo()
+    provider.fetcher = fixture_fetch
+    assert provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES) == (
+        MetadataItem("trace"),
+    )

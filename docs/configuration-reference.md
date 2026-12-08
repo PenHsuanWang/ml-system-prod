@@ -1,5 +1,7 @@
 # 現行 Runtime 設定參考
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](deployment/compose-configuration-mounts.md).
+
 以 [MLSettings](../bootstrap/ml_config.py)、[IngestionSettings](../bootstrap/ingestion_wiring.py)
 及實際部署宣告為準。表中是 Python 預設值；Compose／K8s 可明確覆寫，production
 必須提供核准值。`.env` 不會被所有 Python entrypoint 自動載入；Compose 使用
@@ -264,6 +266,7 @@ Gateway and Serving probes continue to use direct HTTP.
 | MLflow helper | HTTP request 5 s maximum; 12 s metadata and history observation, 30 s artifact and metric/parameter batch writes | A shorter remaining job deadline wins. Local subprocess is reaped on expiry. The server might already have committed. |
 | SQL runtime engine | 5 s pool/connect/lock; 15 s statement and TCP user timeout | Limits apply to individual actions. Multi-step readiness and transactions have multiple actions. |
 | Gateway HTTP and Local readiness | 10 s HTTPX; 2 s local probe | HTTP client operation timeouts. Route and runtime ownership checks still apply. |
+| Catalog Discovery (remote metadata) | Provider 90 s hard deadline; Discovery SQL 80 s socket/statement budget; Nginx 110 s read; Browser 130 s total / 110 s attempt (max 2 attempts, 95 s min remaining for auto-retry); capacity 2 per Management process | Fixed defaults (not caller-supplied). Local `/api/v1/catalog/connections` retains 30 s Nginx / 8 s browser read defaults. Databricks Ingestion retains its 10 s SQL socket timeout cap. Capacity releases only after confirmed child + pipe-reader cleanup. |
 | Production Kubernetes Gateway drain | 30 s Uvicorn graceful shutdown; 45 s Pod termination grace | Independent Deployment, singleton by default. The wait applies to in-flight HTTP tasks and is separate from per-operation dependency timeouts. |
 | Serving inference | `ML_PREDICTION_TIMEOUT_SECONDS` 5 s | Finite positive timeout checked before model loading. Physical capacity remains owned until the work finishes. |
 | Serving rollout | Local startup 60 s; Kubernetes Deployment progress 180 s | Observation or rollout expiry invokes existing fencing. Capacity release requires verified stop. |
