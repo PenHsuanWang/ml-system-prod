@@ -12,6 +12,12 @@ on:
       - scripts/update_manifest.py
       - .github/workflows/documentation.yml
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        description: Exact immutable qualification checkout
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -20,9 +26,26 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: docs
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - name: Verify links, fragments and structured documentation
         run: python scripts/check_docs.py
       - name: Verify the Git-tracked source manifest
         run: python scripts/update_manifest.py --check
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: docs
+          job-status: ${{ job.status }}

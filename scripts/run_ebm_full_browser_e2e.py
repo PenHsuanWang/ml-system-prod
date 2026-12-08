@@ -1341,7 +1341,83 @@ def ensure_artifact_storage(stack: Stack, tracking: str) -> None:
     require(evidence["after"]["s3"]["verified"], "C3_ARTIFACT_STORAGE_EXHAUSTED")
 
 
-def exercise(stack: Stack, port: int, tracking_port: int) -> None:
+def export_runtime_contracts(stack: Stack, *, verified: bool) -> dict[str, Any]:
+    arguments = []
+    if verified:
+        run_id = os.getenv("GITHUB_RUN_ID", "")
+        require(
+            os.getenv("GITHUB_ACTIONS") == "true" and re.fullmatch(r"[1-9][0-9]{0,19}", run_id),
+            "C3_CONTRACTS_REQUIRE_CI",
+        )
+        revision = stack.report["source_revision"]
+        services = {}
+        for role, service, prefix in (
+            ("management", "management", "mgmt"),
+            ("prediction", "gateway", "gateway"),
+        ):
+            built = stack.run(
+                "C3_EXPECTED_BACKEND_IMAGE",
+                ["docker", "image", "inspect", "--format", "{{.Id}}", f"{stack.project}-{service}"],
+                seconds=10,
+            ).strip()
+            running = stack.report["runtime_image_ids"][service]
+            require(built == running, "C3_CONTRACT_BACKEND_IMAGE_MISMATCH")
+            services[role] = {
+                "endpoint": f"http://127.0.0.1:19081/{prefix}",
+                "source_revision": revision,
+                "built_image_identity": built,
+                "image_identity": running,
+                "image_identity_type": "local_docker_image_id",
+                "evidence_source": "ci-single-checkout-docker-compose-build",
+            }
+        (stack.work / "contracts" / "provenance.json").write_text(
+            json.dumps(
+                {
+                    "provenance_version": 1,
+                    "evidence_type": "ci-compose-build",
+                    "checked_out_revision": revision,
+                    "ci_run_id": run_id,
+                    "services": services,
+                }
+            )
+        )
+        arguments = [
+            "-e",
+            "GITHUB_ACTIONS=true",
+            "-e",
+            f"GITHUB_RUN_ID={run_id}",
+        ]
+    command = []
+    if verified:
+        command = [
+            "python",
+            "-m",
+            "scripts.export_prefixed_compose_contracts",
+            "--output-dir",
+            "/app/contracts-out/bundle",
+            "--bridge-port",
+            "19081",
+            "--provenance-file",
+            "/app/contracts-out/provenance.json",
+            "--require-verified-provenance",
+        ]
+    stack.command(
+        "C3_CONTRACT_EXPORT",
+        "run",
+        "--build",
+        "--rm",
+        "--no-deps",
+        *arguments,
+        "contract-export",
+        *command,
+        seconds=600,
+    )
+    return verify_bundle(stack.work / "contracts/bundle", require_verified_provenance=verified)
+
+
+def exercise(
+    stack: Stack, port: int, tracking_port: int, *, verified_contracts: bool = False
+) -> None:
     origin = f"http://127.0.0.1:{port}"
     tracking = f"http://127.0.0.1:{tracking_port}"
     stack.report["active_scenario"] = 5
@@ -1358,14 +1434,12 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     stack.report["dataset_builder_raw_snapshots_read_only"] = True
     stack.report["backend_ready"] = True
     stack.report["active_scenario"] = 6
-    stack.command(
-        "C3_CONTRACT_EXPORT", "run", "--build", "--rm", "--no-deps", "contract-export", seconds=600
-    )
-    bundle = verify_bundle(stack.work / "contracts/bundle")
+    bundle = export_runtime_contracts(stack, verified=verified_contracts)
     require(bundle["deployment_profile"] == "compose-frontend-dev", "C3_CONTRACT_PROFILE")
     stack.report["contracts"] = {
         "profile": bundle["deployment_profile"],
         "provenance": bundle["provenance_status"],
+        "source_revision": bundle["source_revision"],
         "sha256": {key: safe(value["sha256"], SHA) for key, value in bundle["contracts"].items()},
     }
     stack.report["active_scenario"] = 7
@@ -1411,6 +1485,10 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
         management_contract = read_capped(
             stack.work / "contracts/bundle/management.openapi.json", 2_000_000
         )
+        stack.report["contracts"]["ingestion_enabled"] = (
+            WEB + "/ingestion/jobs" in management_contract["paths"]
+        )
+        require(stack.report["contracts"]["ingestion_enabled"], "C3_INGESTION_CONTRACT_MISSING")
         catalog_enabled = stack.report["empty_catalog"]
         require(
             (catalog_path in management_contract["paths"]) == catalog_enabled,
@@ -1707,6 +1785,11 @@ def main() -> int:
         action="store_true",
         help="Capture bounded training ownership evidence for the disposable C3 job",
     )
+    parser.add_argument(
+        "--require-verified-contracts",
+        action="store_true",
+        help="Bind the prefixed runtime export to inspected images in GitHub Actions",
+    )
     args = parser.parse_args()
     report_path = args.report.resolve()
     if report_path.is_relative_to(ROOT):
@@ -1769,7 +1852,12 @@ def main() -> int:
                 environment(stack)
                 report["preflight_verified"] = True
                 phase = "runtime"
-                exercise(stack, args.port, args.mlflow_port)
+                exercise(
+                    stack,
+                    args.port,
+                    args.mlflow_port,
+                    verified_contracts=args.require_verified_contracts,
+                )
                 report["status"] = "PASS"
         except (Exception, KeyboardInterrupt) as error:
             record_failure(report, phase, error)

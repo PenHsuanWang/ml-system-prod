@@ -1,0 +1,48 @@
+name: Qualification evidence
+description: Verify an enrolled checkout and retain a bounded, attempt-specific receipt
+inputs:
+  phase:
+    description: begin or finish
+    required: true
+  candidate:
+    description: Enrolled 40-character commit
+    required: true
+  gate:
+    description: Stable job and matrix identifier
+    required: true
+  job-status:
+    description: Outcome observed before recording the receipt
+    default: success
+  reports:
+    description: Optional raw report bindings in name=path format, one per line
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Record exact candidate evidence
+      shell: bash
+      env:
+        MQR_PHASE: ${{ inputs.phase }}
+        MQR_GATE: ${{ inputs.gate }}
+        MQR_CANDIDATE: ${{ inputs.candidate }}
+        MQR_RUNNER: ${{ runner.environment }}
+        MQR_JOB_STATUS: ${{ inputs.job-status }}
+        MQR_REPORTS: ${{ inputs.reports }}
+      run: |
+        set -euo pipefail
+        umask 077
+        args=()
+        while IFS= read -r entry; do
+          [[ -z "$entry" ]] || args+=(--report "$entry")
+        done <<< "$MQR_REPORTS"
+        python3 -m scripts.summarize_qualification "$MQR_PHASE" \
+          --candidate "$MQR_CANDIDATE" --gate "$MQR_GATE" --runner "$MQR_RUNNER" \
+          --state "$RUNNER_TEMP/mqr-$MQR_GATE" --status "$MQR_JOB_STATUS" "${args[@]}"
+    - name: Upload attempt-specific qualification receipt
+      if: always() && inputs.phase == 'finish'
+      uses: actions/upload-artifact@v4
+      with:
+        name: mqr-receipt-${{ github.run_attempt }}-${{ inputs.gate }}
+        path: ${{ runner.temp }}/mqr-${{ inputs.gate }}/receipt/
+        if-no-files-found: warn
+        retention-days: 14

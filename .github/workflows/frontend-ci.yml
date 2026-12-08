@@ -40,6 +40,16 @@ on:
         description: Exact enrolled master SHA for the training comparison
         type: string
 
+  workflow_call:
+    inputs:
+      candidate:
+        description: Exact immutable qualification checkout
+        required: true
+        type: string
+      full:
+        description: Enable the actual C2 and C3 runtime suites
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -49,6 +59,16 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: build-ca
       - name: Create synthetic certificate-only and invalid build inputs
         run: |
           set -euo pipefail
@@ -115,12 +135,29 @@ jobs:
               -ec 'test ! -e /etc/apk/ca.pem; test ! -e /tmp/check-build-ca'
             echo "::notice title=Compose image verified::$service $tag $expected"
           done
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: build-ca
+          job-status: ${{ job.status }}
 
   frontend-foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: frontend
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - uses: actions/setup-node@v4
@@ -562,13 +599,29 @@ jobs:
                   t2.join(timeout=5)
                   components.database.close()
           PY
-
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: frontend
+          job-status: ${{ job.status }}
 
   compose-policy-reload:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: policy
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - name: Install existing acceptance-runner dependencies
@@ -581,18 +634,35 @@ jobs:
             echo "::error title=Compose policy reload::${failure:-UNCLASSIFIED}"
             exit 1
           fi
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: policy
+          job-status: ${{ job.status }}
 
   shared-runtime-browser:
-    if: github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime
+    if: inputs.full || (github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime)
     strategy:
       fail-fast: false
       matrix:
-        catalog: [disabled, empty]
+        catalog: ${{ fromJSON(inputs.full && '["disabled","empty","disabled-repeat"]' || '["disabled","empty"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: ${{ format('c3-{0}', matrix.catalog) }}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - uses: actions/setup-node@v4
@@ -609,6 +679,7 @@ jobs:
       - name: Run the real browser lifecycle against an isolated shared runtime
         env:
           CATALOG_MODE: ${{ matrix.catalog }}
+          MQR_FULL: ${{ inputs.full }}
           C3_RECLAIM_DISPOSABLE_BUILD_CACHE: ${{ runner.environment == 'github-hosted' && '1' || '0' }}
         run: |
           set -euo pipefail
@@ -617,6 +688,11 @@ jobs:
           status=0
           args=()
           if [[ "$CATALOG_MODE" == "empty" ]]; then args+=(--empty-catalog); fi
+          if [[ "$MQR_FULL" == true ]]; then
+            python -m scripts.run_ebm_full_browser_e2e --check-config "${args[@]}" \
+              --report "$RUNNER_TEMP/shared-runtime-config.json"
+            args+=(--require-verified-contracts)
+          fi
           python -m scripts.run_ebm_full_browser_e2e --observe-training --mlflow-port 5000 "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
           jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
             "$RUNNER_TEMP/shared-runtime.json"
@@ -659,7 +735,16 @@ jobs:
           name: isolated-shared-runtime-${{ matrix.catalog }}
           path: ${{ runner.temp }}/shared-runtime.json
           if-no-files-found: ignore
-
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: ${{ format('c3-{0}', matrix.catalog) }}
+          job-status: ${{ job.status }}
+          reports: |
+            c3-config.json=${{ runner.temp }}/shared-runtime-config.json
+            c3.json=${{ runner.temp }}/shared-runtime.json
 
   training-runtime-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.qualify_training_runtime
@@ -719,12 +804,22 @@ jobs:
 
 
   public-runtime-lifecycle:
-    if: github.event_name == 'workflow_dispatch' && inputs.qualify_public_api
+    if: inputs.full || (github.event_name == 'workflow_dispatch' && inputs.qualify_public_api)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: c2
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - run: python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
@@ -733,6 +828,10 @@ jobs:
           set -euo pipefail
           status=0
           report="$RUNNER_TEMP/public-runtime.json"
+          if [[ "${{ inputs.full }}" == true ]]; then
+            python -m scripts.run_ebm_public_api_e2e --check-config \
+              --report "$RUNNER_TEMP/public-runtime-config.json"
+          fi
           python -m scripts.run_ebm_public_api_e2e --report "$report" || status=$?
           jq -c '{status, source_revision, failure, tracking, cleanup,
             scenarios: (.scenarios | map_values(.status))}' "$report" |
@@ -744,3 +843,13 @@ jobs:
           name: public-runtime-lifecycle
           path: ${{ runner.temp }}/public-runtime.json
           if-no-files-found: ignore
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: c2
+          job-status: ${{ job.status }}
+          reports: |
+            c2-config.json=${{ runner.temp }}/public-runtime-config.json
+            c2.json=${{ runner.temp }}/public-runtime.json
