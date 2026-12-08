@@ -77,10 +77,15 @@ python -m pip install -e .
 ml-system init --profile hybrid
 ```
 
-A successful wizard reports the file paths, UID/GID, exact Compose command and startup sequence.
+A successful wizard reports the file paths, UID/GID, exact Compose command and next steps.
 It neither starts Compose nor creates application accounts or sources. Existing outputs require
-an overwrite, backup or cancel decision. Treat changing passwords on an initialized volume as a
-separate rotation procedure. Editing the dotenv alone does not change persisted passwords.
+an overwrite, backup or cancel decision. When existing configuration is missing newly required
+PostgreSQL role fields, the wizard preserves valid existing credentials, prepares the missing
+fields offline, omits unconditional full-stack startup commands, and directs the operator to run
+the read-only upgrade preflight (`python -m scripts.verify_local_upgrade --profile hybrid ...`)
+and follow the [existing-volume upgrade procedure](postgresql-identity-cutover.md#existing-local-application-volume).
+Treat changing passwords on an initialized volume as a separate rotation procedure. Editing the
+dotenv alone does not change persisted passwords.
 
 Verify the files are present without reading their contents into a shared log:
 

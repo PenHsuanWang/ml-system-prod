@@ -89,8 +89,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 16269,
-      "sha256": "f5003d4c72aa5b7c456458fb5ca30d2a90bc99b43e47d2447756c63b8b1d0fb2"
+      "bytes": 16436,
+      "sha256": "06b41f957cc3f8b7232bca761c471939d05636d5f14744a18d8284041b83128b"
     },
     {
       "path": "alembic.ini",
@@ -174,13 +174,13 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 32357,
-      "sha256": "c5411a88b5934adf86c4e2aec0264991cf6fd42b74e82acaa63560ce8d50a776"
+      "bytes": 36085,
+      "sha256": "cb6e8bbb16eb9b7b4325996fa04e8e142a3e977d17fb3a704b4293b6f457f1bc"
     },
     {
       "path": "bootstrap/init_config.py",
-      "bytes": 29357,
-      "sha256": "4c06870da829db741240656363ffcf8853178a9c5006589d7d967221dc91b903"
+      "bytes": 32300,
+      "sha256": "ac2060df9f1e3e7d7e1e4c743adb6808895709f85395cefdb6140afb98ee6f49"
     },
     {
       "path": "bootstrap/init_files.py",
@@ -669,8 +669,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 26047,
-      "sha256": "f9b062ce5dbf6542a3e5d82dced75b3d6435ab449ed018bd583a234fdb40393e"
+      "bytes": 26368,
+      "sha256": "a0609a586ac35506419af87aea276d5133bcafd03f253920726457a499eaabe9"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -694,8 +694,8 @@
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 29058,
-      "sha256": "72562fdf6c13c10d1cf051ac31841eaad025b8eeff69214bced2ef3b95af9dc6"
+      "bytes": 29411,
+      "sha256": "5e98666c7b87a6271e0a5c0c7e998ba1cc8e943b3cf691fb5d8694705e8c935f"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -709,8 +709,8 @@
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 29945,
-      "sha256": "3c2ff1ccac467661872246c8caaa1a23efd8f784ca8bcba91e155a4a0e05206e"
+      "bytes": 30398,
+      "sha256": "0e31cd639c71b3051b8f0e56110d49210db8f32c602f86ca4fe3a1abf9121695"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -774,13 +774,13 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
-      "bytes": 10722,
-      "sha256": "121fc5928946d74bfa1482b7222a5f65601640e1147c6c876dd6b84fa6829072"
+      "bytes": 15724,
+      "sha256": "167a25ff26279f239c32f246bf5ddfd0a32818bde8da358f5733ab7a07bd9adc"
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
-      "bytes": 8477,
-      "sha256": "64c47217035fdcb540e5a5f353be483bea761b3cbb55b8ae44c2c4c418a6291e"
+      "bytes": 8707,
+      "sha256": "42d18d30bae9f50ec1b1dcce0a1bc8bb8bd11564c8f8f5fcb03f83d649579c60"
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
@@ -2208,6 +2208,11 @@
       "sha256": "facc11c3129f9cba0d19cd2f64c6b43c72c1cb92fced4489e01dd6f247ddc777"
     },
     {
+      "path": "scripts/qualify_local_upgrade.py",
+      "bytes": 60821,
+      "sha256": "f4f44f519162407ada553a4ba2e2ad88fbda87e1e7c1e199a45efd378707f2c6"
+    },
+    {
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 16670,
       "sha256": "74dfb28f5534a4fc88f4ada0bda279f63ee3995c272d090f09410adc93d52bb8"
@@ -2291,6 +2296,11 @@
       "path": "scripts/verify_k8s_training.py",
       "bytes": 14396,
       "sha256": "0a2babf4e9ff1845c011c9743c6ae819a9515810f8b92ef77cea96b98b18dfa9"
+    },
+    {
+      "path": "scripts/verify_local_upgrade.py",
+      "bytes": 57940,
+      "sha256": "a9f7135856129fc32c98c63d2a83bcbf1ceb4cfe3a40d1d0fd8c53164840ebe9"
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
@@ -4091,6 +4101,16 @@
       "path": "tests/ml/init_setup/test_files.py",
       "bytes": 8013,
       "sha256": "a0f21c1af6118509e0a0fc8fa78195cf818da31820eda109ff77e50697b79220"
+    },
+    {
+      "path": "tests/ml/init_setup/test_upgrade_awareness.py",
+      "bytes": 13340,
+      "sha256": "386e0fe438f941585045ce1adefced3911f1de97cb840dfbf8d62e8218026313"
+    },
+    {
+      "path": "tests/ml/init_setup/test_verify_local_upgrade.py",
+      "bytes": 13076,
+      "sha256": "5ea57aa6cc55d654c26320f903974f86a24e2a8231ff9f12e92a365049690446"
     },
     {
       "path": "tests/ml/integration/test_backend_stack.py",

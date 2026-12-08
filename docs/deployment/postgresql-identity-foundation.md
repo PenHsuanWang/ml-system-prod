@@ -118,6 +118,9 @@ logins, including denied access to the other view, password hashes, writes
 and unrelated ML tables. A login that can assume an owner or superuser role
 fails this review. The v1.0.1 Hybrid bootstrap login is the initial PostgreSQL
 superuser on new volumes. Separate its responsibilities before any runtime
+admission. For existing local Reference or Hybrid Compose volumes, run
+`python -m scripts.verify_local_upgrade` and follow the
+[existing-volume upgrade procedure](postgresql-identity-cutover.md#existing-local-application-volume).
 cutover. Follow the explicit ownership procedure for an existing application volume.
 
 ## Resource boundaries and verification

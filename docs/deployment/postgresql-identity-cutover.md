@@ -51,6 +51,72 @@ workload mounts its reader Secret. The Control Pod has neither Identity DSN.
 
 ## Existing local application volume
 
+PostgreSQL entrypoint initialization scripts (`15-ml-identity.sh`) execute only
+when a data directory is initialized for the first time. Reattaching an existing
+PostgreSQL volume to a recreated container does **not** automatically enroll
+missing roles or adopt legacy object ownership.
+
+### 1. Offline configuration preparation
+
+Re-running `ml-system init --profile compose` or `ml-system init --profile hybrid`
+remains strictly offline: it neither starts/stops Docker containers nor connects
+to PostgreSQL. When an existing `.env.ml` or `.env.ml.hybrid` is missing newly
+required PostgreSQL role password fields (`ML_DB_MIGRATOR_PASSWORD`,
+`ML_DB_RUNTIME_PASSWORD`, `ML_IDENTITY_*_PASSWORD`), setup:
+
+- Preserves valid existing credentials (`ML_DB_PASSWORD`, existing role
+  passwords, `APP_JWT_SECRET`, RabbitMQ/Redis/MLflow/Databricks settings).
+- Rejects empty or malformed existing password entries without rewriting them.
+- Generates only missing configuration fields while leaving persisted
+  PostgreSQL passwords untouched.
+- Emits an upgrade warning and directs the operator to the read-only preflight
+  before starting application services (omitting unconditional Hybrid full-stack
+  startup commands).
+
+### 2. Read-only upgrade preflight
+
+Before recreating containers, running enrollment, or starting application
+consumers, run the read-only local upgrade preflight (`mutation_performed=false`)
+from the updated checkout:
+
+```sh
+# Reference local Compose
+python -m scripts.verify_local_upgrade \
+  --profile compose \
+  --project-name '<existing Reference Compose project name>' \
+  --env-file .env.ml \
+  --compose-file compose.ml.yaml
+
+# Hybrid with local PostgreSQL (add --compose-file compose.ml.catalog.yaml if discovery is enabled)
+python -m scripts.verify_local_upgrade \
+  --profile hybrid \
+  --project-name '<existing ML_HYBRID_PROJECT>' \
+  --env-file .env.ml.hybrid \
+  --compose-file compose.ml.external-mlflow.yaml \
+  --compose-file compose.ml.hybrid.yaml
+```
+
+Preflight verifies the Docker context, Compose project/service identity,
+`/var/lib/postgresql/data` volume identity, dotenv and Hybrid private role JSON
+consistency, SCRAM-SHA-256 TCP authentication for bootstrap and all seven
+required logins (passing passwords privately over stdin, never in argv/logs),
+role safety flags/memberships, migration-object ownership, Alembic revision, and
+scoped runtime privilege boundaries.
+
+| Status | Exit | Meaning & required operator action |
+| --- | ---: | --- |
+| `READY` | `0` | Target, all 7 roles, ownership, Alembic head, and scoped grants verified. Safe to start application services. |
+| `FRESH_INSTALL` | `0` | Neither container nor expected named volume exists. Safe for fresh Compose initialization. |
+| `UPGRADE_REQUIRED` | `10` | Missing/invalid role configuration fields or running `postgres` container lacks updated env/enrollment mounts. Update configuration or recreate only `postgres` (preserving volume), then re-run preflight. |
+| `ENROLLMENT_REQUIRED` | `11` | Verified volume and bootstrap auth passed, but required roles are missing or migration objects remain bootstrap-owned. Follow the explicit enrollment sequence below. |
+| `MIGRATION_REQUIRED` | `12` | All 7 roles exist and authenticate and ownership is adopted, but Alembic head or scoped runtime grants are pending. Run the one-shot `migrate` service. |
+| `CREDENTIAL_MISMATCH` | `4` | Bootstrap or existing role TCP authentication failed, or Hybrid private role JSON disagrees with `.env.ml.hybrid`. **Stop** — preflight never rotates passwords automatically; reconcile credentials via operator-approved procedures before continuing. |
+| `UNSAFE_ROLE_CONFIGURATION` | `3` | Superuser/createrole/createdb/replication/bypassrls/membership violation, unexpected object owner/kind, unknown Alembic revision, or overprivileged runtime role. **Stop and audit**; do not auto-repair or downgrade. |
+| `TARGET_MISMATCH` | `2` | Ambiguous/external target, multiple `postgres` containers, or actual vs. expected data volume mismatch. **Stop** and verify project/volume identity. |
+| `UNVERIFIED` | `20` | Docker/PostgreSQL unavailable, or existing volume has a stopped/absent container (never assumed fresh). Start only the verified `postgres` service and re-run preflight. |
+
+### 3. Maintenance, explicit enrollment, and migration
+
 Take approved backups and record a baseline of ML records and migration history.
 Confirm the Docker context and actual Compose project name from the existing
 deployment. Drain or retire existing Serving generations through the governed
@@ -58,6 +124,13 @@ rollout, then quiesce the application's writers and work consumers and confirm
 they are stopped. Retain the existing PostgreSQL volume and its bootstrap
 password (`ML_DB_PASSWORD`). Prepare and review the new migration, ML runtime
 and Identity credentials before the maintenance window.
+
+> **Enrollment mutation notice:** `deploy/ml-compose-postgres.sh` /
+> `deploy/ml-compose-postgres.sql` is an explicit mutation operation (never run
+> from `init` or read-only preflight). It creates missing roles and issues
+> `ALTER ROLE ... PASSWORD` for existing roles. Distinguish enrolling missing
+> roles from reapplying verified matching credentials or intentionally rotating
+> credentials; never run enrollment to bypass a `CREDENTIAL_MISMATCH`.
 
 From the updated checkout in Bash, define `compose` for the deployed profile.
 Use the existing project name and keep the site's complete env-file, profile
@@ -107,25 +180,21 @@ fresh volume, so recreation alone does not enroll roles for an existing one.
 docker inspect --format "$pg_mount" "$("${compose[@]}" ps -aq postgres)"
 ```
 
-Confirm the recreated container can read the enrollment inputs and connect
-to the existing database over TCP using the retained bootstrap credential.
-These checks print no credential values. Proceed to enrollment only after
-they pass.
+Run `python -m scripts.verify_local_upgrade ...` again to confirm the recreated
+container mounts the exact recorded volume, passes bootstrap authentication, and
+reports `ENROLLMENT_REQUIRED` (stop on `CREDENTIAL_MISMATCH`,
+`UNSAFE_ROLE_CONFIGURATION`, or `TARGET_MISMATCH`). Confirm the recreated
+container can read the enrollment inputs:
 
 ```sh
 "${compose[@]}" exec -T --user postgres postgres sh -ec '
   test -x /docker-entrypoint-initdb.d/15-ml-identity.sh
   test -r /run/ml-db-enrollment/enroll.sql
-  : "${ML_DB_MIGRATOR_PASSWORD:?}" "${ML_DB_RUNTIME_PASSWORD:?}"
-  : "${ML_IDENTITY_MANAGEMENT_PASSWORD:?}" "${ML_IDENTITY_OPERATOR_PASSWORD:?}"
-  : "${ML_IDENTITY_GATEWAY_PASSWORD:?}" "${ML_IDENTITY_SERVING_PASSWORD:?}"
-  : "${ML_IDENTITY_BUILDER_PASSWORD:?}"
-  PGPASSWORD="${POSTGRES_PASSWORD:?}" psql -X -w -v ON_ERROR_STOP=1 \
-    -h 127.0.0.1 -U "${POSTGRES_USER:?}" -d "${POSTGRES_DB:?}" -Atqc "SELECT 1"
 '
 ```
 
-If the probe returns `1`, explicitly run the existing enrollment script.
+After preflight confirms `ENROLLMENT_REQUIRED`, explicitly run the existing
+enrollment script:
 
 ```sh
 "${compose[@]}" exec -T --user postgres -e PGHOST=127.0.0.1 postgres \
@@ -140,20 +209,33 @@ For Reference, build it from the updated checkout with
 `"${compose[@]}" run --build --rm --no-deps migrate`. For Hybrid, verify the
 approved immutable release image, then run `"${compose[@]}" run --rm --no-deps migrate`.
 
-Before admitting runtime traffic, verify the migration head, compare ML
-record counts and identities with the baseline, and check role flags and
-object ownership. Connect as each scoped login to verify its allowed access
-and representative denials. Verify that ML runtime cannot read Identity
-tables, session and actor readers cannot read password hashes, and the
-Operator cannot change sessions or limiter data. Keep the consumers stopped
-on any disagreement or failed check.
+Before admitting runtime traffic, re-run `python -m scripts.verify_local_upgrade ...`
+and confirm it returns `READY` (exit `0`). Compare ML record counts and
+identities with the baseline, and verify preserved Identity accounts and login
+behavior. Keep consumers stopped on any disagreement or failed check.
 
-External PostgreSQL and Kubernetes require separate approval from the site
-DBA. Use the existing release migration Job and apply
+### 4. External PostgreSQL, Kubernetes, and synthetic qualification
+
+External PostgreSQL and Kubernetes are **outside** the scope of
+`scripts/verify_local_upgrade.py` and local enrollment (`deploy/ml-compose-postgres.sh`);
+they require separate DBA approval, the release migration Job, and
 [the grant template](../../deploy/identity-grants.sql) with approved roles
-before runtime admission. Only the Minikube disposable profile runs the local
-enrollment and grant procedure. Use the Kubernetes production tools and
-reviewed Secret inputs for enterprise plans.
+before runtime admission. Only the Minikube disposable profile runs local
+enrollment and grants. Use the Kubernetes production tools and reviewed Secret
+inputs for enterprise plans.
+
+To reproduce the local PostgreSQL 17 fresh-install, legacy existing-volume
+upgrade (`0011_training_liveness` -> `0012_identity`), data/Identity
+preservation, 7-role privilege, and negative-scenario qualification locally
+using isolated disposable Docker volumes:
+
+```sh
+python -m scripts.qualify_local_upgrade --output var/irh-pr04/local-upgrade-report.json
+```
+
+Synthetic local qualification validates the local Compose upgrade contract but
+does not substitute for enterprise DBA review or external PostgreSQL
+qualification.
 
 ## Existing accounts and transition
 
