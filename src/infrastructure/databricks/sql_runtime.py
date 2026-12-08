@@ -31,6 +31,19 @@ class SQLConnection(Protocol):
 
 
 ConnectFactory = Callable[[ConnectionConfig, ExtractionLimits], SQLConnection]
+DEFAULT_SOCKET_TIMEOUT_CAP_SECONDS = 10.0
+MAX_SOCKET_TIMEOUT_CAP_SECONDS = 300.0
+
+
+def _validate_socket_timeout_cap(value: float) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0 < value <= MAX_SOCKET_TIMEOUT_CAP_SECONDS
+    ):
+        raise ValueError("Invalid Databricks socket timeout cap")
+    return float(value)
 
 
 def sql_kind(value: object) -> str | None:
@@ -96,14 +109,18 @@ def connect_authenticated(
     connect: Callable[..., object],
     config_factory: Callable[..., object],
     oauth_provider: Callable[[object], object],
+    socket_timeout_cap: float = DEFAULT_SOCKET_TIMEOUT_CAP_SECONDS,
 ) -> SQLConnection:
+    cap = _validate_socket_timeout_cap(socket_timeout_cap)
     if config.access_token_env is not None:
         token = os.environ.get(config.access_token_env, "")
         if not 1 <= len(token) <= 4096 or any(
             ord(character) < 33 or ord(character) > 126 for character in token
         ):
             raise SourceRejected("Databricks access token is unavailable or invalid")
-        return _connect_sql(config, limits, connect=connect, access_token=token)
+        return _connect_sql(
+            config, limits, connect=connect, socket_timeout_cap=cap, access_token=token
+        )
     secret = read_secret(config)
     oauth_config = config_factory(
         host="https://" + config.server_hostname,
@@ -115,7 +132,13 @@ def connect_authenticated(
     def credentials_provider() -> object:
         return oauth_provider(oauth_config)
 
-    return _connect_sql(config, limits, connect=connect, credentials_provider=credentials_provider)
+    return _connect_sql(
+        config,
+        limits,
+        connect=connect,
+        socket_timeout_cap=cap,
+        credentials_provider=credentials_provider,
+    )
 
 
 def _connect_sql(
@@ -123,8 +146,10 @@ def _connect_sql(
     limits: ExtractionLimits,
     *,
     connect: Callable[..., object],
+    socket_timeout_cap: float = DEFAULT_SOCKET_TIMEOUT_CAP_SECONDS,
     **authentication: object,
 ) -> SQLConnection:
+    cap = _validate_socket_timeout_cap(socket_timeout_cap)
     return cast(
         SQLConnection,
         connect(
@@ -135,7 +160,7 @@ def _connect_sql(
             use_cloud_fetch=False,
             enable_telemetry=False,
             force_enable_telemetry=False,
-            _socket_timeout=min(10.0, limits.timeout_seconds),
+            _socket_timeout=min(cap, limits.timeout_seconds),
             _retry_stop_after_attempts_count=1,
             session_configuration={
                 "TIMEZONE": "UTC",
@@ -145,7 +170,12 @@ def _connect_sql(
     )
 
 
-def connect_sql(config: ConnectionConfig, limits: ExtractionLimits) -> SQLConnection:
+def connect_sql(
+    config: ConnectionConfig,
+    limits: ExtractionLimits,
+    *,
+    socket_timeout_cap: float = DEFAULT_SOCKET_TIMEOUT_CAP_SECONDS,
+) -> SQLConnection:
     # Deliberately lazy: Management startup and File-only workers need no SDK.
     from databricks import sql
     from databricks.sdk.core import Config, oauth_service_principal
@@ -156,6 +186,7 @@ def connect_sql(config: ConnectionConfig, limits: ExtractionLimits) -> SQLConnec
         connect=sql.connect,
         config_factory=Config,
         oauth_provider=lambda config: oauth_service_principal(cast(Config, config)),
+        socket_timeout_cap=socket_timeout_cap,
     )
 
 
@@ -183,7 +214,11 @@ def error_kind(error: Exception) -> bytes:
         return b"AUTH"
     if name in {"ProgrammingError", "NotSupportedError", "ServerOperationError"}:
         return b"SOURCE"
-    if isinstance(error, TimeoutError):
+    if (
+        isinstance(error, TimeoutError)
+        or name == "MaxRetryDurationError"
+        or isinstance(error.__cause__, TimeoutError)
+    ):
         return b"TIMEOUT"
     return b"TRANSIENT"
 
