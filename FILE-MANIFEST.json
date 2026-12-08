@@ -2249,8 +2249,8 @@
     },
     {
       "path": "scripts/qualify_local_upgrade.py",
-      "bytes": 88554,
-      "sha256": "9002734c4b872bf3b317b4dd2423f487e0b8cc3bf67eea53099edc91d80abdd6"
+      "bytes": 87944,
+      "sha256": "f8236e41c5a8da9858e95429eead2815554f82c1491fe931d2962712989eaf29"
     },
     {
       "path": "scripts/qualify_serving_compose.py",

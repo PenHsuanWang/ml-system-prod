@@ -46,6 +46,7 @@ from bootstrap.init_config import (
     LOCAL_PASSWORDS,
     ROLE_SQL_INPUTS,
     ROLES,
+    example_environment,
 )
 from bootstrap.init_files import merge_env
 from scripts import verify_local_upgrade as vlu
@@ -341,6 +342,7 @@ def _prepare_synthetic_hybrid_fixture(
     passwords = {key: secrets.token_hex(18) for key in HYBRID_PASSWORDS}
     jwt_val = secrets.token_hex(32)
     env_vals: dict[str, str] = {
+        **example_environment(ROOT),
         **passwords,
         "ML_HYBRID_PROJECT": project_name,
         "ML_POSTGRES_IMAGE": postgres_image,
@@ -352,6 +354,8 @@ def _prepare_synthetic_hybrid_fixture(
         "ML_RUNTIME_ROOT": str(runtime_root),
         "ML_FRONTEND_CONTRACTS_ROOT": str(contracts_root),
         "ML_FRONTEND_PORT": str(_free_port()),
+        "ML_MANAGEMENT_PORT": str(_free_port()),
+        "ML_PREDICTION_PORT": str(_free_port()),
         "ML_DEPLOYMENT_CONFIG_DIR": str(role_dir),
         "ML_DATABRICKS_CONFIG_DIR": str(dbx_dir),
         "ML_DATABRICKS_POLICY_FILE": "/app/config/databricks/access-policy.json",
@@ -359,26 +363,6 @@ def _prepare_synthetic_hybrid_fixture(
         "ML_OPERATOR_DEFINITIONS_DIR": str(op_defs),
         "ML_UID": str(os.geteuid()),
         "ML_GID": str(os.getegid()),
-        "ML_RUNTIME_PIDS_LIMIT": "64",
-        "ML_API_CONCURRENCY": "16",
-        "ML_GATEWAY_CONCURRENCY": "16",
-        "ML_TRAINING_TIMEOUT_SECONDS": "300",
-        "ML_QUEUE_TIMEOUT_SECONDS": "600",
-        "ML_CANCEL_GRACE_SECONDS": "5",
-        "ML_HEARTBEAT_SECONDS": "2",
-        "ML_STALE_AFTER_SECONDS": "15",
-        "ML_IDEMPOTENCY_RETENTION_SECONDS": "86400",
-        "ML_MAX_PENDING_JOBS_PER_TENANT": "100",
-        "ML_ACK_TIMEOUT_MS": "1800000",
-        "ML_PREDICTION_TIMEOUT_SECONDS": "5",
-        "ML_EBM_QUALITY_POLICY_JSON": json.dumps(
-            {
-                "policy_version": "ebm-site-v1",
-                "max_anchor_loss": 0.5,
-                "minimum_lot_correlation": 0.5,
-                "minimum_lots": 2,
-            }
-        ),
     }
 
     def pg_dsn(user: str, pw_key: str) -> str:
