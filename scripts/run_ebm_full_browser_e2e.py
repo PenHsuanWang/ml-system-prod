@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 
@@ -44,6 +45,7 @@ from scripts.fixtures.ebm_public_api import (
     wait_ready,
 )
 from scripts.prepare_backend_acceptance import StartupError, service_states
+from scripts.qualify_ebm_training_runtime import Observation
 from scripts.run_ebm_public_api_e2e import (
     ROOT,
     Stack,
@@ -52,6 +54,7 @@ from scripts.run_ebm_public_api_e2e import (
     interrupted,
 )
 from scripts.run_frontend_compose_e2e import ALLOWED_PLAYWRIGHT_HOST_ENV, _collect_playwright_tests
+from src.domain.training.models import JobState
 
 BASELINE = "0eac5339f5c4d5a511b5875e00b1f0a415c86d95"
 PROFILE = "full-lifecycle-mvp"
@@ -79,11 +82,13 @@ BROWSER_SCENARIOS = {
     "build-inputs": 22,
     "build": 23,
     "build-complete": 24,
+    "build-diagnostic": 24,
     "dataset": 25,
     "dataset-handoff": 27,
     "recipe-1": 28,
     "training-1": 29,
     "trained-1": 30,
+    "training-diagnostic-1": 30,
     "training-record-1": 31,
     "verify-model-1": 32,
     "binding-handoff-1": 33,
@@ -109,6 +114,7 @@ BROWSER_SCENARIOS = {
             "recipe",
             "training",
             "trained",
+            "training-diagnostic",
             "training-record",
             "binding-handoff",
             "binding-lineage",
@@ -173,7 +179,9 @@ BROWSER_FIELDS = set(
     generation
     endpoint_id resources_released route_revision contract_digest readiness request_id
     input_schema_version
-    instances explicit_requests
+    instances explicit_requests assertion expected_state observed_state displayed_state
+    build_status_http_status build_result_http_status dataset_metadata_http_status
+    dataset_lineage_http_status build_error_code
 """.split()
 )
 
@@ -269,16 +277,24 @@ def validate_model(
     }
 
 
-def configure(stack: Stack, port: int, tracking_port: int) -> None:
+def configure(stack: Stack, port: int, tracking_port: int, *, empty_catalog: bool = False) -> None:
     contracts = stack.work / "contracts"
     contracts.mkdir()
     stack.env.update(
-        ML_FRONTEND_VAR_DIR=str(stack.runtime),
+        ML_RUNTIME_ROOT=str(stack.runtime),
         ML_FRONTEND_CONTRACTS_ROOT=str(contracts),
         ML_FRONTEND_PORT=str(port),
         ML_UID=str(os.getuid()),
         ML_GID=str(os.getgid()),
     )
+    if empty_catalog:
+        catalog = stack.work / "catalog"
+        catalog.mkdir(mode=0o700)
+        (catalog / "connections.json").write_text("{}")
+        (catalog / "policy.json").write_text('{"contract":"databricks-discovery-v1","grants":[]}')
+        stack.env["ML_CATALOG_CONFIG_DIR"] = str(catalog)
+        stack.compose.extend(["-f", str(ROOT / "compose.ml.catalog.yaml")])
+    stack.report["empty_catalog"] = empty_catalog
     stack.compose += [
         "-f",
         str(ROOT / "compose.ml.frontend.yaml"),
@@ -544,7 +560,7 @@ def verify_model_for_browser(
     attempt = one({"items": public(producer, "GET", job_path + "/attempts")}, attempt_id=attempt_id)
     match(attempt, {"state": "SUCCEEDED"}, "OPERATOR_ATTEMPT_READBACK")
     binding = public(reviewer, "GET", path)
-    lineage = public(reviewer, "GET", path + "/lineage")
+    lineage = public(producer, "GET", path + "/lineage")
     manifest = safe(binding["manifest_digest"], SHA)
     match(
         lineage,
@@ -961,6 +977,59 @@ def collect_browser_evidence(stack: Stack, evidence: Path, raw: Path) -> None:
                 stack.report.setdefault("diagnostic_errors", []).append(key + "_unavailable")
 
 
+def diagnose_failed_dataset_build(report: dict[str, Any], producer: httpx.Client) -> None:
+    """Read the admitted job after a failed browser checkpoint without mutating it."""
+    browser = report.get("browser", {})
+    if browser.get("stage") not in {"build-complete", "build-diagnostic", "dataset"}:
+        return
+    admitted = browser.get("evidence", {}).get("build", {})
+    try:
+        job_id = safe(admitted["job_id"])
+        response = producer.get(f"{WEB}/datasets/build-jobs/{job_id}", timeout=5.0)
+        details: dict[str, Any] = {"job_id": job_id, "http_status": response.status_code}
+        if response.status_code == 200:
+            body = response.json()
+            match(body, {"job_id": job_id}, "FAILED_BUILD_WRONG_JOB")
+            require(
+                body["state"] in {"QUEUED", "RUNNING", "SUCCEEDED", "FAILED"}
+                and type(body["attempt_count"]) is int
+                and 0 <= body["attempt_count"] <= 3,
+                "FAILED_BUILD_INVALID_STATE",
+            )
+            code = body["error_code"]
+            details.update(
+                state=body["state"],
+                attempt_count=body["attempt_count"],
+                error_code=None if code is None else safe(code, re.compile(r"BUILD_[A-Z_]{1,40}")),
+            )
+        report["failed_dataset_build"] = details
+    except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError):
+        report.setdefault("diagnostic_errors", []).append("failed_dataset_build_unavailable")
+
+
+def diagnose_failed_training(report: dict[str, Any], producer: httpx.Client) -> None:
+    browser = report.get("browser", {})
+    stage = browser.get("stage")
+    if stage not in {"trained-1", "trained-2", "training-diagnostic-1", "training-diagnostic-2"}:
+        return
+    admitted = browser.get("evidence", {}).get("training-" + stage[-1], {})
+    try:
+        job_id = safe(admitted["job_id"])
+        response = producer.get(f"{WEB}/training/jobs/{job_id}", timeout=5.0)
+        details: dict[str, Any] = {"job_id": job_id, "http_status": response.status_code}
+        if response.status_code == 200:
+            job = response.json()
+            match(job, {"job_id": job_id}, "FAILED_TRAINING_WRONG_JOB")
+            details["state"] = JobState(job["state"]).value
+            code = job["error_code"]
+            details["error_code"] = (
+                None if code is None else safe(code, re.compile(r"[A-Z][A-Z0-9_]{0,63}"))
+            )
+        report["failed_training"] = details
+    except (httpx.HTTPError, Failure, ValueError, KeyError, TypeError):
+        report.setdefault("diagnostic_errors", []).append("failed_training_unavailable")
+
+
 def run_browser(
     stack: Stack,
     settings: dict[str, Any],
@@ -1002,6 +1071,11 @@ def run_browser(
     dataset = None
     held_out = None
     next_sample = time.monotonic()
+    training_evidence = (
+        Observation(stack, hold=True) if stack.report.get("observe_training") else None
+    )
+    if training_evidence is not None:
+        stack.report["training_runtime"] = training_evidence.report
     try:
         while process.poll() is None:
             require(time.monotonic() < deadline, "C3_BROWSER_DEADLINE")
@@ -1023,6 +1097,10 @@ def run_browser(
                     job_id = verify_held_job(
                         roles["producer"], read_capped(resume_request, 4096), progress["training-1"]
                     )
+                    if training_evidence is not None:
+                        training_evidence.job = str(UUID(job_id))
+                        training_evidence.report["job_id"] = job_id
+                        training_evidence.snapshot(force=True)
                     restore_supervisor(stack)
                     hold_deadline = None
                     restored = True
@@ -1074,6 +1152,8 @@ def run_browser(
                     )
                     completed.add(n)
                     stack.report.pop("active_scenario", None)
+            if training_evidence is not None:
+                training_evidence.snapshot()
             if time.monotonic() >= next_sample:
                 sample_resources(stack)
                 next_sample = time.monotonic() + 20
@@ -1091,6 +1171,22 @@ def run_browser(
             stack.report.setdefault("diagnostic_errors", []).append(failure_code(error))
         collect_browser_evidence(stack, evidence, raw)
         stack.report["browser_exit_code"] = process.returncode
+        if process.returncode:
+            diagnose_failed_dataset_build(stack.report, roles["producer"])
+            diagnose_failed_training(stack.report, roles["producer"])
+            if training_evidence is not None and training_evidence.job is not None:
+                try:
+                    training_evidence.model()
+                    training_evidence.diagnostics()
+                except (
+                    Failure,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    KeyboardInterrupt,
+                ) as error:
+                    stack.report.setdefault("diagnostic_errors", []).append(failure_code(error))
     require(process.returncode == 0, "C3_BROWSER_FAILED")
     stack.report["active_scenario"] = 68
     require(
@@ -1159,6 +1255,16 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
     tracking = f"http://127.0.0.1:{tracking_port}"
     stack.report["active_scenario"] = 5
     stack.startup()
+    stack.command(
+        "C3_RAW_SNAPSHOT_MOUNT_READ_ONLY",
+        "exec",
+        "-T",
+        "dataset-build-worker",
+        "python",
+        "-c",
+        "import os; assert os.statvfs('/app/var/raw-snapshots').f_flag & os.ST_RDONLY",
+    )
+    stack.report["dataset_builder_raw_snapshots_read_only"] = True
     stack.report["backend_ready"] = True
     stack.report["active_scenario"] = 6
     stack.command(
@@ -1209,6 +1315,18 @@ def exercise(stack: Stack, port: int, tracking_port: int) -> None:
                 and "text/html" not in missing.headers.get("content-type", ""),
                 "API_PATH_BECAME_SPA_HTML",
             )
+        catalog_path = WEB + "/catalog/connections"
+        management_contract = read_capped(
+            stack.work / "contracts/bundle/management.openapi.json", 2_000_000
+        )
+        catalog_enabled = stack.report["empty_catalog"]
+        require(
+            (catalog_path in management_contract["paths"]) == catalog_enabled,
+            "C3_CATALOG_CONTRACT_PROFILE",
+        )
+        catalog_http = local.get("/mgmt" + catalog_path).status_code
+        require(catalog_http == (401 if catalog_enabled else 404), "C3_CATALOG_ROUTE_PROFILE")
+        stack.report["catalog_route_http_without_auth"] = catalog_http
         stack.report["same_origin_routing"] = "PASS"
         stack.report["active_scenario"] = 11
         manager = client(clients, origin + "/mgmt")
@@ -1477,9 +1595,19 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--mlflow-port", type=int, default=18012)
     parser.add_argument(
+        "--empty-catalog",
+        action="store_true",
+        help="Include the Reference Catalog overlay with zero connections and grants",
+    )
+    parser.add_argument(
         "--check-config",
         action="store_true",
         help="Validate effective configuration and exit without starting services",
+    )
+    parser.add_argument(
+        "--observe-training",
+        action="store_true",
+        help="Capture bounded training ownership evidence for the disposable C3 job",
     )
     args = parser.parse_args()
     report_path = args.report.resolve()
@@ -1497,6 +1625,7 @@ def main() -> int:
         "fixture_version": "ebm-canonical-ten-lot-v1",
         "profile": PROFILE,
         "environment": "disposable-compose-dev",
+        "observe_training": args.observe_training,
         "project": project,
         "started_at": datetime.now(UTC).isoformat(),
         "status": "NOT_RUN",
@@ -1534,7 +1663,9 @@ def main() -> int:
             report["owned_project"] = True
             stack = Stack(work, project, [18010, 18011, args.mlflow_port], report)
             report["active_scenario"] = 4
-            configure(stack, args.port, args.mlflow_port)
+            if args.observe_training:
+                stack.env["ML_LOG_LEVEL"] = "DEBUG"
+            configure(stack, args.port, args.mlflow_port, empty_catalog=args.empty_catalog)
             if not args.check_config:
                 report["active_scenario"] = 2
                 environment(stack)

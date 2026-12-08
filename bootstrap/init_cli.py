@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from bootstrap.init_config import (
+    CATALOG_CONFIG_FILES,
     DATABRICKS_ENV_KEYS,
     DISCOVERY_SECRET_PATH,
     HYBRID_KEYS,
@@ -26,9 +27,11 @@ from bootstrap.init_config import (
     OAUTH_CONTAINER_PATH,
     ROLE_SQL_INPUTS,
     ROLES,
+    SOURCE_CONFIG_FILES,
     SetupPlan,
     SetupSpec,
     build_plan,
+    check_config_directory,
     connection_uri,
     credential,
     example_environment,
@@ -130,11 +133,57 @@ def _saved_environment(files: PrivateFiles, path: Path, managed: Set[str]) -> di
     return {}
 
 
-def _saved_json(files: PrivateFiles, path: Path, alternate: str | None = None) -> dict[str, Any]:
-    content = files.read(path)
-    if content is None and alternate:
-        content = read_regular(absolute_path(alternate), private=True)
+def _config_directory(
+    saved: dict[str, str], key: str, legacy_keys: tuple[str, ...], names: frozenset[str]
+) -> Path | None:
+    value = saved.get(key)
+    if not value:
+        return None
+    if any(saved.get(legacy) for legacy in legacy_keys):
+        raise SetupError("Resolve conflicting legacy file paths and the configuration directory.")
+    path = absolute_path(value)
+    if not path.is_dir():
+        raise SetupError("Create or restore the approved configuration directory first.")
+    check_config_directory(path, names)
+    return path
+
+
+def _saved_json(
+    files: PrivateFiles, fallback: Path, approved: Path | None = None, *, output: Path | None = None
+) -> dict[str, Any]:
+    if approved is not None:
+        try:
+            content = (
+                files.read(approved) if approved == output else read_regular(approved, private=True)
+            )
+            if content is None:
+                raise FileNotFoundError
+            return load_object(content)
+        except FileNotFoundError:
+            raise SetupError(
+                "A configured JSON file is missing. Restore it before migration."
+            ) from None
+    content = files.read(fallback)
     return load_object(content) if content is not None else {}
+
+
+def _approved_json(directory: Path | None, name: str, legacy: str | None) -> Path | None:
+    if directory is not None:
+        return directory / name
+    return absolute_path(legacy) if legacy and legacy != "/dev/null" else None
+
+
+def _saved_oauth(files: PrivateFiles, root: Path, configured: str | None) -> bytes | None:
+    if configured and configured != "/dev/null":
+        path = absolute_path(configured)
+        if path != root / "secrets/oauth-secret":
+            return read_regular(path, private=True)
+        content = files.read(path)
+        if content is None:
+            raise SetupError("Restore the configured OAuth secret before migration.")
+        return content
+    current = files.read(root / "secrets/oauth-secret")
+    return current if current is not None else files.read(root / "oauth-secret")
 
 
 def _sources(prompt: Prompt, alias: str, previous: dict[str, Any]) -> dict[str, Any]:
@@ -206,10 +255,24 @@ def _sources(prompt: Prompt, alias: str, previous: dict[str, Any]) -> dict[str, 
 def _databricks(
     spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[str, str]
 ) -> None:
+    root = spec.private / "databricks"
+    directory = _config_directory(
+        saved,
+        "ML_DATABRICKS_CONFIG_DIR",
+        (
+            "ML_DATABRICKS_CONNECTIONS_CONFIG",
+            "ML_DATABRICKS_SOURCES_CONFIG",
+            "ML_DATABRICKS_POLICY_CONFIG",
+        ),
+        SOURCE_CONFIG_FILES,
+    )
     previous = _saved_json(
         files,
-        spec.private / "databricks/connections.json",
-        saved.get("ML_DATABRICKS_CONNECTIONS_CONFIG"),
+        root / "connections.json",
+        _approved_json(
+            directory, "connections.json", saved.get("ML_DATABRICKS_CONNECTIONS_CONFIG")
+        ),
+        output=root / "config/connections.json",
     )
     if len(previous) > 1:
         raise SetupError(
@@ -269,11 +332,7 @@ def _databricks(
             ),
         )
         connection["client_secret_file"] = OAUTH_CONTAINER_PATH
-        secret_path = spec.private / "databricks/oauth-secret"
-        secret = files.read(secret_path)
-        alternate = saved.get("ML_DATABRICKS_CLIENT_SECRET_FILE")
-        if secret is None and alternate and alternate != "/dev/null":
-            secret = read_regular(absolute_path(alternate), private=True)
+        secret = _saved_oauth(files, root, saved.get("ML_DATABRICKS_CLIENT_SECRET_FILE"))
         spec.oauth_secret = prompt.ask(
             "OAuth client secret",
             secret.decode().rstrip("\r\n") if secret else None,
@@ -282,20 +341,40 @@ def _databricks(
         )
     spec.connections = {alias: connection}
     prior_sources = _saved_json(
-        files, spec.private / "databricks/sources.json", saved.get("ML_DATABRICKS_SOURCES_CONFIG")
+        files,
+        root / "sources.json",
+        _approved_json(directory, "sources.json", saved.get("ML_DATABRICKS_SOURCES_CONFIG")),
+        output=root / "config/sources.json",
     )
     spec.templates = _sources(prompt, alias, prior_sources)
-    spec.source_policy = _saved_json(
-        files,
-        spec.private / "databricks/access-policy.json",
-        saved.get("ML_DATABRICKS_POLICY_CONFIG"),
-    ) or {"contract": "databricks-access-v1", "grants": []}
+    spec.source_policy_enabled = not previous or bool(saved.get("ML_DATABRICKS_POLICY_FILE"))
+    policy = _approved_json(
+        directory, "access-policy.json", saved.get("ML_DATABRICKS_POLICY_CONFIG")
+    )
+    legacy_policy = saved.get("ML_DATABRICKS_POLICY_CONFIG")
+    if policy is not None and (
+        spec.source_policy_enabled
+        or policy.exists()
+        or legacy_policy not in {None, "", "/dev/null"}
+    ):
+        spec.source_policy = _saved_json(
+            files, root / "access-policy.json", policy, output=root / "config/access-policy.json"
+        )
+    elif spec.source_policy_enabled:
+        previous_policy = files.read(root / "access-policy.json")
+        if previous and (
+            previous_policy is None or saved.get("ML_DATABRICKS_POLICY_CONFIG") == "/dev/null"
+        ):
+            raise SetupError("Restore the enabled Databricks access policy before migration.")
+        if previous_policy is not None:
+            spec.source_policy = load_object(previous_policy)
     if spec.profile == "hybrid":
         approved = prompt.ask(
             "Approved extraction access policy JSON (blank keeps current)", allow_empty=True
         )
         if approved:
             spec.source_policy = load_object(read_regular(absolute_path(approved)))
+            spec.source_policy_enabled = True
     if spec.profile == "compose":
         spec.environment["ML_INGESTION_INPUT_DIR"] = str(
             absolute_path(
@@ -310,9 +389,17 @@ def _databricks(
 
 def _discovery(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[str, str]) -> None:
     if not prompt.yes(
-        "Enable governed Catalog discovery?", default=bool(saved.get("ML_CATALOG_POLICY_CONFIG"))
+        "Enable governed Catalog discovery?",
+        default=bool(saved.get("ML_CATALOG_CONFIG_DIR") or saved.get("ML_CATALOG_POLICY_CONFIG")),
     ):
         return
+    root = spec.private / "discovery"
+    directory = _config_directory(
+        saved,
+        "ML_CATALOG_CONFIG_DIR",
+        ("ML_CATALOG_CONNECTIONS_CONFIG", "ML_CATALOG_POLICY_CONFIG"),
+        CATALOG_CONFIG_FILES,
+    )
     for field, filename, key, label in (
         (
             "discovery_connections",
@@ -327,8 +414,12 @@ def _discovery(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict
             "Approved discovery policy JSON",
         ),
     ):
-        target = spec.private / "discovery" / filename
-        previous = _saved_json(files, target, saved.get(key))
+        previous = _saved_json(
+            files,
+            root / filename,
+            _approved_json(directory, filename, saved.get(key)),
+            output=root / "config" / filename,
+        )
         selected = prompt.ask(
             label,
             allow_empty=bool(previous),
@@ -350,11 +441,7 @@ def _discovery(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict
         raise SetupError(
             "The discovery connection must reference /run/secrets/discovery_client_secret."
         )
-    previous_secret = files.read(spec.private / "discovery/oauth-secret")
-    if previous_secret is None and saved.get("ML_DISCOVERY_CLIENT_SECRET_FILE"):
-        previous_secret = read_regular(
-            absolute_path(saved["ML_DISCOVERY_CLIENT_SECRET_FILE"]), private=True
-        )
+    previous_secret = _saved_oauth(files, root, saved.get("ML_DISCOVERY_CLIENT_SECRET_FILE"))
     spec.discovery_secret = prompt.ask(
         "Discovery OAuth secret",
         previous_secret.decode() if previous_secret else None,
@@ -473,7 +560,7 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
     previous_values: dict[str, str] = {}
     for role in ROLES:
         alternate = (
-            str(absolute_path(saved["ML_DEPLOYMENT_CONFIG_DIR"]) / (role + ".json"))
+            absolute_path(saved["ML_DEPLOYMENT_CONFIG_DIR"]) / (role + ".json")
             if saved.get("ML_DEPLOYMENT_CONFIG_DIR")
             else None
         )
@@ -580,7 +667,14 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
     )
     if profile == "hybrid":
         external_keys |= HYBRID_KEYS
+    runtime_keys = (
+        "ML_RUNTIME_ROOT",
+        "ML_FRONTEND_VAR_DIR",
+        "ML_ACCEPTANCE_VAR_DIR",
+        "C2_RUNTIME_DIR",
+    )
     local_keys = {
+        *runtime_keys,
         *LOCAL_PASSWORDS,
         "APP_JWT_SECRET",
         "ML_UID",
@@ -604,10 +698,15 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
             validate=lambda v: connection_uri(v, {"http", "https"}),
         )
         spec.environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = otlp
-        ingestion = _saved_environment(files, project / ".env.ml.ingestion", INGESTION_ENV_KEYS)
+        ingestion = _saved_environment(
+            files, project / ".env.ml.ingestion", INGESTION_ENV_KEYS | set(runtime_keys)
+        )
         if prompt.yes(
             "Configure Databricks ingestion?",
-            default=bool(ingestion.get("ML_DATABRICKS_CONNECTIONS_CONFIG")),
+            default=bool(
+                ingestion.get("ML_DATABRICKS_CONFIG_DIR")
+                or ingestion.get("ML_DATABRICKS_CONNECTIONS_CONFIG")
+            ),
         ):
             _databricks(spec, files, prompt, ingestion)
         elif prompt.yes(
@@ -622,6 +721,14 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
                     )
                 )
             )
+        # Compose applies the ingestion dotenv last when that overlay is selected.
+        effective = (
+            {**saved, **ingestion} if "ML_INGESTION_INPUT_DIR" in spec.environment else saved
+        )
+        for key in runtime_keys:
+            if effective.get(key):
+                spec.environment["ML_RUNTIME_ROOT"] = effective[key]
+                break
     else:
         validate_production_env(saved)
         defaults = example_environment(project)
@@ -652,7 +759,9 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
             choices[path] = "overwrite"
     if not prompt.yes("Write these files now?"):
         raise Cancelled
-    backups = files.write(plan.outputs, choices, plan.directories)
+    backups = files.write(
+        plan.outputs, choices, plan.directories, backup_directory=private / "backups"
+    )
     print("Private configuration written with mode 0600. Backups:", len(backups))
     if plan.pending_sources:
         print(

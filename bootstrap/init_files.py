@@ -251,6 +251,8 @@ class PrivateFiles:
         outputs: dict[Path, bytes],
         choices: dict[Path, str],
         directories: tuple[Path, ...] = (),
+        *,
+        backup_directory: Path | None = None,
     ) -> list[Path]:
         if set(choices) != set(outputs) or any(
             c not in {"overwrite", "backup"} for c in choices.values()
@@ -296,20 +298,26 @@ class PrivateFiles:
                 original = self.originals[path]
                 if original and choices[path] == "backup":
                     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-                    backup = path.with_name(path.name + ".bak-" + stamp + "-" + uuid.uuid4().hex)
+                    backup = (backup_directory or path.parent) / (
+                        path.name + ".bak-" + stamp + "-" + uuid.uuid4().hex
+                    )
                     self.guard(backup)
+                    if backup.parent not in parent_directories:
+                        parent_directories[backup.parent] = self._directory(backup.parent)
+                    descriptor = parent_directories[backup.parent]
                     # Stage separate bytes so rollback can restore a single-link file.
-                    backup_source = self._stage(parents[path], original.data, path, "backup")
+                    backup_source = self._stage(descriptor, original.data, backup, "backup")
                     try:
                         os.link(
                             backup_source,
                             backup.name,
-                            src_dir_fd=parents[path],
-                            dst_dir_fd=parents[path],
+                            src_dir_fd=descriptor,
+                            dst_dir_fd=descriptor,
                             follow_symlinks=False,
                         )
                     finally:
-                        os.unlink(backup_source, dir_fd=parents[path])
+                        os.unlink(backup_source, dir_fd=descriptor)
+                    os.fsync(descriptor)
                     backups.append(backup)
                 os.replace(
                     staged[path], path.name, src_dir_fd=parents[path], dst_dir_fd=parents[path]

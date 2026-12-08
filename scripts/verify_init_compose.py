@@ -197,12 +197,10 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
         )
     for role in ("management", "ingestion-worker", "operator"):
         mounts = {m["target"]: m for m in services[role]["volumes"]}
-        for name in (
-            "databricks-connections.json",
-            "databricks-sources.json",
-            "databricks-policy.json",
-        ):
-            assert mounts["/app/config/" + name]["read_only"]
+        mount = mounts["/app/config/databricks"]
+        assert mount["type"] == "bind" and mount["read_only"]
+        assert mount["source"] == str(spec.private / "databricks/config")
+        assert not mount.get("bind", {}).get("create_host_path", False)
     management = services["management"]
     assert (management["environment"].get("ML_CATALOG_ENABLED") == "true") == (
         spec.discovery_connections is not None
@@ -239,20 +237,22 @@ def verify_build_model(program, project, env_files, manifests, mode):
     inputs = {}
     if "compose.ml.frontend.yaml" in manifests:
         inputs.update(
-            ML_FRONTEND_VAR_DIR=str(project / "frontend-var"),
+            ML_RUNTIME_ROOT=str(project / "frontend-var"),
             ML_FRONTEND_CONTRACTS_ROOT=str(project / "frontend-contracts"),
         )
     if "compose.ml.catalog.yaml" in manifests:
         inputs.update(
-            ML_CATALOG_CONNECTIONS_CONFIG=str(project / "discovery-connections.json"),
-            ML_CATALOG_POLICY_CONFIG=str(project / "discovery-policy.json"),
+            ML_CATALOG_CONFIG_DIR=str(project / "discovery-config"),
         )
     if "compose.ml.acceptance.yaml" in manifests:
         inputs.update(
             ML_ACCEPTANCE_SQL_PASSWORD="acceptance-test-only",
-            ML_ACCEPTANCE_VAR_DIR=str(project / "acceptance-var"),
+            ML_RUNTIME_ROOT=str(project / "acceptance-var"),
         )
     default = render(program, project, env_files, manifests, inputs=inputs)
+    if "compose.ml.catalog.yaml" in manifests:
+        management = default["services"]["management"]
+        assert management["command"][:2] == ["uvicorn", "bootstrap.ml_api:create_app"]
     hybrid = "compose.ml.hybrid.yaml" in manifests
     defaults = {"postgres": "postgres:17", "redis": "redis:7"}
     defaults["rabbitmq"] = "rabbitmq:4.4" if hybrid else "rabbitmq:4.4-management"

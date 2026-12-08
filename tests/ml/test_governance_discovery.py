@@ -112,8 +112,11 @@ async def test_binding_contract_integrity_and_lineage_permissions(components, ac
     binding, _, _ = evidence(components, actor, intent)
     peer = replace(actor, actor_id="peer", permissions=frozenset({"ml:model:read", "ml:train"}))
     job_reader = replace(peer, permissions=frozenset({"ml:model:read", "ml:jobs:read_all"}))
+    reviewer = replace(peer, permissions=frozenset({"ml:model:read", "ml:model:approve"}))
     base = f"{REGISTRY}/bindings/{binding.binding_id}"
-    async with http(components, owner=actor, peer=peer, job_reader=job_reader) as client:
+    async with http(
+        components, owner=actor, peer=peer, job_reader=job_reader, reviewer=reviewer
+    ) as client:
         legacy = await client.get(f"{base}/contract", headers=auth("owner"))
         assert legacy.status_code == 200 and legacy.json()["status"] == "incomplete"
         assert legacy.json()["contract"] is None
@@ -133,6 +136,8 @@ async def test_binding_contract_integrity_and_lineage_permissions(components, ac
         assert partial["dataset"] is None
         hidden = (await client.get(f"{base}/lineage", headers=auth("peer"))).json()
         assert hidden["training"] is None and hidden["dataset"] is None
+        review_view = await client.get(f"{base}/lineage", headers=auth("reviewer"))
+        assert review_view.status_code == 200 and review_view.json() == hidden
         with components.database.transaction() as connection:
             connection.execute(
                 update(public_contracts)

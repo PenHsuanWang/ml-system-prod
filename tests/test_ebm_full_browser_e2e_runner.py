@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,10 +23,27 @@ def stack(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker Compose CLI unavailable")
-def test_c3_rendered_compose_contract_requires_shared_mounts_and_loopback_only(stack):
-    runner.configure(stack, 18080, 18012)
+@pytest.mark.parametrize("empty_catalog", [False, True])
+def test_c3_rendered_compose_contract_requires_shared_mounts_and_loopback_only(
+    stack, empty_catalog
+):
+    runner.configure(stack, 18080, 18012, empty_catalog=empty_catalog)
     model = json.loads(stack.command("TEST_MODEL", "config", "--format", "json"))
     safe = stack.report["compose"]
+    assert stack.report["empty_catalog"] is empty_catalog
+    catalog = stack.work / "catalog"
+    if empty_catalog:
+        assert json.loads((catalog / "connections.json").read_bytes()) == {}
+        assert json.loads((catalog / "policy.json").read_bytes())["grants"] == []
+        roles = {
+            name
+            for name, service in model["services"].items()
+            for mount in service.get("volumes", [])
+            if mount["source"] == str(catalog) and mount.get("read_only")
+        }
+        assert roles == {"management"}
+    else:
+        assert not catalog.exists()
     assert safe["snapshot_consumer_read_only"]
     assert safe["publications"] == {"frontend": 18080, "mlflow_readback": 18012}
     assert "dataset-build-worker" in safe["services"]
@@ -443,3 +461,103 @@ def test_cleanup_after_stack_initialization_failure_preserves_original_report(
     assert "cleanup_project" not in result
     assert "cleanup_compose_arguments" not in result
     assert "private-owned-path" not in report.read_text()
+
+
+@pytest.mark.parametrize(
+    "state, code", [("FAILED", "BUILD_INPUT_ACCESS_DENIED"), ("SUCCEEDED", None)]
+)
+def test_failed_browser_dataset_build_reads_only_the_admitted_job(state, code):
+    report = {"browser": {"stage": "build-complete", "evidence": {"build": {"job_id": "job-1"}}}}
+
+    def read(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/datasets/build-jobs/job-1"
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "job-1",
+                "state": state,
+                "attempt_count": 1,
+                "error_code": code,
+                "diagnostics": "private fixture detail",
+            },
+        )
+
+    with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(read)) as client:
+        runner.diagnose_failed_dataset_build(report, client)
+    assert report["failed_dataset_build"] == {
+        "job_id": "job-1",
+        "http_status": 200,
+        "state": state,
+        "attempt_count": 1,
+        "error_code": code,
+    }
+
+
+def test_failed_browser_training_reads_only_the_admitted_job():
+    report = {
+        "browser": {
+            "stage": "training-diagnostic-1",
+            "evidence": {"training-1": {"job_id": "job-1"}},
+        }
+    }
+
+    def read(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/training/jobs/job-1"
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "job-1",
+                "state": "SUCCEEDED",
+                "error_code": None,
+                "diagnostics": "private fixture detail",
+            },
+        )
+
+    with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(read)) as client:
+        runner.diagnose_failed_training(report, client)
+    assert report["failed_training"] == {
+        "job_id": "job-1",
+        "http_status": 200,
+        "state": "SUCCEEDED",
+        "error_code": None,
+    }
+
+
+def test_acceptance_overlay_requires_a_canonical_runtime_before_compose_start():
+    from bootstrap.init_config import local_defaults
+
+    if shutil.which("docker") is None:
+        pytest.skip("Docker Compose CLI unavailable")
+    root = runner.ROOT
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("ML_", "COMPOSE_", "C2_", "APP_JWT_"))
+    }
+    env.update(local_defaults({}), ML_ACCEPTANCE_SQL_PASSWORD="test-only")
+    args = [
+        "docker",
+        "compose",
+        "--env-file",
+        "/dev/null",
+        "-f",
+        "compose.ml.yaml",
+        "-f",
+        "compose.ml.acceptance.yaml",
+        "config",
+        "--quiet",
+    ]
+    for inputs in ({}, {"ML_ACCEPTANCE_VAR_DIR": "/tmp/legacy-test-root"}):
+        outcome = subprocess.run(
+            args, cwd=root, env={**env, **inputs}, capture_output=True, text=True, timeout=10
+        )
+        assert outcome.returncode != 0
+        assert "set an isolated acceptance runtime directory" in outcome.stderr
+    subprocess.run(
+        args,
+        cwd=root,
+        env={**env, "ML_RUNTIME_ROOT": "/tmp/isolated-test-root"},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )

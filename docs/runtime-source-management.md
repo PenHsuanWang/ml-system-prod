@@ -7,7 +7,7 @@ No table information is required. Existing templates default to keep.
 Private file replacements retain the existing confirmation and backup flow.
 
 Before startup, a deployment operator approves tenant/table access in the generated
-private databricks/access-policy.json. The default empty policy denies runtime
+private `databricks/config/access-policy.json`. The default empty policy denies runtime
 registration. Further sources within approved scope require no deployment changes.
 
 The following synthetic policy illustrates an approved table scope.
@@ -45,9 +45,11 @@ that table scope. Availability requires separate live qualification.
 A source requires a nonempty actor subset of the grant's actor_ids. Manager
 authority and execution authority are checked independently.
 
-The wizard emits ML_DATABRICKS_POLICY_CONFIG pointing to this private file and
-ML_DATABRICKS_POLICY_FILE=/app/config/databricks-policy.json. Compose mounts it
-read-only into Management and the worker. OAuth secrets and tokens remain worker-only.
+The wizard sets `ML_DATABRICKS_CONFIG_DIR` and
+`ML_DATABRICKS_POLICY_FILE=/app/config/databricks/access-policy.json`. Compose
+mounts the configuration directory read-only into Management and the worker.
+Extraction OAuth secrets and tokens remain worker-only. See [Compose configuration and
+mounts](deployment/compose-configuration-mounts.md) for atomic grant updates and actor lookup.
 Existing deployments without those settings retain legacy template operation.
 Bootstrap permits an omitted ML_DATABRICKS_SOURCES_FILE. Existing Compose profiles
 retain the empty legacy sources.json placeholder for mount compatibility.
@@ -282,16 +284,14 @@ A change to effective grants discards the response. Distribute operator policy
 updates consistently across instances; there is no policy synchronization service.
 
 For the reference Compose stack, append `-f compose.ml.catalog.yaml` after the
-existing ingestion/Databricks overlays. Set `ML_CATALOG_CONNECTIONS_CONFIG` and
-`ML_CATALOG_POLICY_CONFIG` to separate host files. This overlay installs the
+existing ingestion/Databricks overlays. Set `ML_CATALOG_CONFIG_DIR` to a dedicated
+directory containing `connections.json` and `policy.json`. This overlay installs the
 existing ingestion image target's SQL Connector in Management and mounts only
 discovery credentials there. OAuth uses `ML_DISCOVERY_CLIENT_SECRET_FILE`, mounted
 at `/run/secrets/discovery_client_secret`; PAT uses the dedicated token variable.
 The worker retains its existing identity and mounts. Do not use this development
-build overlay on the production profile. For an approved production release,
-use the production image (already includes the Databricks extra) and mount these
-same dedicated files/environment settings into Management alone through a reviewed
-site override. Kubernetes uses the same Management-only Secret/configuration
+build overlay alone on the external release profile. In Hybrid, keep
+`compose.ml.hybrid.yaml` after Catalog so Management retains its prebuilt image. Kubernetes uses the same Management-only Secret/configuration
 boundary; no topology change is required. New live Kubernetes discovery has not
 been qualified by fixture tests.
 

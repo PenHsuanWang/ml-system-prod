@@ -75,6 +75,29 @@ async def test_catalog_http_contract_auth_scope_and_redaction(components, discov
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_catalog_contract_and_capability_agree_with_the_runtime_profile(
+    components, discovery, enabled
+):
+    service, actor, _, _, _ = discovery
+    app = create_app(
+        services=components.services,
+        identity=Identity(actor),
+        catalog_service=service if enabled else None,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        headers = {"Authorization": "Bearer owner"}
+        contract = (await client.get("/openapi.json")).json()
+        path = "/api/v1/catalog/connections"
+        assert (path in contract["paths"]) is enabled
+        capabilities = (await client.get("/api/v1/platform/capabilities", headers=headers)).json()
+        assert any(item["id"] == "catalog" for item in capabilities["items"]) is enabled
+        assert (await client.get(path, headers=headers)).status_code == (200 if enabled else 404)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("permissions", [{"ml:source:manage"}, {"ml:ingest"}])
 async def test_no_implicit_discovery_permission(components, discovery, permissions):
     service, actor, _, provider, _ = discovery

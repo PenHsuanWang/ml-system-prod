@@ -25,9 +25,9 @@ services:
       ML_EXECUTION_ROOT: /app/var/executions
       ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots
     volumes:
-      - ./var/datasets:/app/var/datasets
-      - ./var/executions:/app/var/executions
-      - ./var/raw-snapshots:/app/var/raw-snapshots:ro
+      - "${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}/datasets:/app/var/datasets"
+      - "${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}/executions:/app/var/executions"
+      - "${ML_RUNTIME_ROOT:-${ML_FRONTEND_VAR_DIR:-${ML_ACCEPTANCE_VAR_DIR:-${C2_RUNTIME_DIR:-./var}}}}/raw-snapshots:/app/var/raw-snapshots:ro"
     depends_on:
       migrate: {condition: service_completed_successfully}
     init: true

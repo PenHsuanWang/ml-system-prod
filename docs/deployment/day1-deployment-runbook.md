@@ -67,7 +67,7 @@ TLS ingress／network policy，再驗證實際使用者會經過的路徑。
 | `ML_RUNTIME_ROOT` | 持久、受控的共用 runtime root，容器內 `/app/var` |
 | `ML_DEPLOYMENT_CONFIG_DIR` | 各 role private JSON 的 host directory，位於 runtime root 外 |
 | `ML_OPERATOR_DEFINITIONS_DIR` | 核准 SourceDefinition 的 host directory，operator 唯讀掛載為 `/run/ml/operator-definitions` |
-| `ML_DATABRICKS_CONNECTIONS_CONFIG`／`ML_DATABRICKS_SOURCES_CONFIG` | 核准的 regular JSON files；容器內 `/app/config/databricks-connections.json`、`databricks-sources.json` |
+| `ML_DATABRICKS_CONFIG_DIR` | 核准的 JSON 目錄，唯讀掛載於 `/app/config/databricks`。詳見 [Compose 設定與掛載](compose-configuration-mounts.md) |
 | `ML_DATABRICKS_CLIENT_SECRET_FILE` | Worker 專用 OAuth secret；容器內 `/run/secrets/databricks_client_secret` |
 | `ML_*_CPUS`／`ML_*_MEMORY`、`ML_RUNTIME_PIDS_LIMIT` | 每個 role 經核准的資源上限；範例不是容量／SLO 驗收 |
 | `ML_API_CONCURRENCY`／`ML_GATEWAY_CONCURRENCY` | 經負載驗證的 API／Gateway concurrency |

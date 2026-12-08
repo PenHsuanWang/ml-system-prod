@@ -1,5 +1,7 @@
 # Data Ingress 實作與操作指南
 
+Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](deployment/compose-configuration-mounts.md).
+
 File Batch and Databricks SQL Warehouse acquisition share the same bounded
 batch and snapshot contracts. See the [Databricks runbook](databricks-ingestion-runbook.md)
 for credentials and environment-specific qualification.

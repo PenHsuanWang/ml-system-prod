@@ -4,6 +4,11 @@ on:
     paths:
       - frontend/**
       - compose.ml.frontend.yaml
+      - compose.ml.catalog.yaml
+      - compose.ml.databricks*.yaml
+      - compose.ml.ingestion.yaml
+      - bootstrap/init_*.py
+      - scripts/verify_compose_policy_reload.py
       - compose.ml.hybrid.yaml
       - Dockerfile.ml
       - Dockerfile.minio
@@ -17,6 +22,19 @@ on:
       - bootstrap/ml_gateway.py
       - .github/workflows/frontend-ci.yml
   workflow_dispatch:
+    inputs:
+      qualify_shared_runtime:
+        description: Run the full browser lifecycle against isolated shared runtime storage
+        type: boolean
+        default: false
+
+      qualify_training_runtime:
+        description: Compare EBM training and Supervisor restart on master and the candidate
+        type: boolean
+        default: false
+      training_master_sha:
+        description: Exact enrolled master SHA for the training comparison
+        type: string
 
 permissions:
   contents: read
@@ -308,12 +326,27 @@ jobs:
       - name: Run frontend unit tests
         working-directory: frontend
         env:
+          ML_PYTHON_BIN: python
+          REQUIRE_PYTHON_SCHEMA_VERIFICATION: "1"
           REQUIRE_BROWSER_COMPUTED_STYLE_CHECK: "1"
         run: |
+          set -euo pipefail
           if [ ! -x /usr/bin/google-chrome ] && [ ! -x /usr/bin/chromium ] && [ ! -x /usr/bin/chromium-browser ]; then
             npx playwright install chromium
           fi
-          npm test
+          if ! npm test -- --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/frontend-tests.json" \
+              2>&1 | tee "$RUNNER_TEMP/frontend-tests.log"; then
+            if test -f "$RUNNER_TEMP/frontend-tests.json"; then
+              jq -c '{passed: .numPassedTests, failed: .numFailedTests, skipped: .numPendingTests}' "$RUNNER_TEMP/frontend-tests.json" |
+                while IFS= read -r summary; do echo "::error title=Frontend test counts::$summary"; done
+            fi
+            if grep -Fq "Cannot read properties of undefined (reading 'event')" "$RUNNER_TEMP/frontend-tests.log"; then
+              echo "::error title=Frontend test teardown::REACT_EVENT_AFTER_DOM_RESTORE"
+            fi
+            exit 1
+          fi
+          jq -c '{passed: .numPassedTests, failed: .numFailedTests, skipped: .numPendingTests}' "$RUNNER_TEMP/frontend-tests.json" |
+            while IFS= read -r summary; do echo "::notice title=Frontend test counts::$summary"; done
       - name: Build frontend production assets
         working-directory: frontend
         run: npm run build
@@ -525,3 +558,143 @@ jobs:
                   t2.join(timeout=5)
                   components.database.close()
           PY
+
+
+  compose-policy-reload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - name: Install existing acceptance-runner dependencies
+        run: python -m pip install -e '.[dev]' 'PyYAML>=6,<7'
+      - name: Verify atomic policy reload and credential isolation on running Compose services
+        run: |
+          set -euo pipefail
+          if ! python -m scripts.verify_compose_policy_reload 2>&1 | tee "$RUNNER_TEMP/policy-reload.log"; then
+            failure=$(sed -nE 's/^Policy mount regression failed \(([A-Za-z0-9_]+)\)\.$/\1/p' "$RUNNER_TEMP/policy-reload.log")
+            echo "::error title=Compose policy reload::${failure:-UNCLASSIFIED}"
+            exit 1
+          fi
+
+  shared-runtime-browser:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_shared_runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        catalog: [disabled, empty]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install existing browser and verification dependencies
+        run: |
+          python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
+          npm --prefix frontend ci --no-audit --no-fund
+          cd frontend
+          npx playwright install --with-deps chromium
+      - name: Run the real browser lifecycle against an isolated shared runtime
+        env:
+          CATALOG_MODE: ${{ matrix.catalog }}
+        run: |
+          set -euo pipefail
+          mkdir -p var
+          find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-before"
+          status=0
+          args=()
+          if [[ "$CATALOG_MODE" == "empty" ]]; then args+=(--empty-catalog); fi
+          python -m scripts.run_ebm_full_browser_e2e --observe-training --mlflow-port 5000 "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
+          jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
+            "$RUNNER_TEMP/shared-runtime.json"
+          find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
+          diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
+          if [[ "$status" != 0 ]]; then
+            failure=$(jq -c '{
+              phase: .failure.phase, scenario: .failure.scenario, code: .failure.code,
+              cleanup, empty_catalog, dataset_builder_raw_snapshots_read_only,
+              dataset_build: .scenarios["C3-V24"].status, failed_dataset_build,
+              browser_build: .browser.evidence["build-diagnostic"],
+              training: .scenarios["C3-V30"].status, failed_training, browser_stage: .browser.stage,
+              runtime_training: {
+                first_failure: .training_runtime.first_failure_event,
+                final_sql: .training_runtime.timeline[-1], physical: .training_runtime.execution_files,
+                supervisor: .training_runtime.supervisor, process: .training_runtime.supervisor_process,
+                control: .training_runtime.control, control_process: .training_runtime.control_process
+              },
+              browser_training: (.browser.evidence["training-diagnostic-1"] // .browser.evidence["training-diagnostic-2"])
+            }' "$RUNNER_TEMP/shared-runtime.json")
+            echo "::error title=C3 shared runtime::$failure"
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-shared-runtime-${{ matrix.catalog }}
+          path: ${{ runner.temp }}/shared-runtime.json
+          if-no-files-found: ignore
+
+
+  training-runtime-comparison:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify_training_runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [master, candidate]
+        supervisor: [normal, restarted]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - name: Install existing public API qualification dependencies
+        run: python -m pip install -e '.[dev]' 'mlflow-skinny==3.6.0' 'numpy>=1.26,<3'
+      - name: Observe training with the existing isolated C2 fixture
+        env:
+          BASE_SHA: ${{ inputs.training_master_sha }}
+          SOURCE: ${{ matrix.revision }}
+          SUPERVISOR: ${{ matrix.supervisor }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git merge-base --is-ancestor "$BASE_SHA" origin/master
+          observer="$PWD/scripts/qualify_ebm_training_runtime.py"
+          if [[ "$SOURCE" == master ]]; then
+            git worktree add --detach "$RUNNER_TEMP/training-master" "$BASE_SHA"
+            cd "$RUNNER_TEMP/training-master"
+          fi
+          args=()
+          if [[ "$SUPERVISOR" == restarted ]]; then args+=(--hold-supervisor); fi
+          status=0
+          report="$RUNNER_TEMP/training-runtime.json"
+          PYTHONPATH="$PWD" python "$observer" "${args[@]}" --report "$report" || status=$?
+          if [[ -s "$report" ]]; then
+            evidence=$(jq -c '{
+              status, source_revision, hold_supervisor, failure, cleanup,
+              training_result, binding, compute_runtime,
+              held: .training.held_job_states, first_failure: .training.first_failure_event,
+              first: .training.timeline[0], last: .training.timeline[-1],
+              supervisor: .training.supervisor, control: .training.control,
+              physical: .training.execution_files, process: .training.supervisor_process,
+              control_process: .training.control_process, compute_exit: .training.compute_exit_code
+            }' "$report")
+            echo "::notice title=EBM Training Comparison::$evidence"
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-runtime-${{ matrix.revision }}-${{ matrix.supervisor }}
+          path: ${{ runner.temp }}/training-runtime.json
+          if-no-files-found: ignore

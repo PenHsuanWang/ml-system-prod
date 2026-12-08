@@ -1,7 +1,7 @@
 # Opt-in frontend integration overlay for FE-PR01.
 # Preserves default compose.ml.yaml behavior when omitted.
 # Always use an isolated Compose project name (-p), isolated disposable env file,
-# isolated ML_FRONTEND_VAR_DIR, and isolated writable parent ML_FRONTEND_CONTRACTS_ROOT
+# isolated ML_RUNTIME_ROOT, and isolated writable parent ML_FRONTEND_CONTRACTS_ROOT
 # (contracts are atomically published to the replaceable child directory
 # $ML_FRONTEND_CONTRACTS_ROOT/bundle, never to a bind-mount root).
 #
@@ -16,11 +16,8 @@
 #        docker compose --env-file "$ML_FE_ENV" -f compose.ml.yaml -f compose.ml.frontend.yaml \
 #          -p "$ML_FE_PROJECT" --profile frontend up --build -d frontend
 services:
-  migrate:
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
   management:
     ports: !reset []
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
     command:
       - uvicorn
       - bootstrap.ml_api:create_app
@@ -33,15 +30,9 @@ services:
       - /mgmt
       - --limit-concurrency
       - "64"
-  relay:
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
-  supervisor:
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
   control:
     ports: !reset []
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
   gateway:
-    volumes: !override ["${ML_FRONTEND_VAR_DIR:?set isolated ML_FRONTEND_VAR_DIR}:/app/var"]
     environment:
       ML_GATEWAY_IDENTITY_PREFIX: /mgmt/api/v1/identity
     command:

@@ -60,20 +60,23 @@ def test_databricks_outputs_use_runtime_schema_and_overlay(spec, files, mode):
     spec.environment["ML_INGESTION_INPUT_DIR"] = str(spec.private / "input")
     plan = build_plan(spec, files)
     parsed = parse_connections(
-        json.loads(plan.outputs[spec.private / "databricks/connections.json"])
+        json.loads(plan.outputs[spec.private / "databricks/config/connections.json"])
     )
     assert "warehouse-main" in parsed
-    assert parse_templates(json.loads(plan.outputs[spec.private / "databricks/sources.json"])) == {}
+    assert (
+        parse_templates(json.loads(plan.outputs[spec.private / "databricks/config/sources.json"]))
+        == {}
+    )
     assert plan.pending_sources
     expected = (
         "compose.ml.databricks-token.yaml" if mode == "token" else "compose.ml.databricks.yaml"
     )
     assert plan.compose_files[-1] == expected
     env = env_values(plan.outputs[spec.project / ".env.ml.ingestion"].decode())
-    assert env["ML_DATABRICKS_CONNECTIONS_CONFIG"] == str(
-        spec.private / "databricks/connections.json"
+    assert env["ML_DATABRICKS_CONFIG_DIR"] == str(spec.private / "databricks/config")
+    assert (
+        "token$" not in plan.outputs[spec.private / "databricks/config/connections.json"].decode()
     )
-    assert "token$" not in plan.outputs[spec.private / "databricks/connections.json"].decode()
 
 
 def test_external_roles_load_with_unmodified_production_entrypoint(external, files):
@@ -241,11 +244,16 @@ def test_runtime_policy_is_preserved_in_both_profiles(spec, external, files):
         target.environment["ML_INGESTION_INPUT_DIR"] = str(target.private / "input")
         target.source_policy = policy
         plan = build_plan(target, files)
-        assert json.loads(plan.outputs[target.private / "databricks/access-policy.json"]) == policy
+        assert (
+            json.loads(plan.outputs[target.private / "databricks/config/access-policy.json"])
+            == policy
+        )
         env_path = ".env.ml.ingestion" if target.profile == "compose" else ".env.ml.production"
         environment = env_values(plan.outputs[target.project / env_path].decode())
-        assert environment["ML_DATABRICKS_POLICY_FILE"] == "/app/config/databricks-policy.json"
-        assert environment["ML_DATABRICKS_POLICY_CONFIG"].endswith("/databricks/access-policy.json")
+        assert (
+            environment["ML_DATABRICKS_POLICY_FILE"] == "/app/config/databricks/access-policy.json"
+        )
+        assert environment["ML_DATABRICKS_CONFIG_DIR"].endswith("/databricks/config")
 
 
 @pytest.mark.parametrize(

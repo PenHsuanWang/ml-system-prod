@@ -505,7 +505,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       activeRoot = null;
     }
     if (activeRuntime) {
-      activeRuntime.sessionManager.dispose();
+      activeRuntime.dispose();
       activeRuntime = null;
     }
     if (activeDom) {
@@ -557,7 +557,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await act(async () => {
       activeRoot!.unmount();
     });
-    activeRuntime.sessionManager.dispose();
+    activeRuntime.dispose();
 
     // Part B: Full hierarchy, unsupported column (V07), version_discovery=unavailable (V08),
     // filtered empty page with has_more=true (V09), parent-change late response fencing (V06),

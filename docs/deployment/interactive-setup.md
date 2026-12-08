@@ -61,9 +61,12 @@ Databricks 連線與設定 mount。Wizard 目前管理一個 Warehouse connectio
 .env.ml.production            # external profile
 .local/ml-system/
   databricks/
-    connections.json
-    sources.json
-    oauth-secret              # OAuth only
+    config/{connections.json,sources.json,access-policy.json}
+    secrets/oauth-secret      # OAuth only
+  discovery/                  # optional Hybrid Catalog
+    config/{connections.json,policy.json}
+    secrets/oauth-secret
+  backups/
   roles/                      # external only
     migrate.json
     management.json
@@ -88,7 +91,7 @@ definitions 必須在共享 runtime root 外。初始化建立所需目錄，保
 | Workspace hostname／Warehouse HTTP path | `connections.json` 的 `server_hostname`／`http_path`；hostname 不含 `https://`，使用既有 AWS／Azure／GCP Databricks 網域及 Warehouse path 驗證 |
 | Databricks OAuth client ID／secret | JSON 保存 `client_id` 與容器路徑 `client_secret_file=/run/secrets/databricks_client_secret`；secret 存在 private host file |
 | Databricks Token | JSON 保存 `access_token_env=DATABRICKS_TOKEN`；實際 Token 在 `.env.ml.ingestion` 或 `.env.ml.production`，只傳給 ingestion worker |
-| Host JSON／secret 路徑 | `.env` 中的 `ML_DATABRICKS_CONNECTIONS_CONFIG`／`ML_DATABRICKS_SOURCES_CONFIG`／`ML_DATABRICKS_CLIENT_SECRET_FILE`；Compose 另映射為容器的 `*_FILE` 與 secret mount |
+| Host JSON／secret 路徑 | `.env` 中的 `ML_DATABRICKS_CONFIG_DIR`／`ML_DATABRICKS_CLIENT_SECRET_FILE`；Compose 另映射為容器的 `*_FILE` 與 secret mount |
 | MLflow HTTPS endpoint／CA | `.env.ml.production` 的 `ML_EXTERNAL_MLFLOW_URI`／`ML_MLFLOW_CA_FILE`；URI 不含 credentials／query／fragment，CA 須為可讀 regular PEM file |
 | MLflow writer／reader | 各 role JSON 中允許的 `MLFLOW_TRACKING_*`／`ML_SERVING_MLFLOW_*`；各選完整 Basic pair 或 Token，writer／reader 身份必須不同 |
 | PostgreSQL／RabbitMQ／Redis／Identity URI | 區分 migration owner、ML runtime 和各 SQL Identity 角色。私有 role JSON 使用 `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` 及適用的 `APP_IDENTITY_DATABASE_URL`。Local Control 使用僅供 Serving 子程序的 `ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`。 |
@@ -117,7 +120,7 @@ Databricks sources 可選保留、匯入核准 JSON、逐欄建立基本 templat
 overwrite / backup / cancel    [cancel]
 ```
 
-`backup` 會保留原始 bytes，名稱為 `<filename>.bak-<UTC timestamp>-<unique id>`。
+`backup` 會保留原始 bytes 在 private root 的 `backups/`，名稱為 `<filename>.bak-<UTC timestamp>-<unique id>`。
 所有檔案的選擇完成後，還需回答 `Write these files now? (y/n) [n]`。
 在確認前取消、EOF 或 Ctrl-C 都不寫入設定。
 

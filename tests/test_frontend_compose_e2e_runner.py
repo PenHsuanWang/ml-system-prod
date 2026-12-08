@@ -376,7 +376,7 @@ def test_teardown_preserves_work_dir_on_compose_down_failure_and_deletes_only_on
     raw_fail.write_text('{"raw":"secret-bearing"}\n', encoding="utf-8")
 
     fail_compose_env = {
-        "ML_FRONTEND_VAR_DIR": str(var_dir),
+        "ML_RUNTIME_ROOT": str(var_dir),
         "ML_FRONTEND_CONTRACTS_ROOT": str(contracts_root),
         "ML_FRONTEND_PORT": "18080",
         "ML_UID": "1001",
@@ -410,7 +410,7 @@ def test_teardown_preserves_work_dir_on_compose_down_failure_and_deletes_only_on
         if "docker compose" in line and "--env-file" in line
     )
     tokens = shlex.split(cmd_line)
-    assert f"ML_FRONTEND_VAR_DIR={var_dir}" in tokens
+    assert f"ML_RUNTIME_ROOT={var_dir}" in tokens
     assert f"ML_FRONTEND_CONTRACTS_ROOT={contracts_root}" in tokens
     assert "ML_FRONTEND_PORT=18080" in tokens
     assert "ML_UID=1001" in tokens

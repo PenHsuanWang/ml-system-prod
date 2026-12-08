@@ -27,6 +27,7 @@ from bootstrap.init_files import (
     compose_env_key,
     env_values,
     merge_env,
+    no_links,
     read_regular,
 )
 from bootstrap.ml_config import MLSettings
@@ -80,6 +81,7 @@ HYBRID_KEYS = frozenset(
         "ML_FRONTEND_CONTRACTS_ROOT",
         "ML_DATASET_BUILD_CPUS",
         "ML_DATASET_BUILD_MEMORY",
+        "ML_CATALOG_CONFIG_DIR",
         "ML_CATALOG_CONNECTIONS_CONFIG",
         "ML_CATALOG_POLICY_CONFIG",
         "ML_DISCOVERY_CLIENT_SECRET_FILE",
@@ -89,6 +91,7 @@ DISCOVERY_SECRET_PATH = "/run/secrets/discovery_client_secret"
 OAUTH_CONTAINER_PATH = "/run/secrets/databricks_client_secret"
 DATABRICKS_ENV_KEYS = frozenset(
     {
+        "ML_DATABRICKS_CONFIG_DIR",
         "ML_DATABRICKS_CONNECTIONS_CONFIG",
         "ML_DATABRICKS_SOURCES_CONFIG",
         "ML_DATABRICKS_POLICY_CONFIG",
@@ -97,6 +100,8 @@ DATABRICKS_ENV_KEYS = frozenset(
         "DATABRICKS_TOKEN",
     }
 )
+SOURCE_CONFIG_FILES = frozenset({"connections.json", "sources.json", "access-policy.json"})
+CATALOG_CONFIG_FILES = frozenset({"connections.json", "policy.json"})
 INGESTION_ENV_KEYS = DATABRICKS_ENV_KEYS | {"ML_INGESTION_INPUT_DIR"}
 
 
@@ -190,6 +195,7 @@ class SetupSpec:
     environment: dict[str, str] = field(default_factory=dict, repr=False)
     connections: dict[str, Any] | None = field(default=None, repr=False)
     templates: dict[str, Any] = field(default_factory=dict, repr=False)
+    source_policy_enabled: bool = True
     source_policy: dict[str, Any] = field(
         default_factory=lambda: {"contract": "databricks-access-v1", "grants": []}, repr=False
     )
@@ -438,25 +444,35 @@ def _hybrid_discovery(
     policy = DatabricksDiscoveryPolicy(discovery, lambda: spec.discovery_policy)
     # The existing parser validates every grant before filtering by principal.
     policy.connections(Actor("setup-validation", "setup-validation", frozenset()))
-    for key, filename, content in (
-        (
-            "ML_CATALOG_CONNECTIONS_CONFIG",
-            "connections.json",
-            json_bytes(spec.discovery_connections or {}),
-        ),
-        ("ML_CATALOG_POLICY_CONFIG", "policy.json", json_bytes(spec.discovery_policy)),
-        ("ML_DISCOVERY_CLIENT_SECRET_FILE", "oauth-secret", (spec.discovery_secret or "").encode()),
-    ):
-        path = spec.private / "discovery" / filename
-        outputs[path] = content
-        environment[key] = str(path)
+    directory = spec.private / "discovery/config"
+    check_config_directory(directory, CATALOG_CONFIG_FILES)
+    outputs[directory / "connections.json"] = json_bytes(spec.discovery_connections or {})
+    outputs[directory / "policy.json"] = json_bytes(spec.discovery_policy)
+    secret = spec.private / "discovery/secrets/oauth-secret"
+    outputs[secret] = (spec.discovery_secret or "").encode()
+    environment["ML_CATALOG_CONFIG_DIR"] = str(directory)
+    environment["ML_DISCOVERY_CLIENT_SECRET_FILE"] = str(secret)
+
+
+def check_config_directory(path: Path, names: frozenset[str]) -> None:
+    """Validate a dedicated initializer-owned configuration directory."""
+    no_links(path)
+    if not path.exists():
+        return
+    info = path.stat()
+    if not path.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise SetupError("Use an owned configuration directory with mode 0700.")
+    for entry in path.iterdir():
+        if entry.name not in names:
+            raise SetupError("Keep only the approved JSON files in the configuration directory.")
+        read_regular(entry, private=True)
 
 
 def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
     if spec.profile not in {"compose", "external", "hybrid"}:
         raise SetupError("Unsupported setup profile.")
     hybrid = spec.profile == "hybrid"
-    runtime = absolute_path(spec.environment.get("ML_RUNTIME_ROOT", spec.project / "var"))
+    runtime = absolute_path(spec.project / spec.environment.get("ML_RUNTIME_ROOT", "var"))
     if spec.private.is_relative_to(runtime) or runtime.is_relative_to(spec.private):
         raise SetupError("Private configuration and runtime storage must be separate trees.")
     outputs: dict[Path, bytes] = {}
@@ -476,7 +492,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
         and "ML_INGESTION_INPUT_DIR" in environment
     ):
         input_path = absolute_path(environment["ML_INGESTION_INPUT_DIR"])
-        if input_path.is_relative_to(runtime):
+        if input_path.is_relative_to(runtime) or runtime.is_relative_to(input_path):
             raise SetupError("Approved ingestion inputs must be outside shared runtime storage.")
         directories.append(input_path)
         compose.append("compose.ml.ingestion.yaml")
@@ -494,16 +510,19 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 raise SetupError(
                     "Connections must use the credential references mounted by this profile."
                 )
-        paths = {
-            "ML_DATABRICKS_CONNECTIONS_CONFIG": spec.private / "databricks/connections.json",
-            "ML_DATABRICKS_SOURCES_CONFIG": spec.private / "databricks/sources.json",
-            "ML_DATABRICKS_POLICY_CONFIG": spec.private / "databricks/access-policy.json",
-        }
-        outputs[paths["ML_DATABRICKS_CONNECTIONS_CONFIG"]] = json_bytes(spec.connections)
-        outputs[paths["ML_DATABRICKS_SOURCES_CONFIG"]] = json_bytes(spec.templates)
-        outputs[paths["ML_DATABRICKS_POLICY_CONFIG"]] = json_bytes(spec.source_policy)
-        environment["ML_DATABRICKS_POLICY_FILE"] = "/app/config/databricks-policy.json"
-        environment.update({k: str(v) for k, v in paths.items()})
+        if spec.source_policy_enabled:
+            DatabricksSourceApproval(
+                connections, templates, lambda: spec.source_policy
+            ).connections(Actor("setup-validation", "setup-validation", frozenset()))
+        directory = spec.private / "databricks/config"
+        check_config_directory(directory, SOURCE_CONFIG_FILES)
+        outputs[directory / "connections.json"] = json_bytes(spec.connections)
+        outputs[directory / "sources.json"] = json_bytes(spec.templates)
+        outputs[directory / "access-policy.json"] = json_bytes(spec.source_policy)
+        environment["ML_DATABRICKS_CONFIG_DIR"] = str(directory)
+        environment["ML_DATABRICKS_POLICY_FILE"] = (
+            "/app/config/databricks/access-policy.json" if spec.source_policy_enabled else ""
+        )
         if any(c.access_token_env for c in connections.values()):
             credential(environment["DATABRICKS_TOKEN"])
             if spec.profile != "compose":
@@ -513,7 +532,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 compose.extend(["compose.ml.ingestion.yaml", "compose.ml.databricks-token.yaml"])
         else:
             credential(spec.oauth_secret or "")
-            secret_path = spec.private / "databricks/oauth-secret"
+            secret_path = spec.private / "databricks/secrets/oauth-secret"
             outputs[secret_path] = (spec.oauth_secret or "").encode()
             environment["ML_DATABRICKS_CLIENT_SECRET_FILE"] = str(secret_path)
             environment.pop("DATABRICKS_TOKEN", None)
@@ -521,7 +540,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 compose.extend(["compose.ml.ingestion.yaml", "compose.ml.databricks.yaml"])
         if spec.profile == "compose":
             input_path = absolute_path(environment["ML_INGESTION_INPUT_DIR"])
-            if input_path.is_relative_to(runtime):
+            if input_path.is_relative_to(runtime) or runtime.is_relative_to(input_path):
                 raise SetupError(
                     "Approved ingestion inputs must be outside shared runtime storage."
                 )
@@ -543,10 +562,6 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
             if not environment.get("ML_EBM_QUALITY_POLICY_JSON"):
                 raise SetupError("Hybrid requires an approved EBM quality policy.")
             hybrid_connections(spec)
-            # Validate the source grants using the execution policy's actual parser.
-            DatabricksSourceApproval(
-                connections, templates, lambda: spec.source_policy
-            ).connections(Actor("setup-validation", "setup-validation", frozenset()))
             contracts = hybrid_contract_root(environment["ML_FRONTEND_CONTRACTS_ROOT"], runtime)
             roots = tuple(
                 runtime / name for name in ("datasets", "executions", "raw-snapshots", "artifacts")
@@ -568,6 +583,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 compose.append("compose.ml.catalog.yaml")
             else:
                 for key in (
+                    "ML_CATALOG_CONFIG_DIR",
                     "ML_CATALOG_CONNECTIONS_CONFIG",
                     "ML_CATALOG_POLICY_CONFIG",
                     "ML_DISCOVERY_CLIENT_SECRET_FILE",
@@ -592,6 +608,14 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
         for role, configuration in role_configurations(spec).items():
             outputs[spec.private / "roles" / (role + ".json")] = json_bytes(configuration)
         environment["ML_DEPLOYMENT_CONFIG_DIR"] = str(spec.private / "roles")
+    for key in (
+        "ML_DATABRICKS_CONNECTIONS_CONFIG",
+        "ML_DATABRICKS_SOURCES_CONFIG",
+        "ML_DATABRICKS_POLICY_CONFIG",
+        "ML_CATALOG_CONNECTIONS_CONFIG",
+        "ML_CATALOG_POLICY_CONFIG",
+    ):
+        environment.pop(key, None)
     if spec.profile == "compose":
         local = {
             k: environment[k] for k in (*LOCAL_PASSWORDS, "APP_JWT_SECRET", "ML_UID", "ML_GID")

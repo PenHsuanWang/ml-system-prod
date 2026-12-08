@@ -47,6 +47,9 @@ import {
   validateTrainingJob,
 } from "./resourceValidation";
 
+import type { CatalogConnectionsResponse, CatalogMetadataPageResponse } from "./catalogTypes";
+
+export type { CatalogConnectionsResponse, CatalogMetadataItem, CatalogMetadataPageResponse } from "./catalogTypes";
 export { DATASET_BUILD_STATES };
 
 const VISIBLE_ASCII_IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,128}$/;
@@ -172,14 +175,6 @@ export type TrainingJobSummary = ManagementComponents["schemas"]["JobSummary"];
 
 export type TrainingJobDetailResponse =
   ManagementPaths["/api/v1/training/jobs/{job_id}"]["get"]["responses"][200]["content"]["application/json"];
-
-export type CatalogConnectionsResponse =
-  ManagementPaths["/api/v1/catalog/connections"]["get"]["responses"][200]["content"]["application/json"];
-
-export type CatalogMetadataPageResponse =
-  ManagementPaths["/api/v1/catalog/{connection_ref}/catalogs"]["get"]["responses"][200]["content"]["application/json"];
-
-export type CatalogMetadataItem = ManagementComponents["schemas"]["MetadataResponse"];
 
 export type AvailableSourcePageResponse =
   ManagementPaths["/api/v1/ingestion/available-sources"]["get"]["responses"][200]["content"]["application/json"];
