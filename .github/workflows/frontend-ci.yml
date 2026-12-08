@@ -609,6 +609,7 @@ jobs:
       - name: Run the real browser lifecycle against an isolated shared runtime
         env:
           CATALOG_MODE: ${{ matrix.catalog }}
+          C3_RECLAIM_DISPOSABLE_BUILD_CACHE: ${{ runner.environment == 'github-hosted' && '1' || '0' }}
         run: |
           set -euo pipefail
           mkdir -p var
@@ -619,6 +620,8 @@ jobs:
           python -m scripts.run_ebm_full_browser_e2e --observe-training --mlflow-port 5000 "${args[@]}" --report "$RUNNER_TEMP/shared-runtime.json" || status=$?
           jq '{status, cleanup, failure, empty_catalog, dataset_builder_raw_snapshots_read_only, scenarios}' \
             "$RUNNER_TEMP/shared-runtime.json"
+          jq -c '.artifact_storage // empty' "$RUNNER_TEMP/shared-runtime.json" |
+            while IFS= read -r detail; do echo "::notice title=C3 artifact storage::$detail"; done
           find var -type f -printf '%P\n' | sort > "$RUNNER_TEMP/runtime-tree-after"
           diff -u "$RUNNER_TEMP/runtime-tree-before" "$RUNNER_TEMP/runtime-tree-after"
           if [[ "$status" != 0 ]]; then
