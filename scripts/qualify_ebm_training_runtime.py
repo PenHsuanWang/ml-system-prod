@@ -67,7 +67,9 @@ def events(text: str, job: str | None, *, child: bool = False) -> list[dict[str,
         if not isinstance(value, dict) or (not child and value.get("job_id") != job):
             continue
         event = value.get("event")
-        if not isinstance(event, str) or not re.fullmatch(r"training\.[a-z_.]+", event):
+        if not isinstance(event, str):
+            continue
+        if event != "mlflow.operation.failed" and not re.fullmatch(r"training\.[a-z_.]+", event):
             continue
         row = {
             key: item
@@ -340,7 +342,12 @@ class Observation:
                     self.report["compute_exit_code"] = code
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-        warnings = [row for row in found if row.get("level") in {"WARNING", "ERROR", "CRITICAL"}]
+        warnings = [
+            row
+            for row in found
+            if row.get("level") in {"WARNING", "ERROR", "CRITICAL"}
+            and row.get("error_code") != "REMOTE_ALREADY_EXISTS"
+        ]
         if warnings:
             self.report["first_failure_event"] = min(
                 warnings, key=lambda row: row.get("timestamp", "")

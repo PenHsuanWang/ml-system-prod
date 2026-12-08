@@ -32,7 +32,7 @@ python -m scripts.run_ebm_public_api_e2e \
   --check-config --report "$evidence_dir/c2-config.json"
 python -m scripts.run_ebm_public_api_e2e \
   --report "$evidence_dir/c2-report.json" \
-  --management-port 18010 --gateway-port 18011 --mlflow-port 18012
+  --management-port 18010 --gateway-port 18011 --mlflow-port 5000
 ```
 
 A C2 configuration result leaves runtime scenarios at `NOT_RUN`. A C2 runtime prerequisite needs all S01–S20 on the candidate.
@@ -85,7 +85,7 @@ On failure or interrupt the runner closes its owned browser process and stops on
 
 ## Diagnose training ownership in an isolated runtime
 
-Add `--observe-training` to the C3 command to capture the first training attempt's SQL heartbeat, ownership transitions, execution marker and tracking phase. On failure it collects bounded, allowlisted events from the owned Supervisor, Control and compute process before cleanup. An unavailable process or a mismatched PID scope provides no proof of a physical stop.
+Add `--observe-training` to the C3 command to capture the first training attempt's SQL heartbeat, ownership transitions, execution marker and tracking phase. On failure it collects bounded, allowlisted training and MLflow failure events from the owned Supervisor, Control and compute process before cleanup. An unavailable process or a mismatched PID scope provides no proof of a physical stop.
 
 For a narrower comparison, run the following commands from the repository root on a host that satisfies the prerequisites above. Use each enrolled checkout in turn and allocate new private reports. The observer reuses the C2 ingestion, dataset, training, binding and tracking checks. The second command stops only its own Supervisor before admission, reads the admitted job while the Supervisor is stopped and resumes the same container. These commands qualify training only. Reserve loopback port 5000 for the reference MLflow Host allowlist.
 
