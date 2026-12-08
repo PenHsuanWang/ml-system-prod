@@ -377,3 +377,87 @@ def test_f08_active_children_leak_prevents_pass_status(monkeypatch: pytest.Monke
     assert report["error_category"] == "CLEANUP_INCOMPLETE"
     assert report["cleanup"]["active_children_after"] == 1
     assert report["cleanup"]["verified"] is False
+
+
+def test_pr05_catalog_harness_ordinary_delay_auth_bounds_and_proxy_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #77 follow-ups: bound & authenticate test delay endpoint; bypass ambient HTTP proxies."""
+    captured_app: dict[str, Any] = {}
+
+    events: list[str] = []
+    _install_fake_harness_stubs(monkeypatch, events, fail_at=None)
+
+    real_start = qcr._start_server
+
+    def capture_start(app: Any, *args: Any, role: str, **kwargs: Any) -> None:
+        if role == "mgmt":
+            captured_app["mgmt"] = app
+        return real_start(app, *args, role=role, **kwargs)
+
+    monkeypatch.setattr(qcr, "_start_server", capture_start)
+
+    def capture_scenarios(*, headers: dict[str, str], **kwargs: Any) -> None:
+        captured_app["headers"] = headers
+
+    monkeypatch.setattr(qcr, "_execute_scenarios", capture_scenarios)
+
+    report, exit_code = qcr.execute_qualification(qcr.DEFAULT_NGINX_IMAGE)
+    assert exit_code == 0 and report["status"] == "PASS"
+
+    with TestClient(captured_app["mgmt"]) as client:
+        assert client.get("/api/v1/qual-ordinary-delay?seconds=0").status_code == 401
+        assert (
+            client.get(
+                "/api/v1/qual-ordinary-delay?seconds=0",
+                headers={"Authorization": "Bearer wrong-token"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.get(
+                "/api/v1/qual-ordinary-delay?seconds=41",
+                headers=captured_app["headers"],
+            ).status_code
+            == 422
+        )
+        assert (
+            client.get(
+                "/api/v1/qual-ordinary-delay?seconds=-1",
+                headers=captured_app["headers"],
+            ).status_code
+            == 422
+        )
+        ok = client.get(
+            "/api/v1/qual-ordinary-delay?seconds=0",
+            headers=captured_app["headers"],
+        )
+        assert ok.status_code == 200 and ok.json() == {"status": "completed"}
+
+    # Verify _wait_proxy_ready disables ambient proxy resolution (trust_env=False)
+
+
+def test_pr05_catalog_harness_bypasses_ambient_http_proxies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_trust_env: list[bool | None] = []
+    monkeypatch.setenv("HTTP_PROXY", "http://10.255.255.1:9999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.255.255.1:9999")
+    monkeypatch.setenv("ALL_PROXY", "http://10.255.255.1:9999")
+
+    class FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured_trust_env.append(kwargs.get("trust_env"))
+
+        def __enter__(self) -> FakeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def get(self, _path: str) -> SimpleNamespace:
+            return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(qcr.httpx, "Client", FakeClient)
+    qcr._wait_proxy_ready("http://127.0.0.1:19999", timeout=1.0)
+    assert captured_trust_env == [False]

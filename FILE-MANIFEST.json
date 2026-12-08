@@ -2239,8 +2239,8 @@
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
-      "bytes": 42025,
-      "sha256": "3ee4094d4262ffdf54bc60370e844aa561cd984efc24f1fcf72f0ffdd35d30c4"
+      "bytes": 43263,
+      "sha256": "5f845ccdf721d5bcbb9624bde2ca60e2b438371ec3b805ffe41b5bb2960d827f"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -3864,8 +3864,8 @@
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
-      "bytes": 15725,
-      "sha256": "73efc8fac90150e83adb68745f5b027605bfeded486e2569c07758637701edb5"
+      "bytes": 18687,
+      "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
     },
     {
       "path": "tests/ml/conftest.py",

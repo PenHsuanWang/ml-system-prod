@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import multiprocessing
 import os
 import secrets
@@ -37,6 +38,7 @@ from typing import Any
 
 import httpx
 import uvicorn
+from fastapi import Header, HTTPException, Query
 
 from bootstrap.ml_api import create_app as create_mgmt_app
 from bootstrap.ml_config import MLSettings
@@ -566,15 +568,16 @@ def _start_nginx_container(
 
 def _wait_proxy_ready(base_url: str, timeout: float = 20.0) -> None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            mgmt = httpx.get(f"{base_url}/mgmt/api/v1/platform/info", timeout=2.0)
-            gw = httpx.get(f"{base_url}/gateway/health/live", timeout=2.0)
-            if mgmt.status_code == 200 and gw.status_code == 200:
-                return
-        except Exception:
-            pass
-        time.sleep(0.2)
+    with httpx.Client(base_url=base_url, timeout=2.0, trust_env=False) as probe:
+        while time.monotonic() < deadline:
+            try:
+                mgmt = probe.get("/mgmt/api/v1/platform/info")
+                gw = probe.get("/gateway/health/live")
+                if mgmt.status_code == 200 and gw.status_code == 200:
+                    return
+            except Exception:
+                pass
+            time.sleep(0.2)
     raise QualificationError("proxy_ready", "PROXY_NOT_READY")
 
 
@@ -652,7 +655,7 @@ def _execute_scenarios(
     report: dict[str, Any],
     run_state: _RunState,
 ) -> None:
-    with httpx.Client(base_url=base_url, timeout=130.0) as client:
+    with httpx.Client(base_url=base_url, timeout=130.0, trust_env=False) as client:
         # 1. Local connections, per-run token enforcement, route isolation & security headers
         sid = "route_isolation_and_local_connections"
         run_state.scenario_id = sid
@@ -662,6 +665,10 @@ def _execute_scenarios(
             "/mgmt/api/v1/catalog/connections", headers={"Authorization": "Bearer wrong-token"}
         )
         _require_scenario(r_wrong.status_code == 401, sid, "ISOLATION_VIOLATION")
+        r_delay_unauth = client.get("/mgmt/api/v1/qual-ordinary-delay?seconds=0")
+        _require_scenario(r_delay_unauth.status_code == 401, sid, "ISOLATION_VIOLATION")
+        r_delay_oob = client.get("/mgmt/api/v1/qual-ordinary-delay?seconds=999", headers=headers)
+        _require_scenario(r_delay_oob.status_code == 422, sid, "ISOLATION_VIOLATION")
         r_gw_info = client.get("/gateway/api/v1/platform/info")
         _require_scenario(
             r_gw_info.status_code == 200 and r_gw_info.json().get("identity") is None,
@@ -902,6 +909,7 @@ def _execute_scenarios(
                 f"{base_url}/mgmt/api/v1/catalog/warehouse/catalogs",
                 headers=headers,
                 timeout=0.7,
+                trust_env=False,
             )
         except httpx.ReadTimeout:
             aborted = True
@@ -1046,7 +1054,18 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
 
             # Harness-only endpoint on disposable test app to prove ordinary Management keeps 30s
             @mgmt_app.get("/api/v1/qual-ordinary-delay")
-            def _ordinary_delay(seconds: float = 35.0) -> dict[str, str]:
+            def _ordinary_delay(
+                seconds: float = Query(35.0, ge=0.0, le=40.0),
+                authorization: str | None = Header(default=None),
+            ) -> dict[str, str]:
+                if not authorization or not authorization.startswith("Bearer "):
+                    raise HTTPException(status_code=401, detail="Authentication required")
+                try:
+                    identity.authenticate(authorization[len("Bearer ") :])
+                except AuthenticationRequired:
+                    raise HTTPException(status_code=401, detail="Authentication required") from None
+                if not math.isfinite(seconds) or not 0.0 <= seconds <= 40.0:
+                    raise HTTPException(status_code=422, detail="Invalid delay seconds")
                 time.sleep(seconds)
                 return {"status": "completed"}
 
