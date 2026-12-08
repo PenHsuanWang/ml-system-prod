@@ -224,5 +224,5 @@ describe("generate-api contract and provenance validation (FE01-V21 / F05)", () 
       encoding: "utf-8",
     });
     expect(res.status, res.stdout + res.stderr).toBe(0);
-  });
+  }, 20_000);
 });

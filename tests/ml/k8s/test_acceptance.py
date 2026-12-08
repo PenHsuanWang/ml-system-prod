@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from scripts.k8s_acceptance_contract import (
     LINEAGE_DIAGNOSTIC,
     LINEAGE_PHASES,
     TRAINING_CHECKS,
+    TRAINING_FAULT_DIAGNOSTIC,
     validate,
     validate_checkpoint,
 )
@@ -422,3 +424,293 @@ def test_nested_training_fault_evidence_is_required_for_every_case(fault):
         training["transport"]["snapshots"].pop()
     with pytest.raises(ValueError):
         validate(report)
+
+
+def test_training_fault_runner_invokes_module_with_repo_root_and_accepts_complete_receipt(
+    tmp_path, monkeypatch
+):
+    captured = {}
+    complete = complete_report()
+    report = {
+        "source_revision": complete["source_revision"],
+        "runtime_image_digest": complete["runtime_image_digest"],
+    }
+    progress = {
+        "scenario": CHECKS[-1],
+        "operation": "scenario",
+        "phase": "runner",
+        "source_revision": report["source_revision"],
+        "runtime_image_digest": report["runtime_image_digest"],
+    }
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        (tmp_path / "training.json").write_text(json.dumps(complete["training_faults"]))
+        return subprocess.CompletedProcess(cmd, 0, '{"status":"POD_TRAINING_RUNTIME_PASSED"}', "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = runner.run_training_faults(tmp_path, report, progress)
+    assert captured["cmd"] == [
+        sys.executable,
+        "-m",
+        "scripts.verify_k8s_training",
+        "--namespace",
+        runner.NAMESPACE,
+        "--output",
+        str(tmp_path / "training.json"),
+    ]
+    assert captured["kwargs"]["cwd"] == runner.ROOT
+    assert captured["kwargs"]["check"] is True
+    assert captured["kwargs"]["timeout"] == 1200
+    assert result["status"] == "POD_TRAINING_RUNTIME_PASSED"
+    assert report["training_faults"]["checks"] == list(TRAINING_CHECKS)
+
+
+def test_training_fault_module_cli_help_works_without_pythonpath():
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.verify_k8s_training", "--help"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--namespace" in result.stdout
+    assert "--output" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "case,stderr,exit_code,expected_phase,expected_category,expected_code",
+    [
+        (
+            "child_import",
+            "ModuleNotFoundError: No module named 'scripts'\n",
+            1,
+            "training_faults.invoke",
+            "import_error",
+            "CHILD_MODULE_IMPORT_FAILED",
+        ),
+        (
+            "missing_optional_dep",
+            "ModuleNotFoundError: No module named 'yaml'\n",
+            1,
+            "training_faults.invoke",
+            "dependency_error",
+            "MISSING_OPTIONAL_DEPENDENCY",
+        ),
+        (
+            "invalid_cli",
+            "usage: verify_k8s_training.py [-h]\nerror: unrecognized arguments: --bad\n",
+            2,
+            "training_faults.config",
+            "configuration",
+            "INVALID_INVOCATION_OR_CONFIG",
+        ),
+        (
+            "operator_ready",
+            TRAINING_FAULT_DIAGNOSTIC
+            + json.dumps(
+                {
+                    "phase": "training_faults.operator_ready",
+                    "exception_category": "kubernetes",
+                    "error_code": "OPERATOR_READINESS_FAILED",
+                }
+            )
+            + "\n",
+            1,
+            "training_faults.operator_ready",
+            "kubernetes",
+            "OPERATOR_READINESS_FAILED",
+        ),
+        (
+            "kubectl_failed",
+            TRAINING_FAULT_DIAGNOSTIC
+            + json.dumps(
+                {
+                    "phase": "training_faults.operator_create",
+                    "exception_category": "kubernetes",
+                    "error_code": "KUBERNETES_COMMAND_FAILED",
+                }
+            )
+            + "\n",
+            1,
+            "training_faults.operator_create",
+            "kubernetes",
+            "KUBERNETES_COMMAND_FAILED",
+        ),
+        (
+            "assertion_failed",
+            TRAINING_FAULT_DIAGNOSTIC
+            + json.dumps(
+                {
+                    "phase": "training_faults.scenario",
+                    "exception_category": "validation",
+                    "error_code": "TRAINING_FAULT_ASSERTION_FAILED",
+                    "failed_check": TRAINING_CHECKS[3],
+                }
+            )
+            + "\n",
+            1,
+            "training_faults.scenario",
+            "validation",
+            "TRAINING_FAULT_ASSERTION_FAILED",
+        ),
+        (
+            "unclassified",
+            "unexpected fatal crash without marker\n",
+            7,
+            "training_faults.invoke",
+            "subprocess_exit",
+            "SUBPROCESS_FAILED",
+        ),
+    ],
+)
+def test_training_fault_failure_receipt_classifies_stages_and_strips_secrets(
+    tmp_path, case, stderr, exit_code, expected_phase, expected_category, expected_code
+):
+    secrets = (
+        "Authorization: Bearer synthetic-bearer-token-value",
+        "postgresql+psycopg://ml_user:synthetic-pw@10.9.8.7:5432/ml",
+        "https://private-endpoint.internal/signed?sig=synthetic-signature",
+    )
+    progress = {
+        "scenario": CHECKS[-1],
+        "operation": "training_faults",
+        "phase": "training_faults.invoke",
+        "qualification_revision": "c" * 40,
+        "source_revision": "b" * 40,
+        "runtime_image_digest": "sha256:" + "a" * 64,
+    }
+    if case == "assertion_failed":
+        (tmp_path / "training.json").write_text(
+            json.dumps(
+                {
+                    "status": "INCOMPLETE",
+                    "checks": [
+                        TRAINING_CHECKS[0],
+                        TRAINING_CHECKS[1],
+                        TRAINING_CHECKS[2],
+                        secrets[0],
+                    ],
+                }
+            )
+        )
+    full_stderr = "\n".join(secrets) + "\n" + stderr
+    error = subprocess.CalledProcessError(
+        exit_code,
+        [sys.executable, "-m", "scripts.verify_k8s_training"],
+        output=secrets[1],
+        stderr=full_stderr,
+    )
+    runner.write_failure(tmp_path, progress, error)
+    raw_receipt = (tmp_path / "failure.json").read_text()
+    for secret in secrets:
+        assert secret not in raw_receipt
+    private_log = tmp_path / "private-operation-error.log"
+    assert stat.S_IMODE(private_log.stat().st_mode) == 0o600
+    assert secrets[0] in private_log.read_text()
+
+    data = json.loads(raw_receipt)
+    assert data["phase"] == expected_phase
+    assert data["exception_category"] == expected_category
+    assert data["error_code"] == expected_code
+    assert data["exit_code"] == exit_code
+    assert data["source_revision"] == "b" * 40
+    assert data["qualification_revision"] == "c" * 40
+    assert data["runtime_image_digest"] == "sha256:" + "a" * 64
+    if case == "assertion_failed":
+        assert data["training_receipt_present"] is True
+        assert data["completed_training_checks"] == list(TRAINING_CHECKS[:3])
+        assert data["failed_check"] == TRAINING_CHECKS[3]
+    else:
+        assert data["training_receipt_present"] is False
+        assert data["completed_training_checks"] == []
+
+
+@pytest.mark.parametrize(
+    "case", ["missing_receipt", "corrupt_receipt", "partial_receipt", "timeout"]
+)
+def test_training_fault_missing_invalid_and_timeout_receipts_fail_closed(
+    tmp_path, monkeypatch, case
+):
+    secret = "Bearer synthetic-timeout-secret"
+    complete = complete_report()
+    report = {
+        "source_revision": complete["source_revision"],
+        "runtime_image_digest": complete["runtime_image_digest"],
+    }
+    progress = {
+        "scenario": CHECKS[-1],
+        "operation": "training_faults",
+        "phase": "training_faults.invoke",
+        "source_revision": report["source_revision"],
+        "runtime_image_digest": report["runtime_image_digest"],
+    }
+
+    if case == "timeout":
+        (tmp_path / "training.json").write_text(
+            json.dumps({"status": "INCOMPLETE", "checks": list(TRAINING_CHECKS[:2])})
+        )
+        error = subprocess.TimeoutExpired(
+            [sys.executable, "-m", "scripts.verify_k8s_training"],
+            1200,
+            output=secret.encode(),
+            stderr=(
+                secret
+                + "\n"
+                + TRAINING_FAULT_DIAGNOSTIC
+                + json.dumps(
+                    {
+                        "phase": "training_faults.scenario",
+                        "exception_category": "timeout",
+                        "error_code": "DEADLINE_EXCEEDED",
+                        "failed_check": TRAINING_CHECKS[2],
+                    }
+                )
+            ).encode(),
+        )
+        runner.write_failure(tmp_path, progress, error)
+        raw = (tmp_path / "failure.json").read_text()
+        assert secret not in raw
+        data = json.loads(raw)
+        assert data["exception_category"] == "timeout"
+        assert data["error_code"] == "DEADLINE_EXCEEDED"
+        assert data["phase"] == "training_faults.scenario"
+        assert data["failed_check"] == TRAINING_CHECKS[2]
+        assert data["completed_training_checks"] == list(TRAINING_CHECKS[:2])
+        assert stat.S_IMODE((tmp_path / "private-operation-error.log").stat().st_mode) == 0o600
+        return
+
+    def fake_run(cmd, **kwargs):
+        if case == "corrupt_receipt":
+            (tmp_path / "training.json").write_text("{not-json")
+        elif case == "partial_receipt":
+            partial = copy.deepcopy(complete["training_faults"])
+            partial["status"] = "INCOMPLETE"
+            partial["checks"] = list(TRAINING_CHECKS[:4])
+            (tmp_path / "training.json").write_text(json.dumps(partial))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(runner.AcceptanceFailure) as exc_info:
+        runner.run_training_faults(tmp_path, report, progress)
+    runner.write_failure(tmp_path, progress, exc_info.value)
+    data = json.loads((tmp_path / "failure.json").read_text())
+    assert data["phase"] == "training_faults.validate"
+    assert data["exception_category"] == "validation"
+    if case == "missing_receipt":
+        assert data["error_code"] == "MISSING_TRAINING_RECEIPT"
+        assert data["training_receipt_present"] is False
+        assert data["completed_training_checks"] == []
+    elif case == "corrupt_receipt":
+        assert data["error_code"] == "INVALID_TRAINING_RECEIPT"
+        assert data["training_receipt_present"] is True
+        assert data["completed_training_checks"] == []
+    else:
+        assert data["error_code"] == "INVALID_TRAINING_RECEIPT"
+        assert data["training_receipt_present"] is True
+        assert data["completed_training_checks"] == list(TRAINING_CHECKS[:4])

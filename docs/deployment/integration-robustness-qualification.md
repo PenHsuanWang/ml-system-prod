@@ -25,6 +25,7 @@ substitutes for another.
   wheel for full C2/C3 host verification), Docker Engine with Compose v2 (`!reset`/`!override`)
   and Buildx, Node.js 22.12+ with `npm`, and Playwright Chromium (`npx playwright install chromium`).
 - **Required loopback ports:** `5000` (required by the bundled MLflow Host allowlist for C2/C3),
+  `8000` / `8001` (manual Reference cold-start Management/Gateway host ports),
   `18010` / `18011` (C2 Management/Gateway), and `18080` (C1/C3 Nginx Web).
 - **Non-destructive rules (mandatory):** Never run `docker system prune`, `docker volume prune`,
   or `docker builder prune` on a shared workstation; never stop unrelated containers; never use
@@ -53,7 +54,7 @@ docker context ls
 docker info --format 'CPUs={{.NCPU}} RAM={{.MemTotal}}'
 docker system df
 docker ps -a --format '{{.Names}} {{.Status}} {{.Ports}}'
-ss -tlnH '( sport = :5000 or sport = :18010 or sport = :18011 or sport = :18080 )' || true
+ss -tlnH '( sport = :5000 or sport = :8000 or sport = :8001 or sport = :18010 or sport = :18011 or sport = :18080 )' || true
 ```
 
 - **Expected output:** Clean checkout at exact `$CANDIDATE`, local Unix-socket Docker context,
@@ -155,8 +156,10 @@ python scripts/update_manifest.py --check
 python -m scripts.verify_init_compose
 
 # Unit & frontend regression gates
+# On a clean checkout, generate frontend API types from an exported contract bundle first
+# (set CONTR_BUNDLE to the exported bundle/ directory produced by contract-export).
 python -m pytest tests/ml/init_setup -q -rs
-cd frontend && npm ci --no-audit --no-fund && npm run typecheck && npm test && npm run build && cd ..
+cd frontend && npm ci --no-audit --no-fund && ML_CONTRACTS_DIR="$CONTR_BUNDLE" npm run verify:codegen && npm run typecheck && npm test && npm run build && cd ..
 
 # IRH-PR02 real-container policy reload & secret isolation (disposable project)
 python -m scripts.verify_compose_policy_reload
@@ -209,9 +212,11 @@ python -m scripts.run_ebm_full_browser_e2e \
   --port 18080 --mlflow-port 5000
 ```
 
-Preserve raw runner reports unchanged. Standalone C3 runs record 65 `PASS` and 5 `NOT_RUN`
-(`C3-V09`, `C3-V10`, `C3-V67`, `C3-V69`, `C3-V70`) because C1/C2 prerequisites, profile listing,
-documentation checks, and repeatability are independent gates consolidated in the final matrix.
+Preserve raw runner reports unchanged. When all 65 owned browser lifecycle assertions pass, a
+standalone C3 report records 65 `PASS` and 5 `NOT_RUN` (`C3-V09`, `C3-V10`, `C3-V67`, `C3-V69`,
+`C3-V70`); any failing owned assertion records `FAIL` and fails the run. Independently collected
+prerequisites (`C1`, `C2`, Playwright profile listing, policy/catalog/documentation checks) and
+fresh-project repeatability remain separate evidence items and are never merged into raw C3 reports.
 For training failure diagnosis only, use `scripts/qualify_ebm_training_runtime.py` as documented
 in [C3 acceptance](../frontend/full-browser-lifecycle-acceptance.md#diagnose-training-ownership-in-an-isolated-runtime).
 

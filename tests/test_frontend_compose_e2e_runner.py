@@ -454,3 +454,133 @@ def test_direct_script_invocation_help_succeeds() -> None:
     assert "--report-json" in result.stdout
 
 
+def test_resolve_owned_supervisor_container_id_enforces_unique_stopped_owned_target() -> None:
+    """S07 supervisor lookup accepts one stopped owned container and fails closed otherwise."""
+    valid_cid = "a1b2c3d4e5f6"
+    calls: list[tuple[list[str], int | None]] = []
+
+    def fake_ok(cmd, **kwargs):
+        calls.append((cmd, kwargs.get("timeout")))
+        if "ps" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, f"{valid_cid}\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "proj-s07 supervisor false\n", "")
+
+    resolved = runner._resolve_owned_supervisor_container_id(
+        ["docker", "compose", "-p", "proj-s07"],
+        {"PATH": "/usr/bin"},
+        project="proj-s07",
+        run_cmd=fake_ok,
+    )
+    assert resolved == valid_cid
+    assert all(timeout == runner.SUPERVISOR_TRIGGER_TIMEOUT_SECONDS for _, timeout in calls)
+
+    with pytest.raises(RuntimeError, match="found 0"):
+        runner._resolve_owned_supervisor_container_id(
+            ["docker", "compose"],
+            {},
+            project="proj-s07",
+            run_cmd=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "\n", ""),
+        )
+
+    with pytest.raises(RuntimeError, match="found 2"):
+        runner._resolve_owned_supervisor_container_id(
+            ["docker", "compose"],
+            {},
+            project="proj-s07",
+            run_cmd=lambda cmd, **kw: subprocess.CompletedProcess(
+                cmd, 0, "a1b2c3d4e5f6\nf6e5d4c3b2a1\n", ""
+            ),
+        )
+
+    with pytest.raises(RuntimeError, match="is not project"):
+        runner._resolve_owned_supervisor_container_id(
+            ["docker", "compose"],
+            {},
+            project="proj-s07",
+            run_cmd=lambda cmd, **kw: (
+                subprocess.CompletedProcess(cmd, 0, f"{valid_cid}\n", "")
+                if "ps" in cmd
+                else subprocess.CompletedProcess(cmd, 0, "other-proj supervisor false\n", "")
+            ),
+        )
+
+    with pytest.raises(RuntimeError, match="must be stopped"):
+        runner._resolve_owned_supervisor_container_id(
+            ["docker", "compose"],
+            {},
+            project="proj-s07",
+            run_cmd=lambda cmd, **kw: (
+                subprocess.CompletedProcess(cmd, 0, f"{valid_cid}\n", "")
+                if "ps" in cmd
+                else subprocess.CompletedProcess(cmd, 0, "proj-s07 supervisor true\n", "")
+            ),
+        )
+
+
+def test_supervisor_trigger_server_is_bounded_serialized_and_idempotent() -> None:
+    """S07 trigger server requires a valid ID, bounds docker start, and runs once concurrently."""
+    with pytest.raises(ValueError, match="verified single owned supervisor"):
+        runner._start_supervisor_trigger_server(
+            ["docker", "compose"], {}, supervisor_container_id=""
+        )
+
+    cid = "0123456789abcdef"
+    observed: list[tuple[list[str], int | None]] = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_start(cmd, **kwargs):
+        observed.append((cmd, kwargs.get("timeout")))
+        entered.set()
+        release.wait(timeout=5)
+        return subprocess.CompletedProcess(cmd, 0, cid + "\n", "")
+
+    server, url = runner._start_supervisor_trigger_server(
+        ["docker", "compose", "-p", "proj-s07"],
+        {"PATH": "/usr/bin"},
+        supervisor_container_id=cid,
+        run_cmd=slow_start,
+        timeout_seconds=15,
+    )
+    try:
+        results: list[tuple[int, object]] = []
+
+        def post_trigger() -> None:
+            results.append(_http_json("POST", url))
+
+        t1 = threading.Thread(target=post_trigger)
+        t2 = threading.Thread(target=post_trigger)
+        t1.start()
+        assert entered.wait(timeout=5)
+        t2.start()
+        release.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert results == [(200, {"status": "started"}), (200, {"status": "started"})]
+        assert observed == [(["docker", "start", cid], 15)]
+
+        bad_status, _ = _http_json("POST", url.replace("/trigger-worker", "/cancel"))
+        assert bad_status == 404
+        assert len(observed) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    def timed_out_start(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 15))
+
+    timeout_server, timeout_url = runner._start_supervisor_trigger_server(
+        ["docker", "compose"],
+        {},
+        supervisor_container_id=cid,
+        run_cmd=timed_out_start,
+        timeout_seconds=5,
+    )
+    try:
+        status, _ = _http_json("POST", timeout_url)
+        assert status == 504
+    finally:
+        timeout_server.shutdown()
+        timeout_server.server_close()
+
+

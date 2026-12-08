@@ -7,7 +7,10 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
-import type { components as ManagementComponents } from "../src/api/generated/management";
+import type {
+  IngestionJobMetadataResponse as IngestionJobMetadata,
+  RawSnapshotMetadataResponse as RawSnapshotMetadata,
+} from "../src/api/management/client";
 import { TransportError } from "../src/api/transport/httpClient";
 import { createFrontendRuntime } from "../src/app/sessionRuntime";
 import {
@@ -34,9 +37,6 @@ import {
   verifyRawSnapshotIdentity,
   type RawSnapshotRef,
 } from "../src/shared/workflow/contextHandoff";
-
-type IngestionJobMetadata = ManagementComponents["schemas"]["IngestionJobMetadata"];
-type RawSnapshotMetadata = ManagementComponents["schemas"]["RawSnapshotMetadata"];
 
 const ORIGIN = "http://127.0.0.1:8080";
 
