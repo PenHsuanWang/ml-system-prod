@@ -1,0 +1,527 @@
+/**
+ * Feature-local styles for UX-PR03 Lifecycle Home (`LifecycleOverviewPage`).
+ *
+ * Strictly consumes Design System 2.0 tokens (`--ml-*`), keeps first-viewport vertical density
+ * compact at 1366x768 and 1440x900, and degrades cleanly at narrow desktop / reduced CSS viewports.
+ */
+
+.ml-lifecycle-home {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ml-space-4);
+  min-width: 0;
+}
+
+/* Compact Workspace Welcome (UX03-T01) */
+.ml-home-welcome {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ml-border-subtle);
+  flex-wrap: wrap;
+}
+
+.ml-home-welcome-copy {
+  min-width: 0;
+}
+
+.ml-home-welcome-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ml-ink-muted);
+  margin-bottom: 2px;
+}
+
+.ml-home-welcome-title {
+  margin: 0;
+  font-size: var(--ml-text-page-title);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ml-ink-primary);
+}
+
+.ml-home-welcome-subtitle {
+  margin: 4px 0 0 0;
+  font-size: var(--ml-text-body);
+  line-height: 1.4;
+  color: var(--ml-ink-secondary);
+}
+
+.ml-home-section-title {
+  margin: 0;
+  font-size: var(--ml-text-section-title);
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ml-ink-primary);
+}
+
+/* Conditional Unverified Navigation Context (UX03-T07) */
+.ml-home-context-banner {
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+  padding: var(--ml-space-3) var(--ml-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ml-home-context-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ml-space-2);
+  flex-wrap: wrap;
+}
+
+.ml-home-context-refs {
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.ml-home-context-note {
+  margin: 0;
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-secondary);
+}
+
+.ml-home-context-rejected {
+  margin: 0;
+  font-size: var(--ml-text-caption);
+  color: var(--ml-status-warn-fg);
+}
+
+/* Single Collapsible 8-Stage Lifecycle Guide (UX03-T02) */
+.ml-lifecycle-guide {
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-lg);
+  padding: 10px var(--ml-space-4) var(--ml-space-3);
+  box-shadow: var(--ml-shadow-sm);
+}
+
+.ml-lifecycle-guide-collapsed {
+  padding: 6px var(--ml-space-4);
+}
+
+.ml-lifecycle-guide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+.ml-lifecycle-guide-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ml-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ml-lifecycle-guide-title {
+  margin: 0;
+  font-size: var(--ml-text-card-title);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+}
+
+.ml-lifecycle-guide-disclaimer {
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-muted);
+}
+
+.ml-lifecycle-guide-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: var(--ml-text-caption);
+}
+
+.ml-lifecycle-chevron {
+  display: inline-flex;
+  transition: transform 140ms ease;
+}
+
+.ml-lifecycle-chevron-open {
+  transform: rotate(180deg);
+}
+
+.ml-lifecycle-guide-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ml-border-subtle);
+  overflow-x: auto;
+}
+
+.ml-lifecycle-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(100px, 1fr)) minmax(156px, 1.45fr) repeat(2, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+.ml-lifecycle-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: var(--ml-radius-md);
+  border: 1px solid var(--ml-border-subtle);
+  background: var(--ml-bg-canvas);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ml-lifecycle-step-available {
+  background: var(--ml-bg-surface);
+  border-color: var(--ml-action-selected-border);
+}
+
+.ml-lifecycle-step-observe {
+  background: var(--ml-bg-surface);
+  border-color: var(--ml-border-subtle);
+}
+
+.ml-lifecycle-step-cli {
+  background: var(--ml-status-warn-bg);
+  border-color: var(--ml-border-subtle);
+}
+
+.ml-lifecycle-step-cli .ml-badge {
+  max-width: 100%;
+  font-size: 11px;
+  padding: 2px 6px;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.ml-lifecycle-step-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ml-lifecycle-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--ml-bg-subtle);
+  color: var(--ml-ink-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ml-lifecycle-step-available .ml-lifecycle-step-num {
+  background: var(--ml-action-primary-soft);
+  color: var(--ml-action-selected-fg);
+}
+
+.ml-lifecycle-step-icon {
+  display: inline-flex;
+  color: var(--ml-ink-secondary);
+  flex-shrink: 0;
+}
+
+.ml-lifecycle-step-link,
+.ml-lifecycle-step-label {
+  font-size: var(--ml-text-caption);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ml-lifecycle-step-link {
+  color: var(--ml-link-fg);
+  text-decoration: none;
+}
+
+.ml-lifecycle-step-link:hover {
+  color: var(--ml-link-hover-fg);
+  text-decoration: underline;
+}
+
+.ml-lifecycle-step-label {
+  color: var(--ml-ink-primary);
+}
+
+.ml-lifecycle-step-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ml-lifecycle-step-role {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ml-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Capability-aware Quick Actions (UX03-T03 & UX03-T04) */
+.ml-quick-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ml-quick-actions-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  flex-wrap: wrap;
+}
+
+.ml-quick-actions-notice {
+  margin: 0;
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-secondary);
+}
+
+.ml-quick-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ml-space-3);
+}
+
+.ml-quick-action-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-lg);
+  box-shadow: var(--ml-shadow-sm);
+  text-decoration: none;
+  color: var(--ml-ink-primary);
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ml-quick-action-card:hover {
+  border-color: var(--ml-action-primary);
+  background: var(--ml-action-primary-soft);
+  box-shadow: var(--ml-shadow-md);
+}
+
+.ml-quick-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--ml-radius-md);
+  background: var(--ml-action-primary-soft);
+  color: var(--ml-action-primary);
+  border: 1px solid var(--ml-action-selected-border);
+  flex-shrink: 0;
+}
+
+.ml-quick-action-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ml-quick-action-title {
+  font-size: var(--ml-text-body);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+  line-height: 1.25;
+}
+
+.ml-quick-action-desc {
+  font-size: var(--ml-text-caption);
+  line-height: 1.35;
+  color: var(--ml-ink-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Recent Activity & Resources (UX03-T05) */
+.ml-home-activity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ml-space-3);
+}
+
+.ml-home-activity-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  flex-wrap: wrap;
+}
+
+.ml-home-activity-subtitle {
+  margin: 2px 0 0 0;
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-muted);
+}
+
+.ml-home-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+  flex-wrap: wrap;
+}
+
+.ml-home-segment {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ml-ink-secondary);
+  font-family: inherit;
+  font-size: var(--ml-text-caption);
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: var(--ml-radius-sm);
+  cursor: pointer;
+  min-height: 28px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ml-home-segment:hover {
+  color: var(--ml-ink-primary);
+  background: var(--ml-bg-surface);
+}
+
+.ml-home-segment-active {
+  background: var(--ml-bg-surface);
+  color: var(--ml-action-selected-fg);
+  border-color: var(--ml-action-selected-border);
+  font-weight: 600;
+  box-shadow: var(--ml-shadow-sm);
+}
+
+.ml-home-activity-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ml-space-4);
+}
+
+.ml-home-preview-card {
+  padding: 12px var(--ml-space-4);
+  margin-bottom: 0;
+}
+
+.ml-home-preview-card .ml-table th,
+.ml-home-preview-card .ml-table td {
+  padding: 7px 8px;
+  font-size: var(--ml-text-caption);
+}
+
+.ml-home-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  margin-bottom: var(--ml-space-2);
+  flex-wrap: wrap;
+}
+
+.ml-home-preview-title {
+  margin: 0;
+  font-size: var(--ml-text-card-title);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+}
+
+.ml-home-preview-meta {
+  font-size: 11px;
+  color: var(--ml-ink-muted);
+}
+
+.ml-home-id {
+  overflow-wrap: anywhere;
+  min-width: 96px;
+  display: inline-block;
+}
+
+.ml-home-id-link {
+  color: var(--ml-link-fg);
+  text-decoration: none;
+}
+
+.ml-home-id-link:hover {
+  color: var(--ml-link-hover-fg);
+  text-decoration: underline;
+}
+
+.ml-home-timestamp {
+  font-size: 11px;
+  color: var(--ml-ink-secondary);
+}
+
+.ml-home-table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  flex-wrap: wrap;
+}
+
+.ml-home-inline-link {
+  color: var(--ml-link-fg);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.ml-home-inline-link:hover {
+  color: var(--ml-link-hover-fg);
+  text-decoration: underline;
+}
+
+@media (max-width: 1200px) {
+  .ml-lifecycle-steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1080px) {
+  .ml-quick-actions-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ml-home-activity-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ml-lifecycle-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ml-quick-actions-grid {
+    grid-template-columns: 1fr;
+  }
+}
