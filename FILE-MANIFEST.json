@@ -174,13 +174,13 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 36085,
-      "sha256": "cb6e8bbb16eb9b7b4325996fa04e8e142a3e977d17fb3a704b4293b6f457f1bc"
+      "bytes": 36547,
+      "sha256": "3deb80095656f0d1142eb9765d3c27251ef3fd680cd36775b4fe98ba1d0d7fc0"
     },
     {
       "path": "bootstrap/init_config.py",
-      "bytes": 32300,
-      "sha256": "ac2060df9f1e3e7d7e1e4c743adb6808895709f85395cefdb6140afb98ee6f49"
+      "bytes": 32652,
+      "sha256": "e5b23b245704804cde066209518b3ae9c17997ed57b738bdc02b1d269c5d16f0"
     },
     {
       "path": "bootstrap/init_files.py",
@@ -709,8 +709,8 @@
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 30398,
-      "sha256": "0e31cd639c71b3051b8f0e56110d49210db8f32c602f86ca4fe3a1abf9121695"
+      "bytes": 30524,
+      "sha256": "94cd17873f69c49ee9d059fd54a53b59f75e81d92b1b7ef988adebcde54e2a67"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -774,8 +774,8 @@
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
-      "bytes": 15724,
-      "sha256": "167a25ff26279f239c32f246bf5ddfd0a32818bde8da358f5733ab7a07bd9adc"
+      "bytes": 17839,
+      "sha256": "fc36483d40ee0a0b33f6378ca59b3ff9937e044f0d07912d926476760f9de391"
     },
     {
       "path": "docs/deployment/postgresql-identity-foundation.md",
@@ -2249,8 +2249,8 @@
     },
     {
       "path": "scripts/qualify_local_upgrade.py",
-      "bytes": 60821,
-      "sha256": "f4f44f519162407ada553a4ba2e2ad88fbda87e1e7c1e199a45efd378707f2c6"
+      "bytes": 88554,
+      "sha256": "9002734c4b872bf3b317b4dd2423f487e0b8cc3bf67eea53099edc91d80abdd6"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2339,8 +2339,8 @@
     },
     {
       "path": "scripts/verify_local_upgrade.py",
-      "bytes": 57940,
-      "sha256": "a9f7135856129fc32c98c63d2a83bcbf1ceb4cfe3a40d1d0fd8c53164840ebe9"
+      "bytes": 80909,
+      "sha256": "bb24a8184dd5571a54d9161e1cc32a49f765909e93e9e7d5ca8ee0e8efb836e6"
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
@@ -4144,13 +4144,13 @@
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",
-      "bytes": 13340,
-      "sha256": "386e0fe438f941585045ce1adefced3911f1de97cb840dfbf8d62e8218026313"
+      "bytes": 14057,
+      "sha256": "5225d5f28c3c464124d70a596c4a71ab8da933436538df9453f10f3a524f4a16"
     },
     {
       "path": "tests/ml/init_setup/test_verify_local_upgrade.py",
-      "bytes": 13076,
-      "sha256": "5ea57aa6cc55d654c26320f903974f86a24e2a8231ff9f12e92a365049690446"
+      "bytes": 24797,
+      "sha256": "75f88eb12b7e3063de7b769ae4ccb47673fc5d68ce701e334ee5a14e324435e8"
     },
     {
       "path": "tests/ml/integration/test_backend_stack.py",

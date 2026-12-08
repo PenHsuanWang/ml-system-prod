@@ -1,16 +1,19 @@
 """Reproducible real-PostgreSQL 17 qualification for local Compose volume upgrades (IRH-PR04).
 
-Exercises fresh installation, legacy existing-volume upgrade (Alembic 0011 -> 0012 + explicit
-role enrollment + scoped grants), ML and Identity data preservation, 7-role TCP authentication
-and least-privilege boundaries, repeated read-only preflight idempotency, and fail-closed
-negative scenarios using disposable task-owned Docker Compose projects and volumes.
+Exercises Reference fresh installation, Reference legacy existing-volume upgrade (Alembic 0011 ->
+0012 + explicit enrollment + bootstrap.ml_cli migrate + scoped grants), Hybrid local PostgreSQL
+preflight/config/secret-mount/drift qualification, ML data preservation across 0011->0012,
+PostgreSQL Identity account preservation across container recreation, SCRAM-SHA-256 vs trust
+rejection, 7-role authentication & exhaustive privilege revocation/recovery checks, repeated
+read-only preflight idempotency, and fail-closed negative scenarios using isolated disposable
+task-owned Docker Compose projects and volumes.
 
 Prerequisites:
     - Python 3.11+ with repository dependencies (psycopg, alembic, sqlalchemy, argon2, pyjwt).
-    - Operational Docker Engine + Compose v2 with access to `postgres:17` (or `--postgres-image`).
+    - Operational local Docker Engine + Compose v2 with access to `postgres:17`.
 
 Invocation:
-    python -m scripts.qualify_local_upgrade --output var/irh-pr04/local-upgrade-report.json
+    python -m scripts.qualify_local_upgrade --output var/irh-pr04/local-upgrade-review-final.json
 """
 
 from __future__ import annotations
@@ -22,10 +25,13 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import subprocess
+import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,7 +41,12 @@ import sqlalchemy as sa
 from alembic import command as alembic_command
 from alembic.config import Config as AlembicConfig
 
-from bootstrap.init_config import LOCAL_PASSWORDS
+from bootstrap.init_config import (
+    HYBRID_PASSWORDS,
+    LOCAL_PASSWORDS,
+    ROLE_SQL_INPUTS,
+    ROLES,
+)
 from bootstrap.init_files import merge_env
 from scripts import verify_local_upgrade as vlu
 from src.application.identity.service import IdentityService
@@ -47,6 +58,18 @@ DEFAULT_POSTGRES_IMAGE = "postgres:17"
 LEGACY_REVISION = "0011_training_liveness"
 TARGET_HEAD = "0012_identity"
 
+_SCRUBBED_ENV_PREFIXES = (
+    "ML_",
+    "APP_",
+    "MLFLOW_",
+    "DATABRICKS_",
+    "AWS_",
+    "OTEL_",
+    "KUBERNETES_",
+    "PG",
+    "COMPOSE_",
+)
+
 ALLOWED_FAILURE_STAGES = frozenset(
     {
         "preflight",
@@ -54,6 +77,8 @@ ALLOWED_FAILURE_STAGES = frozenset(
         "legacy_fixture",
         "existing_volume_upgrade",
         "identity_preservation",
+        "hybrid_qualification",
+        "trust_auth_rejection",
         "negative_scenarios",
         "cleanup",
     }
@@ -61,9 +86,11 @@ ALLOWED_FAILURE_STAGES = frozenset(
 ALLOWED_ERROR_CATEGORIES = frozenset(
     {
         "DOCKER_UNAVAILABLE",
+        "UNSUPPORTED_REMOTE_DOCKER_TARGET",
         "IMAGE_UNAVAILABLE",
         "PREFLIGHT_CONFLICT",
         "POSTGRES_NOT_READY",
+        "MIGRATION_FAILED",
         "SCENARIO_ASSERTION_FAILED",
         "CLEANUP_INCOMPLETE",
         "INTERRUPTED",
@@ -83,6 +110,7 @@ class UpgradeQualificationError(RuntimeError):
 @dataclass
 class CleanupSummary:
     projects: list[str] = field(default_factory=list)
+    owned_created_projects: set[str] = field(default_factory=set)
     containers_removed: bool = True
     volumes_removed: bool = True
     networks_removed: bool = True
@@ -98,6 +126,22 @@ class CleanupSummary:
         }
 
 
+@contextmanager
+def _isolated_qualification_env() -> Iterator[None]:
+    """Scrub ambient Compose/ML/PG/cloud variables so qualification stays isolated."""
+    saved: dict[str, str] = {}
+    for key in list(os.environ):
+        if key.startswith(_SCRUBBED_ENV_PREFIXES):
+            saved[key] = os.environ.pop(key)
+    try:
+        yield
+    finally:
+        for key in list(os.environ):
+            if key.startswith(_SCRUBBED_ENV_PREFIXES):
+                os.environ.pop(key, None)
+        os.environ.update(saved)
+
+
 def _run_cmd(
     args: list[str],
     *,
@@ -106,6 +150,7 @@ def _run_cmd(
     category: str,
     cwd: Path | None = None,
     stdin_text: str | None = None,
+    env: dict[str, str] | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     try:
@@ -113,6 +158,7 @@ def _run_cmd(
             args,
             cwd=cwd,
             input=stdin_text,
+            env=env,
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -148,6 +194,57 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _assert_no_project_conflicts(project_names: tuple[str, ...]) -> None:
+    """Fail closed before resource creation if any planned disposable project already exists."""
+    for project_name in project_names:
+        for cmd in (
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={project_name}",
+                "--format",
+                "{{.ID}}",
+            ],
+            [
+                "docker",
+                "volume",
+                "ls",
+                "--filter",
+                f"label=com.docker.compose.project={project_name}",
+                "--format",
+                "{{.Name}}",
+            ],
+            [
+                "docker",
+                "volume",
+                "ls",
+                "--filter",
+                f"name=^{project_name}_app-db$",
+                "--format",
+                "{{.Name}}",
+            ],
+            [
+                "docker",
+                "network",
+                "ls",
+                "--filter",
+                f"label=com.docker.compose.project={project_name}",
+                "--format",
+                "{{.Name}}",
+            ],
+        ):
+            res = _run_cmd(
+                cmd,
+                timeout=15.0,
+                stage="preflight",
+                category="DOCKER_UNAVAILABLE",
+            )
+            if res.stdout.strip():
+                raise UpgradeQualificationError("preflight", "PREFLIGHT_CONFLICT")
+
+
 def _synthetic_env(postgres_image: str) -> dict[str, str]:
     values = {key: secrets.token_hex(18) for key in LOCAL_PASSWORDS}
     values.update(
@@ -167,6 +264,19 @@ def _write_private_env(path: Path, values: dict[str, str]) -> Path:
 
 def _port_override_yaml(path: Path, port: int) -> Path:
     path.write_text(f'services:\n  postgres:\n    ports:\n      - "127.0.0.1:{port}:5432"\n')
+    return path
+
+
+def _trust_override_yaml(path: Path, port: int) -> Path:
+    """Disposable Postgres 17 override forcing trust host auth to test SCRAM enforcement."""
+    path.write_text(
+        "services:\n"
+        "  postgres:\n"
+        "    environment:\n"
+        '      POSTGRES_HOST_AUTH_METHOD: "trust"\n'
+        "    ports:\n"
+        f'      - "127.0.0.1:{port}:5432"\n'
+    )
     return path
 
 
@@ -195,6 +305,112 @@ def _legacy_compose_yaml(path: Path, postgres_image: str, port: int) -> Path:
     return path
 
 
+def _prepare_synthetic_hybrid_fixture(
+    tmp_path: Path,
+    *,
+    project_name: str,
+    postgres_image: str,
+) -> tuple[Path, Path, dict[str, str]]:
+    """Build disposable synthetic Hybrid .env.ml.hybrid and private roles/*.json (mode 0600)."""
+    hybrid_root = tmp_path / "hybrid-private"
+    hybrid_root.mkdir(mode=0o700)
+    role_dir = hybrid_root / "roles"
+    role_dir.mkdir(mode=0o700)
+    dbx_dir = hybrid_root / "databricks"
+    dbx_dir.mkdir(mode=0o700)
+    op_defs = hybrid_root / "operator-definitions"
+    op_defs.mkdir(mode=0o700)
+    runtime_root = tmp_path / "hybrid-runtime"
+    for sub in ("datasets", "executions", "raw-snapshots", "artifacts"):
+        (runtime_root / sub).mkdir(parents=True, mode=0o700)
+    contracts_root = tmp_path / "hybrid-contracts"
+    contracts_root.mkdir(mode=0o700)
+
+    trust_der = ssl.create_default_context().get_ca_certs(binary_form=True)[0]
+    ca_file = hybrid_root / "mlflow-ca.pem"
+    ca_file.write_text(ssl.DER_cert_to_PEM_cert(trust_der))
+    ca_file.chmod(0o600)
+
+    dbx_secret = hybrid_root / "dbx-secret"
+    dbx_secret.write_text("synthetic-oauth-secret")
+    dbx_secret.chmod(0o600)
+    (dbx_dir / "connections.json").write_text("{}")
+    (dbx_dir / "sources.json").write_text("{}")
+    (dbx_dir / "access-policy.json").write_text('{"contract":"databricks-access-v1","grants":[]}')
+
+    passwords = {key: secrets.token_hex(18) for key in HYBRID_PASSWORDS}
+    jwt_val = secrets.token_hex(32)
+    env_vals: dict[str, str] = {
+        **passwords,
+        "ML_HYBRID_PROJECT": project_name,
+        "ML_POSTGRES_IMAGE": postgres_image,
+        "ML_RELEASE_IMAGE": "registry.example.invalid/ml@sha256:" + "a" * 64,
+        "ML_IMAGE_DIGEST": "sha256:" + "a" * 64,
+        "ML_CODE_REVISION": "b" * 40,
+        "ML_EXTERNAL_MLFLOW_URI": "https://mlflow.example.invalid",
+        "ML_MLFLOW_CA_FILE": str(ca_file),
+        "ML_RUNTIME_ROOT": str(runtime_root),
+        "ML_FRONTEND_CONTRACTS_ROOT": str(contracts_root),
+        "ML_FRONTEND_PORT": str(_free_port()),
+        "ML_DEPLOYMENT_CONFIG_DIR": str(role_dir),
+        "ML_DATABRICKS_CONFIG_DIR": str(dbx_dir),
+        "ML_DATABRICKS_POLICY_FILE": "/app/config/databricks/access-policy.json",
+        "ML_DATABRICKS_CLIENT_SECRET_FILE": str(dbx_secret),
+        "ML_OPERATOR_DEFINITIONS_DIR": str(op_defs),
+        "ML_UID": str(os.geteuid()),
+        "ML_GID": str(os.getegid()),
+        "ML_RUNTIME_PIDS_LIMIT": "64",
+        "ML_API_CONCURRENCY": "16",
+        "ML_GATEWAY_CONCURRENCY": "16",
+        "ML_TRAINING_TIMEOUT_SECONDS": "300",
+        "ML_QUEUE_TIMEOUT_SECONDS": "600",
+        "ML_CANCEL_GRACE_SECONDS": "5",
+        "ML_HEARTBEAT_SECONDS": "2",
+        "ML_STALE_AFTER_SECONDS": "15",
+        "ML_IDEMPOTENCY_RETENTION_SECONDS": "86400",
+        "ML_MAX_PENDING_JOBS_PER_TENANT": "100",
+        "ML_ACK_TIMEOUT_MS": "1800000",
+        "ML_PREDICTION_TIMEOUT_SECONDS": "5",
+        "ML_EBM_QUALITY_POLICY_JSON": json.dumps(
+            {
+                "policy_version": "ebm-site-v1",
+                "max_anchor_loss": 0.5,
+                "minimum_lot_correlation": 0.5,
+                "minimum_lots": 2,
+            }
+        ),
+    }
+
+    def pg_dsn(user: str, pw_key: str) -> str:
+        return f"postgresql+psycopg://{user}:{passwords[pw_key]}@postgres:5432/ml"
+
+    for role in ROLES:
+        payload: dict[str, str] = {}
+        if role == "migrate":
+            payload["ML_DATABASE_URL"] = pg_dsn("ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD")
+        else:
+            payload["ML_DATABASE_URL"] = pg_dsn("ml_db_runtime", "ML_DB_RUNTIME_PASSWORD")
+        if role in {"relay", "supervisor"}:
+            payload["ML_RABBITMQ_URL"] = f"amqp://ml:{passwords['ML_MQ_PASSWORD']}@rabbitmq:5672/"
+        if role == "supervisor":
+            payload["ML_REDIS_URL"] = f"redis://:{passwords['ML_REDIS_PASSWORD']}@redis:6379/0"
+        if role in {"management", "gateway", "operator", "control", "contract-publisher"}:
+            payload["APP_JWT_SECRET"] = jwt_val
+        if role in ROLE_SQL_INPUTS and role in vlu.HYBRID_ROLE_EXPECTED_LOGIN:
+            dsn_key, user, pw_key = vlu.HYBRID_ROLE_EXPECTED_LOGIN[role]
+            payload[dsn_key] = pg_dsn(user, pw_key)
+        if role in {"supervisor", "control", "operator"}:
+            payload["MLFLOW_TRACKING_TOKEN"] = "synthetic-writer-token"
+        if role in {"control", "operator", "contract-publisher"}:
+            payload["ML_SERVING_MLFLOW_TOKEN"] = "synthetic-reader-token"
+        rp = role_dir / f"{role}.json"
+        rp.write_text(json.dumps(payload, indent=2) + "\n")
+        rp.chmod(0o600)
+
+    env_path = _write_private_env(tmp_path / ".env.ml.hybrid", env_vals)
+    return env_path, role_dir, env_vals
+
+
 def _compose_cmd(project_name: str, env_file: Path, compose_files: tuple[Path, ...]) -> list[str]:
     cmd = ["docker", "compose", "--project-name", project_name, "--env-file", str(env_file)]
     for cf in compose_files:
@@ -208,6 +424,9 @@ def _cleanup_project(
     compose_files: tuple[Path, ...],
     cleanup: CleanupSummary,
 ) -> None:
+    """Remove only projects confirmed owned and created by this qualification run."""
+    if project_name not in cleanup.owned_created_projects:
+        return
     cmd = _compose_cmd(project_name, env_file, compose_files)
     try:
         subprocess.run(
@@ -218,7 +437,6 @@ def _cleanup_project(
             timeout=45.0,
             check=False,
         )
-        # Verify zero containers, zero volumes, zero networks remain for this owned project
         c_check = subprocess.run(
             [
                 "docker",
@@ -294,11 +512,28 @@ def _wait_postgres_tcp(port: int, password: str, *, stage: str, timeout: float =
     raise UpgradeQualificationError(stage, "POSTGRES_NOT_READY")
 
 
-def _run_alembic(url: str, revision: str) -> None:
+def _run_alembic_revision(url: str, revision: str) -> None:
     cfg = AlembicConfig(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
     cfg.attributes["database_url"] = url
     alembic_command.upgrade(cfg, revision)
+
+
+def _run_ml_cli_migrate(migrator_url: str, *, stage: str) -> None:
+    """Execute the `python -m bootstrap.ml_cli migrate` command used by the migrate entrypoint."""
+    sub_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "ML_DATABASE_URL": migrator_url,
+    }
+    _run_cmd(
+        [sys.executable, "-m", "bootstrap.ml_cli", "migrate"],
+        timeout=60.0,
+        cwd=ROOT,
+        env=sub_env,
+        stage=stage,
+        category="MIGRATION_FAILED",
+    )
 
 
 def _apply_compose_grants(container_id: str, migrator_password: str, *, stage: str) -> None:
@@ -321,8 +556,11 @@ def _apply_compose_grants(container_id: str, migrator_password: str, *, stage: s
         sh_script = (
             "IFS= read -r PGPASSWORD\n"
             "export PGPASSWORD\n"
+            "export PGREQUIREAUTH=scram-sha-256\n"
             "export PGCONNECT_TIMEOUT=10\n"
-            f"exec psql -X -q -w -h 127.0.0.1 -p 5432 -U ml_db_migrator -d ml "
+            "PG_HOST=$(hostname -i | awk '{for (i=1;i<=NF;i++) "
+            'if ($i !~ /^127\\./ && $i != "::1") {print $i; exit}}\')\n'
+            f'exec psql -X -q -w -h "$PG_HOST" -p 5432 -U ml_db_migrator -d ml '
             f"-v ON_ERROR_STOP=1 {var_flags}\n"
         )
         _run_cmd(
@@ -340,7 +578,7 @@ def _apply_compose_grants(container_id: str, migrator_password: str, *, stage: s
             ],
             timeout=30.0,
             stage=stage,
-            category="SCENARIO_ASSERTION_FAILED",
+            category="MIGRATION_FAILED",
             stdin_text=migrator_password + "\n" + sql_bytes,
         )
 
@@ -551,7 +789,7 @@ async def _reverify_identity_login(
 def _verify_all_seven_roles_tcp_and_privileges(
     port: int, env_vals: dict[str, str], *, stage: str
 ) -> list[dict[str, Any]]:
-    """Verify real scoped TCP authentication and allowed/forbidden SQL ops for all 7 roles."""
+    """Verify real scoped TCP SCRAM authentication and allowed/forbidden SQL ops for all 7 roles."""
     matrix: list[dict[str, Any]] = []
     checks = (
         (
@@ -599,7 +837,9 @@ def _verify_all_seven_roles_tcp_and_privileges(
     )
     for role_name, pw_key, allowed_sql, forbidden_sql in checks:
         url = f"postgresql+psycopg://{role_name}:{env_vals[pw_key]}@127.0.0.1:{port}/ml"
-        engine = sa.create_engine(url, connect_args={"connect_timeout": 5})
+        engine = sa.create_engine(
+            url, connect_args={"connect_timeout": 5, "require_auth": "scram-sha-256"}
+        )
         try:
             with engine.connect() as conn:
                 conn.execute(sa.text(allowed_sql)).fetchall()
@@ -618,6 +858,7 @@ def _verify_all_seven_roles_tcp_and_privileges(
                 {
                     "role": role_name,
                     "tcp_auth": "PASS",
+                    "auth_mechanism": "scram-sha-256",
                     "allowed_operation": "PASS",
                     "forbidden_operation_denied": "PASS" if forbidden_sql else "N/A_OWNER",
                 }
@@ -636,6 +877,8 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
     token = secrets.token_hex(4)
     fresh_project = f"ml-upg-fresh-{token}"
     legacy_project = f"ml-upg-legacy-{token}"
+    hybrid_project = f"ml-upg-hybrid-{token}"
+    trust_project = f"ml-upg-trust-{token}"
     cleanup = CleanupSummary()
 
     report: dict[str, Any] = {
@@ -644,9 +887,17 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
         "source_revision": _git_revision(),
         "postgres_image": postgres_image,
         "postgres_version": None,
+        "migration_execution_mode": (
+            "python -m bootstrap.ml_cli migrate (isolated host venv) + "
+            "deploy/ml-compose-runtime-grants.sql + deploy/identity-grants.sql (postgres:17 psql); "
+            "production migrate container image not rebuilt in this local harness"
+        ),
         "fresh_install": {},
         "existing_volume_upgrade": {},
-        "identity_preservation": {},
+        "legacy_ml_data_preservation": {},
+        "postgresql_identity_recreation_preservation": {},
+        "historical_mongodb_account_migration": "OUT_OF_SCOPE",
+        "hybrid_qualification": {},
         "role_privilege_matrix": [],
         "negative_scenarios": [],
         "status": "FAIL",
@@ -660,26 +911,30 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
     exit_code = 0
 
     try:
-        # Preflight Docker & image
-        _run_cmd(
-            ["docker", "version", "--format", "{{.Server.Version}}"],
-            timeout=15.0,
-            stage="preflight",
-            category="DOCKER_UNAVAILABLE",
-        )
+        endpoint_ok, _ctx, endpoint_reason = vlu.verify_local_docker_endpoint(15.0)
+        if not endpoint_ok:
+            cat = (
+                "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+                if endpoint_reason == "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+                else "DOCKER_UNAVAILABLE"
+            )
+            raise UpgradeQualificationError("preflight", cat)
+
         _run_cmd(
             ["docker", "image", "inspect", postgres_image],
             timeout=15.0,
             stage="preflight",
             category="IMAGE_UNAVAILABLE",
         )
+        _assert_no_project_conflicts((fresh_project, legacy_project, hybrid_project, trust_project))
 
         with ExitStack() as stack:
+            stack.enter_context(_isolated_qualification_env())
             tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="ml-upg-qual-"))
             tmp_path = Path(tmp_dir)
 
             # ------------------------------------------------------------------
-            # 1. Fresh Install Scenario
+            # 1. Reference Fresh Install Scenario
             # ------------------------------------------------------------------
             current_stage = "fresh_install"
             fresh_port = _free_port()
@@ -688,7 +943,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             fresh_override = _port_override_yaml(tmp_path / "fresh-override.yaml", fresh_port)
             fresh_files = (ROOT / "compose.ml.yaml", fresh_override)
 
-            # Preflight before container/volume exists -> FRESH_INSTALL
             pre_fresh, code_pre_fresh = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -699,6 +953,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             _require(
                 code_pre_fresh == 0
                 and pre_fresh["status"] == "FRESH_INSTALL"
+                and pre_fresh["volume_state"] == "ABSENT_CONFIRMED"
                 and pre_fresh["existing_volume"] is False
                 and pre_fresh["mutation_performed"] is False,
                 "fresh_install",
@@ -706,6 +961,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             )
 
             cleanup.projects.append(fresh_project)
+            cleanup.owned_created_projects.add(fresh_project)
             stack.callback(_cleanup_project, fresh_project, fresh_env, fresh_files, cleanup)
             _run_cmd(
                 [
@@ -727,7 +983,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             )
             report["postgres_version"] = pg_ver
 
-            # Preflight after init script ran, before migrate -> MIGRATION_REQUIRED
             pre_fresh_mig, code_fresh_mig = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -738,23 +993,22 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             _require(
                 code_fresh_mig == vlu.STATUS_EXIT_CODES["MIGRATION_REQUIRED"]
                 and pre_fresh_mig["status"] == "MIGRATION_REQUIRED"
+                and pre_fresh_mig["auth_mechanism"] == "scram-sha-256"
                 and all(s == "OK" for s in pre_fresh_mig["roles"].values()),
                 "fresh_install",
                 "fresh_after_init_before_migrate",
             )
 
-            # Run real Alembic upgrade head + real runtime & identity grants as ml_db_migrator
             fresh_migrator_url = (
                 f"postgresql+psycopg://ml_db_migrator:{fresh_env_vals['ML_DB_MIGRATOR_PASSWORD']}"
                 f"@127.0.0.1:{fresh_port}/ml"
             )
-            _run_alembic(fresh_migrator_url, "head")
+            _run_ml_cli_migrate(fresh_migrator_url, stage="fresh_install")
             fresh_cid = _postgres_container_id(fresh_project, stage="fresh_install")
             _apply_compose_grants(
                 fresh_cid, fresh_env_vals["ML_DB_MIGRATOR_PASSWORD"], stage="fresh_install"
             )
 
-            # Final fresh preflight -> READY
             post_fresh, code_post_fresh = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -763,7 +1017,9 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 compose_files=fresh_files,
             )
             _require(
-                code_post_fresh == 0 and post_fresh["status"] == "READY",
+                code_post_fresh == 0
+                and post_fresh["status"] == "READY"
+                and post_fresh["auth_mechanism"] == "scram-sha-256",
                 "fresh_install",
                 "fresh_ready",
             )
@@ -772,14 +1028,209 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "preflight_before_create": pre_fresh["status"],
                 "preflight_after_init": pre_fresh_mig["status"],
                 "preflight_after_migrate": post_fresh["status"],
+                "auth_mechanism": post_fresh["auth_mechanism"],
                 "migration_revision": post_fresh["migration"]["current_revision"],
+                "checked_catalog_privileges": post_fresh["privileges"]["checked_catalog_items"],
                 "roles_ok": len([v for v in post_fresh["roles"].values() if v == "OK"]),
                 "result": "PASS",
             }
             print("[PASS] fresh_install_postgres17", flush=True)
 
             # ------------------------------------------------------------------
-            # 2. Representative Legacy Volume Fixture (Alembic 0011, bootstrap ml only)
+            # 2. Hybrid Local PostgreSQL Preflight & Drift Qualification (F05)
+            # ------------------------------------------------------------------
+            current_stage = "hybrid_qualification"
+            hybrid_port = _free_port()
+            hybrid_env, hybrid_role_dir, hybrid_env_vals = _prepare_synthetic_hybrid_fixture(
+                tmp_path, project_name=hybrid_project, postgres_image=postgres_image
+            )
+            hybrid_override = _port_override_yaml(tmp_path / "hybrid-override.yaml", hybrid_port)
+            hybrid_files = (
+                ROOT / "compose.ml.external-mlflow.yaml",
+                ROOT / "compose.ml.hybrid.yaml",
+                hybrid_override,
+            )
+
+            pre_hyb, code_pre_hyb = vlu.run_preflight(
+                profile="hybrid",
+                project_dir=ROOT,
+                project_name=hybrid_project,
+                env_files=(hybrid_env,),
+                compose_files=hybrid_files,
+            )
+            _require(
+                code_pre_hyb == 0
+                and pre_hyb["status"] == "FRESH_INSTALL"
+                and pre_hyb["configuration"]["hybrid_roles_consistent"] is True,
+                "hybrid_qualification",
+                "hybrid_fresh_preflight",
+            )
+
+            cleanup.projects.append(hybrid_project)
+            cleanup.owned_created_projects.add(hybrid_project)
+            stack.callback(_cleanup_project, hybrid_project, hybrid_env, hybrid_files, cleanup)
+            _run_cmd(
+                [
+                    *_compose_cmd(hybrid_project, hybrid_env, hybrid_files),
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    "120",
+                    "postgres",
+                ],
+                timeout=130.0,
+                cwd=ROOT,
+                stage="hybrid_qualification",
+                category="POSTGRES_NOT_READY",
+            )
+            _wait_postgres_tcp(
+                hybrid_port, hybrid_env_vals["ML_DB_PASSWORD"], stage="hybrid_qualification"
+            )
+            hyb_mig_url = (
+                f"postgresql+psycopg://ml_db_migrator:{hybrid_env_vals['ML_DB_MIGRATOR_PASSWORD']}"
+                f"@127.0.0.1:{hybrid_port}/ml"
+            )
+            _run_ml_cli_migrate(hyb_mig_url, stage="hybrid_qualification")
+            hyb_cid = _postgres_container_id(hybrid_project, stage="hybrid_qualification")
+            _apply_compose_grants(
+                hyb_cid, hybrid_env_vals["ML_DB_MIGRATOR_PASSWORD"], stage="hybrid_qualification"
+            )
+            hyb_ready, code_hyb_ready = vlu.run_preflight(
+                profile="hybrid",
+                project_dir=ROOT,
+                project_name=hybrid_project,
+                env_files=(hybrid_env,),
+                compose_files=hybrid_files,
+            )
+            _require(
+                code_hyb_ready == 0
+                and hyb_ready["status"] == "READY"
+                and hyb_ready["auth_mechanism"] == "scram-sha-256",
+                "hybrid_qualification",
+                "hybrid_ready",
+            )
+
+            # Hybrid drift: password mismatch in management.json -> CREDENTIAL_MISMATCH
+            mgmt_role_path = hybrid_role_dir / "management.json"
+            orig_mgmt_bytes = mgmt_role_path.read_bytes()
+            drifted = json.loads(orig_mgmt_bytes.decode())
+            drifted["APP_IDENTITY_DATABASE_URL"] = (
+                "postgresql+psycopg://ml_identity_management:drifted-pw@postgres:5432/ml"
+            )
+            mgmt_role_path.write_text(json.dumps(drifted))
+            hyb_drift, code_hyb_drift = vlu.run_preflight(
+                profile="hybrid",
+                project_dir=ROOT,
+                project_name=hybrid_project,
+                env_files=(hybrid_env,),
+                compose_files=hybrid_files,
+            )
+            _require(
+                code_hyb_drift == vlu.STATUS_EXIT_CODES["CREDENTIAL_MISMATCH"]
+                and hyb_drift["status"] == "CREDENTIAL_MISMATCH",
+                "hybrid_qualification",
+                "hybrid_password_drift",
+            )
+
+            # Hybrid DSN query redirect in management.json -> TARGET_MISMATCH
+            drifted["APP_IDENTITY_DATABASE_URL"] = (
+                f"postgresql+psycopg://ml_identity_management:"
+                f"{hybrid_env_vals['ML_IDENTITY_MANAGEMENT_PASSWORD']}"
+                "@postgres:5432/ml?host=evil.example.invalid"
+            )
+            mgmt_role_path.write_text(json.dumps(drifted))
+            hyb_redir, code_hyb_redir = vlu.run_preflight(
+                profile="hybrid",
+                project_dir=ROOT,
+                project_name=hybrid_project,
+                env_files=(hybrid_env,),
+                compose_files=hybrid_files,
+            )
+            mgmt_role_path.write_bytes(orig_mgmt_bytes)
+            _require(
+                code_hyb_redir == vlu.STATUS_EXIT_CODES["TARGET_MISMATCH"]
+                and hyb_redir["status"] == "TARGET_MISMATCH",
+                "hybrid_qualification",
+                "hybrid_dsn_query_override",
+            )
+
+            report["hybrid_qualification"] = {
+                "project": hybrid_project,
+                "preflight_before_create": pre_hyb["status"],
+                "preflight_after_migrate": hyb_ready["status"],
+                "password_drift_status": hyb_drift["status"],
+                "dsn_query_override_status": hyb_redir["status"],
+                "scope_note": (
+                    "Verified real Hybrid Compose postgres service, private role JSONs, secret "
+                    "mounts, preflight, migration, and drift detection; full Hybrid multi-service "
+                    "runtime (external MLflow/Databricks/Web) is outside local synthetic scope."
+                ),
+                "result": "PASS",
+            }
+            print("[PASS] hybrid_local_postgres_qualification", flush=True)
+
+            # ------------------------------------------------------------------
+            # 3. Trust Auth Rejection Qualification (F03)
+            # ------------------------------------------------------------------
+            current_stage = "trust_auth_rejection"
+            trust_port = _free_port()
+            trust_env_vals = _synthetic_env(postgres_image)
+            trust_env = _write_private_env(tmp_path / ".env.trust", trust_env_vals)
+            trust_override = _trust_override_yaml(tmp_path / "trust-override.yaml", trust_port)
+            trust_files = (ROOT / "compose.ml.yaml", trust_override)
+
+            cleanup.projects.append(trust_project)
+            cleanup.owned_created_projects.add(trust_project)
+            stack.callback(_cleanup_project, trust_project, trust_env, trust_files, cleanup)
+            _run_cmd(
+                [
+                    *_compose_cmd(trust_project, trust_env, trust_files),
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    "120",
+                    "postgres",
+                ],
+                timeout=130.0,
+                cwd=ROOT,
+                stage="trust_auth_rejection",
+                category="POSTGRES_NOT_READY",
+            )
+            _wait_postgres_tcp(
+                trust_port, trust_env_vals["ML_DB_PASSWORD"], stage="trust_auth_rejection"
+            )
+            trust_rep, trust_code = vlu.run_preflight(
+                profile="compose",
+                project_dir=ROOT,
+                project_name=trust_project,
+                env_files=(trust_env,),
+                compose_files=trust_files,
+            )
+            _require(
+                trust_code == vlu.STATUS_EXIT_CODES["UNVERIFIED"]
+                and trust_rep["status"] == "UNVERIFIED"
+                and trust_rep["reason"] == "AUTH_METHOD_NOT_SCRAM"
+                and trust_rep["auth_mechanism"] == "UNVERIFIED",
+                "trust_auth_rejection",
+                "trust_auth_rejected_by_scram_requirement",
+            )
+            report["negative_scenarios"].append(
+                {
+                    "scenario": "trust_auth_rejected_by_scram_requirement",
+                    "expected": "UNVERIFIED",
+                    "actual": trust_rep["status"],
+                    "reason": trust_rep["reason"],
+                    "auth_mechanism": trust_rep["auth_mechanism"],
+                    "mutation_performed": trust_rep["mutation_performed"],
+                    "result": "PASS",
+                }
+            )
+            print("[PASS] trust_auth_rejected_by_scram_requirement", flush=True)
+
+            # ------------------------------------------------------------------
+            # 4. Representative Legacy Volume Fixture (Alembic 0011, bootstrap ml only)
             # ------------------------------------------------------------------
             current_stage = "legacy_fixture"
             legacy_port = _free_port()
@@ -803,6 +1254,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             legacy_new_files = (ROOT / "compose.ml.yaml", legacy_override)
 
             cleanup.projects.append(legacy_project)
+            cleanup.owned_created_projects.add(legacy_project)
             stack.callback(
                 _cleanup_project, legacy_project, legacy_new_env, legacy_new_files, cleanup
             )
@@ -828,13 +1280,12 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 f"postgresql+psycopg://ml:{legacy_env_vals['ML_DB_PASSWORD']}"
                 f"@127.0.0.1:{legacy_port}/ml"
             )
-            _run_alembic(legacy_boot_url, LEGACY_REVISION)
+            _run_alembic_revision(legacy_boot_url, LEGACY_REVISION)
             _populate_legacy_ml_records(legacy_boot_url)
             before_ml = _snapshot_ml_records(legacy_boot_url)
             expected_vol = f"{legacy_project}_app-db"
             initial_vol = _volume_metadata(expected_vol, stage="legacy_fixture")
 
-            # Stop and remove ONLY legacy container, preserving app-db volume
             _run_cmd(
                 [
                     *_compose_cmd(legacy_project, legacy_old_env, (legacy_old_compose,)),
@@ -848,7 +1299,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 category="SCENARIO_ASSERTION_FAILED",
             )
 
-            # Existing volume with no running container is UNVERIFIED, NOT FRESH_INSTALL.
             orphan_rep, orphan_code = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -860,6 +1310,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 orphan_code == vlu.STATUS_EXIT_CODES["UNVERIFIED"]
                 and orphan_rep["status"] == "UNVERIFIED"
                 and orphan_rep["reason"] == "EXISTING_VOLUME_NO_CONTAINER"
+                and orphan_rep["volume_state"] == "PRESENT"
                 and orphan_rep["existing_volume"] is True,
                 "existing_volume_upgrade",
                 "existing_volume_no_container",
@@ -876,7 +1327,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             )
 
             # ------------------------------------------------------------------
-            # 3. Existing-Volume Upgrade (recreate postgres -> preflight -> enroll -> migrate)
+            # 5. Existing-Volume Upgrade (recreate postgres -> preflight -> enroll -> migrate)
             # ------------------------------------------------------------------
             current_stage = "existing_volume_upgrade"
             _run_cmd(
@@ -900,7 +1351,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 legacy_port, legacy_env_vals["ML_DB_PASSWORD"], stage="existing_volume_upgrade"
             )
 
-            # Negative check: legacy env missing 7 roles -> UPGRADE_REQUIRED
             miss_cfg_rep, miss_cfg_code = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -925,7 +1375,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 }
             )
 
-            # Preflight on recreated container with existing volume -> ENROLLMENT_REQUIRED
             pre_enroll, code_pre_enroll = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -939,6 +1388,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 and pre_enroll["existing_volume"] is True
                 and pre_enroll["actual_volume"] == expected_vol
                 and pre_enroll["bootstrap_authentication"] == "PASS"
+                and pre_enroll["auth_mechanism"] == "scram-sha-256"
                 and all(s == "MISSING" for s in pre_enroll["roles"].values())
                 and pre_enroll["ownership"]["bootstrap_owned_count"] == 23
                 and pre_enroll["migration"]["current_revision"] == LEGACY_REVISION
@@ -946,14 +1396,12 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "existing_volume_upgrade",
                 "preflight_before_enrollment",
             )
-            # Confirm preflight performed zero mutation on records
             _require(
                 _snapshot_ml_records(legacy_boot_url) == before_ml,
                 "existing_volume_upgrade",
                 "preflight_no_mutation",
             )
 
-            # Explicitly run real deploy/ml-compose-postgres.sh inside container
             legacy_cid = _postgres_container_id(legacy_project, stage="existing_volume_upgrade")
             _run_cmd(
                 [
@@ -971,7 +1419,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 category="SCENARIO_ASSERTION_FAILED",
             )
 
-            # Preflight after enrollment, before migration -> MIGRATION_REQUIRED
             post_enroll, code_post_enroll = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -989,19 +1436,17 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "preflight_after_enrollment",
             )
 
-            # Run real Alembic upgrade head + real runtime & identity grants as ml_db_migrator
             legacy_migrator_url = (
                 f"postgresql+psycopg://ml_db_migrator:{legacy_env_vals['ML_DB_MIGRATOR_PASSWORD']}"
                 f"@127.0.0.1:{legacy_port}/ml"
             )
-            _run_alembic(legacy_migrator_url, "head")
+            _run_ml_cli_migrate(legacy_migrator_url, stage="existing_volume_upgrade")
             _apply_compose_grants(
                 legacy_cid,
                 legacy_env_vals["ML_DB_MIGRATOR_PASSWORD"],
                 stage="existing_volume_upgrade",
             )
 
-            # Final preflight after upgrade -> READY
             post_upgrade, code_post_upgrade = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -1013,12 +1458,15 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 code_post_upgrade == 0
                 and post_upgrade["status"] == "READY"
                 and post_upgrade["migration"]["current_revision"] == TARGET_HEAD
-                and post_upgrade["ownership"]["bootstrap_owned_count"] == 0,
+                and post_upgrade["ownership"]["bootstrap_owned_count"] == 0
+                and post_upgrade["ownership"]["missing_objects"] == []
+                and post_upgrade["privileges"]["missing_required"] == []
+                and post_upgrade["privileges"]["forbidden_present"] == []
+                and post_upgrade["privileges"]["unverified_checks"] == [],
                 "existing_volume_upgrade",
                 "preflight_ready_after_upgrade",
             )
 
-            # Verify ML records preserved via ml_db_runtime TCP login
             legacy_runtime_url = (
                 f"postgresql+psycopg://ml_db_runtime:{legacy_env_vals['ML_DB_RUNTIME_PASSWORD']}"
                 f"@127.0.0.1:{legacy_port}/ml"
@@ -1026,13 +1474,12 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             after_ml = _snapshot_ml_records(legacy_runtime_url)
             _require(after_ml == before_ml, "existing_volume_upgrade", "ml_data_preservation")
 
-            # Verify all 7 roles TCP authentication and allowed/forbidden SQL operations
             report["role_privilege_matrix"] = _verify_all_seven_roles_tcp_and_privileges(
                 legacy_port, legacy_env_vals, stage="existing_volume_upgrade"
             )
 
             # ------------------------------------------------------------------
-            # 4. Identity Account Preservation + Repeated Preflight Idempotency
+            # 6. PostgreSQL Identity Recreation Preservation + Repeated Preflight
             # ------------------------------------------------------------------
             current_stage = "identity_preservation"
             synth_user_pw = "SynthUpgradePass!2026"
@@ -1052,7 +1499,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                     user_password=synth_user_pw,
                 )
             )
-            # Recreate postgres preserving volume, re-enroll matching creds, repeat preflight.
             _run_cmd(
                 [
                     *_compose_cmd(legacy_project, legacy_new_env, legacy_new_files),
@@ -1149,13 +1595,26 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "preflight_before_enrollment": pre_enroll["status"],
                 "preflight_after_enrollment": post_enroll["status"],
                 "preflight_after_migrate": post_upgrade["status"],
+                "checked_catalog_privileges": post_upgrade["privileges"]["checked_catalog_items"],
                 "repeated_preflight_statuses": [rep_1["status"], rep_2["status"]],
-                "ml_data_before": before_ml,
-                "ml_data_after": after_ml,
-                "ml_data_preserved": after_ml == before_ml,
                 "result": "PASS",
             }
-            report["identity_preservation"] = {
+            report["legacy_ml_data_preservation"] = {
+                "scope": (
+                    "Existing ML tables preserved across Alembic 0011_training_liveness -> "
+                    "0012_identity"
+                ),
+                "before": before_ml,
+                "after": after_ml,
+                "preserved": after_ml == before_ml,
+                "result": "PASS",
+            }
+            report["postgresql_identity_recreation_preservation"] = {
+                "scope": (
+                    "PostgreSQL identity.users account preserved across Postgres container "
+                    "recreation, matching re-enrollment, and repeated preflight (historical "
+                    "MongoDB account import is a separate out-of-scope cutover step)."
+                ),
                 "before": before_identity,
                 "after": after_identity,
                 "preserved": True,
@@ -1164,11 +1623,11 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             print("[PASS] existing_volume_upgrade_and_preservation", flush=True)
 
             # ------------------------------------------------------------------
-            # 5. Real PostgreSQL Negative / Fail-Closed Scenarios
+            # 7. Real PostgreSQL Negative / Fail-Closed Scenarios (incl. F04 grant revocations)
             # ------------------------------------------------------------------
             current_stage = "negative_scenarios"
 
-            # 5a. Wrong bootstrap password -> CREDENTIAL_MISMATCH
+            # 7a. Wrong bootstrap password -> CREDENTIAL_MISMATCH
             wrong_boot_vals = {**legacy_env_vals, "ML_DB_PASSWORD": secrets.token_hex(18)}
             wrong_boot_env = _write_private_env(tmp_path / ".env.wrong.boot", wrong_boot_vals)
             r_wb, c_wb = vlu.run_preflight(
@@ -1196,7 +1655,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 }
             )
 
-            # 5b. Wrong runtime role password -> CREDENTIAL_MISMATCH & NO automatic rotation
+            # 7b. Wrong runtime role password -> CREDENTIAL_MISMATCH & NO automatic rotation
             wrong_rt_vals = {**legacy_env_vals, "ML_DB_RUNTIME_PASSWORD": secrets.token_hex(18)}
             wrong_rt_env = _write_private_env(tmp_path / ".env.wrong.rt", wrong_rt_vals)
             r_wrt, c_wrt = vlu.run_preflight(
@@ -1213,7 +1672,6 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 "negative_scenarios",
                 "wrong_runtime_password",
             )
-            # Confirm original password STILL works (zero rotation!)
             r_still_ok, c_still_ok = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -1234,7 +1692,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 }
             )
 
-            # 5c. Wrong explicit volume target -> TARGET_MISMATCH
+            # 7c. Explicit volume disagrees with rendered Compose -> TARGET_MISMATCH
             r_wvol, c_wvol = vlu.run_preflight(
                 profile="compose",
                 project_dir=ROOT,
@@ -1246,7 +1704,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
             _require(
                 c_wvol == vlu.STATUS_EXIT_CODES["TARGET_MISMATCH"]
                 and r_wvol["status"] == "TARGET_MISMATCH"
-                and r_wvol["reason"] == "DATA_VOLUME_MISMATCH",
+                and r_wvol["reason"] == "EXPLICIT_VOLUME_MISMATCH_COMPOSE",
                 "negative_scenarios",
                 "wrong_volume_target",
             )
@@ -1261,9 +1719,191 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 }
             )
 
-            # 5d. Unexpected privileged role (SUPERUSER) -> UNSAFE_ROLE_CONFIGURATION + enroll fail
+            # 7d-7l. Real PostgreSQL privilege revocation, forbidden grant, role/owner checks
             boot_engine = sa.create_engine(legacy_boot_url, connect_args={"connect_timeout": 5})
+            migrator_engine = sa.create_engine(
+                legacy_migrator_url, connect_args={"connect_timeout": 5}
+            )
             try:
+                # 7d. Revoke ML runtime UPDATE on public.training_jobs -> MIGRATION_REQUIRED
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql("REVOKE UPDATE ON public.training_jobs FROM ml_db_runtime")
+                r_rev_upd, c_rev_upd = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_rev_upd == vlu.STATUS_EXIT_CODES["MIGRATION_REQUIRED"]
+                    and r_rev_upd["status"] == "MIGRATION_REQUIRED"
+                    and "ml_db_runtime:training_jobs:update"
+                    in r_rev_upd["privileges"]["missing_required"],
+                    "negative_scenarios",
+                    "revoked_ml_runtime_update",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "revoked_ml_runtime_update",
+                        "expected": "MIGRATION_REQUIRED",
+                        "actual": r_rev_upd["status"],
+                        "reason": r_rev_upd["reason"],
+                        "mutation_performed": r_rev_upd["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # 7e. Revoke ML runtime INSERT on public.training_jobs -> MIGRATION_REQUIRED
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql("REVOKE INSERT ON public.training_jobs FROM ml_db_runtime")
+                r_rev_ins, c_rev_ins = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_rev_ins == vlu.STATUS_EXIT_CODES["MIGRATION_REQUIRED"]
+                    and "ml_db_runtime:training_jobs:insert"
+                    in r_rev_ins["privileges"]["missing_required"],
+                    "negative_scenarios",
+                    "revoked_ml_runtime_insert",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "revoked_ml_runtime_insert",
+                        "expected": "MIGRATION_REQUIRED",
+                        "actual": r_rev_ins["status"],
+                        "reason": r_rev_ins["reason"],
+                        "mutation_performed": r_rev_ins["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # 7f. Revoke Identity Management column UPDATE(permissions) -> MIGRATION_REQUIRED
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql(
+                        "REVOKE UPDATE (permissions) ON identity.users FROM ml_identity_management"
+                    )
+                r_rev_col, c_rev_col = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_rev_col == vlu.STATUS_EXIT_CODES["MIGRATION_REQUIRED"]
+                    and "ml_identity_management:users.permissions:update"
+                    in r_rev_col["privileges"]["missing_required"],
+                    "negative_scenarios",
+                    "revoked_identity_management_column_update",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "revoked_identity_management_column_update",
+                        "expected": "MIGRATION_REQUIRED",
+                        "actual": r_rev_col["status"],
+                        "reason": r_rev_col["reason"],
+                        "mutation_performed": r_rev_col["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # 7g. Revoke Identity Operator INSERT on identity.users -> MIGRATION_REQUIRED
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql(
+                        "REVOKE INSERT ON identity.users FROM ml_identity_operator"
+                    )
+                r_rev_op, c_rev_op = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_rev_op == vlu.STATUS_EXIT_CODES["MIGRATION_REQUIRED"]
+                    and "ml_identity_operator:users:insert"
+                    in r_rev_op["privileges"]["missing_required"],
+                    "negative_scenarios",
+                    "revoked_identity_operator_insert",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "revoked_identity_operator_insert",
+                        "expected": "MIGRATION_REQUIRED",
+                        "actual": r_rev_op["status"],
+                        "reason": r_rev_op["reason"],
+                        "mutation_performed": r_rev_op["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # 7h. Grant forbidden permission to ml_db_runtime -> UNSAFE_ROLE_CONFIGURATION
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql("GRANT USAGE ON SCHEMA identity TO ml_db_runtime")
+                    conn.exec_driver_sql("GRANT SELECT ON identity.users TO ml_db_runtime")
+                r_forb, c_forb = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_forb == vlu.STATUS_EXIT_CODES["UNSAFE_ROLE_CONFIGURATION"]
+                    and r_forb["status"] == "UNSAFE_ROLE_CONFIGURATION"
+                    and r_forb["reason"] == "OVERPRIVILEGED_RUNTIME_ROLE",
+                    "negative_scenarios",
+                    "forbidden_runtime_permission_granted",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "forbidden_runtime_permission_granted",
+                        "expected": "UNSAFE_ROLE_CONFIGURATION",
+                        "actual": r_forb["status"],
+                        "reason": r_forb["reason"],
+                        "mutation_performed": r_forb["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # Restore approved grants and verify READY recovery!
+                with migrator_engine.begin() as conn:
+                    conn.exec_driver_sql("REVOKE ALL ON identity.users FROM ml_db_runtime")
+                    conn.exec_driver_sql("REVOKE USAGE ON SCHEMA identity FROM ml_db_runtime")
+                _apply_compose_grants(
+                    recreated_cid,
+                    legacy_env_vals["ML_DB_MIGRATOR_PASSWORD"],
+                    stage="negative_scenarios",
+                )
+                r_rec, c_rec = vlu.run_preflight(
+                    profile="compose",
+                    project_dir=ROOT,
+                    project_name=legacy_project,
+                    env_files=(legacy_new_env,),
+                    compose_files=legacy_new_files,
+                )
+                _require(
+                    c_rec == 0 and r_rec["status"] == "READY",
+                    "negative_scenarios",
+                    "grant_recovery",
+                )
+                report["negative_scenarios"].append(
+                    {
+                        "scenario": "grants_restored_recovery_to_ready",
+                        "expected": "READY",
+                        "actual": r_rec["status"],
+                        "reason": r_rec["reason"],
+                        "mutation_performed": r_rec["mutation_performed"],
+                        "result": "PASS",
+                    }
+                )
+
+                # 7i. Unexpected privileged role (SUPERUSER) -> UNSAFE_ROLE_CONFIGURATION
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql("ALTER ROLE ml_db_runtime SUPERUSER")
                 r_sup, c_sup = vlu.run_preflight(
@@ -1311,7 +1951,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql("ALTER ROLE ml_db_runtime NOSUPERUSER")
 
-                # 5e. Unexpected role membership -> UNSAFE_ROLE_CONFIGURATION
+                # 7j. Unexpected role membership -> UNSAFE_ROLE_CONFIGURATION
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql("GRANT ml_db_runtime TO ml_identity_gateway")
                 r_mem, c_mem = vlu.run_preflight(
@@ -1341,7 +1981,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql("REVOKE ml_db_runtime FROM ml_identity_gateway")
 
-                # 5f. Unexpected object ownership -> UNSAFE_ROLE_CONFIGURATION + enroll rejects
+                # 7k. Unexpected object ownership -> UNSAFE_ROLE_CONFIGURATION + enroll rejects
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql("CREATE ROLE rogue_owner NOLOGIN")
                     conn.exec_driver_sql("ALTER TABLE public.ml_tenants OWNER TO rogue_owner")
@@ -1391,7 +2031,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                     conn.exec_driver_sql("ALTER TABLE public.ml_tenants OWNER TO ml_db_migrator")
                     conn.exec_driver_sql("DROP ROLE rogue_owner")
 
-                # 5g. Unknown migration revision -> UNSAFE_ROLE_CONFIGURATION (no downgrade)
+                # 7l. Unknown migration revision -> UNSAFE_ROLE_CONFIGURATION (no downgrade)
                 with boot_engine.begin() as conn:
                     conn.exec_driver_sql(
                         "UPDATE public.alembic_version SET version_num = '9999_unknown'"
@@ -1421,9 +2061,10 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                     }
                 )
             finally:
+                migrator_engine.dispose()
                 boot_engine.dispose()
 
-            # 5h. Stopped Postgres container -> UNVERIFIED (NOT FRESH_INSTALL)
+            # 7m. Stopped Postgres container -> UNVERIFIED (NOT FRESH_INSTALL)
             _run_cmd(
                 [
                     *_compose_cmd(legacy_project, legacy_new_env, legacy_new_files),
@@ -1460,10 +2101,7 @@ def execute_qualification(postgres_image: str) -> tuple[dict[str, Any], int]:
                     "result": "PASS",
                 }
             )
-            print(
-                f"[PASS] negative_scenarios ({len(report['negative_scenarios'])})",
-                flush=True,
-            )
+            print(f"[PASS] negative_scenarios ({len(report['negative_scenarios'])})", flush=True)
 
     except UpgradeQualificationError as error:
         failure_stage = error.stage

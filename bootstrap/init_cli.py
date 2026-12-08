@@ -530,6 +530,16 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             key = "ML_EXTERNAL_" + proxy
             public[key] = prompt.ask(key, saved.get(key), allow_empty=True)
         validate_existing_local_passwords(saved, HYBRID_PASSWORDS)
+        existing_hybrid_markers = {
+            *HYBRID_PASSWORDS,
+            "ML_HYBRID_PROJECT",
+            "ML_DEPLOYMENT_CONFIG_DIR",
+        } - {"ML_DB_PASSWORD"}
+        if not saved.get("ML_DB_PASSWORD") and any(saved.get(k) for k in existing_hybrid_markers):
+            raise SetupError(
+                "Existing Hybrid configuration is missing ML_DB_PASSWORD; restore the retained "
+                "bootstrap password before setup."
+            )
         for key in HYBRID_PASSWORDS:
             public[key] = prompt.ask(
                 key, saved.get(key) or secrets.token_hex(24), secret=True, validate=local_password

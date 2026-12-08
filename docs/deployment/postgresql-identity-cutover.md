@@ -66,9 +66,13 @@ required PostgreSQL role password fields (`ML_DB_MIGRATOR_PASSWORD`,
 
 - Preserves valid existing credentials (`ML_DB_PASSWORD`, existing role
   passwords, `APP_JWT_SECRET`, RabbitMQ/Redis/MLflow/Databricks settings).
+- Fails closed if an existing Reference or Hybrid configuration is missing
+  `ML_DB_PASSWORD`, requiring the operator to restore the retained bootstrap
+  password instead of silently generating a replacement that could disagree
+  with the persisted volume.
 - Rejects empty or malformed existing password entries without rewriting them.
-- Generates only missing configuration fields while leaving persisted
-  PostgreSQL passwords untouched.
+- Generates only missing non-bootstrap configuration fields while leaving
+  persisted PostgreSQL passwords untouched.
 - Emits an upgrade warning and directs the operator to the read-only preflight
   before starting application services (omitting unconditional Hybrid full-stack
   startup commands).
@@ -96,24 +100,37 @@ python -m scripts.verify_local_upgrade \
   --compose-file compose.ml.hybrid.yaml
 ```
 
-Preflight verifies the Docker context, Compose project/service identity,
-`/var/lib/postgresql/data` volume identity, dotenv and Hybrid private role JSON
-consistency, SCRAM-SHA-256 TCP authentication for bootstrap and all seven
-required logins (passing passwords privately over stdin, never in argv/logs),
-role safety flags/memberships, migration-object ownership, Alembic revision, and
-scoped runtime privilege boundaries.
+Preflight fails closed on non-local (`tcp://`, `ssh://`) or unverifiable Docker
+endpoints without switching contexts, always derives the expected
+`/var/lib/postgresql/data` named volume and `PGDATA` from the rendered Compose
+model (treating `--volume-name` strictly as an additional assertion), and
+classifies volume existence into three states (`PRESENT`, `ABSENT_CONFIRMED`,
+`UNKNOWN`) so Docker errors can never masquerade as a fresh install.
+
+It validates dotenv and Hybrid private role JSONs (`ML_DATABASE_URL` and scoped
+`APP_IDENTITY_DATABASE_URL` / `ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`) under a
+strict local DSN contract that rejects query/fragment redirects (`?host=`,
+`?hostaddr=`, `?service=`), non-5432 ports, or external hosts, and checks
+effective Compose `migrate`/`management` bindings and Hybrid `runtime_<role>`
+secret mounts. Against the running `postgres` container, it enforces
+`PGREQUIREAUTH=scram-sha-256` over the container's non-loopback IP for
+bootstrap and all seven logins (passing passwords privately over stdin, never
+in argv/logs; `trust` authentication fails closed as `UNVERIFIED`), verifies
+role safety flags/memberships, confirms all 28 required ML and Identity objects
+at Alembic head, and runs exhaustive read-only catalog privilege checks across
+all 22 ML runtime tables and Identity table/column grants.
 
 | Status | Exit | Meaning & required operator action |
 | --- | ---: | --- |
-| `READY` | `0` | Target, all 7 roles, ownership, Alembic head, and scoped grants verified. Safe to start application services. |
-| `FRESH_INSTALL` | `0` | Neither container nor expected named volume exists. Safe for fresh Compose initialization. |
+| `READY` | `0` | Local Docker target, volume, effective Compose bindings, all 7 SCRAM-verified roles, 28 head objects, ownership, and exhaustive scoped grants verified. Safe to start application services. |
+| `FRESH_INSTALL` | `0` | Zero project `postgres` containers and expected named volume positively confirmed absent (`ABSENT_CONFIRMED`). Safe for fresh Compose initialization. |
 | `UPGRADE_REQUIRED` | `10` | Missing/invalid role configuration fields or running `postgres` container lacks updated env/enrollment mounts. Update configuration or recreate only `postgres` (preserving volume), then re-run preflight. |
-| `ENROLLMENT_REQUIRED` | `11` | Verified volume and bootstrap auth passed, but required roles are missing or migration objects remain bootstrap-owned. Follow the explicit enrollment sequence below. |
-| `MIGRATION_REQUIRED` | `12` | All 7 roles exist and authenticate and ownership is adopted, but Alembic head or scoped runtime grants are pending. Run the one-shot `migrate` service. |
-| `CREDENTIAL_MISMATCH` | `4` | Bootstrap or existing role TCP authentication failed, or Hybrid private role JSON disagrees with `.env.ml.hybrid`. **Stop** — preflight never rotates passwords automatically; reconcile credentials via operator-approved procedures before continuing. |
-| `UNSAFE_ROLE_CONFIGURATION` | `3` | Superuser/createrole/createdb/replication/bypassrls/membership violation, unexpected object owner/kind, unknown Alembic revision, or overprivileged runtime role. **Stop and audit**; do not auto-repair or downgrade. |
-| `TARGET_MISMATCH` | `2` | Ambiguous/external target, multiple `postgres` containers, or actual vs. expected data volume mismatch. **Stop** and verify project/volume identity. |
-| `UNVERIFIED` | `20` | Docker/PostgreSQL unavailable, or existing volume has a stopped/absent container (never assumed fresh). Start only the verified `postgres` service and re-run preflight. |
+| `ENROLLMENT_REQUIRED` | `11` | Verified volume and SCRAM bootstrap auth passed, but required roles are missing or migration objects remain bootstrap-owned. Follow the explicit enrollment sequence below. |
+| `MIGRATION_REQUIRED` | `12` | All 7 roles exist and authenticate over SCRAM and ownership is adopted, but Alembic head or one or more required scoped runtime grants are missing. Run the one-shot `migrate` service. |
+| `CREDENTIAL_MISMATCH` | `4` | Bootstrap or existing role SCRAM TCP authentication failed, or Hybrid private role JSON password disagrees with `.env.ml.hybrid`. **Stop** — preflight never rotates passwords automatically; reconcile credentials via operator-approved procedures before continuing. |
+| `UNSAFE_ROLE_CONFIGURATION` | `3` | Superuser/createrole/createdb/replication/bypassrls/membership violation, unexpected object owner/kind, missing required head objects, unknown Alembic revision, or overprivileged runtime role. **Stop and audit**; do not auto-repair or downgrade. |
+| `TARGET_MISMATCH` | `2` | Ambiguous/external target, strict local DSN violation (including query/fragment redirects), Hybrid secret mount mismatch, multiple `postgres` containers, non-standard `PGDATA`, or actual vs. expected/asserted data volume mismatch. **Stop** and verify project/volume identity. |
+| `UNVERIFIED` | `20` | Remote/unverifiable Docker endpoint, Docker volume inspection error (`UNKNOWN`), PostgreSQL unavailable/timeout, `trust`/non-SCRAM authentication (`AUTH_METHOD_NOT_SCRAM`), or existing volume with a stopped/absent container (never assumed fresh). Start only the verified local `postgres` service and re-run preflight. |
 
 ### 3. Maintenance, explicit enrollment, and migration
 
@@ -224,16 +241,22 @@ before runtime admission. Only the Minikube disposable profile runs local
 enrollment and grants. Use the Kubernetes production tools and reviewed Secret
 inputs for enterprise plans.
 
-To reproduce the local PostgreSQL 17 fresh-install, legacy existing-volume
-upgrade (`0011_training_liveness` -> `0012_identity`), data/Identity
-preservation, 7-role privilege, and negative-scenario qualification locally
-using isolated disposable Docker volumes:
+To reproduce the local PostgreSQL 17 Reference and Hybrid qualification
+(fresh install, legacy existing-volume `0011_training_liveness` ->
+`0012_identity` ML data preservation, PostgreSQL Identity preservation across
+container recreation on the same volume, real `bootstrap.ml_cli migrate` +
+repository grant execution, `trust` authentication rejection under
+`PGREQUIREAUTH=scram-sha-256`, exhaustive 7-role privilege revocation/forbidden-grant
+checks, and negative scenarios) locally using isolated disposable Docker
+volumes:
 
 ```sh
 python -m scripts.qualify_local_upgrade --output var/irh-pr04/local-upgrade-report.json
 ```
 
-Synthetic local qualification validates the local Compose upgrade contract but
+Synthetic local qualification validates the local Reference and Hybrid Compose
+PostgreSQL upgrade contract only; it does not cover historical MongoDB account
+import (handled separately by `scripts/import_identity_accounts.py` below) and
 does not substitute for enterprise DBA review or external PostgreSQL
 qualification.
 

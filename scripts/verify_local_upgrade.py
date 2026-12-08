@@ -1,9 +1,11 @@
 """Read-only upgrade preflight for Reference and Hybrid local Compose PostgreSQL stacks.
 
-Verifies local Compose project identity, PostgreSQL data volume mount, dotenv/private-role
-configuration consistency, bootstrap TCP authentication, all seven scoped PostgreSQL logins,
-role safety attributes, migration-object ownership, Alembic revision state, and scoped runtime
-privilege boundaries without performing any persistent mutation.
+Verifies local Docker endpoint, Compose project/service identity, `/var/lib/postgresql/data`
+volume identity (three-state PRESENT/ABSENT_CONFIRMED/UNKNOWN), effective Compose database
+settings and Hybrid private role secret mounts, strict local DSN contracts, SCRAM-SHA-256 TCP
+authentication for bootstrap and all seven scoped PostgreSQL logins, role safety attributes,
+complete migration-object ownership/inventory, Alembic revision state, and exhaustive scoped
+runtime privilege boundaries without performing any persistent mutation.
 
 Invocation:
     python -m scripts.verify_local_upgrade --profile compose --project-name ml-system-ebm
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -25,6 +28,7 @@ from urllib.parse import unquote, urlsplit
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 
+from bootstrap.deployment_entrypoint import REQUIRED
 from bootstrap.init_config import (
     HYBRID_PASSWORDS,
     LOCAL_PASSWORDS,
@@ -83,8 +87,15 @@ KNOWN_PUBLIC_TABLES: frozenset[str] = frozenset(
         "training_jobs",
     }
 )
+RUNTIME_ML_TABLES: tuple[str, ...] = tuple(sorted(KNOWN_PUBLIC_TABLES - {"alembic_version"}))
 KNOWN_IDENTITY_TABLES: frozenset[str] = frozenset({"users", "sessions", "login_attempts"})
 KNOWN_IDENTITY_VIEWS: frozenset[str] = frozenset({"v_active_actors", "v_active_sessions"})
+ALL_REQUIRED_HEAD_OBJECTS: frozenset[str] = (
+    frozenset({"schema:identity"})
+    | frozenset(f"public.{t}" for t in KNOWN_PUBLIC_TABLES)
+    | frozenset(f"identity.{t}" for t in KNOWN_IDENTITY_TABLES)
+    | frozenset(f"identity.{v}" for v in KNOWN_IDENTITY_VIEWS)
+)
 
 STATUS_EXIT_CODES: dict[str, int] = {
     "READY": 0,
@@ -126,6 +137,18 @@ HYBRID_ROLE_EXPECTED_LOGIN: dict[str, tuple[str, str, str]] = {
         "ml_identity_gateway",
         "ML_IDENTITY_GATEWAY_PASSWORD",
     ),
+}
+
+HYBRID_SERVICE_SECRETS: dict[str, str] = {
+    "migrate": "runtime_migrate",
+    "management": "runtime_management",
+    "relay": "runtime_relay",
+    "supervisor": "runtime_supervisor",
+    "control": "runtime_control",
+    "gateway": "runtime_gateway",
+    "ingestion-worker": "runtime_ingestion_worker",
+    "dataset-build-worker": "runtime_dataset_build_worker",
+    "operator": "runtime_operator",
 }
 
 
@@ -184,6 +207,78 @@ def load_alembic_graph(project_dir: Path) -> tuple[str, frozenset[str]]:
     return heads[0], revisions
 
 
+def _is_local_docker_endpoint(endpoint: str) -> bool:
+    normalized = endpoint.strip().lower()
+    return normalized.startswith(("unix://", "npipe://"))
+
+
+def verify_local_docker_endpoint(timeout: float) -> tuple[bool, str | None, str | None]:
+    """Verify the active Docker endpoint is local and reachable without switching contexts."""
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if docker_host:
+        if not _is_local_docker_endpoint(docker_host):
+            return False, None, "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+        ver = _run_subprocess(
+            ["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout
+        )
+        if ver.timed_out or ver.returncode != 0:
+            return False, None, "DOCKER_UNAVAILABLE"
+        return True, "env:DOCKER_HOST", None
+
+    ctx_res = _run_subprocess(["docker", "context", "show"], timeout=timeout)
+    if ctx_res.timed_out or ctx_res.returncode != 0:
+        return False, None, "DOCKER_UNAVAILABLE"
+    context_name = ctx_res.stdout.strip()
+    if not context_name:
+        return False, None, "DOCKER_ENDPOINT_UNVERIFIED"
+
+    ep_res = _run_subprocess(
+        ["docker", "context", "inspect", context_name, "--format", "{{.Endpoints.docker.Host}}"],
+        timeout=timeout,
+    )
+    if ep_res.timed_out or ep_res.returncode != 0:
+        return False, context_name, "DOCKER_ENDPOINT_UNVERIFIED"
+    endpoint = ep_res.stdout.strip()
+    if not endpoint or not _is_local_docker_endpoint(endpoint):
+        return False, context_name, "UNSUPPORTED_REMOTE_DOCKER_TARGET"
+
+    ver = _run_subprocess(["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout)
+    if ver.timed_out or ver.returncode != 0:
+        return False, context_name, "DOCKER_UNAVAILABLE"
+    return True, context_name, None
+
+
+def _is_supported_pgdata(pgdata: str | None) -> bool:
+    if not pgdata:
+        return True
+    if "\x00" in pgdata or ".." in Path(pgdata).parts:
+        return False
+    cleaned = pgdata.rstrip("/")
+    return cleaned == DATA_MOUNT_DESTINATION or cleaned.startswith(DATA_MOUNT_DESTINATION + "/")
+
+
+def _check_local_dsn(dsn: str, expected_user: str, expected_password: str | None) -> str | None:
+    """Validate strict local Compose Postgres DSN; reject query/fragment/host/port overrides."""
+    if not isinstance(dsn, str) or not dsn or any(c.isspace() or ord(c) < 32 for c in dsn):
+        return "invalid_dsn"
+    try:
+        parsed = urlsplit(dsn)
+        port = parsed.port
+    except ValueError:
+        return "invalid_port_or_dsn"
+    if parsed.scheme != "postgresql+psycopg":
+        return "invalid_scheme"
+    if parsed.query or parsed.fragment:
+        return "forbidden_query_or_fragment"
+    if parsed.hostname != "postgres" or (port is not None and port != 5432) or parsed.path != "/ml":
+        return "external_target"
+    if unquote(parsed.username or "") != expected_user:
+        return "wrong_role"
+    if expected_password is not None and unquote(parsed.password or "") != expected_password:
+        return "password_mismatch"
+    return None
+
+
 @dataclass
 class ConfigInspection:
     ok: bool
@@ -196,6 +291,7 @@ class ConfigInspection:
     duplicate_role_passwords: bool
     hybrid_roles_consistent: bool | None
     hybrid_role_issues: tuple[str, ...]
+    hybrid_role_dir: Path | None = None
 
 
 def inspect_configuration(
@@ -263,6 +359,7 @@ def inspect_configuration(
     hybrid_consistent: bool | None = None
     hybrid_issues: list[str] = []
     hybrid_status: str | None = None
+    hybrid_role_dir: Path | None = None
     if profile == "hybrid":
         config_dir_raw = merged.get("ML_DEPLOYMENT_CONFIG_DIR", "")
         if not config_dir_raw:
@@ -278,6 +375,7 @@ def inspect_configuration(
                 hybrid_status = "UPGRADE_REQUIRED"
                 config_dir = None
             if config_dir is not None:
+                hybrid_role_dir = config_dir
                 hybrid_consistent = True
                 for role in ROLES:
                     role_path = config_dir / f"{role}.json"
@@ -293,55 +391,52 @@ def inspect_configuration(
                         hybrid_issues.append(f"{role}:invalid_file")
                         hybrid_status = hybrid_status or "UPGRADE_REQUIRED"
                         continue
-                    # Migrate uses ml_db_migrator; runtime roles use ml_db_runtime.
-                    if "ML_DATABASE_URL" in data:
-                        exp_user = "ml_db_migrator" if role == "migrate" else "ml_db_runtime"
-                        exp_pw_key = (
-                            "ML_DB_MIGRATOR_PASSWORD"
-                            if role == "migrate"
-                            else "ML_DB_RUNTIME_PASSWORD"
-                        )
-                        issue = _check_local_dsn(
-                            str(data["ML_DATABASE_URL"]), exp_user, merged.get(exp_pw_key)
-                        )
-                        if issue is not None:
+
+                    # Reuse REQUIRED schema: ML_DATABASE_URL must be present when required.
+                    if "ML_DATABASE_URL" in REQUIRED[role]:
+                        if "ML_DATABASE_URL" not in data or not isinstance(
+                            data["ML_DATABASE_URL"], str
+                        ):
                             hybrid_consistent = False
-                            hybrid_issues.append(f"{role}:ML_DATABASE_URL:{issue}")
-                            if issue == "external_target":
-                                hybrid_status = "TARGET_MISMATCH"
-                            elif (
-                                issue == "password_mismatch" and hybrid_status != "TARGET_MISMATCH"
-                            ):
-                                hybrid_status = "CREDENTIAL_MISMATCH"
-                            else:
-                                hybrid_status = hybrid_status or "UPGRADE_REQUIRED"
+                            hybrid_issues.append(f"{role}:ML_DATABASE_URL:missing")
+                            hybrid_status = hybrid_status or "UPGRADE_REQUIRED"
+                        else:
+                            exp_user = "ml_db_migrator" if role == "migrate" else "ml_db_runtime"
+                            exp_pw_key = (
+                                "ML_DB_MIGRATOR_PASSWORD"
+                                if role == "migrate"
+                                else "ML_DB_RUNTIME_PASSWORD"
+                            )
+                            issue = _check_local_dsn(
+                                data["ML_DATABASE_URL"], exp_user, merged.get(exp_pw_key)
+                            )
+                            if issue is not None:
+                                hybrid_consistent = False
+                                hybrid_issues.append(f"{role}:ML_DATABASE_URL:{issue}")
+                                hybrid_status = _escalate_hybrid_status(hybrid_status, issue)
+
+                    # Reuse ROLE_SQL_INPUTS: scoped Identity/migration DSN must be present.
                     if role in ROLE_SQL_INPUTS and role in HYBRID_ROLE_EXPECTED_LOGIN:
                         dsn_key, exp_user, exp_pw_key = HYBRID_ROLE_EXPECTED_LOGIN[role]
-                        if dsn_key not in data:
+                        if dsn_key == "ML_DATABASE_URL":
+                            continue
+                        if dsn_key not in data or not isinstance(data[dsn_key], str):
                             hybrid_consistent = False
                             hybrid_issues.append(f"{role}:{dsn_key}:missing")
                             hybrid_status = hybrid_status or "UPGRADE_REQUIRED"
                         else:
                             issue = _check_local_dsn(
-                                str(data[dsn_key]), exp_user, merged.get(exp_pw_key)
+                                data[dsn_key], exp_user, merged.get(exp_pw_key)
                             )
                             if issue is not None:
                                 hybrid_consistent = False
                                 hybrid_issues.append(f"{role}:{dsn_key}:{issue}")
-                                if issue == "external_target":
-                                    hybrid_status = "TARGET_MISMATCH"
-                                elif (
-                                    issue == "password_mismatch"
-                                    and hybrid_status != "TARGET_MISMATCH"
-                                ):
-                                    hybrid_status = "CREDENTIAL_MISMATCH"
-                                else:
-                                    hybrid_status = hybrid_status or "UPGRADE_REQUIRED"
+                                hybrid_status = _escalate_hybrid_status(hybrid_status, issue)
 
     status: str | None = None
     reason: str | None = None
     if hybrid_status == "TARGET_MISMATCH":
-        status, reason = "TARGET_MISMATCH", "HYBRID_EXTERNAL_POSTGRES_TARGET"
+        status, reason = "TARGET_MISMATCH", "HYBRID_LOCAL_DSN_TARGET_MISMATCH"
     elif missing or empty:
         status, reason = "UPGRADE_REQUIRED", "MISSING_OR_EMPTY_PASSWORD_FIELDS"
     elif invalid or duplicate_roles:
@@ -365,23 +460,18 @@ def inspect_configuration(
         duplicate_role_passwords=duplicate_roles,
         hybrid_roles_consistent=hybrid_consistent,
         hybrid_role_issues=tuple(hybrid_issues),
+        hybrid_role_dir=hybrid_role_dir,
     )
 
 
-def _check_local_dsn(dsn: str, expected_user: str, expected_password: str | None) -> str | None:
-    try:
-        parsed = urlsplit(dsn)
-    except ValueError:
-        return "invalid_dsn"
-    if parsed.scheme != "postgresql+psycopg":
-        return "invalid_scheme"
-    if parsed.hostname != "postgres" or (parsed.port or 5432) != 5432 or parsed.path != "/ml":
-        return "external_target"
-    if unquote(parsed.username or "") != expected_user:
-        return "wrong_role"
-    if expected_password is not None and unquote(parsed.password or "") != expected_password:
-        return "password_mismatch"
-    return None
+def _escalate_hybrid_status(current: str | None, issue: str) -> str:
+    if issue in {"external_target", "forbidden_query_or_fragment", "invalid_scheme"}:
+        return "TARGET_MISMATCH"
+    if current == "TARGET_MISMATCH":
+        return "TARGET_MISMATCH"
+    if issue == "password_mismatch":
+        return "CREDENTIAL_MISMATCH"
+    return current or "UPGRADE_REQUIRED"
 
 
 @dataclass
@@ -393,10 +483,12 @@ class ComposeInspection:
     expected_volume: str | None
     compose_env_matches_dotenv: bool
     enrollment_mounts_declared: bool
+    db_bindings_verified: bool
 
 
 def inspect_compose(
     *,
+    profile: str,
     project_dir: Path,
     project_name: str,
     env_files: tuple[Path, ...],
@@ -404,6 +496,7 @@ def inspect_compose(
     compose_profiles: tuple[str, ...],
     dotenv: Mapping[str, str],
     explicit_volume_name: str | None,
+    hybrid_role_dir: Path | None,
     timeout: float,
 ) -> ComposeInspection:
     """Render effective Compose config privately in memory and verify local Postgres contract."""
@@ -419,17 +512,31 @@ def inspect_compose(
     result = _run_subprocess(cmd, timeout=timeout, cwd=project_dir)
     if result.timed_out:
         return ComposeInspection(
-            False, "UNVERIFIED", "COMPOSE_CONFIG_TIMEOUT", project_name, None, False, False
+            False, "UNVERIFIED", "COMPOSE_CONFIG_TIMEOUT", project_name, None, False, False, False
         )
     if result.returncode != 0:
         return ComposeInspection(
-            False, "UPGRADE_REQUIRED", "COMPOSE_CONFIG_INVALID", project_name, None, False, False
+            False,
+            "UPGRADE_REQUIRED",
+            "COMPOSE_CONFIG_INVALID",
+            project_name,
+            None,
+            False,
+            False,
+            False,
         )
     try:
         rendered = json.loads(result.stdout)
     except ValueError:
         return ComposeInspection(
-            False, "UNVERIFIED", "COMPOSE_CONFIG_UNPARSEABLE", project_name, None, False, False
+            False,
+            "UNVERIFIED",
+            "COMPOSE_CONFIG_UNPARSEABLE",
+            project_name,
+            None,
+            False,
+            False,
+            False,
         )
 
     services = rendered.get("services")
@@ -440,6 +547,7 @@ def inspect_compose(
             "NO_LOCAL_POSTGRES_SERVICE",
             project_name,
             None,
+            False,
             False,
             False,
         )
@@ -455,6 +563,18 @@ def inspect_compose(
             None,
             False,
             False,
+            False,
+        )
+    if not _is_supported_pgdata(pg_env.get("PGDATA")):
+        return ComposeInspection(
+            False,
+            "TARGET_MISMATCH",
+            "UNSUPPORTED_PGDATA_PATH",
+            project_name,
+            None,
+            False,
+            False,
+            False,
         )
 
     env_matches = pg_env.get("POSTGRES_PASSWORD") == dotenv.get(BOOTSTRAP_PASSWORD_KEY) and all(
@@ -467,54 +587,150 @@ def inspect_compose(
     }
     enrollment_mounts = ENROLL_SCRIPT_DEST in mount_targets and ENROLL_SQL_DEST in mount_targets
 
-    expected_volume = explicit_volume_name
-    if expected_volume is None:
-        data_mounts = [
-            entry
-            for entry in volumes
-            if isinstance(entry, dict) and entry.get("target") == DATA_MOUNT_DESTINATION
-        ]
-        if len(data_mounts) != 1 or data_mounts[0].get("type") != "volume":
-            return ComposeInspection(
-                False,
-                "TARGET_MISMATCH",
-                "UNVERIFIABLE_DATA_VOLUME_CONTRACT",
-                project_name,
-                None,
-                env_matches,
-                enrollment_mounts,
-            )
-        vol_key = data_mounts[0].get("source")
-        top_volumes = rendered.get("volumes") or {}
-        vol_spec = top_volumes.get(vol_key) if isinstance(top_volumes, dict) else None
-        if (
-            isinstance(vol_spec, dict)
-            and isinstance(vol_spec.get("name"), str)
-            and vol_spec["name"]
-        ):
-            expected_volume = vol_spec["name"]
-        elif isinstance(vol_key, str) and vol_key:
-            expected_volume = f"{project_name}_{vol_key}"
-        else:
-            return ComposeInspection(
-                False,
-                "TARGET_MISMATCH",
-                "UNVERIFIABLE_DATA_VOLUME_CONTRACT",
-                project_name,
-                None,
-                env_matches,
-                enrollment_mounts,
-            )
+    # Always derive the effective Compose data volume; explicit_volume_name is an assertion.
+    data_mounts = [
+        entry
+        for entry in volumes
+        if isinstance(entry, dict) and entry.get("target") == DATA_MOUNT_DESTINATION
+    ]
+    if len(data_mounts) != 1 or data_mounts[0].get("type") != "volume":
+        return ComposeInspection(
+            False,
+            "TARGET_MISMATCH",
+            "UNVERIFIABLE_DATA_VOLUME_CONTRACT",
+            project_name,
+            None,
+            env_matches,
+            enrollment_mounts,
+            False,
+        )
+    vol_key = data_mounts[0].get("source")
+    top_volumes = rendered.get("volumes") or {}
+    vol_spec = top_volumes.get(vol_key) if isinstance(top_volumes, dict) else None
+    compose_volume: str | None = None
+    if isinstance(vol_spec, dict) and isinstance(vol_spec.get("name"), str) and vol_spec["name"]:
+        compose_volume = vol_spec["name"]
+    elif isinstance(vol_key, str) and vol_key:
+        compose_volume = f"{project_name}_{vol_key}"
+    if not compose_volume:
+        return ComposeInspection(
+            False,
+            "TARGET_MISMATCH",
+            "UNVERIFIABLE_DATA_VOLUME_CONTRACT",
+            project_name,
+            None,
+            env_matches,
+            enrollment_mounts,
+            False,
+        )
+    if explicit_volume_name is not None and compose_volume != explicit_volume_name:
+        return ComposeInspection(
+            False,
+            "TARGET_MISMATCH",
+            "EXPLICIT_VOLUME_MISMATCH_COMPOSE",
+            project_name,
+            compose_volume,
+            env_matches,
+            enrollment_mounts,
+            False,
+        )
+
+    # Verify effective Compose DB configuration & Hybrid private role secret mounts.
+    binding_status, binding_reason = _verify_compose_db_bindings(
+        profile=profile,
+        rendered=rendered,
+        dotenv=dotenv,
+        hybrid_role_dir=hybrid_role_dir,
+    )
+    if binding_status is not None:
+        return ComposeInspection(
+            False,
+            binding_status,
+            binding_reason,
+            project_name,
+            compose_volume,
+            env_matches,
+            enrollment_mounts,
+            False,
+        )
 
     return ComposeInspection(
         ok=True,
         status=None,
         reason=None,
         project_name=project_name,
-        expected_volume=expected_volume,
+        expected_volume=compose_volume,
         compose_env_matches_dotenv=env_matches,
         enrollment_mounts_declared=enrollment_mounts,
+        db_bindings_verified=True,
     )
+
+
+def _verify_compose_db_bindings(
+    *,
+    profile: str,
+    rendered: Mapping[str, Any],
+    dotenv: Mapping[str, str],
+    hybrid_role_dir: Path | None,
+) -> tuple[str | None, str | None]:
+    services = rendered.get("services") or {}
+    if profile == "compose":
+        expected_env_dsns = (
+            ("migrate", "ML_DATABASE_URL", "ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD"),
+            ("management", "ML_DATABASE_URL", "ml_db_runtime", "ML_DB_RUNTIME_PASSWORD"),
+            (
+                "management",
+                "APP_IDENTITY_DATABASE_URL",
+                "ml_identity_management",
+                "ML_IDENTITY_MANAGEMENT_PASSWORD",
+            ),
+        )
+        for svc_name, env_key, exp_user, pw_key in expected_env_dsns:
+            svc = services.get(svc_name)
+            if not isinstance(svc, dict):
+                continue
+            svc_env = svc.get("environment") or {}
+            dsn = svc_env.get(env_key)
+            if not isinstance(dsn, str):
+                return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
+            issue = _check_local_dsn(dsn, exp_user, dotenv.get(pw_key))
+            if issue is not None:
+                if issue == "password_mismatch":
+                    return "CREDENTIAL_MISMATCH", "COMPOSE_DB_PASSWORD_DRIFT"
+                return "TARGET_MISMATCH", "COMPOSE_DB_CONFIG_DRIFT"
+        return None, None
+
+    # Hybrid profile: verify secrets map directly to inspected ML_DEPLOYMENT_CONFIG_DIR/<role>.json
+    if hybrid_role_dir is None:
+        return "UPGRADE_REQUIRED", "HYBRID_ROLE_DIR_MISSING"
+    top_secrets = rendered.get("secrets")
+    if not isinstance(top_secrets, dict):
+        return "UNVERIFIED", "UNSUPPORTED_HYBRID_SECRET_MOUNT"
+    resolved_dir = hybrid_role_dir.resolve()
+    for svc_name, secret_name in HYBRID_SERVICE_SECRETS.items():
+        svc = services.get(svc_name)
+        if not isinstance(svc, dict):
+            continue
+        sec_def = top_secrets.get(secret_name)
+        if not isinstance(sec_def, dict) or not isinstance(sec_def.get("file"), str):
+            return "UNVERIFIED", "UNSUPPORTED_HYBRID_SECRET_MOUNT"
+        expected_file = (resolved_dir / f"{svc_name}.json").resolve()
+        try:
+            actual_file = Path(sec_def["file"]).resolve()
+        except OSError:
+            return "UNVERIFIED", "UNSUPPORTED_HYBRID_SECRET_MOUNT"
+        if actual_file != expected_file:
+            return "TARGET_MISMATCH", "HYBRID_SECRET_MOUNT_MISMATCH"
+        svc_secrets = svc.get("secrets") or []
+        mounted = any(
+            isinstance(item, dict)
+            and item.get("source") == secret_name
+            and item.get("target") == "runtime.json"
+            for item in svc_secrets
+        )
+        if not mounted:
+            return "TARGET_MISMATCH", "HYBRID_SECRET_MOUNT_MISMATCH"
+    return None, None
 
 
 @dataclass
@@ -523,6 +739,7 @@ class DockerTargetInspection:
     target_verified: bool
     status: str | None
     reason: str | None
+    volume_state: str  # PRESENT | ABSENT_CONFIRMED | UNKNOWN
     existing_volume: bool | None
     container_id: str | None
     container_running: bool
@@ -533,6 +750,58 @@ class DockerTargetInspection:
     enrollment_mounts_present: bool | None
 
 
+def _inspect_named_volume(
+    *,
+    expected_volume: str,
+    project_name: str,
+    timeout: float,
+) -> tuple[str, str | None, str | None]:
+    """Return (volume_state, failure_status, failure_reason) with fail-closed 3-state semantics."""
+    list_res = _run_subprocess(
+        [
+            "docker",
+            "volume",
+            "ls",
+            "--filter",
+            f"name=^{expected_volume}$",
+            "--format",
+            "{{.Name}}",
+        ],
+        timeout=timeout,
+    )
+    if list_res.timed_out:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_INSPECT_TIMEOUT"
+    if list_res.returncode != 0:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_LIST_FAILED"
+
+    names = {line.strip() for line in list_res.stdout.splitlines() if line.strip()}
+    if expected_volume not in names:
+        return "ABSENT_CONFIRMED", None, None
+
+    insp_res = _run_subprocess(["docker", "volume", "inspect", expected_volume], timeout=timeout)
+    if insp_res.timed_out:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_INSPECT_TIMEOUT"
+    if insp_res.returncode != 0:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_INSPECT_FAILED"
+    try:
+        parsed = json.loads(insp_res.stdout)
+        if not isinstance(parsed, list) or len(parsed) != 1 or not isinstance(parsed[0], dict):
+            raise ValueError
+        vol_info = parsed[0]
+    except ValueError:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_INSPECT_MALFORMED"
+
+    if vol_info.get("Name") != expected_volume:
+        return "UNKNOWN", "UNVERIFIED", "DOCKER_VOLUME_INSPECT_MALFORMED"
+
+    labels = vol_info.get("Labels") or {}
+    if isinstance(labels, dict):
+        vol_project = labels.get("com.docker.compose.project")
+        if vol_project is not None and vol_project != project_name:
+            return "PRESENT", "TARGET_MISMATCH", "VOLUME_OWNERSHIP_MISMATCH"
+    return "PRESENT", None, None
+
+
 def inspect_docker_target(
     *,
     project_name: str,
@@ -540,14 +809,15 @@ def inspect_docker_target(
     dotenv: Mapping[str, str],
     timeout: float,
 ) -> DockerTargetInspection:
-    """Verify Docker context, Compose project/service container, data mount, and volume identity."""
-    ctx_res = _run_subprocess(["docker", "context", "show"], timeout=timeout)
-    if ctx_res.timed_out or ctx_res.returncode != 0:
+    """Verify local Docker endpoint, Compose project/service container, data mount, and volume."""
+    endpoint_ok, docker_context, endpoint_reason = verify_local_docker_endpoint(timeout)
+    if not endpoint_ok:
         return DockerTargetInspection(
-            None,
+            docker_context,
             False,
             "UNVERIFIED",
-            "DOCKER_UNAVAILABLE",
+            endpoint_reason or "DOCKER_UNAVAILABLE",
+            "UNKNOWN",
             None,
             None,
             False,
@@ -557,18 +827,23 @@ def inspect_docker_target(
             (),
             None,
         )
-    docker_context = ctx_res.stdout.strip() or None
 
-    ver_res = _run_subprocess(
-        ["docker", "version", "--format", "{{.Server.Version}}"], timeout=timeout
+    volume_state, vol_fail_status, vol_fail_reason = _inspect_named_volume(
+        expected_volume=expected_volume, project_name=project_name, timeout=timeout
     )
-    if ver_res.timed_out or ver_res.returncode != 0:
+    existing_volume: bool | None = (
+        True
+        if volume_state == "PRESENT"
+        else (False if volume_state == "ABSENT_CONFIRMED" else None)
+    )
+    if vol_fail_status is not None:
         return DockerTargetInspection(
             docker_context,
             False,
-            "UNVERIFIED",
-            "DOCKER_UNAVAILABLE",
-            None,
+            vol_fail_status,
+            vol_fail_reason,
+            volume_state,
+            existing_volume,
             None,
             False,
             None,
@@ -577,24 +852,6 @@ def inspect_docker_target(
             (),
             None,
         )
-
-    vol_res = _run_subprocess(["docker", "volume", "inspect", expected_volume], timeout=timeout)
-    if vol_res.timed_out:
-        return DockerTargetInspection(
-            docker_context,
-            False,
-            "UNVERIFIED",
-            "DOCKER_VOLUME_INSPECT_TIMEOUT",
-            None,
-            None,
-            False,
-            None,
-            None,
-            (),
-            (),
-            None,
-        )
-    volume_exists = vol_res.returncode == 0
 
     ps_res = _run_subprocess(
         [
@@ -616,7 +873,8 @@ def inspect_docker_target(
             False,
             "UNVERIFIED",
             "DOCKER_PS_FAILED",
-            volume_exists,
+            volume_state,
+            existing_volume,
             None,
             False,
             None,
@@ -632,7 +890,8 @@ def inspect_docker_target(
             False,
             "TARGET_MISMATCH",
             "MULTIPLE_POSTGRES_CONTAINERS",
-            volume_exists,
+            volume_state,
+            existing_volume,
             None,
             False,
             None,
@@ -642,12 +901,13 @@ def inspect_docker_target(
             None,
         )
     if len(container_ids) == 0:
-        if volume_exists:
+        if volume_state == "PRESENT":
             return DockerTargetInspection(
                 docker_context,
                 True,
                 "UNVERIFIED",
                 "EXISTING_VOLUME_NO_CONTAINER",
+                volume_state,
                 True,
                 None,
                 False,
@@ -657,12 +917,29 @@ def inspect_docker_target(
                 (),
                 None,
             )
+        if volume_state == "ABSENT_CONFIRMED":
+            return DockerTargetInspection(
+                docker_context,
+                True,
+                "FRESH_INSTALL",
+                "NO_CONTAINER_AND_NO_VOLUME",
+                volume_state,
+                False,
+                None,
+                False,
+                None,
+                None,
+                (),
+                (),
+                None,
+            )
         return DockerTargetInspection(
             docker_context,
-            True,
-            "FRESH_INSTALL",
-            "NO_CONTAINER_AND_NO_VOLUME",
             False,
+            "UNVERIFIED",
+            "VOLUME_STATE_UNKNOWN",
+            volume_state,
+            None,
             None,
             False,
             None,
@@ -680,7 +957,8 @@ def inspect_docker_target(
             False,
             "UNVERIFIED",
             "DOCKER_INSPECT_FAILED",
-            volume_exists,
+            volume_state,
+            existing_volume,
             container_id,
             False,
             None,
@@ -690,14 +968,18 @@ def inspect_docker_target(
             None,
         )
     try:
-        info = json.loads(insp_res.stdout)[0]
-    except (ValueError, IndexError, TypeError):
+        parsed = json.loads(insp_res.stdout)
+        if not isinstance(parsed, list) or len(parsed) != 1 or not isinstance(parsed[0], dict):
+            raise ValueError
+        info = parsed[0]
+    except ValueError:
         return DockerTargetInspection(
             docker_context,
             False,
             "UNVERIFIED",
             "DOCKER_INSPECT_UNPARSEABLE",
-            volume_exists,
+            volume_state,
+            existing_volume,
             container_id,
             False,
             None,
@@ -717,7 +999,8 @@ def inspect_docker_target(
             False,
             "TARGET_MISMATCH",
             "CONTAINER_LABEL_MISMATCH",
-            volume_exists,
+            volume_state,
+            existing_volume,
             container_id,
             False,
             None,
@@ -737,7 +1020,8 @@ def inspect_docker_target(
             False,
             "TARGET_MISMATCH",
             "DATA_MOUNT_MISSING",
-            volume_exists,
+            volume_state,
+            existing_volume,
             container_id,
             False,
             None,
@@ -755,6 +1039,7 @@ def inspect_docker_target(
             False,
             "TARGET_MISMATCH",
             "DATA_VOLUME_MISMATCH",
+            volume_state,
             True,
             container_id,
             False,
@@ -777,6 +1062,23 @@ def inspect_docker_target(
             k, v = item.split("=", 1)
             container_env[k] = v
 
+    if not _is_supported_pgdata(container_env.get("PGDATA")):
+        return DockerTargetInspection(
+            docker_context,
+            False,
+            "TARGET_MISMATCH",
+            "UNSUPPORTED_PGDATA_PATH",
+            volume_state,
+            True,
+            container_id,
+            False,
+            actual_volume,
+            None,
+            (),
+            (),
+            enrollment_mounts,
+        )
+
     missing_env: list[str] = []
     mismatched_env: list[str] = []
     expected_container_env: dict[str, str | None] = {
@@ -798,6 +1100,7 @@ def inspect_docker_target(
             True,
             "UNVERIFIED",
             "POSTGRES_CONTAINER_STOPPED",
+            volume_state,
             True,
             container_id,
             False,
@@ -813,6 +1116,7 @@ def inspect_docker_target(
         True,
         None,
         None,
+        volume_state,
         True,
         container_id,
         True,
@@ -832,14 +1136,14 @@ def _psql_tcp_query(
     sql: str,
     timeout: float,
 ) -> CommandResult:
-    """Execute a bounded read-only SCRAM TCP psql query via container non-loopback IP."""
+    """Execute a bounded read-only SCRAM-SHA-256 TCP psql query via container non-loopback IP."""
     connect_timeout = max(2, min(int(timeout), 15))
     stmt_timeout_ms = max(1000, min(int(timeout * 1000), 15000))
-    # Official postgres:17 defaults 127.0.0.1/32 to trust; connect to the container's
-    # non-loopback interface so pg_hba enforces password authentication over TCP.
+    # PGREQUIREAUTH=scram-sha-256 guarantees libpq rejects trust/unauthenticated connections.
     script = (
         "IFS= read -r PGPASSWORD\n"
         "export PGPASSWORD\n"
+        "export PGREQUIREAUTH=scram-sha-256\n"
         f"export PGCONNECT_TIMEOUT={connect_timeout}\n"
         "export PGOPTIONS='-c default_transaction_read_only=on "
         f"-c statement_timeout={stmt_timeout_ms}'\n"
@@ -875,6 +1179,12 @@ def _classify_psql_error(result: CommandResult) -> str:
     if result.timed_out:
         return "TIMEOUT"
     stderr = result.stderr.lower()
+    if (
+        "authentication method requirement" in stderr
+        or "require_auth" in stderr
+        or "unrecognized configuration parameter" in stderr
+    ):
+        return "AUTH_METHOD_UNVERIFIED"
     if "password authentication failed" in stderr or "no password supplied" in stderr:
         return "AUTH_FAILED"
     if "permission denied" in stderr:
@@ -883,6 +1193,9 @@ def _classify_psql_error(result: CommandResult) -> str:
         "could not connect" in stderr
         or "connection refused" in stderr
         or "is the server running" in stderr
+        or "non-loopback host unavailable" in stderr
+        or "statement timeout" in stderr
+        or "canceling statement due to statement timeout" in stderr
     ):
         return "UNAVAILABLE"
     return "SQL_ERROR"
@@ -897,11 +1210,12 @@ def inspect_postgres(
     timeout: float,
     query_fn: Callable[..., CommandResult] = _psql_tcp_query,
 ) -> dict[str, Any]:
-    """Perform strictly read-only TCP bootstrap, 7-role, ownership, migration, and grant checks."""
+    """Run read-only SCRAM TCP bootstrap, 7-role, ownership, migration, and grant checks."""
     bootstrap_pw = dotenv.get(BOOTSTRAP_PASSWORD_KEY)
     if not bootstrap_pw:
         return {
             "bootstrap_authentication": "MISSING_CONFIG",
+            "auth_mechanism": "UNVERIFIED",
             "status": "UPGRADE_REQUIRED",
             "reason": "BOOTSTRAP_PASSWORD_MISSING",
             "roles": {},
@@ -910,7 +1224,7 @@ def inspect_postgres(
             "privileges": {},
         }
 
-    # 1. Bootstrap TCP authentication
+    # 1. Bootstrap SCRAM-SHA-256 TCP authentication
     boot = query_fn(
         container_id,
         role=BOOTSTRAP_USER,
@@ -920,9 +1234,21 @@ def inspect_postgres(
     )
     if boot.returncode != 0:
         err = _classify_psql_error(boot)
+        if err == "AUTH_METHOD_UNVERIFIED":
+            return {
+                "bootstrap_authentication": "AUTH_METHOD_UNVERIFIED",
+                "auth_mechanism": "UNVERIFIED",
+                "status": "UNVERIFIED",
+                "reason": "AUTH_METHOD_NOT_SCRAM",
+                "roles": {},
+                "ownership": {},
+                "migration": {},
+                "privileges": {},
+            }
         if err == "AUTH_FAILED":
             return {
                 "bootstrap_authentication": "FAIL",
+                "auth_mechanism": "scram-sha-256",
                 "status": "CREDENTIAL_MISMATCH",
                 "reason": "BOOTSTRAP_AUTH_FAILED",
                 "roles": {},
@@ -932,6 +1258,7 @@ def inspect_postgres(
             }
         return {
             "bootstrap_authentication": "UNAVAILABLE",
+            "auth_mechanism": "UNVERIFIED",
             "status": "UNVERIFIED",
             "reason": "POSTGRES_UNAVAILABLE",
             "roles": {},
@@ -958,6 +1285,7 @@ def inspect_postgres(
     if roles_res.returncode != 0:
         return {
             "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
             "status": "UNVERIFIED",
             "reason": "ROLE_CATALOG_QUERY_FAILED",
             "roles": {},
@@ -987,6 +1315,7 @@ def inspect_postgres(
     unsafe_roles: list[str] = []
     missing_roles: list[str] = []
     auth_failed_roles: list[str] = []
+    auth_method_unverified_roles: list[str] = []
     config_missing_roles: list[str] = []
 
     for role_name, pw_key in LOCAL_ROLE_PASSWORDS:
@@ -1025,7 +1354,10 @@ def inspect_postgres(
             role_statuses[role_name] = "OK"
         else:
             err = _classify_psql_error(probe)
-            if err == "AUTH_FAILED":
+            if err == "AUTH_METHOD_UNVERIFIED":
+                role_statuses[role_name] = "AUTH_METHOD_UNVERIFIED"
+                auth_method_unverified_roles.append(role_name)
+            elif err == "AUTH_FAILED":
                 role_statuses[role_name] = "AUTH_FAILED"
                 auth_failed_roles.append(role_name)
             else:
@@ -1053,6 +1385,7 @@ def inspect_postgres(
     if owner_res.returncode != 0:
         return {
             "bootstrap_authentication": "PASS",
+            "auth_mechanism": "scram-sha-256",
             "status": "UNVERIFIED",
             "reason": "OWNERSHIP_QUERY_FAILED",
             "roles": role_statuses,
@@ -1064,6 +1397,7 @@ def inspect_postgres(
     bootstrap_owned: list[str] = []
     migrator_owned: list[str] = []
     unexpected_objects: list[str] = []
+    present_objects: set[str] = set()
     has_alembic_version = False
     for line in owner_res.stdout.splitlines():
         parts = line.strip().split("|")
@@ -1072,6 +1406,7 @@ def inspect_postgres(
         schema_name, obj_name, kind, owner = parts
         fq_name = f"{schema_name}.{obj_name}"
         if schema_name == "schema" and obj_name == "identity":
+            present_objects.add("schema:identity")
             if owner == BOOTSTRAP_USER:
                 bootstrap_owned.append("schema:identity")
             elif owner == "ml_db_migrator":
@@ -1079,6 +1414,7 @@ def inspect_postgres(
             else:
                 unexpected_objects.append("schema:identity")
             continue
+        present_objects.add(fq_name)
         if schema_name == "public" and obj_name == "alembic_version":
             has_alembic_version = True
         expected_kind = (
@@ -1090,12 +1426,6 @@ def inspect_postgres(
             bootstrap_owned.append(fq_name)
         else:
             migrator_owned.append(fq_name)
-
-    ownership_report = {
-        "migrator_owned_count": len(migrator_owned),
-        "bootstrap_owned_count": len(bootstrap_owned),
-        "unexpected_objects": unexpected_objects,
-    }
 
     # 4. Alembic revision state
     migration_state = "MISSING"
@@ -1125,21 +1455,37 @@ def inspect_postgres(
                 else:
                     migration_state = "UNKNOWN"
 
+    missing_head_objects: list[str] = []
+    if migration_state == "HEAD":
+        missing_head_objects = sorted(ALL_REQUIRED_HEAD_OBJECTS - present_objects)
+
+    ownership_report = {
+        "migrator_owned_count": len(migrator_owned),
+        "bootstrap_owned_count": len(bootstrap_owned),
+        "unexpected_objects": unexpected_objects,
+        "missing_objects": missing_head_objects,
+    }
     migration_report = {
         "state": migration_state,
         "current_revision": current_revision,
         "required_head": alembic_head,
     }
 
-    # 5. Scoped runtime privilege checks (real scoped TCP logins when all 7 OK & at HEAD)
-    privileges_report: dict[str, str] = {}
+    # 5. Scoped runtime privilege checks (when all 7 roles OK, HEAD applied, and objects complete)
+    privileges_report: dict[str, Any] = {}
     privileges_missing = False
     privileges_unsafe = False
-    if all(status == "OK" for status in role_statuses.values()) and migration_state == "HEAD":
+    privileges_unverified = False
+    if (
+        all(status == "OK" for status in role_statuses.values())
+        and migration_state == "HEAD"
+        and not missing_head_objects
+    ):
         priv = _check_runtime_privileges(container_id, dotenv, timeout, query_fn)
-        privileges_report = priv["checks"]
+        privileges_report = priv["report"]
         privileges_missing = priv["missing"]
         privileges_unsafe = priv["unsafe"]
+        privileges_unverified = priv["unverified"]
 
     # 6. Deterministic fail-closed disposition precedence
     status: str
@@ -1150,14 +1496,25 @@ def inspect_postgres(
         status, reason = "UNSAFE_ROLE_CONFIGURATION", "UNEXPECTED_OBJECT_OWNERSHIP_OR_KIND"
     elif migration_state in {"UNKNOWN", "MULTIPLE_REVISIONS"}:
         status, reason = "UNSAFE_ROLE_CONFIGURATION", f"MIGRATION_{migration_state}"
+    elif missing_head_objects:
+        status, reason = "UNSAFE_ROLE_CONFIGURATION", "MISSING_REQUIRED_MIGRATION_OBJECTS"
+    elif auth_method_unverified_roles:
+        status, reason = "UNVERIFIED", "AUTH_METHOD_NOT_SCRAM"
     elif privileges_unsafe:
         status, reason = "UNSAFE_ROLE_CONFIGURATION", "OVERPRIVILEGED_RUNTIME_ROLE"
     elif auth_failed_roles:
         status, reason = "CREDENTIAL_MISMATCH", "ROLE_AUTH_FAILED"
     elif config_missing_roles:
         status, reason = "UPGRADE_REQUIRED", "ROLE_PASSWORD_MISSING_IN_CONFIG"
-    elif any(v == "UNAVAILABLE" for v in role_statuses.values()) or migration_state == "UNVERIFIED":
-        status, reason = "UNVERIFIED", "POSTGRES_QUERY_UNAVAILABLE"
+    elif (
+        any(v == "UNAVAILABLE" for v in role_statuses.values())
+        or migration_state == "UNVERIFIED"
+        or privileges_unverified
+    ):
+        status = "UNVERIFIED"
+        reason = (
+            "PRIVILEGE_QUERY_UNAVAILABLE" if privileges_unverified else "POSTGRES_QUERY_UNAVAILABLE"
+        )
     elif missing_roles or bootstrap_owned:
         status = "ENROLLMENT_REQUIRED"
         reason = "MISSING_ROLES" if missing_roles else "BOOTSTRAP_OWNED_MIGRATION_OBJECTS"
@@ -1171,6 +1528,7 @@ def inspect_postgres(
 
     return {
         "bootstrap_authentication": "PASS",
+        "auth_mechanism": "UNVERIFIED" if auth_method_unverified_roles else "scram-sha-256",
         "status": status,
         "reason": reason,
         "roles": role_statuses,
@@ -1180,16 +1538,271 @@ def inspect_postgres(
     }
 
 
+def _build_catalog_privilege_sql() -> tuple[str, list[tuple[str, bool]]]:
+    """Build one read-only catalog query checking every required & forbidden grant individually.
+
+    Returns (sql, [(check_label, expected_bool), ...]) aligned to
+    deploy/ml-compose-runtime-grants.sql and deploy/identity-grants.sql.
+    """
+    specs: list[tuple[str, str, bool]] = []
+
+    def tpriv(role: str, obj: str, priv: str) -> str:
+        return f"has_table_privilege('{role}', '{obj}', '{priv}')"
+
+    def cpriv(role: str, obj: str, col: str, priv: str) -> str:
+        return f"has_column_privilege('{role}', '{obj}', '{col}', '{priv}')"
+
+    all_dml = "SELECT,INSERT,UPDATE,DELETE"
+    write_dml = "INSERT,UPDATE,DELETE"
+
+    # Schema and database grants
+    specs.extend(
+        [
+            (
+                "migrator:db_create",
+                "has_database_privilege('ml_db_migrator', 'ml', 'CREATE')",
+                True,
+            ),
+            (
+                "migrator:public_create",
+                "has_schema_privilege('ml_db_migrator', 'public', 'CREATE')",
+                True,
+            ),
+            (
+                "migrator:public_usage",
+                "has_schema_privilege('ml_db_migrator', 'public', 'USAGE')",
+                True,
+            ),
+            (
+                "ml_db_runtime:public_usage",
+                "has_schema_privilege('ml_db_runtime', 'public', 'USAGE')",
+                True,
+            ),
+            (
+                "ml_db_runtime:deny_public_create",
+                "has_schema_privilege('ml_db_runtime', 'public', 'CREATE')",
+                False,
+            ),
+            (
+                "ml_db_runtime:deny_db_create",
+                "has_database_privilege('ml_db_runtime', 'ml', 'CREATE')",
+                False,
+            ),
+            (
+                "ml_db_runtime:deny_identity_usage",
+                "has_schema_privilege('ml_db_runtime', 'identity', 'USAGE')",
+                False,
+            ),
+            (
+                "public_role:deny_identity_usage",
+                "has_schema_privilege('public', 'identity', 'USAGE')",
+                False,
+            ),
+        ]
+    )
+    for id_role in (
+        "ml_identity_management",
+        "ml_identity_operator",
+        "ml_identity_gateway",
+        "ml_identity_serving",
+        "ml_identity_builder",
+    ):
+        specs.append(
+            (
+                f"{id_role}:identity_usage",
+                f"has_schema_privilege('{id_role}', 'identity', 'USAGE')",
+                True,
+            )
+        )
+
+    # All 22 ML runtime tables: individual SELECT, INSERT, UPDATE, DELETE checks
+    for table in RUNTIME_ML_TABLES:
+        for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            specs.append(
+                (
+                    f"ml_db_runtime:{table}:{priv.lower()}",
+                    tpriv("ml_db_runtime", f"public.{table}", priv),
+                    True,
+                )
+            )
+
+    # Identity Management required table & column grants + forbidden boundaries
+    for table in ("users", "sessions", "login_attempts"):
+        for priv in ("SELECT", "INSERT"):
+            specs.append(
+                (
+                    f"ml_identity_management:{table}:{priv.lower()}",
+                    tpriv("ml_identity_management", f"identity.{table}", priv),
+                    True,
+                )
+            )
+    for table, cols in (
+        ("users", ("active", "permissions")),
+        ("sessions", ("revoked", "revoked_at")),
+        ("login_attempts", ("count", "expires_at")),
+    ):
+        for col in cols:
+            specs.append(
+                (
+                    f"ml_identity_management:{table}.{col}:update",
+                    cpriv("ml_identity_management", f"identity.{table}", col, "UPDATE"),
+                    True,
+                )
+            )
+    for table in ("sessions", "login_attempts"):
+        specs.append(
+            (
+                f"ml_identity_management:{table}:delete",
+                tpriv("ml_identity_management", f"identity.{table}", "DELETE"),
+                True,
+            )
+        )
+    specs.extend(
+        [
+            (
+                "ml_identity_management:deny_users_delete",
+                tpriv("ml_identity_management", "identity.users", "DELETE"),
+                False,
+            ),
+            (
+                "ml_identity_management:deny_users_password_hash_update",
+                cpriv("ml_identity_management", "identity.users", "password_hash", "UPDATE"),
+                False,
+            ),
+            (
+                "ml_identity_management:deny_users_username_update",
+                cpriv("ml_identity_management", "identity.users", "username", "UPDATE"),
+                False,
+            ),
+            (
+                "ml_identity_management:deny_sessions_jti_update",
+                cpriv("ml_identity_management", "identity.sessions", "jti", "UPDATE"),
+                False,
+            ),
+            (
+                "ml_identity_management:deny_ml_tenants",
+                tpriv("ml_identity_management", "public.ml_tenants", all_dml),
+                False,
+            ),
+        ]
+    )
+
+    # Identity Operator required + forbidden
+    specs.extend(
+        [
+            (
+                "ml_identity_operator:users:select",
+                tpriv("ml_identity_operator", "identity.users", "SELECT"),
+                True,
+            ),
+            (
+                "ml_identity_operator:users:insert",
+                tpriv("ml_identity_operator", "identity.users", "INSERT"),
+                True,
+            ),
+            (
+                "ml_identity_operator:deny_users_update_delete",
+                tpriv("ml_identity_operator", "identity.users", "UPDATE,DELETE"),
+                False,
+            ),
+            (
+                "ml_identity_operator:deny_sessions",
+                tpriv("ml_identity_operator", "identity.sessions", all_dml),
+                False,
+            ),
+            (
+                "ml_identity_operator:deny_login_attempts",
+                tpriv("ml_identity_operator", "identity.login_attempts", all_dml),
+                False,
+            ),
+        ]
+    )
+
+    # Gateway & Serving readers
+    for role in ("ml_identity_gateway", "ml_identity_serving"):
+        specs.extend(
+            [
+                (
+                    f"{role}:v_active_sessions:select",
+                    tpriv(role, "identity.v_active_sessions", "SELECT"),
+                    True,
+                ),
+                (
+                    f"{role}:deny_v_active_sessions_write",
+                    tpriv(role, "identity.v_active_sessions", write_dml),
+                    False,
+                ),
+                (
+                    f"{role}:deny_users_password_hash",
+                    cpriv(role, "identity.users", "password_hash", "SELECT"),
+                    False,
+                ),
+                (f"{role}:deny_users_table", tpriv(role, "identity.users", all_dml), False),
+                (
+                    f"{role}:deny_v_active_actors",
+                    tpriv(role, "identity.v_active_actors", "SELECT"),
+                    False,
+                ),
+            ]
+        )
+
+    # Dataset Builder reader
+    specs.extend(
+        [
+            (
+                "ml_identity_builder:v_active_actors:select",
+                tpriv("ml_identity_builder", "identity.v_active_actors", "SELECT"),
+                True,
+            ),
+            (
+                "ml_identity_builder:deny_v_active_actors_write",
+                tpriv("ml_identity_builder", "identity.v_active_actors", write_dml),
+                False,
+            ),
+            (
+                "ml_identity_builder:deny_users_password_hash",
+                cpriv("ml_identity_builder", "identity.users", "password_hash", "SELECT"),
+                False,
+            ),
+            (
+                "ml_identity_builder:deny_users_table",
+                tpriv("ml_identity_builder", "identity.users", all_dml),
+                False,
+            ),
+            (
+                "ml_identity_builder:deny_v_active_sessions",
+                tpriv("ml_identity_builder", "identity.v_active_sessions", "SELECT"),
+                False,
+            ),
+        ]
+    )
+
+    # ML runtime forbidden Identity table access
+    for obj in ("users", "sessions", "login_attempts", "v_active_sessions", "v_active_actors"):
+        specs.append(
+            (
+                f"ml_db_runtime:deny_identity_{obj}",
+                tpriv("ml_db_runtime", f"identity.{obj}", all_dml),
+                False,
+            )
+        )
+
+    rows = [f"('{label}', {expr})" for label, expr, _ in specs]
+    sql = "SELECT label, granted FROM (VALUES " + ", ".join(rows) + ") AS checks(label, granted);"
+    return sql, [(label, expected) for label, _, expected in specs]
+
+
 def _check_runtime_privileges(
     container_id: str,
     dotenv: Mapping[str, str],
     timeout: float,
     query_fn: Callable[..., CommandResult],
 ) -> dict[str, Any]:
-    """Verify representative allowed and forbidden operations using each real scoped login."""
+    """Verify real scoped read/deny probes plus exhaustive catalog privilege contracts."""
     checks: dict[str, str] = {}
-    missing = False
-    unsafe = False
+    missing_required: list[str] = []
+    forbidden_present: list[str] = []
+    unverified_checks: list[str] = []
 
     def run_as(role_name: str, pw_key: str, sql: str) -> CommandResult:
         return query_fn(
@@ -1200,46 +1813,46 @@ def _check_runtime_privileges(
             timeout=timeout,
         )
 
-    # Allowed read probes as each scoped role
+    # 1. Real scoped allowed read probes
     allowed_probes = (
         (
-            "ml_db_runtime:ml_select",
+            "probe:ml_db_runtime:ml_select",
             "ml_db_runtime",
             "ML_DB_RUNTIME_PASSWORD",
             "SELECT 1 FROM public.ml_tenants LIMIT 1;",
         ),
         (
-            "ml_identity_management:users_select",
+            "probe:ml_identity_management:users_select",
             "ml_identity_management",
             "ML_IDENTITY_MANAGEMENT_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
         ),
         (
-            "ml_identity_management:sessions_select",
+            "probe:ml_identity_management:sessions_select",
             "ml_identity_management",
             "ML_IDENTITY_MANAGEMENT_PASSWORD",
             "SELECT 1 FROM identity.sessions LIMIT 1;",
         ),
         (
-            "ml_identity_operator:users_select",
+            "probe:ml_identity_operator:users_select",
             "ml_identity_operator",
             "ML_IDENTITY_OPERATOR_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
         ),
         (
-            "ml_identity_gateway:active_sessions_select",
+            "probe:ml_identity_gateway:active_sessions_select",
             "ml_identity_gateway",
             "ML_IDENTITY_GATEWAY_PASSWORD",
             "SELECT 1 FROM identity.v_active_sessions LIMIT 1;",
         ),
         (
-            "ml_identity_serving:active_sessions_select",
+            "probe:ml_identity_serving:active_sessions_select",
             "ml_identity_serving",
             "ML_IDENTITY_SERVING_PASSWORD",
             "SELECT 1 FROM identity.v_active_sessions LIMIT 1;",
         ),
         (
-            "ml_identity_builder:active_actors_select",
+            "probe:ml_identity_builder:active_actors_select",
             "ml_identity_builder",
             "ML_IDENTITY_BUILDER_PASSWORD",
             "SELECT 1 FROM identity.v_active_actors LIMIT 1;",
@@ -1250,49 +1863,54 @@ def _check_runtime_privileges(
         if res.returncode == 0:
             checks[label] = "ALLOWED_OK"
         else:
-            checks[label] = "MISSING_GRANT"
-            missing = True
+            err = _classify_psql_error(res)
+            if err == "PERMISSION_DENIED":
+                checks[label] = "MISSING_GRANT"
+                missing_required.append(label)
+            else:
+                checks[label] = "UNVERIFIED"
+                unverified_checks.append(label)
 
-    # Forbidden probes (must be permission denied)
+    # 2. Real scoped forbidden probes (timeout/unavailable -> UNVERIFIED, never false forbidden/ok)
     forbidden_probes = (
         (
-            "ml_db_runtime:deny_identity_users",
+            "probe:ml_db_runtime:deny_identity_users",
             "ml_db_runtime",
             "ML_DB_RUNTIME_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
         ),
         (
-            "ml_identity_management:deny_ml_tenants",
+            "probe:ml_identity_management:deny_ml_tenants",
             "ml_identity_management",
             "ML_IDENTITY_MANAGEMENT_PASSWORD",
             "SELECT 1 FROM public.ml_tenants LIMIT 1;",
         ),
         (
-            "ml_identity_operator:deny_sessions",
+            "probe:ml_identity_operator:deny_sessions",
             "ml_identity_operator",
             "ML_IDENTITY_OPERATOR_PASSWORD",
             "SELECT 1 FROM identity.sessions LIMIT 1;",
         ),
         (
-            "ml_identity_operator:deny_login_attempts",
+            "probe:ml_identity_operator:deny_login_attempts",
             "ml_identity_operator",
             "ML_IDENTITY_OPERATOR_PASSWORD",
             "SELECT 1 FROM identity.login_attempts LIMIT 1;",
         ),
         (
-            "ml_identity_gateway:deny_users_table",
+            "probe:ml_identity_gateway:deny_users_table",
             "ml_identity_gateway",
             "ML_IDENTITY_GATEWAY_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
         ),
         (
-            "ml_identity_serving:deny_users_table",
+            "probe:ml_identity_serving:deny_users_table",
             "ml_identity_serving",
             "ML_IDENTITY_SERVING_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
         ),
         (
-            "ml_identity_builder:deny_users_table",
+            "probe:ml_identity_builder:deny_users_table",
             "ml_identity_builder",
             "ML_IDENTITY_BUILDER_PASSWORD",
             "SELECT 1 FROM identity.users LIMIT 1;",
@@ -1300,49 +1918,65 @@ def _check_runtime_privileges(
     )
     for label, role_name, pw_key, sql in forbidden_probes:
         res = run_as(role_name, pw_key, sql)
-        if res.returncode != 0 and _classify_psql_error(res) == "PERMISSION_DENIED":
-            checks[label] = "DENIED_OK"
-        else:
+        if res.returncode == 0:
             checks[label] = "FORBIDDEN_GRANT_PRESENT"
-            unsafe = True
-
-    # Catalog-level non-mutating privilege boundary checks as ml_db_migrator
-    boundary_sql = (
-        "SELECT "
-        "has_schema_privilege('ml_db_runtime', 'public', 'CREATE'), "
-        "has_database_privilege('ml_db_runtime', 'ml', 'CREATE'), "
-        "has_schema_privilege('ml_db_runtime', 'identity', 'USAGE'), "
-        "has_table_privilege('ml_identity_operator', 'identity.sessions', 'INSERT,UPDATE,DELETE'), "
-        "has_table_privilege('ml_identity_operator', "
-        "'identity.login_attempts', 'INSERT,UPDATE,DELETE'), "
-        "has_column_privilege('ml_identity_gateway', 'identity.users', 'password_hash', 'SELECT'), "
-        "has_column_privilege('ml_identity_serving', 'identity.users', 'password_hash', 'SELECT'), "
-        "has_column_privilege('ml_identity_builder', 'identity.users', 'password_hash', 'SELECT'), "
-        "has_database_privilege('ml_db_migrator', 'ml', 'CREATE'), "
-        "has_schema_privilege('ml_db_migrator', 'public', 'CREATE');"
-    )
-    cat_res = run_as("ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD", boundary_sql)
-    if cat_res.returncode != 0:
-        checks["catalog_boundaries"] = "UNVERIFIED"
-        missing = True
-    else:
-        flags = cat_res.stdout.strip().split("|")
-        if len(flags) != 10:
-            checks["catalog_boundaries"] = "UNVERIFIED"
-            missing = True
+            forbidden_present.append(label)
         else:
-            forbidden_flags = flags[:8]
-            required_migrator_flags = flags[8:]
-            if any(flag == "t" for flag in forbidden_flags):
-                checks["catalog_boundaries"] = "FORBIDDEN_GRANT_PRESENT"
-                unsafe = True
-            elif any(flag != "t" for flag in required_migrator_flags):
-                checks["catalog_boundaries"] = "MISSING_GRANT"
-                missing = True
+            err = _classify_psql_error(res)
+            if err == "PERMISSION_DENIED":
+                checks[label] = "DENIED_OK"
             else:
-                checks["catalog_boundaries"] = "VERIFIED_OK"
+                checks[label] = "UNVERIFIED"
+                unverified_checks.append(label)
 
-    return {"checks": checks, "missing": missing, "unsafe": unsafe}
+    # 3. Exhaustive catalog privilege checks (22 ML tables + Identity table/column grants)
+    cat_sql, expected_items = _build_catalog_privilege_sql()
+    cat_res = run_as("ml_db_migrator", "ML_DB_MIGRATOR_PASSWORD", cat_sql)
+    if cat_res.returncode != 0:
+        checks["catalog_contract"] = "UNVERIFIED"
+        unverified_checks.append("catalog_contract")
+    else:
+        observed: dict[str, bool] = {}
+        parse_ok = True
+        for line in cat_res.stdout.splitlines():
+            if not line.strip():
+                continue
+            parts = line.strip().split("|")
+            if len(parts) != 2 or parts[1] not in {"t", "f"}:
+                parse_ok = False
+                break
+            observed[parts[0]] = parts[1] == "t"
+        if not parse_ok or len(observed) != len(expected_items):
+            checks["catalog_contract"] = "UNVERIFIED"
+            unverified_checks.append("catalog_contract")
+        else:
+            all_cat_ok = True
+            for label, expected_granted in expected_items:
+                if label not in observed:
+                    unverified_checks.append(label)
+                    all_cat_ok = False
+                    continue
+                actual_granted = observed[label]
+                if expected_granted and not actual_granted:
+                    missing_required.append(label)
+                    all_cat_ok = False
+                elif not expected_granted and actual_granted:
+                    forbidden_present.append(label)
+                    all_cat_ok = False
+            checks["catalog_contract"] = "VERIFIED_OK" if all_cat_ok else "FAILED"
+
+    return {
+        "report": {
+            "checked_catalog_items": len(expected_items),
+            "missing_required": missing_required,
+            "forbidden_present": forbidden_present,
+            "unverified_checks": unverified_checks,
+            "checks": checks,
+        },
+        "missing": bool(missing_required),
+        "unsafe": bool(forbidden_present),
+        "unverified": bool(unverified_checks),
+    }
 
 
 def _next_action_for(status: str, reason: str) -> str:
@@ -1359,7 +1993,11 @@ def _next_action_for(status: str, reason: str) -> str:
         "CREDENTIAL_MISMATCH": "STOP_AND_RESOLVE_CREDENTIAL_MISMATCH_DO_NOT_ROTATE",
         "UNSAFE_ROLE_CONFIGURATION": "STOP_AND_AUDIT_DATABASE_ROLES_AND_OWNERSHIP",
         "TARGET_MISMATCH": "STOP_AND_VERIFY_COMPOSE_PROJECT_AND_VOLUME",
-        "UNVERIFIED": "START_VERIFIED_POSTGRES_ONLY_AND_REVERIFY",
+        "UNVERIFIED": (
+            "VERIFY_LOCAL_DOCKER_ENDPOINT_AND_SCRAM_AUTH"
+            if reason in {"UNSUPPORTED_REMOTE_DOCKER_TARGET", "AUTH_METHOD_NOT_SCRAM"}
+            else "START_VERIFIED_POSTGRES_ONLY_AND_REVERIFY"
+        ),
     }.get(status, "STOP_AND_INVESTIGATE")
 
 
@@ -1426,6 +2064,7 @@ def run_preflight(
         "project_name": resolved_project_name or None,
         "docker_context": None,
         "target_verified": False,
+        "volume_state": "UNKNOWN",
         "existing_volume": None,
         "expected_volume": explicit_volume_name,
         "actual_volume": None,
@@ -1439,6 +2078,7 @@ def run_preflight(
             "hybrid_role_issues": list(cfg.hybrid_role_issues),
         },
         "bootstrap_authentication": "NOT_RUN",
+        "auth_mechanism": "UNVERIFIED",
         "roles": {},
         "ownership": {},
         "migration": {},
@@ -1449,16 +2089,14 @@ def run_preflight(
     if not resolved_project_name:
         return _finalize(report, "TARGET_MISMATCH", "PROJECT_NAME_MISSING")
 
-    # Early fail-closed on unsupported external target in Hybrid role JSON
     if cfg.status == "TARGET_MISMATCH":
         return _finalize(report, "TARGET_MISMATCH", cfg.reason or "TARGET_MISMATCH")
 
-    # Determine expected volume via Compose config when config is complete; otherwise fall back to
-    # standard <project>_app-db only if explicitly verifying an existing volume with legacy dotenv.
-    compose_info: ComposeInspection | None = None
+    # Always derive Compose data volume & DB bindings when configuration is valid.
     expected_volume = explicit_volume_name
     if cfg.ok:
         compose_info = inspect_compose(
+            profile=profile,
             project_dir=project_dir,
             project_name=resolved_project_name,
             env_files=resolved_env_files,
@@ -1466,6 +2104,7 @@ def run_preflight(
             compose_profiles=compose_profiles,
             dotenv=cfg.env_values,
             explicit_volume_name=explicit_volume_name,
+            hybrid_role_dir=cfg.hybrid_role_dir,
             timeout=timeout,
         )
         if not compose_info.ok:
@@ -1494,6 +2133,7 @@ def run_preflight(
     )
     report["docker_context"] = target.docker_context
     report["target_verified"] = target.target_verified
+    report["volume_state"] = target.volume_state
     report["existing_volume"] = target.existing_volume
     report["actual_volume"] = target.actual_volume
     report["container"] = {
@@ -1527,6 +2167,7 @@ def run_preflight(
         query_fn=query_fn,
     )
     report["bootstrap_authentication"] = pg["bootstrap_authentication"]
+    report["auth_mechanism"] = pg.get("auth_mechanism", "UNVERIFIED")
     report["roles"] = pg["roles"]
     report["ownership"] = pg["ownership"]
     report["migration"] = pg["migration"]
@@ -1534,12 +2175,9 @@ def run_preflight(
 
     pg_status = pg["status"]
     pg_reason = pg["reason"]
-    # Hard safety/auth failures take highest precedence
     if pg_status in {"UNSAFE_ROLE_CONFIGURATION", "CREDENTIAL_MISMATCH", "UNVERIFIED"}:
         return _finalize(report, pg_status, pg_reason)
 
-    # If the running container does not yet have the updated enrollment mounts or env passwords,
-    # flag UPGRADE_REQUIRED so the operator recreates only postgres (preserving volume) first.
     if target.container_env_matches is False or target.enrollment_mounts_present is False:
         if pg_status in {"ENROLLMENT_REQUIRED", "MIGRATION_REQUIRED", "READY"}:
             return _finalize(report, "UPGRADE_REQUIRED", "CONTAINER_ENV_OR_MOUNTS_OUTDATED")

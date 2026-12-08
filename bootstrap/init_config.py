@@ -727,6 +727,12 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
 
 def local_defaults(existing: dict[str, str]) -> dict[str, str]:
     validate_existing_local_passwords(existing, LOCAL_PASSWORDS)
+    existing_credentials = {*LOCAL_PASSWORDS, "APP_JWT_SECRET"} - {"ML_DB_PASSWORD"}
+    if not existing.get("ML_DB_PASSWORD") and any(existing.get(k) for k in existing_credentials):
+        raise SetupError(
+            "Existing configuration is missing ML_DB_PASSWORD; restore the retained bootstrap "
+            "password before setup."
+        )
     result = {k: existing.get(k) or secrets.token_hex(24) for k in LOCAL_PASSWORDS}
     # These interpolate into URIs as well as server passwords in the original Compose.
     if any(not re.fullmatch(r"[A-Za-z0-9._~-]{1,256}", value) for value in result.values()):

@@ -268,10 +268,18 @@ def test_legacy_hybrid_missing_role_passwords_avoids_unconditional_startup(
         ({"ML_DB_MIGRATOR_PASSWORD": ""}, "cannot be empty"),
         (
             {
+                "ML_DB_PASSWORD": "retained-boot-pw",
                 "ML_DB_MIGRATOR_PASSWORD": "duplicate-role-secret",
                 "ML_DB_RUNTIME_PASSWORD": "duplicate-role-secret",
             },
             "distinct",
+        ),
+        (
+            {
+                "ML_MQ_PASSWORD": "retained-mq-pw",
+                "APP_JWT_SECRET": "j" * 64,
+            },
+            "missing ML_DB_PASSWORD",
         ),
         ({"APP_JWT_SECRET": ""}, "cannot be empty"),
     ],
@@ -306,6 +314,16 @@ def test_invalid_existing_hybrid_password_rejected_without_rewrite(project, monk
     with pytest.raises(SetupError, match="cannot be empty"):
         configure(project, private, "hybrid", Prompt())
     assert hybrid_path.read_bytes() == broken
+
+    # Existing Hybrid config missing ML_DB_PASSWORD entirely must fail closed without rewriting
+    saved = env_values(hybrid_path.read_text())
+    saved.pop("ML_DB_PASSWORD", None)
+    missing_boot = merge_env("", saved).encode()
+    hybrid_path.write_bytes(missing_boot)
+    hybrid_path.chmod(0o600)
+    with pytest.raises(SetupError, match="missing ML_DB_PASSWORD"):
+        configure(project, private, "hybrid", Prompt())
+    assert hybrid_path.read_bytes() == missing_boot
 
 
 def test_assess_local_upgrade_classifications():
