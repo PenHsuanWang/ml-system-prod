@@ -773,10 +773,17 @@ def _publish_verified_contract(
 def _start_supervisor_trigger_server(
     compose: list[str],
     compose_env: dict[str, str],
+    *,
+    supervisor_container_id: str | None = None,
 ) -> tuple[http.server.ThreadingHTTPServer, str]:
     """Start a local loopback trigger hook that starts the real Compose supervisor once for S07."""
     triggered = {"done": False}
     lock = threading.Lock()
+    start_cmd = (
+        ["docker", "start", supervisor_container_id]
+        if supervisor_container_id
+        else [*compose, "start", "supervisor"]
+    )
 
     class TriggerHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -787,7 +794,7 @@ def _start_supervisor_trigger_server(
             with lock:
                 if not triggered["done"]:
                     res = subprocess.run(
-                        [*compose, "start", "supervisor"],
+                        start_cmd,
                         cwd=REPO_ROOT,
                         env=compose_env,
                         text=True,
@@ -1188,11 +1195,15 @@ def main() -> int:
             # and expose a local loopback trigger so Playwright resumes real supervisor after verifying
             # nonterminal observation and Stop Observing (zero /cancel calls).
             _run([*compose, "stop", "supervisor"], env=compose_env)
+            supervisor_cid_res = _run(
+                [*compose, "ps", "-aq", "supervisor"], env=compose_env, capture_output=True
+            )
+            supervisor_cid = supervisor_cid_res.stdout.strip() or None
             nonterminal_job_id = _submit_mlp_training_job_http(
                 base_url, alpha_trainer_token, f"spike-s07-{secrets.token_hex(6)}", seed=44
             )
             trigger_server, trigger_worker_url = _start_supervisor_trigger_server(
-                compose, compose_env
+                compose, compose_env, supervisor_container_id=supervisor_cid
             )
         finally:
             _logout_http(base_url, alpha_admin_token)

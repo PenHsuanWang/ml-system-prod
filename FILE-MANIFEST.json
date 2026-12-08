@@ -2274,8 +2274,8 @@
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
-      "bytes": 45673,
-      "sha256": "d252c385c4184aa802f0660a3130bd4302f0f6aefac603536fdcc87327bfdaf3"
+      "bytes": 46119,
+      "sha256": "8a184a94d575f3518912fe3dc8be29edf8042a0c1cad6df980ecb9b1d1a80121"
     },
     {
       "path": "scripts/storage_contracts.py",
