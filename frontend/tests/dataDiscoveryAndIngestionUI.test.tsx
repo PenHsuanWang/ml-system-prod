@@ -292,6 +292,20 @@ async function submitForm(formNode: MiniNode): Promise<void> {
   });
 }
 
+async function selectCustomLimits(container: MiniNode): Promise<void> {
+  await waitForCondition(() => findByTestId(container, "ingestion-limits-mode-custom") !== null);
+  await changeInput(findByTestId(container, "ingestion-limits-mode-custom")!, "custom");
+  await waitForCondition(() => findByTestId(container, "ingestion-input-max-records") !== null);
+}
+
+async function advanceWizardToSubmit(container: MiniNode): Promise<void> {
+  await waitForCondition(() => findByTestId(container, "ingestion-step-configure") !== null);
+  await clickNode(findByTestId(container, "ingestion-wizard-next")!);
+  await waitForCondition(() => findByTestId(container, "ingestion-step-review") !== null);
+  await clickNode(findByTestId(container, "ingestion-wizard-next")!);
+  await waitForCondition(() => findByTestId(container, "ingestion-step-submit") !== null);
+}
+
 interface InstalledDom {
   readonly container: MiniNode;
   readonly restore: () => void;
@@ -825,12 +839,15 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await waitForCondition(() => findByTestId(activeDom!.container, "source-inspection-panel") !== null);
     expect(findByTestId(activeDom!.container, "inspect-limit-max-records")!.textContent).toContain("100,000");
 
-    // B2-V14: Enlarged limit disables submission
+    // B2-V14: Enlarged limit disables wizard progression
+    await selectCustomLimits(activeDom!.container);
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "999999");
-    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "ingestion-wizard-next")!.disabled).toBe(true);
 
-    // B2-V13: Valid narrowed limit enables submission
+    // B2-V13: Valid narrowed limit enables wizard progression -> Review -> Submit
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "500");
+    expect(findByTestId(activeDom!.container, "ingestion-wizard-next")!.disabled).toBe(false);
+    await advanceWizardToSubmit(activeDom!.container);
     expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(false);
 
     // B2-V16: Double submit sends ONLY ONE in-flight mutation
@@ -854,12 +871,16 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent).toBe(firstKey);
 
     // Changing payload while ambiguous blocks reusing the original key
+    await clickNode(findByTestId(activeDom!.container, "ingestion-wizard-back")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "400");
+    await clickNode(findByTestId(activeDom!.container, "ingestion-return-to-recovery")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-key-drift-notice") !== null);
     expect(findByTestId(activeDom!.container, "ingestion-retry-same-key-button")!.disabled).toBe(true);
 
-    // Reverting payload allows exact same-key recovery -> B2-V18 + B2-V20 + B2-V27
-    await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "500");
+    // Reverting payload via Restore allows exact same-key recovery -> B2-V18 + B2-V20 + B2-V27
+    await clickNode(findByTestId(activeDom!.container, "ingestion-restore-preserved-draft")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-retry-same-key-button")!.disabled === false);
     submitMode = "accept202";
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-submit-admitted") !== null);
@@ -872,6 +893,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
 
     // Start new distinct submission -> B2-V19 (409 IDEMPOTENCY_CONFLICT)
     await clickNode(findByTestId(activeDom!.container, "ingestion-start-another-button")!);
+    await advanceWizardToSubmit(activeDom!.container);
     const secondKey = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     expect(secondKey).not.toBe(firstKey);
     submitMode = "conflict409";
@@ -881,6 +903,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
 
     // Start fresh submission -> B2-V15 (400 SOURCE_REJECTED without substituting another source)
     await clickNode(findByTestId(activeDom!.container, "ingestion-new-key-button")!);
+    await advanceWizardToSubmit(activeDom!.container);
     submitMode = "sourceRejected400";
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-submit-error") !== null);
@@ -1185,22 +1208,25 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
 
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
 
-    // 1. Select A (c2-fdc@v1), narrow max_records=250, and submit A (held in flight)
+    // 1. Select A (c2-fdc@v1), narrow max_records=250, advance wizard, and submit A (held in flight)
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
-    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await selectCustomLimits(activeDom!.container);
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "250");
+    await advanceWizardToSubmit(activeDom!.container);
     const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(1);
     expect(submitted[0]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 250 } });
 
-    // 2. Switch to source B (c2-wafer@v1) while A is in flight -> A preserved AND B is BLOCKED (R01-A)!
+    // 2. Return to sources and select source B (c2-wafer@v1) while A is in flight -> A preserved AND B is BLOCKED (R01-A)!
+    await clickNode(findByTestId(activeDom!.container, "source-clear-selection")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-wafer-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
     expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
     expect(findByTestId(activeDom!.container, "inspect-source-id")!.textContent).toBe("c2-wafer");
     expect(findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved")).not.toBeNull();
-    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "ingestion-wizard-next")!.disabled).toBe(true);
 
     // Attempting to submit B while A is unresolved MUST NOT dispatch or overwrite A
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
@@ -1212,6 +1238,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await waitForCondition(() => findByTestId(activeDom!.container, "confirm-dialog-confirm") !== null);
     await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") === null);
+    await advanceWizardToSubmit(activeDom!.container);
     expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(false);
 
     // 4. Submit B (held in flight), then resolve stale A late -> A MUST NOT unlock B or mutate B's state!
@@ -1309,12 +1336,13 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       });
     };
 
-    // 1. In-flight submission followed by Clear Selection preserves unresolved admission (R01-B #1)
+    // 1. In-flight submission followed by Back to Sources preserves unresolved admission (R01-B #1)
     await renderPage(true);
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
-    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await selectCustomLimits(activeDom!.container);
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "333");
+    await advanceWizardToSubmit(activeDom!.container);
     const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(1);
@@ -1323,20 +1351,22 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await waitForCondition(() => findByTestId(activeDom!.container, "unresolved-admission-banner") !== null);
     expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
 
-    // 2. Resume A, start recovery (held in flight), then paginate to Page 2 (R01-B #2)
+    // 2. Resume A, start recovery (held in flight), return to list & paginate to Page 2 (R01-B #2)
     await clickNode(findByTestId(activeDom!.container, "unresolved-banner-resume")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-retry-same-key-button") !== null);
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(2);
     expect(submitted[1]).toEqual({ key: keyA, body: { source_id: "c2-fdc", source_version: "v1", max_records: 333 } });
 
-    // Paginate to Page 2 -> unmounts form for c2-fdc@v1, preserves keyA, and blocks c2-wafer@v1!
+    // Return to list and paginate to Page 2 -> unmounts form for c2-fdc@v1, preserves keyA, and blocks c2-wafer@v1!
+    await clickNode(findByTestId(activeDom!.container, "source-clear-selection")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "sources-next-page") !== null);
     await clickNode(findByTestId(activeDom!.container, "sources-next-page")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-wafer-v1") !== null);
     expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved") !== null);
-    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "ingestion-wizard-next")!.disabled).toBe(true);
 
     // 3. Same-session navigation away (full ApprovedSourcesPage unmount) and return (R01-B #3 & #4)
     await renderPage(false);
@@ -1368,6 +1398,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
 
     // 4. Start another submission (held in flight), navigate away, then logout -> clears recovery state (R01-B #7)
     await clickNode(findByTestId(activeDom!.container, "ingestion-start-another-button")!);
+    await advanceWizardToSubmit(activeDom!.container);
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     expect(submitted.length).toBe(4);
     await renderPage(false);
@@ -1512,8 +1543,9 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await renderPage(true);
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
-    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-input-max-records") !== null);
+    await selectCustomLimits(activeDom!.container);
     await changeInput(findByTestId(activeDom!.container, "ingestion-input-max-records")!, "444");
+    await advanceWizardToSubmit(activeDom!.container);
     const keyA = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
 
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
@@ -1542,12 +1574,14 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     expect(recoveryStore.getSnapshot()?.status).toBe("ambiguous");
     expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
 
+    await clickNode(findByTestId(activeDom!.container, "source-clear-selection")!);
+    await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-wafer-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-wafer-v1")!);
     await waitForCondition(
       () => findByTestId(activeDom!.container, "ingestion-blocked-by-other-unresolved") !== null,
     );
     expect(findByTestId(activeDom!.container, "unresolved-banner-key")!.textContent).toBe(keyA);
-    expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(true);
+    expect(findByTestId(activeDom!.container, "ingestion-wizard-next")!.disabled).toBe(true);
 
     // 3. Resume Source A, same-key recovery returns 403 FORBIDDEN -> MUST preserve keyA in volatile store,
     //    immediately hide protected recovery UI & clear cached sources, and require authorization before retry.
@@ -1631,6 +1665,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     // 5. Contrast with initial submission failure (429 clears record immediately) vs rejected recovery
     //    followed by explicit confirmed abandonment.
     await clickNode(findByTestId(activeDom!.container, "ingestion-start-another-button")!);
+    await advanceWizardToSubmit(activeDom!.container);
     const keyB = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     expect(keyB).not.toBe(keyA);
 
@@ -1660,6 +1695,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
     await clickNode(findByTestId(activeDom!.container, "confirm-dialog-confirm")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-ambiguous-recovery") === null);
     expect(recoveryStore.getSnapshot()).toBeNull();
+    await advanceWizardToSubmit(activeDom!.container);
     const keyC = findByTestId(activeDom!.container, "ingestion-idempotency-key")!.textContent;
     expect(keyC).not.toBe(keyB);
   });
@@ -1733,10 +1769,11 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
       );
     });
 
-    // 1. Authorized discovery and selection
+    // 1. Authorized discovery and selection -> advance wizard to Step 3
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "source-inspection-panel") !== null);
+    await advanceWizardToSubmit(activeDom!.container);
     expect(findByTestId(activeDom!.container, "ingestion-submit-button")!.disabled).toBe(false);
 
     // 2. Temporary 503 failure while source is selected -> labeled unverified, new submit disabled
@@ -2149,7 +2186,7 @@ describe("FE-PR07 Mounted React <StrictMode> Behavioral Suite (B2-V04..V34)", ()
 
     await waitForCondition(() => findByTestId(activeDom!.container, "select-source-c2-fdc-v1") !== null);
     await clickNode(findByTestId(activeDom!.container, "select-source-c2-fdc-v1")!);
-    await waitForCondition(() => findByTestId(activeDom!.container, "ingestion-submit-form") !== null);
+    await advanceWizardToSubmit(activeDom!.container);
     await submitForm(findByTestId(activeDom!.container, "ingestion-submit-form")!);
     await waitForCondition(() => findByTestId(activeDom!.container, "admitted-job-id") !== null);
     expect(findByTestId(activeDom!.container, "admitted-job-id")!.textContent).toBe("job-admit-isolated");

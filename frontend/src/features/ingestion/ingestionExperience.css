@@ -1,0 +1,445 @@
+/* UX-PR05 — Governed Data Ingestion Experience styles (Design System 2.0 tokens only) */
+
+.ml-ing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  padding: var(--ml-space-3) var(--ml-space-4);
+  margin-bottom: var(--ml-space-3);
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+}
+
+.ml-ing-toolbar-filter {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.ml-ing-toolbar-filter .ml-input {
+  width: 100%;
+  max-width: 520px;
+}
+
+.ml-ing-toolbar-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  font-size: var(--ml-text-caption);
+  font-weight: 600;
+  color: var(--ml-ink-secondary);
+  margin-bottom: var(--ml-space-1);
+}
+
+.ml-ing-toolbar-scope {
+  font-weight: 400;
+  color: var(--ml-ink-muted);
+}
+
+.ml-ing-boundary-note {
+  margin-top: var(--ml-space-3);
+  padding: var(--ml-space-2) var(--ml-space-3);
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-muted);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-sm);
+}
+
+.ml-ing-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-secondary);
+}
+
+.ml-ing-pagination-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ml-space-3);
+}
+
+.ml-ing-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ml-space-2);
+}
+
+.ml-ing-limit-select {
+  width: auto;
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: var(--ml-text-caption);
+}
+
+/* Source version summary bar inside task wizard view */
+.ml-ing-source-summary {
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-lg);
+  padding: var(--ml-space-4);
+  margin-bottom: var(--ml-space-4);
+}
+
+.ml-ing-source-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  margin-bottom: var(--ml-space-3);
+}
+
+.ml-ing-source-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ml-space-2);
+  min-width: 0;
+}
+
+.ml-ing-source-title {
+  margin: 0;
+  font-size: var(--ml-text-card-title);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.ml-ing-meta-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--ml-space-2) var(--ml-space-4);
+  padding: var(--ml-space-3);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+}
+
+.ml-ing-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ml-ing-meta-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ml-ink-muted);
+}
+
+.ml-ing-meta-value {
+  font-size: var(--ml-text-label);
+  color: var(--ml-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.ml-ing-provenance-details {
+  margin-top: var(--ml-space-2);
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-secondary);
+}
+
+.ml-ing-provenance-details summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--ml-ink-secondary);
+}
+
+/* Three-step Wizard */
+.ml-ing-wizard-card {
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-lg);
+  padding: var(--ml-space-5);
+}
+
+.ml-ing-stepper {
+  list-style: none;
+  margin: 0 0 var(--ml-space-4) 0;
+  padding: 0 0 var(--ml-space-3) 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ml-space-2);
+  border-bottom: 1px solid var(--ml-border-subtle);
+}
+
+.ml-ing-step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ml-space-2);
+  padding: 6px 12px;
+  border-radius: var(--ml-radius-md);
+  border: 1px solid var(--ml-border-subtle);
+  background: var(--ml-bg-subtle);
+  color: var(--ml-ink-secondary);
+  font-size: var(--ml-text-label);
+  font-weight: 500;
+}
+
+.ml-ing-step-item[aria-current="step"] {
+  background: var(--ml-action-selected-bg);
+  border-color: var(--ml-action-primary);
+  color: var(--ml-action-selected-fg);
+  font-weight: 600;
+}
+
+.ml-ing-step-item[data-step-state="completed"] {
+  background: var(--ml-status-ok-bg);
+  border-color: var(--ml-status-ok-border);
+  color: var(--ml-status-ok-fg);
+}
+
+.ml-ing-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: var(--ml-text-caption);
+  font-weight: 600;
+  background: var(--ml-bg-surface);
+  border: 1px solid currentColor;
+  flex-shrink: 0;
+}
+
+.ml-ing-step-heading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-2);
+  margin-bottom: var(--ml-space-3);
+}
+
+.ml-ing-step-title {
+  margin: 0;
+  font-size: var(--ml-text-section-title);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+}
+
+/* Mode selector (Approved defaults vs Tighter limits) */
+.ml-ing-mode-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--ml-space-3);
+  margin-bottom: var(--ml-space-4);
+}
+
+.ml-ing-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ml-space-2);
+  padding: var(--ml-space-3);
+  border: 1px solid var(--ml-border-control);
+  border-radius: var(--ml-radius-md);
+  background: var(--ml-bg-surface);
+  cursor: pointer;
+}
+
+.ml-ing-mode-option[data-selected="true"] {
+  border-color: var(--ml-action-primary);
+  background: var(--ml-status-info-bg);
+}
+
+.ml-ing-mode-option input[type="radio"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.ml-ing-mode-title {
+  display: block;
+  font-size: var(--ml-text-body);
+  font-weight: 600;
+  color: var(--ml-ink-primary);
+}
+
+.ml-ing-mode-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--ml-text-caption);
+  color: var(--ml-ink-secondary);
+}
+
+/* Review table & technical disclosure */
+.ml-ing-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--ml-space-3);
+  padding: var(--ml-space-4);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+  margin-bottom: var(--ml-space-3);
+}
+
+.ml-ing-tech-details {
+  margin-top: var(--ml-space-3);
+  padding: var(--ml-space-3);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+}
+
+.ml-ing-tech-details summary {
+  cursor: pointer;
+  font-size: var(--ml-text-label);
+  font-weight: 600;
+  color: var(--ml-ink-secondary);
+}
+
+.ml-ing-tech-details pre {
+  margin: var(--ml-space-2) 0 0 0;
+  padding: var(--ml-space-3);
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-sm);
+  font-size: var(--ml-text-caption);
+  overflow-x: auto;
+}
+
+.ml-ing-wizard-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  margin-top: var(--ml-space-4);
+  padding-top: var(--ml-space-3);
+  border-top: 1px solid var(--ml-border-subtle);
+}
+
+.ml-ing-wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ml-space-2);
+}
+
+/* Uncertain admission recovery panel */
+.ml-ing-recovery-panel {
+  padding: var(--ml-space-4);
+  background: var(--ml-status-warn-bg);
+  border: 1px solid var(--ml-status-warn-border);
+  border-radius: var(--ml-radius-md);
+  color: var(--ml-ink-primary);
+}
+
+.ml-ing-recovery-title {
+  margin: 0 0 var(--ml-space-1) 0;
+  font-size: var(--ml-text-card-title);
+  font-weight: 600;
+  color: var(--ml-status-warn-fg);
+}
+
+.ml-ing-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ml-space-2);
+  margin-top: var(--ml-space-3);
+}
+
+/* Ingestion Jobs compact filters */
+.ml-ing-jobs-filters {
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+  padding: var(--ml-space-3) var(--ml-space-4);
+  margin-bottom: var(--ml-space-3);
+}
+
+.ml-ing-jobs-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: var(--ml-space-3);
+  align-items: end;
+}
+
+.ml-ing-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ml-space-2);
+  margin-top: var(--ml-space-2);
+  font-size: var(--ml-text-caption);
+}
+
+.ml-ing-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ml-action-selected-bg);
+  color: var(--ml-action-selected-fg);
+  font-family: var(--ml-font-mono);
+  font-size: 11px;
+}
+
+/* Job Detail structured sections */
+.ml-ing-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--ml-space-3);
+  padding: var(--ml-space-4);
+  background: var(--ml-bg-subtle);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+}
+
+.ml-ing-obs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+  padding: var(--ml-space-3) var(--ml-space-4);
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-md);
+  margin-bottom: var(--ml-space-4);
+}
+
+.ml-ing-cancel-card {
+  margin-top: var(--ml-space-4);
+  padding: var(--ml-space-4);
+  background: var(--ml-bg-surface);
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: var(--ml-radius-lg);
+}
+
+.ml-ing-cancel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ml-space-3);
+}
+
+.ml-ing-mono-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 960px) {
+  .ml-ing-jobs-filter-row {
+    grid-template-columns: 1fr;
+  }
+
+  .ml-ing-wizard-card {
+    padding: var(--ml-space-4);
+  }
+}

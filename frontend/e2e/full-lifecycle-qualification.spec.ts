@@ -130,6 +130,12 @@ async function ingest(page: Page, source: Source, capture: Capture) {
   await expect(page.getByTestId("inspect-source-version")).toHaveText(source.version);
   if (source.role === "wafer") await capture("sources", {});
   await capture(`ingestion-${source.role}`);
+  await expect(page.getByTestId("ingestion-step-configure")).toBeVisible();
+  await page.getByTestId("ingestion-wizard-next").click();
+  await expect(page.getByTestId("ingestion-step-review")).toBeVisible();
+  await expect(page.getByTestId("ingestion-request-preview")).toBeVisible();
+  await page.getByTestId("ingestion-wizard-next").click();
+  await expect(page.getByTestId("ingestion-step-submit")).toBeVisible();
   const accepted = await actOn(page, "POST", jobs, () => page.getByTestId("ingestion-submit-button").click(), 202);
   const request = { source_id: source.id, source_version: source.version };
   expect(accepted.request().postDataJSON()).toMatchObject(request);

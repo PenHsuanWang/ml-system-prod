@@ -1,5 +1,5 @@
 /**
- * FE07-T05: Bounded Ingestion Job Collection Explorer (`/studio/ingestion/jobs`).
+ * UX-PR05 + FE07-T05: Compact Bounded Ingestion Job Resource List (`/studio/ingestion/jobs`).
  *
  * Uses `GET /mgmt/api/v1/ingestion/jobs` with `interpretMetadataPage` (default limit=25, max 100,
  * max offset 1,000,000), exact backend filters (`source_id`, `source_version`, `state`,
@@ -49,6 +49,7 @@ import {
   ingestionStateTone,
   parseUtcTimeWindow,
 } from "./ingestionDomain";
+import "./ingestionExperience.css";
 
 export interface IngestionJobsPageProps {
   readonly runtime: FrontendRuntime;
@@ -195,7 +196,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
             : "Ingestion jobs pagination response violated the metadata page contract.",
       };
     }
-  }, [jobsQuery.data, offset]);
+  }, [failure?.status, jobsQuery.data, offset]);
 
   const handleApplyFilters = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -258,6 +259,24 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
     setOffset(0);
   };
 
+  const appliedChips = useMemo(() => {
+    const chips: string[] = [];
+    if (appliedFilters.source_id) chips.push(`source_id=${appliedFilters.source_id}`);
+    if (appliedFilters.source_version) chips.push(`source_version=${appliedFilters.source_version}`);
+    if (appliedFilters.state) chips.push(`state=${appliedFilters.state}`);
+    if (appliedFilters.created_after !== undefined) {
+      chips.push(`created_after=${formatUtcTimestamp(appliedFilters.created_after)}`);
+    }
+    if (appliedFilters.created_before !== undefined) {
+      chips.push(`created_before=${formatUtcTimestamp(appliedFilters.created_before)}`);
+    }
+    return chips;
+  }, [appliedFilters]);
+
+  const activeTimeFilterCount =
+    (appliedFilters.created_after !== undefined ? 1 : 0) +
+    (appliedFilters.created_before !== undefined ? 1 : 0);
+
   const nextOffset =
     interpreted?.ok && interpreted.page.continuation.kind === "offset"
       ? interpreted.page.continuation.nextOffset
@@ -267,30 +286,24 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
     {
       key: "job_id",
       header: "Job ID",
+      render: (row) => <code className="ml-ing-mono-wrap">{row.job_id}</code>,
+    },
+    {
+      key: "source",
+      header: "Source & Version",
       render: (row) => (
-        <AppLink
-          to={`/studio/ingestion/jobs/${row.job_id}`}
-          data-testid={`job-link-${row.job_id}`}
-        >
-          <code>{row.job_id}</code>
-        </AppLink>
+        <span className="ml-ing-mono-wrap">
+          <code>{row.source_id}</code>
+          {" @ "}
+          <code>{row.source_version}</code>
+        </span>
       ),
-    },
-    {
-      key: "source_id",
-      header: "Source",
-      render: (row) => <code>{row.source_id}</code>,
-    },
-    {
-      key: "source_version",
-      header: "Version",
-      render: (row) => <code>{row.source_version}</code>,
     },
     {
       key: "state",
       header: "State",
       render: (row) => (
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
           <StatusIndicator
             label={row.state}
             tone={ingestionStateTone(row.state)}
@@ -316,6 +329,26 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
         </span>
       ),
     },
+    {
+      key: "action",
+      header: "Action",
+      render: (row) => {
+        try {
+          const validId = assertValidResourceIdentifier(row.job_id, "Job ID");
+          return (
+            <AppLink
+              to={`/studio/ingestion/jobs/${validId}`}
+              className="ml-btn ml-btn-sm"
+              data-testid={`job-link-${validId}`}
+            >
+              Inspect
+            </AppLink>
+          );
+        } catch {
+          return <span className="ml-muted">Invalid ID</span>;
+        }
+      },
+    },
   ];
 
   const canSubmit = capabilities.hasCapability("management", "ingestion-submit");
@@ -325,26 +358,33 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
       <PageHeader
         workspaceLabel="Management Studio · Data Engineering"
         title="Ingestion Jobs"
-        subtitle="Tenant-scoped and owner-scoped durable ingestion job collection (or same-tenant operator visibility). Open an individual job for bounded status observation, cancellation, and published result retrieval."
+        subtitle="Inspect durable ingestion jobs in your authorized tenant and owner visibility scope. Open a job to observe lifecycle status or retrieve a published snapshot."
         actions={
-          <div style={{ display: "flex", gap: 8 }}>
-            <Button onClick={() => void jobsQuery.refetch()} data-testid="jobs-refresh-button">
-              Refresh
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <Button
+              onClick={() => void jobsQuery.refetch()}
+              disabled={jobsQuery.isFetching}
+              data-testid="jobs-refresh-button"
+            >
+              {jobsQuery.isFetching ? "Refreshing..." : "Refresh"}
             </Button>
             {canSubmit && (
-              <AppLink to="/studio/sources" className="ml-btn ml-btn-primary">
-                New Ingestion from Approved Sources
+              <AppLink
+                to="/studio/sources"
+                className="ml-btn ml-btn-primary"
+                data-testid="jobs-new-ingestion-link"
+              >
+                New ingestion
               </AppLink>
             )}
           </div>
         }
       />
 
-      {/* Supported backend collection filters */}
-      <section className="ml-card" style={{ marginBottom: 16 }}>
-        <h2 className="ml-card-title">Collection Filters</h2>
+      {/* Exact backend collection filters (compact row + expandable UTC time window) */}
+      <section className="ml-ing-jobs-filters" aria-label="Ingestion job filters">
         <form onSubmit={handleApplyFilters} data-testid="jobs-filter-form">
-          <div className="ml-grid-3">
+          <div className="ml-ing-jobs-filter-row">
             <FieldPrimitive id="jobs-filter-source" label="Source ID (exact)">
               <input
                 id="jobs-filter-source"
@@ -353,7 +393,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
                 onChange={(e) =>
                   setFilterDraft((prev) => ({ ...prev, sourceId: e.target.value }))
                 }
-                placeholder="e.g. c2-fdc"
+                placeholder="Exact source_id (e.g. c2-fdc)"
                 data-testid="jobs-filter-source-id"
               />
             </FieldPrimitive>
@@ -365,7 +405,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
                 onChange={(e) =>
                   setFilterDraft((prev) => ({ ...prev, sourceVersion: e.target.value }))
                 }
-                placeholder="e.g. v1"
+                placeholder="Exact version (e.g. v1)"
                 data-testid="jobs-filter-source-version"
               />
             </FieldPrimitive>
@@ -387,41 +427,68 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
                 ))}
               </select>
             </FieldPrimitive>
+            <div style={{ display: "flex", gap: 6, paddingBottom: 2 }}>
+              <Button type="submit" variant="primary" size="sm" data-testid="jobs-apply-filters">
+                Apply
+              </Button>
+              <Button type="button" size="sm" onClick={handleClearFilters} data-testid="jobs-clear-filters">
+                Reset
+              </Button>
+            </div>
           </div>
-          <div className="ml-grid-2" style={{ marginTop: 10 }}>
-            <FieldPrimitive
-              id="jobs-filter-created-after"
-              label="Created After (UTC ISO-8601 or Unix seconds)"
-              hint="Strict backend UTC comparison (created_at > created_after)"
-            >
-              <input
+
+          <details className="ml-ing-provenance-details" data-testid="jobs-advanced-filters">
+            <summary>
+              Advanced Filters (UTC creation window)
+              {activeTimeFilterCount > 0 ? ` · ${activeTimeFilterCount} active` : ""}
+            </summary>
+            <div className="ml-grid-2" style={{ marginTop: 10 }}>
+              <FieldPrimitive
                 id="jobs-filter-created-after"
-                className="ml-input"
-                value={filterDraft.createdAfter}
-                onChange={(e) =>
-                  setFilterDraft((prev) => ({ ...prev, createdAfter: e.target.value }))
-                }
-                placeholder="e.g. 2026-01-15T00:00:00Z or 1768435200"
-                data-testid="jobs-filter-created-after"
-              />
-            </FieldPrimitive>
-            <FieldPrimitive
-              id="jobs-filter-created-before"
-              label="Created Before (UTC ISO-8601 or Unix seconds)"
-              hint="Strict backend UTC comparison (created_at < created_before)"
-            >
-              <input
+                label="Created After (UTC ISO-8601 or Unix seconds)"
+                hint="Strict UTC comparison (created_at > created_after)"
+              >
+                <input
+                  id="jobs-filter-created-after"
+                  className="ml-input"
+                  value={filterDraft.createdAfter}
+                  onChange={(e) =>
+                    setFilterDraft((prev) => ({ ...prev, createdAfter: e.target.value }))
+                  }
+                  placeholder="e.g. 2026-01-15T00:00:00Z or 1768435200"
+                  data-testid="jobs-filter-created-after"
+                />
+              </FieldPrimitive>
+              <FieldPrimitive
                 id="jobs-filter-created-before"
-                className="ml-input"
-                value={filterDraft.createdBefore}
-                onChange={(e) =>
-                  setFilterDraft((prev) => ({ ...prev, createdBefore: e.target.value }))
-                }
-                placeholder="e.g. 2026-01-16T00:00:00Z or 1768521600"
-                data-testid="jobs-filter-created-before"
-              />
-            </FieldPrimitive>
-          </div>
+                label="Created Before (UTC ISO-8601 or Unix seconds)"
+                hint="Strict UTC comparison (created_at < created_before)"
+              >
+                <input
+                  id="jobs-filter-created-before"
+                  className="ml-input"
+                  value={filterDraft.createdBefore}
+                  onChange={(e) =>
+                    setFilterDraft((prev) => ({ ...prev, createdBefore: e.target.value }))
+                  }
+                  placeholder="e.g. 2026-01-16T00:00:00Z or 1768521600"
+                  data-testid="jobs-filter-created-before"
+                />
+              </FieldPrimitive>
+            </div>
+          </details>
+
+          {appliedChips.length > 0 && (
+            <div className="ml-ing-filter-chips" data-testid="jobs-applied-filters">
+              <span className="ml-muted">Active exact filters:</span>
+              {appliedChips.map((chip) => (
+                <span key={chip} className="ml-ing-filter-chip">
+                  {chip}
+                </span>
+              ))}
+            </div>
+          )}
+
           {filterError && (
             <div
               className="ml-notice ml-notice-danger"
@@ -432,14 +499,6 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
               {filterError}
             </div>
           )}
-          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-            <Button type="submit" variant="primary" size="sm" data-testid="jobs-apply-filters">
-              Apply Filters
-            </Button>
-            <Button size="sm" onClick={handleClearFilters} data-testid="jobs-clear-filters">
-              Reset Filters
-            </Button>
-          </div>
         </form>
       </section>
 
@@ -489,20 +548,11 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
           rows={interpreted?.page.items ?? []}
           getRowKey={(row) => row.job_id}
           emptyTitle="No Visible Ingestion Jobs"
-          emptyDescription="No ingestion jobs matched your current visibility scope and filters."
+          emptyDescription="No ingestion jobs matched your current visibility scope and exact filters."
           testId="ingestion-jobs-table"
           footer={
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-              data-testid="jobs-pagination"
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+            <div className="ml-ing-pagination" data-testid="jobs-pagination">
+              <div className="ml-ing-pagination-meta">
                 <span>
                   Offset <code>{offset}</code> · Page Size <code>{limit}</code> · Returned:{" "}
                   <code>{interpreted?.page.items.length ?? 0}</code>
@@ -510,8 +560,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                   <span>Limit</span>
                   <select
-                    className="ml-input"
-                    style={{ width: "auto", padding: "2px 6px", fontSize: 12 }}
+                    className="ml-input ml-ing-limit-select"
                     value={limit}
                     onChange={(e) => {
                       setLimit(Number(e.target.value));
@@ -527,7 +576,7 @@ export function IngestionJobsPage(props: IngestionJobsPageProps) {
                   </select>
                 </label>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="ml-ing-pagination-actions">
                 <Button
                   size="sm"
                   disabled={offset === 0}
