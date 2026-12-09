@@ -1,0 +1,322 @@
+name: MVP integrated qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Qualification scope
+        type: choice
+        options: [STANDARD, FULL, SITE]
+        default: STANDARD
+      candidate:
+        description: Exact commit of the selected workflow ref
+        type: string
+        required: true
+      full_run_id:
+        description: Successful exact-candidate FULL dispatch run for SITE
+        type: string
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mqr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  enroll:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'mqr:full' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.enroll.outputs.candidate }}
+      profile: ${{ steps.enroll.outputs.profile }}
+    steps:
+      - name: Enroll one immutable workflow source
+        id: enroll
+        env:
+          REQUESTED_PROFILE: ${{ inputs.profile }}
+          REQUESTED_CANDIDATE: ${{ inputs.candidate }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          profile="$REQUESTED_PROFILE"
+          candidate="$REQUESTED_CANDIDATE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            profile=FULL
+            candidate="$GITHUB_SHA"
+            [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+            printf 'PR head %s; the enrolled candidate is the generated merge commit.\n' "$PR_HEAD"
+          fi
+          [[ "$profile" == STANDARD || "$profile" == FULL || "$profile" == SITE ]]
+          [[ "$candidate" =~ ^[0-9a-f]{40}$ && "$candidate" == "$GITHUB_SHA" ]]
+          if [[ "$profile" == SITE ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "$DEFAULT_REF" ]]
+          fi
+          printf 'candidate=%s\nprofile=%s\n' "$candidate" "$profile" >> "$GITHUB_OUTPUT"
+
+  documentation:
+    needs: enroll
+    if: needs.enroll.outputs.profile != 'SITE'
+    uses: ./.github/workflows/documentation.yml
+    with:
+      candidate: ${{ needs.enroll.outputs.candidate }}
+
+  ml:
+    needs: enroll
+    if: needs.enroll.outputs.profile != 'SITE'
+    uses: ./.github/workflows/ml-ci.yml
+    with:
+      candidate: ${{ needs.enroll.outputs.candidate }}
+
+  frontend:
+    needs: enroll
+    if: needs.enroll.outputs.profile != 'SITE'
+    uses: ./.github/workflows/frontend-ci.yml
+    with:
+      candidate: ${{ needs.enroll.outputs.candidate }}
+      full: ${{ needs.enroll.outputs.profile == 'FULL' }}
+
+  foundation:
+    needs: enroll
+    if: needs.enroll.outputs.profile != 'SITE'
+    uses: ./.github/workflows/k8s-foundation.yml
+    with:
+      candidate: ${{ needs.enroll.outputs.candidate }}
+
+  governed:
+    needs: enroll
+    if: needs.enroll.outputs.profile != 'SITE'
+    uses: ./.github/workflows/k8s-acceptance.yml
+    with:
+      candidate: ${{ needs.enroll.outputs.candidate }}
+
+  reference:
+    needs: enroll
+    if: needs.enroll.outputs.profile == 'FULL'
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [c1, catalog, upgrade]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      CANDIDATE: ${{ needs.enroll.outputs.candidate }}
+      REFERENCE_GATE: ${{ matrix.gate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ env.CANDIDATE }}
+          gate: ${{ matrix.gate }}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - uses: actions/setup-node@v4
+        if: matrix.gate == 'c1'
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install existing runner dependencies
+        run: python -m pip install -e '.[dev]' 'PyYAML>=6,<7'
+      - name: Run the isolated Reference qualification
+        run: |
+          set -euo pipefail
+          umask 077
+          report="$RUNNER_TEMP/$REFERENCE_GATE.json"
+          case "$REFERENCE_GATE" in
+            c1)
+              npm --prefix frontend ci --no-audit --no-fund
+              (cd frontend && npx playwright install --with-deps chromium)
+              python scripts/run_frontend_compose_e2e.py --port 18080 --report-json "$report"
+              ;;
+            catalog)
+              docker pull nginxinc/nginx-unprivileged:1.27-alpine
+              python -m scripts.qualify_catalog_runtime --output "$report"
+              ;;
+            upgrade)
+              docker pull postgres:17
+              python -m scripts.qualify_local_upgrade --output "$report"
+              ;;
+            *) exit 2 ;;
+          esac
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ env.CANDIDATE }}
+          gate: ${{ matrix.gate }}
+          job-status: ${{ job.status }}
+          reports: ${{ format('{0}.json={1}/{0}.json', matrix.gate, runner.temp) }}
+
+  contracts:
+    needs: [enroll, ml]
+    if: needs.enroll.outputs.profile == 'FULL'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CANDIDATE: ${{ needs.enroll.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ env.CANDIDATE }}
+          gate: contracts-disabled
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-api-contracts-compose-acceptance
+          path: ${{ runner.temp }}/mqr-live-contracts
+      - name: Build using the verified live ingestion-disabled Backend export
+        env:
+          ML_CONTRACTS_DIR: ${{ runner.temp }}/mqr-live-contracts
+        run: |
+          python -m pip install 'httpx>=0.27,<1'
+          python -m scripts.export_openapi --verify-only --require-verified-provenance --output-dir "$ML_CONTRACTS_DIR"
+          jq -e --arg rev "$CANDIDATE" --arg run "$GITHUB_RUN_ID" \
+            '.source_revision == $rev and .ci_run_id == $run' "$ML_CONTRACTS_DIR/manifest.json"
+          jq -e '.paths | has("/api/v1/ingestion/jobs") | not' "$ML_CONTRACTS_DIR/management.openapi.json"
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run verify:codegen
+          npm --prefix frontend run build
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ env.CANDIDATE }}
+          gate: contracts-disabled
+          job-status: ${{ job.status }}
+          reports: contracts.json=${{ runner.temp }}/mqr-live-contracts/manifest.json
+
+  aggregate:
+    needs: [enroll, documentation, ml, frontend, foundation, governed, reference, contracts]
+    if: always() && needs.enroll.result == 'success' && needs.enroll.outputs.profile != 'SITE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE: ${{ needs.enroll.outputs.candidate }}
+      PROFILE: ${{ needs.enroll.outputs.profile }}
+      UPSTREAM: >-
+        {"documentation":"${{ needs.documentation.result }}",
+        "ml":"${{ needs.ml.result }}","frontend":"${{ needs.frontend.result }}",
+        "foundation":"${{ needs.foundation.result }}","governed":"${{ needs.governed.result }}",
+        "reference":"${{ needs.reference.result }}","contracts":"${{ needs.contracts.result }}"}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mqr-receipt-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/mqr-receipts
+      - name: Evaluate all mandatory evidence and preserve the raw reports
+        if: always()
+        run: |
+          umask 077
+          upstream="$UPSTREAM"
+          if [[ "$PROFILE" == STANDARD ]]; then
+            upstream=$(jq -c 'del(.reference,.contracts)' <<< "$upstream")
+          fi
+          python -m scripts.summarize_qualification summarize --candidate "$CANDIDATE" \
+            --profile "$PROFILE" --upstream "$upstream" --path "$RUNNER_TEMP/mqr-receipts" \
+            --output "$RUNNER_TEMP/mqr-ledger"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mqr-ledger-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mqr-ledger/
+          if-no-files-found: warn
+          retention-days: 14
+
+  site:
+    needs: enroll
+    if: needs.enroll.outputs.profile == 'SITE'
+    environment: mqr-site-approval
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE: ${{ needs.enroll.outputs.candidate }}
+      FULL_RUN: ${{ inputs.full_run_id }}
+      SITE_ORIGIN: ${{ vars.MQR_SITE_APPROVED_RUN_ID }}
+      SITE_WORKFLOW: ${{ vars.MQR_SITE_APPROVED_WORKFLOW_ID }}
+      SITE_SEAL: ${{ vars.MQR_SITE_APPROVED_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Verify workflow and approved site artifact origin
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$FULL_RUN" =~ ^[1-9][0-9]{0,19}$ && "$SITE_ORIGIN" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$SITE_WORKFLOW" =~ ^[1-9][0-9]{0,19}$ && "$SITE_SEAL" =~ ^[a-f0-9]{64}$ ]]
+          full=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FULL_RUN")
+          site=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SITE_ORIGIN")
+          jq -e --arg sha "$CANDIDATE" '
+            .head_sha == $sha and .event == "workflow_dispatch" and .conclusion == "success"
+            and .path == ".github/workflows/mvp-qualification.yml"
+          ' <<< "$full" >/dev/null
+          jq -e --arg sha "$CANDIDATE" --arg workflow "$SITE_WORKFLOW" '
+            .head_sha == $sha and .conclusion == "success"
+            and (.workflow_id | tostring) == $workflow
+          ' <<< "$site" >/dev/null
+          printf 'full_attempt=%s\nsite_attempt=%s\n' \
+            "$(jq -r .run_attempt <<< "$full")" "$(jq -r .run_attempt <<< "$site")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mqr-ledger-${{ steps.source.outputs.full_attempt }}
+          path: ${{ runner.temp }}/mqr-full
+          run-id: ${{ env.FULL_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: mqr-authorized-site-evidence-${{ steps.source.outputs.site_attempt }}
+          path: ${{ runner.temp }}/mqr-site
+          run-id: ${{ env.SITE_ORIGIN }}
+          github-token: ${{ github.token }}
+      - name: Combine approved external evidence with the exact FULL ledger
+        if: always()
+        env:
+          FULL_RUN_ATTEMPT: ${{ steps.source.outputs.full_attempt }}
+        run: |
+          umask 077
+          python -m scripts.summarize_qualification site --candidate "$CANDIDATE" \
+            --state "$RUNNER_TEMP/mqr-full/ledger.json" --path "$RUNNER_TEMP/mqr-site/site.json" \
+            --output "$RUNNER_TEMP/mqr-ledger"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mqr-site-ledger-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mqr-ledger/
+          if-no-files-found: warn
+          retention-days: 14

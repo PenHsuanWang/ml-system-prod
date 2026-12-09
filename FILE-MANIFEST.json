@@ -23,34 +23,44 @@
       "sha256": "06cc0c005275df5b0597b63ef3189edd8d4e51a6127eb9416ce2816e9bd8ae2c"
     },
     {
+      "path": ".github/actions/qualification-evidence/action.yml",
+      "bytes": 1700,
+      "sha256": "612d0e62343b7a55b78c51555f0fdc93aad0e190873b95c42878392fca33fa65"
+    },
+    {
       "path": ".github/pull_request_template.md",
       "bytes": 1424,
       "sha256": "ce24a65579dcf4962aa46a16d59ca884f7dd011ed2ac7f1fa1ef5852ea95d43e"
     },
     {
       "path": ".github/workflows/documentation.yml",
-      "bytes": 752,
-      "sha256": "d6641387f9d69735fef0e6736128e4279fb09748b1748171ff1e9a1a31586fdb"
+      "bytes": 1473,
+      "sha256": "31bad8524c7a1c81f2e86adf54f9e6aefe0ba282802ffc35ad473be01757c616"
     },
     {
       "path": ".github/workflows/frontend-ci.yml",
-      "bytes": 40054,
-      "sha256": "499f417779a3901729ccf504183533017d7793fc9a84f8c5187c47159533dc98"
+      "bytes": 44171,
+      "sha256": "e54ac45160416a8d24d3ec02827a5472e6556ddf9f1462d2b53e9d119f905656"
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 6007,
-      "sha256": "f2263b7dcbf64115fa0dbff5c8cc51e1f90c96dc337ebf5fe0575b9350cf73a3"
+      "bytes": 7589,
+      "sha256": "ccb363ac2e8e70b54cc04ebfeb34ccb05d3071ad2d9af204d023fcf486741383"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
-      "bytes": 2548,
-      "sha256": "572431d8ad2ac9d377085d2c3a3d108850ac8be3917a1f38a83904d7511aeac0"
+      "bytes": 3289,
+      "sha256": "7b77db0c72ab07ff5c834c16d360b13205178a79dc133b59d1783acffbdee174"
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 26426,
-      "sha256": "71e77816365cc5e68a033cb9efe6e18cc9db2374ef09294c8320cb19dce65310"
+      "bytes": 30445,
+      "sha256": "3bc6a5a1996e7bc9e93d2fb958898e7e3251ea50fb600dc10d3a46a8f6b367fe"
+    },
+    {
+      "path": ".github/workflows/mvp-qualification.yml",
+      "bytes": 12253,
+      "sha256": "d3baf8ecaf2ed45737c265eff555624a8a6a709af3e4701c27de5fb3c1f402f2"
     },
     {
       "path": ".gitignore",
@@ -714,8 +724,8 @@
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
-      "bytes": 18565,
-      "sha256": "ed05f4da2ca728925fe15a08948778ef497591788e0c5af6076107ec2d48f570"
+      "bytes": 19240,
+      "sha256": "7ff1eeed95c8892d338fc097a13266321b8935e98471f9f4b7c1fc42d2387448"
     },
     {
       "path": "docs/deployment/interactive-setup.md",
@@ -789,8 +799,8 @@
     },
     {
       "path": "docs/deployment/release-1-final-qualification-playbook.md",
-      "bytes": 15029,
-      "sha256": "c13baff6990d761937c87cd33f59ef687844995aa7c3edc028aa6f03b6e93ca3"
+      "bytes": 20908,
+      "sha256": "e4cb7945cd0512509a66d50768c69c58cb762dd3d5c3b8cf1df0df2962b4b73f"
     },
     {
       "path": "docs/developer-guide.md",
@@ -1814,8 +1824,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
-      "bytes": 104280,
-      "sha256": "d73ef84b3f261e549f21fc207a33a845fa8a9cbfa30484a29d58cc69eded896e"
+      "bytes": 104603,
+      "sha256": "8bc597dbf9d1cef5b6ca8ee244268caaa0999b206904379bad2595a90e6577ac"
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
@@ -2224,8 +2234,8 @@
     },
     {
       "path": "scripts/k8s_acceptance_contract.py",
-      "bytes": 15589,
-      "sha256": "3295d6fcefdb6ba701e46d96c9c3fb5dc8f96e7a63f505e10be32ffc8afe9001"
+      "bytes": 16169,
+      "sha256": "3d4dddcbb0f75df10c818c6ed3ae36e2d702ae5739b6e56c6b753d3ec36ad192"
     },
     {
       "path": "scripts/k8s_acceptance_fixture.py",
@@ -2294,8 +2304,8 @@
     },
     {
       "path": "scripts/run_ebm_full_browser_e2e.py",
-      "bytes": 70004,
-      "sha256": "0bd3d4a66255eb5644bd2f67e929c2b029279007d7704295bd6f9a945741080d"
+      "bytes": 73117,
+      "sha256": "89e1b8a4c96237ce0ed224e22713ede213e7e702f57c35b81bceb49e99b0c371"
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
@@ -2311,6 +2321,11 @@
       "path": "scripts/storage_contracts.py",
       "bytes": 28373,
       "sha256": "22b0b1b794bf3157ced5928ef0e53d44563e4d1e10b4d79257247d97c8958aaa"
+    },
+    {
+      "path": "scripts/summarize_qualification.py",
+      "bytes": 28231,
+      "sha256": "44a1dd4e776c8368d4c8414a5a211d7f6177d040380731529fac18de123199cb"
     },
     {
       "path": "scripts/update_locks.py",
@@ -2349,8 +2364,8 @@
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
-      "bytes": 28541,
-      "sha256": "787b683b6a5c147b38cee02d9f61e184df3d688cddfd96f1c112d5e31659b12c"
+      "bytes": 29159,
+      "sha256": "650b7ad8532e609cdbf218bc87d3a3c9c17973792ef60c404ba524385b91ad1f"
     },
     {
       "path": "scripts/verify_k8s_production_acceptance.py",
@@ -4481,6 +4496,11 @@
       "path": "tests/test_storage.py",
       "bytes": 4649,
       "sha256": "572c698f47be2f93a67fb80768b38789d60f0a39e1e2206073a9eee29c9ce062"
+    },
+    {
+      "path": "tests/test_summarize_qualification.py",
+      "bytes": 14050,
+      "sha256": "cdc85530e9cae376d661997c24f6b1e1f104a039ecdd5a6d270805e2b7631861"
     },
     {
       "path": "tests/test_system_integration.py",

@@ -308,6 +308,24 @@ def validate_ebm_lineage(lineage, job):
         raise ValueError("Exact EBM lineage and terminal synchronization evidence are required")
 
 
+def validate_durable_finish(original, observed, job):
+    """Recheck the same accepted binding after the surrounding runtime operations."""
+    validate_ebm_lineage(original, job)
+    validate_ebm_lineage(observed, job)
+    if any(
+        original.get(key) != observed.get(key)
+        for key in (
+            "run_id",
+            "version",
+            "manifest_digest",
+            "dataset",
+        )
+    ):
+        raise ValueError("EBM_DURABLE_FINISH_LINEAGE_CHANGED")
+    if observed["finish_state"] != "DONE":
+        raise ValueError("EBM_DURABLE_FINISH_NOT_DONE")
+
+
 def validate(report):
     if report.get("status") != "K8S_ENGINEERING_ACCEPTANCE_PASSED":
         raise ValueError("Incomplete acceptance result")

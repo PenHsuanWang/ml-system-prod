@@ -9,6 +9,12 @@ on:
         type: boolean
         default: false
 
+  workflow_call:
+    inputs:
+      candidate:
+        description: Exact immutable qualification checkout
+        required: true
+        type: string
 permissions:
   contents: read
 
@@ -18,6 +24,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: init
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - name: Install only base and developer dependencies in an isolated environment
@@ -55,6 +71,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: interactive-init-results, path: init-results.xml}
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: init
+          job-status: ${{ job.status }}
 
   contracts:
     runs-on: ubuntu-latest
@@ -76,6 +99,16 @@ jobs:
         ports: [6379:6379]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: ${{ format('contracts-{0}', matrix.database) }}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
@@ -109,6 +142,9 @@ jobs:
           ML_TEST_GATEWAY_IDENTITY_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
           ML_TEST_SERVING_IDENTITY_DATABASE_URL: "${{ matrix.database == 'postgres' && 'postgresql+psycopg://ml:ci-only@localhost:5432/ml_test' || '' }}"
           ML_REQUIRE_SERVING_RECOVERY: "${{ matrix.database == 'postgres' && '1' || '' }}"
+      - name: Verify the integrated qualification workflow and evidence contract
+        if: matrix.database == 'sqlite'
+        run: python -m pytest tests/test_summarize_qualification.py -q
       - name: EBM synthetic CPU train and independent bundle load
         if: matrix.database == 'sqlite'
         run: |
@@ -135,6 +171,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "ml-results-${{ matrix.database }}", path: ml-results.xml}
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: ${{ format('contracts-{0}', matrix.database) }}
+          job-status: ${{ job.status }}
 
   ingestion-container:
     runs-on: ubuntu-latest
@@ -147,6 +190,16 @@ jobs:
         options: --health-cmd "pg_isready -U ingestion -d ingestion_test" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: ingestion-container
       - name: Build the supported standalone ingestion image
         run: docker build --target ingestion-test --tag ml-ingestion-ci:test --file Dockerfile.ml .
       - name: Require the supported Python and official OAuth connector
@@ -176,12 +229,29 @@ jobs:
         with:
           name: ingestion-container-results
           path: ${{ runner.temp }}/ingestion-evidence/
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: ingestion-container
+          job-status: ${{ job.status }}
 
   deployment-image:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: deployment-image
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - name: Build the unified production candidate
@@ -197,6 +267,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: deployment-image-results, path: "${{ runner.temp }}/deployment-image-evidence/"}
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: deployment-image
+          job-status: ${{ job.status }}
 
   databricks-live:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.qualify_databricks }}
@@ -279,9 +356,19 @@ jobs:
     timeout-minutes: 55
     env:
       ML_RUNTIME_ROOT: ${{ github.workspace }}/var/acceptance-stack-data
-      ML_E2E_SOURCE_COMMIT: ${{ github.sha }}
+      ML_E2E_SOURCE_COMMIT: ${{ inputs.candidate || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: backend
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - name: Generate private disposable credentials
@@ -294,6 +381,7 @@ jobs:
           COMPOSE="docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p ml-acceptance-${GITHUB_RUN_ID}"
           CHECKED_OUT_REV="$(git rev-parse HEAD)"
           $COMPOSE --profile acceptance build migrate management relay supervisor control gateway acceptance mlflow minio minio-init
+          python3 -m scripts.summarize_qualification capacity
           EXPECTED_MGMT_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-management")"
           EXPECTED_GW_IMG="$(docker image inspect --format '{{.Id}}' "ml-acceptance-${GITHUB_RUN_ID}-gateway")"
           test -n "$EXPECTED_MGMT_IMG" && test -n "$EXPECTED_GW_IMG"
@@ -372,6 +460,13 @@ jobs:
           else
             echo "No acceptance result was produced. Review the preceding gates."
           fi
+      - name: Report safe Backend failure identifiers
+        if: failure()
+        run: |
+          python3 -m scripts.summarize_qualification junit \
+            --path "$ML_RUNTIME_ROOT/acceptance/junit.xml"
+          python3 -m scripts.summarize_qualification junit \
+            --path "$ML_RUNTIME_ROOT/acceptance/ebm-junit.xml"
       - name: Capture disposable stack diagnostics
         if: failure()
         run: |
@@ -479,3 +574,14 @@ jobs:
       - name: Remove only this disposable stack
         if: always()
         run: docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml -p "ml-acceptance-${GITHUB_RUN_ID}" down --volumes --remove-orphans
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: backend
+          job-status: ${{ job.status }}
+          reports: |
+            backend.json=${{ env.ML_RUNTIME_ROOT }}/acceptance/result.json
+            recovery.json=${{ env.ML_RUNTIME_ROOT }}/acceptance/mlflow-recovery.json
+            contracts.json=${{ env.ML_RUNTIME_ROOT }}/contracts/manifest.json

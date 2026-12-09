@@ -2,6 +2,12 @@ name: Kubernetes governed acceptance
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        description: Exact immutable qualification checkout
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -9,11 +15,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
-      ML_K8S_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      ML_K8S_SOURCE_REVISION: ${{ inputs.candidate || github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.ML_K8S_SOURCE_REVISION }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: k8s-runtime
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - name: Install checksum-verified qualification tools
@@ -54,6 +68,7 @@ jobs:
           timeout 30s docker system df
           echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after."
       - name: Start a disposable single-node cluster and load exact images
+        id: owned-cluster
         run: |
           minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version=v1.37.2 --cpus=2 --memory=6144
           timeout 15s kubectl --context=minikube version || true
@@ -74,7 +89,18 @@ jobs:
           python scripts/k8s_foundation.py deploy --namespace ml-k8s-acceptance --directory var/k8s-acceptance
           python scripts/k8s_foundation.py verify --namespace ml-k8s-acceptance --directory var/k8s-acceptance
       - name: Require the real governed lifecycle and all fault cases
-        run: python -m scripts.verify_k8s_acceptance --tools-image "$(cat var/k8s-acceptance-tools.txt)" --output var/k8s-acceptance-evidence
+        env:
+          ENROLLED_CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          arguments=()
+          if [[ -n "$ENROLLED_CANDIDATE" ]]; then arguments+=(--require-durable-finish); fi
+          python -m scripts.verify_k8s_acceptance --tools-image "$(cat var/k8s-acceptance-tools.txt)" \
+            --output var/k8s-acceptance-evidence "${arguments[@]}"
+      - name: Report bounded governed failure identifiers
+        if: failure()
+        run: |
+          python3 -m scripts.summarize_qualification k8s-diagnostic \
+            --path var/k8s-acceptance-evidence/failure.json
       - name: Preserve bounded public diagnostics
         if: always()
         run: |
@@ -100,3 +126,17 @@ jobs:
             var/k8s-acceptance-images.json
             var/k8s-acceptance-tools.txt
           if-no-files-found: warn
+      - name: Clean up only the job-owned Minikube profile
+        if: always() && inputs.candidate != '' && (steps.owned-cluster.outcome == 'success' || steps.owned-cluster.outcome == 'failure')
+        run: |
+          timeout 120s minikube -p minikube delete
+          test -z "$(docker ps -aq --filter 'name=^/minikube$')"
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: k8s-runtime
+          job-status: ${{ job.status }}
+          reports: |
+            k8s.json=var/k8s-acceptance-evidence/result.json

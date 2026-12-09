@@ -217,6 +217,15 @@ standalone C3 report records 65 `PASS` and 5 `NOT_RUN` (`C3-V09`, `C3-V10`, `C3-
 `C3-V70`); any failing owned assertion records `FAIL` and fails the run. Independently collected
 prerequisites (`C1`, `C2`, Playwright profile listing, policy/catalog/documentation checks) and
 fresh-project repeatability remain separate evidence items and are never merged into raw C3 reports.
+For a hosted exact-candidate run, use the [integrated qualification workflow and
+profile instructions](release-1-final-qualification-playbook.md#2-engineering-and-reference-workflow-gates).
+The FULL workflow covers the same disposable commands and retains their native report
+semantics. Its same-source C1, C2, profile-isolation, policy, Catalog, documentation and
+repeatability receipts support the independent C3 prerequisites. Keep the raw C3
+checkpoint statuses unchanged. The synthetic Hybrid evidence from the upgrade runner
+covers PostgreSQL, migration, configuration and drift. The SITE profile enrolls reviewed
+production-shaped and enterprise evidence separately.
+
 For training failure diagnosis only, use `scripts/qualify_ebm_training_runtime.py` as documented
 in [C3 acceptance](../frontend/full-browser-lifecycle-acceptance.md#diagnose-training-ownership-in-an-isolated-runtime).
 
