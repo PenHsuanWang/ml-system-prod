@@ -77,7 +77,7 @@ function sameSequence<T>(left: readonly T[], right: readonly T[]) {
 
 export function compatibleProfile(profile: TrainingResourceProfile, recipe: TrainingRecipeDetail) {
   return profile.resource_profile_id === recipe.resource_profile_id &&
-    profile.recipes.some(ref => ref.id === recipe.recipe.id && ref.version === recipe.recipe.version);
+    Array.isArray(profile.recipes) && profile.recipes.some(ref => ref?.id === recipe.recipe.id && ref.version === recipe.recipe.version);
 }
 
 export function prepareTrainingSchema(recipe: TrainingRecipeDetail): PreparedConfigurationSchema {

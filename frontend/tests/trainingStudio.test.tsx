@@ -98,16 +98,17 @@ async function mount(initialPath: string, permissions: string[], capabilities: s
   await runtime.sessionManager.login({ tenant_id: "fixture-tenant", username: "fixture-user", password: "fixture" });
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(dom.container as unknown as HTMLElement);
-  await act(async () => root.render(<StrictMode><App runtime={runtime} initialPath={initialPath} capabilitiesOverride={{
-    management: { status: "available", requestId: null, items: capabilities.map(id => ({
+  const setCapabilities = (ids: string[]) => act(async () => root.render(<StrictMode><App runtime={runtime} initialPath={initialPath} capabilitiesOverride={{
+    management: { status: "available", requestId: null, items: ids.map(id => ({
       id, method: "GET", url: trainingApi, description: id, known: true, exposedInProxy: true,
     })) },
     prediction: { status: "empty", requestId: null, items: [] },
   }} /></StrictMode>));
+  await setCapabilities(capabilities);
   const byId = (id: string) => find(dom.container, element => element.getAttribute("data-testid") === id);
   const control = (name: string, tag = "BUTTON") => find(dom.container, element =>
     element.tagName === tag && element.textContent.trim() === name);
-  return { ...dom, runtime, byId, control,
+  return { ...dom, runtime, byId, control, setCapabilities,
     until: (assert: () => void) => vi.waitFor(async () => {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 1)); });
       assert();
@@ -119,9 +120,12 @@ async function mount(initialPath: string, permissions: string[], capabilities: s
       });
     },
     close: async () => {
-      await act(async () => root.unmount());
-      runtime.dispose();
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      await act(async () => {
+        root.unmount();
+        runtime.dispose();
+        await Promise.resolve();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      });
       vi.unstubAllGlobals();
       dom.teardown();
     },
@@ -157,6 +161,8 @@ async function review(ui: Awaited<ReturnType<typeof mount>>) {
   await ui.click(ui.byId("training-dataset-versions-select-v1"));
   await ui.until(() => expect(ui.control("Use this dataset")).toBeDefined());
   await ui.click(ui.control("Use this dataset"));
+  await ui.click(ui.byId("training-to-configure"));
+  await ui.click(ui.byId("training-to-review"));
   await ui.until(() => expect(ui.byId("training-preview")).toBeDefined());
   await ui.click(ui.control("Review and submit training"));
 }
@@ -181,9 +187,10 @@ it("requires the returned recipe identity and reassesses the dataset when changi
     await review(ui);
     await ui.click(ui.control("Cancel"));
     await ui.click(ui.control("All recipes", "A"));
-    await ui.until(() => expect(ui.control("nn_classifier @ 2.0.0", "A")).toBeDefined());
-    expect(ui.container.textContent).toContain("Worker capacity and queue health are unavailable here");
-    await ui.click(ui.control("nn_classifier @ 2.0.0", "A"));
+    await ui.until(() => expect(ui.byId("configure-training-nn_classifier-2.0.0")).toBeDefined());
+    expect(ui.byId("configure-training-nn_classifier-1.0.0")).toBeDefined();
+    expect(ui.container.textContent).toContain("Profiles identify admission eligibility.");
+    await ui.click(ui.byId("configure-training-nn_classifier-2.0.0"));
     await ui.until(() => expect(ui.container.textContent).toContain("Invalid response"));
     expect(ui.byId("training-preview")).toBeUndefined();
     incorrect = false;
@@ -306,11 +313,68 @@ it("holds an expired admission until confirmed abandonment without sending a rep
     expect(ui.container.textContent).toContain("The replay window elapsed");
     expect(count).toBe(1);
     await ui.click(ui.control("Review abandonment"));
+    await ui.click(ui.control("Cancel"));
+    expect(ui.control("Recover training admission")).toBeDefined();
+    await ui.click(ui.control("Review abandonment"));
     expect(ui.control("Abandon recovery")).toBeDefined();
     await ui.click(ui.control("Abandon recovery"));
     await ui.until(() => expect(ui.control("Recover training admission")).toBeUndefined());
     expect(count).toBe(1);
   } finally { await ui.close(); }
+});
+
+it.each([
+  ["revoked capability", "TRAINING_ACCESS_REQUIRED"],
+  ["cancelled deadline", "TRAINING_PREFLIGHT_EXPIRED"],
+  ["elapsed replay window", "The replay window elapsed"],
+])("blocks recovery at dispatch with %s during exact readback", async (condition, explanation) => {
+  let posts = 0;
+  const ui = await mount(recipePath, ["ml:train"], ["training"], (path, request) => {
+    if (path === `${trainingApi}/jobs` && request?.method === "POST") {
+      posts += 1;
+      return json({ code: "UNAVAILABLE" }, 503);
+    }
+    return recipeRead(path) ?? json(empty);
+  });
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const clock = vi.spyOn(Date, "now");
+  const deadlineSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 25_000 ? deadline.signal : timeout(ms));
+  try {
+    await review(ui);
+    await ui.click(ui.control("Submit training job"));
+    await ui.until(() => expect(ui.control("Recover training admission")).toBeDefined());
+    const read = ui.runtime.managementClient.getDatasetVersion.bind(ui.runtime.managementClient);
+    let release!: () => void;
+    let signalReady!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { signalReady = resolve; });
+    vi.spyOn(ui.runtime.managementClient, "getDatasetVersion").mockImplementation(async (id, version, options) => {
+      const authorized = await read(id, version, options);
+      signalReady();
+      await held;
+      return authorized;
+    });
+    await ui.click(ui.control("Recover training admission"));
+    await ready;
+    if (condition === "revoked capability") {
+      await ui.setCapabilities([]);
+      expect(ui.container.textContent).toContain("Training recovery is restricted");
+    } else if (condition === "cancelled deadline") {
+      deadline.abort();
+    } else {
+      clock.mockReturnValue(Date.now() + TRAINING_IDEMPOTENCY_RETENTION_MS + 1);
+    }
+    await act(async () => { release(); });
+    if (condition === "revoked capability") await ui.setCapabilities(["training"]);
+    await ui.until(() => expect(ui.container.textContent).toContain(explanation));
+    expect(posts).toBe(1);
+    expect(ui.control("Review abandonment")).toBeDefined();
+  } finally {
+    clock.mockRestore();
+    deadlineSpy.mockRestore();
+    await ui.close();
+  }
 });
 
 it("allows owner observation without training scope and replaces attempt-qualified metrics", async () => {
@@ -325,13 +389,27 @@ it("allows owner observation without training scope and replaces attempt-qualifi
     ]);
     if (path.endsWith("/metrics")) return json({
       job_id: job.job_id, attempt_id: wrongAttempt ? job.attempt_id : status.attempt_id, status: "recorded",
-      samples: [{ step: 0, values: { loss: wrongAttempt || status.attempt_id === job.attempt_id ? 1234 : 5678 } }],
+      samples: [
+        { step: 0, values: { loss: wrongAttempt || status.attempt_id === job.attempt_id ? 1234 : 5678 } },
+        { step: 1, values: { accuracy: 0.5 } },
+        { step: 3, values: { loss: 10 } },
+        { step: 4, values: { loss: 8 } },
+      ],
     });
     return json(empty);
   });
   try {
     await ui.click(ui.control("Start observing"));
-    await ui.until(() => expect(ui.byId("training-metrics")?.textContent).toContain("1234"));
+    await ui.until(() => expect(ui.byId("training-metric-selector")).toBeDefined());
+    const selector = ui.byId("training-metric-selector")!;
+    await act(async () => { selector.value = "loss"; selector.dispatchEvent(new TestEvent("change", { bubbles: true })); });
+    expect(ui.byId("training-metrics")?.textContent).toContain("1234");
+    const chart = ui.byId("training-metric-chart")!;
+    expect(find(chart, element => element.getAttribute("data-epoch") === "1")).toBeUndefined();
+    expect(find(chart, element => element.getAttribute("data-epoch") === "3")).toBeDefined();
+    const x = (step: string) => find(chart, element => element.getAttribute("data-epoch") === step)?.getAttribute("cx");
+    expect(find(chart, element => element.getAttribute("x1") === x("0") && element.getAttribute("x2") === x("3"))).toBeUndefined();
+    expect(find(chart, element => element.getAttribute("x1") === x("3") && element.getAttribute("x2") === x("4"))).toBeDefined();
     expect(ui.byId("training-spec")?.textContent).toContain(stored.spec_digest);
     expect(ui.control("Request cancellation")).toBeUndefined();
     await ui.click(ui.control("Stop observing"));
@@ -343,6 +421,9 @@ it("allows owner observation without training scope and replaces attempt-qualifi
     expect(ui.container.textContent).toContain("Registry evidence requires model read access");
     wrongAttempt = false;
     await ui.click(ui.control("Refresh metrics"));
+    await ui.until(() => expect(ui.byId("training-metric-selector")).toBeDefined());
+    const newSelector = ui.byId("training-metric-selector")!;
+    await act(async () => { newSelector.value = "loss"; newSelector.dispatchEvent(new TestEvent("change", { bubbles: true })); });
     await ui.until(() => expect(ui.byId("training-metrics")?.textContent).toContain("5678"));
     status = { ...status, revision: 3, model_binding_id: null };
     await ui.click(ui.control("Resume observation"));
@@ -494,16 +575,19 @@ it("creates a separate reviewed retry only after authoritatively reading a termi
     await ui.until(() => expect(ui.control("Configure a new job from this run")).toBeDefined());
     for (let index = 0; index < 2; index++) {
       if (!ui.control("Close retry configuration")) await ui.click(ui.control("Configure a new job from this run"));
-      await selectProfile(ui);
       if (index === 0) {
+        await selectProfile(ui);
         await ui.until(() => expect(ui.control("Use this dataset")).toBeDefined());
         await ui.click(ui.control("Use this dataset"));
+        await ui.click(ui.byId("training-to-configure"));
       }
+      await ui.click(ui.byId("training-to-review"));
       await ui.until(() => expect(ui.byId("training-preview")).toBeDefined());
       await ui.click(ui.control("Review and submit training"));
       await ui.click(ui.control("Submit training job"));
       await ui.until(() => expect(ui.control("Open admitted training job", "A")?.getAttribute("href")).toBe(`${jobsPath}/${retryId(index + 1)}`));
-      await ui.click(ui.control("Dismiss training notice"));
+      expect(ui.control("Review and submit training")?.disabled).toBe(true);
+      if (index === 0) await ui.click(ui.control("Configure a distinct experiment"));
     }
     expect(originReads).toBeGreaterThanOrEqual(3);
     expect(postKeys).toHaveLength(2);
@@ -544,6 +628,18 @@ it("keeps training succeeded on evaluation rejection and removes denied evaluati
     await ui.until(() => expect(ui.container.textContent).toContain("Access restricted"));
     expect(ui.container.textContent).not.toContain("REJECTED_BY_POLICY");
     expect(ui.byId("training-job-state")?.textContent).toContain("SUCCEEDED");
+    let completeCopy!: () => void;
+    const writeText = vi.fn(() => new Promise<void>(resolve => { completeCopy = resolve; }));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await ui.click(ui.byId("training-model-handoff-copy"));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`manifest_digest=${binding.manifest_digest}`));
+    await ui.setCapabilities([]);
+    expect(ui.byId("training-model-handoff")).toBeUndefined();
+    expect(ui.byId("training-job-state")?.textContent).toContain("SUCCEEDED");
+    await act(async () => { completeCopy(); });
+    await ui.setCapabilities(["model-registry"]);
+    await ui.until(() => expect(ui.byId("training-model-handoff")).toBeDefined());
+    expect(ui.byId("training-model-handoff-copy-status")?.textContent).toBe("");
     // Remount the protected job boundary and require fresh binding identity readback.
     bindingId = "other-binding";
     await ui.click(ui.control("All training jobs", "A"));

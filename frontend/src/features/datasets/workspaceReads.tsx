@@ -76,14 +76,15 @@ export function useDatasetRead<T>(
     data: query.data,
   });
   useEffect(() => {
-    if (view.shouldPurgeCache) {
+    // Keep an initial denial visible. Evict only when this scope holds protected data.
+    if (view.shouldPurgeCache && query.data !== undefined) {
       purgeProtectedQueryOnAuthLoss({
         queryCache: runtime.queryCache,
         initiatingEpoch: session.epoch,
         queryKey: key,
       });
     }
-  }, [view.shouldPurgeCache, runtime.queryCache, session.epoch, key]);
+  }, [view.shouldPurgeCache, query.data, runtime.queryCache, session.epoch, key]);
   return { view, refresh: () => void query.refetch() };
 }
 

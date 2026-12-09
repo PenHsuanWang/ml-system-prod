@@ -412,7 +412,7 @@ HTTP statuses, identifiers and digests through authorized readback rather than r
 2. Select the approved EBM builder version and both published references in Dataset Workspace.
    Submit once, wait for success, and verify immutable dataset version, content digest, receipt
    and input lineage. Complete ingestion and dataset build before starting training.
-3. Select the approved EBM recipe, exact dataset and resource profile in Training Studio.
+3. In [Training Studio](../frontend/training-experiment-experience.md), select the approved EBM recipe version, verify and accept the exact Dataset, and choose the approved resource profile. Configure the experiment, review the exact request and explicitly confirm submission.
    Record training job, attempt, spec digest, persisted metrics, artifact manifest, binding and
    evaluator decision. Require the configured evaluation policy to actually pass.
 4. Use read-only tracking access to verify the exact registered version points to the bound

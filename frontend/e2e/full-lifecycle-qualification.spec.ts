@@ -323,12 +323,13 @@ async function train(page: Page, directory: string, input: Awaited<ReturnType<ty
   await capture(`recipe-${n}`);
   if (n === 1) await page.getByTestId("training-dataset-handoff-link").click();
   else await page.getByTestId("nav-link-studio-training-recipes").click();
-  await link(page, `${recipe.id} @ ${recipe.version}`).click();
+  await page.getByTestId(`configure-training-${recipe.id}-${recipe.version}`).click();
   await page.getByLabel("Resource profile").selectOption(profile);
   await page.getByLabel("Dataset handoff reference").fill(handoff);
   await button(page, "Read dataset reference").click();
   await expect(page.getByTestId("training-dataset-readback")).toContainText(dataset.content_digest);
   await button(page, "Use this dataset").click();
+  await page.getByTestId("training-to-configure").click();
   const editor = page.getByTestId("training-config-raw-json-input");
   await expect(editor).toBeVisible();
   const draft: TrainingSubmission["spec"] = {
@@ -340,6 +341,8 @@ async function train(page: Page, directory: string, input: Awaited<ReturnType<ty
     resource_profile_id: profile,
   };
   await editor.fill(JSON.stringify({ spec: draft }));
+  await page.getByTestId("training-to-review").click();
+  await page.getByText("Exact training request JSON", { exact: true }).click();
   const preview = page.getByTestId("training-preview");
   await expect(preview).toContainText('"pair_sample_size": 16');
   await capture(`recipe-${n}`, {});
