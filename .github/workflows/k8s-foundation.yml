@@ -2,6 +2,12 @@ name: Kubernetes foundation contracts
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate:
+        description: Exact immutable qualification checkout
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -10,6 +16,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/qualification-evidence
+        if: inputs.candidate != ''
+        id: mqr-start
+        with:
+          phase: begin
+          candidate: ${{ inputs.candidate }}
+          gate: k8s-foundation
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -40,3 +56,10 @@ jobs:
         run: python -m pytest tests/ml/k8s/test_foundation.py tests/k8s/test_production_foundation.py tests/k8s/test_production_acceptance.py tests/ml/k8s/test_storage_configuration.py tests/ml/k8s/test_acceptance.py tests/ml/test_deployment_entrypoint.py --noconftest -q
       - name: Lint scoped foundation code
         run: python -m ruff check scripts/check_k8s.py scripts/k8s_foundation.py scripts/k8s_production.py scripts/k8s_serving_admission.py scripts/k8s_mlflow_smoke.py scripts/storage_contracts.py scripts/verify_k8s_storage.py scripts/verify_k8s_production_acceptance.py deploy/k8s/base/files/prepare_runtime.py tests/ml/k8s tests/k8s
+      - uses: ./.github/actions/qualification-evidence
+        if: always() && steps.mqr-start.outcome == 'success'
+        with:
+          phase: finish
+          candidate: ${{ inputs.candidate }}
+          gate: k8s-foundation
+          job-status: ${{ job.status }}

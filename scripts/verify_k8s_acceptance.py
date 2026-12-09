@@ -23,6 +23,7 @@ from scripts.k8s_acceptance_contract import (
     parse_training_fault_failure,
     validate,
     validate_checkpoint,
+    validate_durable_finish,
     validate_ebm_lineage,
 )
 from scripts.k8s_foundation import mount_fixture_operator_identity
@@ -559,6 +560,15 @@ def verify(args, output, progress):
         predict(rollback)
         predict(ebm, "ebm", "ebm-quality")
         record("same_stack_training_faults_do_not_change_active_serving")
+        if args.require_durable_finish:
+            # Re-read after the fault cases. The original lineage snapshot can
+            # legitimately see remote FINISHED before durable SQL settlement.
+            observed = operator("lineage", ebm_job["binding_id"])
+            try:
+                validate_durable_finish(report["ebm_lineage"], observed, ebm_job)
+            except ValueError as error:
+                raise AcceptanceFailure(str(error)) from None
+            report["ebm_durable_finish"] = observed
         report["namespace_uid"] = json.loads(run("get", "namespace", NAMESPACE, "-o", "json"))[
             "metadata"
         ]["uid"]
@@ -717,6 +727,7 @@ def main():
     parser.add_argument("--tools-image", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume-after-recovery", type=Path)
+    parser.add_argument("--require-durable-finish", action="store_true")
     args = parser.parse_args()
     output = args.output.absolute()
     try:

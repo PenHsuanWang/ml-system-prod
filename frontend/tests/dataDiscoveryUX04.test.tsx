@@ -208,6 +208,22 @@ interface RequestEntry {
   readonly search: string;
 }
 
+async function disposeMountedCatalog(
+  root: ReturnType<typeof createRoot>,
+  runtime: ReturnType<typeof createFrontendRuntime>,
+  dom: ReturnType<typeof installReactStrictModeDom>,
+): Promise<void> {
+  await act(async () => {
+    root.unmount();
+    runtime.dispose();
+    // Query observers schedule notifications on a timer. Keep the DOM installed
+    // until cancellation and already queued notifications have drained.
+    await Promise.resolve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  dom.teardown();
+}
+
 async function mountStandaloneCatalog(options: {
   readonly handler: (url: URL, init?: RequestInit) => Promise<Response> | Response;
   readonly mgmtCaps?: readonly string[];
@@ -319,11 +335,7 @@ async function mountStandaloneCatalog(options: {
     unrelatedData,
     renderWith,
     close: async () => {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedCatalog(root, runtime, dom);
     },
   };
 }
@@ -1354,11 +1366,7 @@ describe("UX-PR04 Mounted <StrictMode> Explorer: Auto-select, Lazy Requests, Rac
       await waitFor(() => byTestId(dom.container, "catalog-connection-conn-user-b") !== undefined);
       expect(dom.container.textContent).not.toContain("conn-secret-user-a");
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedCatalog(root, runtime, dom);
     }
   });
 });
@@ -2355,11 +2363,7 @@ describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
           .filter((r) => r.pathname.endsWith("/catalogs") || r.pathname.endsWith("/schemas")),
       ).toHaveLength(0);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedCatalog(root, runtime, dom);
     }
   });
 
@@ -2530,11 +2534,7 @@ describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
       expect(recoveryStore.getSnapshot()?.status).toBe("ambiguous");
       expect(recoveryStore.getSnapshot()?.intent.idempotencyKey).toBe(keyA);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedCatalog(root, runtime, dom);
     }
   });
 });

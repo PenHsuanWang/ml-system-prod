@@ -45,6 +45,94 @@ runs. Never run a site command against an inferred context.
 
 ## 2. Engineering and reference workflow gates
 
+The [MVP integrated qualification workflow](../../.github/workflows/mvp-qualification.yml)
+uses the existing Documentation, ML, Frontend, Kubernetes Foundation and governed jobs
+through `workflow_call`. Their ordinary pull-request triggers, path filters and manual
+dispatch options still apply. The integrated campaign adds the following profiles.
+
+| Profile | Eligible execution and evidence |
+| --- | --- |
+| STANDARD | Manual integrated run of the existing baseline workflows. It includes the Backend Stack, both SQL contracts, Frontend Foundation and governed Kubernetes. Optional browser/runtime suites remain separate. |
+| FULL | Manual integrated run, or opt in before merge with the `mqr:full` label on a same-repository PR. Separate hosted jobs cover C1, C2, both C3 profiles, a fresh Catalog-disabled repeat, Catalog, and disposable upgrade. It also checks an actual verified ingestion-disabled Backend export, while the C3 Web builds use the actual ingestion-enabled export. |
+| SITE | Manual default-branch run. Reuse a successful FULL dispatch ledger for the same commit, then enroll explicit off-runner evidence from an owner-approved origin. |
+
+Before the new workflow exists on the default branch, a maintainer can apply the
+`mqr:full` label to a same-repository PR. The new workflow handles the `labeled` event
+with read-only repository access. Its enrolled SHA is the generated PR merge commit;
+the separately reported PR head is informational. A new PR revision requires a new
+opt-in. The ordinary PR jobs do not also start from the label event. Keep regular PR
+checks as the distinct integration evidence for their original source-selection rules.
+Use a fresh FULL campaign for the final candidate.
+
+Once installed on the default branch, an authorized operator can select a ref that
+contains the workflow, and dispatch the effective commit of that ref.
+
+~~~sh
+test "$(git ls-remote origin "refs/heads/$FEATURE_REF" | cut -f1)" = "$CANDIDATE"
+gh workflow run mvp-qualification.yml --ref "$FEATURE_REF" \
+  -f profile=FULL -f candidate="$CANDIDATE"
+~~~
+
+Use `profile=STANDARD` when only the integrated baseline jobs are needed. Dispatch
+rejects a candidate different from the run's GitHub event SHA. Each job checks its
+actual checkout against that enrolled commit and records the Git tree separately.
+Exact run, attempt, candidate and tree must match before a receipt can count toward
+the ledger. Git tree equivalence remains supporting evidence. Use **Re-run all jobs**
+or a fresh dispatch after a failure; partial attempts cannot supply earlier receipts.
+
+Heavy jobs use separate standard hosted Linux runners. Receipts capture CPU,
+available memory, timings, and available workspace and Docker space before and after
+job execution. Backend build-stage samples and C3 MinIO storage and peak data are
+retained as separate diagnostics. Each job's existing bounded ownership and cleanup
+rule applies. Hosted cache reclamation remains restricted to the existing
+isolated-runner paths. Public announcements use allowlisted failure identifiers or
+structured diagnostic fields. Keep raw logs and credentials in the existing access
+scope, outside the ledger and job summary.
+
+The aggregate job consumes the exact-attempt receipts and their hashed raw reports
+even when upstream checks fail. A missing, cancelled, skipped or invalid required
+receipt leaves the campaign nonpassing. C3 keeps its native 65 PASS and 5 NOT_RUN
+counts. V09 and V10 refer to independent C1 and C2, V67 to profile isolation, V69 to
+scoped cleanup and a fresh repeat, and V70 to documentation evidence. The FULL
+ledger also requires separate policy and Catalog passes for the integrated result.
+Synthetic Hybrid PostgreSQL qualification is recorded separately from Hybrid cold
+start, external services and live lifecycle. A STANDARD or FULL pass leaves
+production release evidence blocked.
+
+### Enroll protected site evidence
+
+A site operator executes the approved production-shaped or enterprise runbooks on
+authorized infrastructure. Hosted Actions only checks transferred evidence. An owner
+sets up the `mqr-site-approval` environment with required reviewers and a default-branch
+deployment restriction. In that environment, pin `MQR_SITE_APPROVED_RUN_ID` and
+`MQR_SITE_APPROVED_WORKFLOW_ID` to the reviewed, successful same-repository artifact
+producer and `MQR_SITE_APPROVED_SHA256` to the reviewed `site.json` bytes. The producer
+must publish its reviewed sanitized evidence as
+`mqr-authorized-site-evidence-<run-attempt>`. The producer is operated separately
+under the site's approval process. These non-secret pins authorize the exact transfer.
+
+The artifact must contain `site.json` and one `Gxx.json` per site gate. The top-level
+document has `schema_version: 1`, the exact `candidate`, string `origin_run_id`,
+`recorded_at` in Unix seconds, and a `gates` mapping. G12, G13, G14 and G20 have scope
+`production-shaped`. G19, G21–G25 and G27 have scope `enterprise`. Each mapping
+entry has its `scope`, `status`, and `receipt_sha256` for the exact bounded sidecar
+bytes. Sidecars must declare the same `candidate`, `gate`, `scope` and `status`,
+and carry the sanitized measurements and source references reviewed by the approver.
+A production Go decision also needs explicit `release_approval: "APPROVED"` on the
+sealed document. Use no private credentials, raw payloads or signed URLs.
+
+Run SITE from the default branch at the same immutable candidate as a successful
+FULL dispatch, supplying that FULL run ID. The enrollment rejects stale receipts
+and compares run, attempt, workflow, source, tree, scopes and digests. Missing
+approval remains blocked. The window for FULL and site evidence is seven days.
+
+~~~sh
+gh workflow run mvp-qualification.yml --ref master \
+  -f profile=SITE -f candidate="$CANDIDATE" -f full_run_id="$FULL_RUN_ID"
+~~~
+
+### Standalone workflow commands
+
 On the host at the repository root with the project's developer environment and kubectl on
 PATH, execute the current [Kubernetes Foundation](../../.github/workflows/k8s-foundation.yml)
 and [ML CI](../../.github/workflows/ml-ci.yml) commands. The following read-only rendering and
