@@ -312,34 +312,37 @@ async function mount(
   });
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(dom.container as unknown as HTMLElement);
-  const capabilitiesOverride: DualCapabilityState = {
-    management: capabilityIds.length
-      ? {
-          status: "available",
-          requestId: null,
-          items: capabilityIds.map((id) => ({
-            id,
-            method: "GET",
-            url: datasetPath,
-            description: id,
-            known: true,
-            exposedInProxy: true,
-          })),
-        }
-      : { status: "empty", items: [], requestId: null },
-    prediction: { status: "empty", items: [], requestId: null },
+  const setCapabilities = (ids: string[]) => {
+    const capabilitiesOverride: DualCapabilityState = {
+      management: ids.length
+        ? {
+            status: "available",
+            requestId: null,
+            items: ids.map((id) => ({
+              id,
+              method: "GET",
+              url: datasetPath,
+              description: id,
+              known: true,
+              exposedInProxy: true,
+            })),
+          }
+        : { status: "empty", items: [], requestId: null },
+      prediction: { status: "empty", items: [], requestId: null },
+    };
+    return act(async () =>
+      root.render(
+        <StrictMode>
+          <App
+            runtime={runtime}
+            initialPath={initialPath}
+            capabilitiesOverride={capabilitiesOverride}
+          />
+        </StrictMode>,
+      ),
+    );
   };
-  await act(async () =>
-    root.render(
-      <StrictMode>
-        <App
-          runtime={runtime}
-          initialPath={initialPath}
-          capabilitiesOverride={capabilitiesOverride}
-        />
-      </StrictMode>,
-    ),
-  );
+  await setCapabilities(capabilityIds);
   const id = (value: string) =>
     find(dom.container, (e) => e.getAttribute("data-testid") === value);
   const control = (label: string, tag = "BUTTON") =>
@@ -370,6 +373,7 @@ async function mount(
   return {
     ...dom,
     runtime,
+    setCapabilities,
     id,
     control,
     until,
@@ -672,6 +676,66 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
   }
 });
 
+it.each(["dataset-build", "snapshot-read"])("requires a new Dataset replay preflight after %s is lost and restored", async revoked => {
+  const posts: Array<{ body: string; key: string | null }> = [];
+  const readSnapshots: string[] = [];
+  let hold = false;
+  let finishPreflight: ((reply: Response) => void) | undefined;
+  const capabilities = ["dataset-build", "snapshot-read"];
+  const ui = await mount("/studio/builders/ebm-dataset-builder/versions/1.0.0",
+    ["ml:dataset:manage", "ml:ingestion:read"], capabilities, (url, init) => {
+      if (url.pathname.includes("/builders/")) return json(builder("1.0.0"));
+      if (url.pathname.endsWith("/ingestion/snapshots")) return page(published);
+      const snapshot = published.find(row => url.pathname.endsWith(`/snapshots/${row.snapshot_id}`));
+      if (snapshot) {
+        readSnapshots.push(snapshot.snapshot_id);
+        if (hold && snapshot.snapshot_id === exactInputs.at(-1)?.snapshot_id) {
+          return new Promise<Response>(resolve => { finishPreflight = resolve; });
+        }
+        return json(snapshot);
+      }
+      if (url.pathname === jobsPath && init?.method === "POST") {
+        posts.push({ body: String(init.body), key: new Headers(init.headers).get("Idempotency-Key") });
+        return posts.length === 1 ? json({ code: "UPSTREAM_UNAVAILABLE" }, 503) : json(job("QUEUED"), 202);
+      }
+      return page([]);
+    });
+  try {
+    await ui.until(() => expect(ui.id("build-input-role")).toBeDefined());
+    for (const input of exactInputs) await assignPasted(ui, input);
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
+    await ui.click(ui.id("dataset-build-to-configure"));
+    await ui.click(ui.id("dataset-build-config-mode-json"));
+    await act(async () => ui.setInputValue(ui.id("dataset-build-config-raw-json-input")!, JSON.stringify(payload)));
+    await ui.click(ui.id("dataset-build-to-review"));
+    await ui.click(ui.control("Review and submit build"));
+    await ui.click(ui.id("confirm-dialog-confirm"));
+    await ui.until(() => expect(ui.control("Recover original admission")).toBeDefined());
+    expect(posts).toHaveLength(1);
+    await ui.click(ui.control("Check existing build jobs", "A"));
+    hold = true;
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(finishPreflight).toBeDefined());
+    await ui.setCapabilities(capabilities.filter(id => id !== revoked));
+    expect(ui.container.textContent).toContain("Restore build and input access");
+    expect(posts).toHaveLength(1);
+    await ui.setCapabilities(capabilities);
+    const held = published.find(row => row.snapshot_id === exactInputs.at(-1)?.snapshot_id);
+    await act(async () => { finishPreflight!(json(held)); });
+    await ui.until(() => expect(ui.container.textContent).not.toContain("request is in flight"));
+    expect(posts).toHaveLength(1);
+    expect(ui.control("Recover original admission")).toBeDefined();
+    hold = false;
+    const priorReads = readSnapshots.length;
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(ui.id("dataset-build-admitted")).toBeDefined());
+    expect(readSnapshots.slice(priorReads)).toEqual(exactInputs.map(input => input.snapshot_id));
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(posts[0]?.key).toBeTruthy();
+  } finally { await ui.close(); }
+});
+
 it("DS-54–58: a conflicted replay stays unresolved across read-only job inspection until explicit abandonment", async () => {
   const postKeys: Array<string | null> = [];
   let jobLists = 0;
@@ -844,6 +908,49 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
   }
 });
 
+it("refreshes stopped Build Jobs without resuming or publishing stale results", async () => {
+  let statusReads = 0;
+  let posts = 0;
+  let response = () => json(job("RUNNING"));
+  const ui = await mount("/studio/dataset-builds/build-job1", ["ml:dataset:read"], ["dataset-read"], (url, init) => {
+    if (init?.method === "POST") posts++;
+    if (url.pathname === `${jobsPath}/build-job1`) { statusReads++; return response(); }
+    if (url.pathname.endsWith("/result")) return json(successResult);
+    if (url.pathname === datasetPath) return json(metadata);
+    if (url.pathname.endsWith("/lineage")) return json(lineage);
+    return json({}, 404);
+  });
+  try {
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() => expect(ui.id("dataset-build-job-state")?.textContent).toContain("RUNNING"));
+    await ui.click(ui.control("Stop observing"));
+    async function refresh(expectation: () => void) {
+      const before = statusReads;
+      await ui.click(ui.control("Refresh status"));
+      await ui.until(expectation);
+      expect(statusReads - before).toBe(1);
+      expect(ui.control("Stop observing")).toBeUndefined();
+    }
+    response = () => json(job("SUCCEEDED"));
+    await refresh(() => expect(ui.id("training-dataset-handoff")).toBeDefined());
+    response = () => new Response(JSON.stringify({ code: "RATE_LIMITED" }), {
+      status: 429, headers: { "Content-Type": "application/json", "Retry-After": "130" },
+    });
+    await refresh(() => expect(ui.container.textContent).toContain("Build status unavailable"));
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    response = () => json({ ...job("SUCCEEDED"), status_url: jobsPath + "/wrong" });
+    await refresh(() => expect(ui.container.textContent).toContain("Invalid build status response"));
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    response = () => json({ code: "FORBIDDEN" }, 403);
+    await refresh(() => expect(ui.container.textContent).toContain("Job not visible"));
+    expect(ui.id("dataset-build-job-state")).toBeUndefined();
+    response = () => json(job("RUNNING"));
+    await refresh(() => expect(ui.id("dataset-build-job-state")?.textContent).toContain("RUNNING"));
+    expect(ui.control("Stop observing")).toBeUndefined();
+    expect(posts).toBe(0);
+  } finally { await ui.close(); }
+});
+
 it("suppresses a direct dataset handoff until the lineage matches the exact dataset version", async () => {
   let response: DatasetLineage = { ...lineage, content_digest: sha("a") };
   const ui = await mount(
@@ -928,6 +1035,39 @@ it("uses backend pagination for a dataset reader and protects invisible version 
   } finally {
     await ui.close();
   }
+});
+
+it.each([403, 404] as const)("keeps an HTTP %s lineage denial visible after prior authorized readback", async status => {
+  let denial = false;
+  let reads = 0;
+  let metadataReads = 0;
+  const ui = await mount("/studio/datasets/synthetic-ds/versions/v1", ["ml:dataset:read"], ["dataset-read"], (url) => {
+    if (url.pathname === datasetPath) { metadataReads++; return json(metadata); }
+    if (url.pathname.endsWith("/lineage")) {
+      reads++;
+      return denial ? json({ code: status === 403 ? "FORBIDDEN" : "NOT_FOUND" }, status) : json(lineage);
+    }
+    return json({}, 404);
+  });
+  try {
+    await ui.until(() => expect(ui.id("dataset-receipt-digest")).toBeDefined());
+    const before = { reads, metadataReads };
+    denial = true;
+    await ui.click(ui.control("Refresh lineage"));
+    await ui.until(() => expect(ui.container.textContent).toContain(status === 403 ? "Access restricted" : "Not found or not visible"));
+    expect(ui.id("dataset-receipt-digest")).toBeUndefined();
+    expect(ui.id("training-dataset-handoff")).toBeUndefined();
+    expect(ui.id("dataset-content-digest")?.textContent).toBe(metadata.content_digest);
+    expect({ reads: reads - before.reads, metadataReads: metadataReads - before.metadataReads }).toEqual({ reads: 1, metadataReads: 0 });
+    const client = ui.runtime.queryCache.getSnapshot().client;
+    for (const query of client.getQueryCache().getAll().filter(entry => entry.queryKey.includes("dataset-lineage"))) {
+      expect(query.state.data).toBeUndefined();
+    }
+    denial = false;
+    await ui.click(ui.control("Refresh lineage"));
+    await ui.until(() => expect(ui.id("dataset-receipt-digest")).toBeDefined());
+    expect(reads - before.reads).toBe(2);
+  } finally { await ui.close(); }
 });
 
 it.each([

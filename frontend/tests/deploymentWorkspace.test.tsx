@@ -101,9 +101,10 @@ async function mount(path: string, read: (url: URL, options?: RequestInit) => Re
       id, method: "GET" as const, url: api, description: id, known: true, exposedInProxy: true,
     })),
   });
-  await act(async () => root.render(<StrictMode><App runtime={runtime} initialPath={path} capabilitiesOverride={{
-    management: discovery(access.management), prediction: discovery(access.gateway ? ["prediction-discovery", "prediction"] : []),
+  const setCapabilities = (ids: string[]) => act(async () => root.render(<StrictMode><App runtime={runtime} initialPath={path} capabilitiesOverride={{
+    management: discovery(ids), prediction: discovery(access.gateway ? ["prediction-discovery", "prediction"] : []),
   }} /></StrictMode>));
+  await setCapabilities(access.management);
   const until = (assert: () => void) => vi.waitFor(async () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 1)); });
     assert();
@@ -118,7 +119,7 @@ async function mount(path: string, read: (url: URL, options?: RequestInit) => Re
       }
     });
   };
-  return { ...dom, runtime, until, byId, control, click, close: async () => {
+  return { ...dom, runtime, until, byId, control, click, setCapabilities, close: async () => {
     await act(async () => {
       root.unmount();
       runtime.dispose();
@@ -372,6 +373,53 @@ it("refreshes a settled generation once without restarting observation", async (
   } finally { await ui.close(); }
 });
 
+it("fences a stopped generation refresh when deployment authority is revoked", async () => {
+  let statusReads = 0;
+  let routeReads = 0;
+  let writes = 0;
+  let hold = false;
+  let late: ((response: Response) => void) | undefined;
+  let readSignal: AbortSignal | null | undefined;
+  const ui = await mount(`${workspace}/${current.deployment_id}`, (url, options) => {
+    if (options?.method === "POST") writes++;
+    if (url.pathname === `${api}/${current.deployment_id}`) {
+      statusReads++;
+      if (hold) {
+        readSignal = options?.signal;
+        return new Promise<Response>(resolve => { late = resolve; });
+      }
+      return json({ ...current, state: "WARMING", observed_state: "WARMING" });
+    }
+    if (url.pathname === `${api}/endpoints/${endpoint}`) { routeReads++; return json(route); }
+    return unavailable();
+  });
+  try {
+    await ui.until(() => expect(ui.control("Start observing")?.disabled).toBe(false));
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() => expect(ui.byId("deployment-state")?.textContent).toBe("WARMING"));
+    await ui.click(ui.control("Stop observing"));
+    const beforeRefresh = statusReads;
+    hold = true;
+    await ui.click(ui.control("Refresh status once"));
+    await ui.until(() => expect(late).toBeDefined());
+    const beforeRevocation = routeReads;
+    expect(statusReads - beforeRefresh).toBe(1);
+    await ui.setCapabilities(["model-registry"]);
+    await ui.until(() => expect(readSignal?.aborted).toBe(true));
+    await act(async () => late!(json(current)));
+    expect(routeReads).toBe(beforeRevocation);
+    expect(ui.byId("deployment-state")).toBeUndefined();
+    expect(ui.byId("deployment-portal-handoff")).toBeUndefined();
+    expect(ui.control("Use this generation as rollback target")).toBeUndefined();
+    hold = false;
+    await ui.setCapabilities(capabilities);
+    await ui.until(() => expect(ui.control("Start observing")?.disabled).toBe(false));
+    expect(statusReads).toBeGreaterThan(beforeRefresh + 1);
+    expect(ui.control("Stop observing")).toBeUndefined();
+    expect(writes).toBe(0);
+  } finally { await ui.close(); }
+});
+
 it("B6-V01–V04/V51: readers without registry or Gateway access can inspect generations; prediction-only cannot", async () => {
   const paths: string[] = [];
   for (const access of [
@@ -468,6 +516,45 @@ it("B6-V21/V57: rechecks live deployment authorization and clears the review on 
     await act(async () => { await ui.runtime.sessionManager.logout(); });
     expect(!!ui.byId("rollout-governance-verified")).toBe(false);
     expect(!!ui.byId("deployment-recovery-notice")).toBe(false);
+  } finally { await ui.close(); }
+});
+
+it.each(["model-registry", "deployment-submit"])("requires fresh wizard evidence after rollout loses %s", async revoked => {
+  const writes: RequestInit[] = [];
+  let bindingReads = 0;
+  let routeReads = 0;
+  const ui = await mount(`${workspace}/new`, (url, options) => {
+    if (url.pathname === `${registry}/${binding.binding_id}`) bindingReads++;
+    if (url.pathname === `${api}/endpoints/${endpoint}`) routeReads++;
+    if (url.pathname === api && options?.method === "POST") {
+      writes.push(options);
+      return json({ deployment_id: "deployment-new", generation: 1, state: "REQUESTED" }, 202);
+    }
+    if (url.pathname === `${api}/deployment-new`) return json({
+      ...detail, deployment_id: "deployment-new", generation: 1, state: "REQUESTED", observed_state: "REQUESTED",
+    });
+    return governanceRead(url.pathname) ?? unavailable();
+  });
+  try {
+    await configureRollout(ui);
+    await ui.click(ui.control("Review rollout"));
+    const stale = ui.byId("confirm-dialog-confirm")!;
+    const before = { bindingReads, routeReads };
+    await ui.setCapabilities(capabilities.filter(capability => capability !== revoked));
+    expect(ui.byId("confirm-dialog-confirm")).toBeUndefined();
+    await ui.click(stale);
+    expect(writes).toHaveLength(0);
+    await ui.setCapabilities(capabilities);
+    expect(ui.byId("confirm-dialog-confirm")).toBeUndefined();
+    if (ui.control("Back to endpoint")) await ui.click(ui.control("Back to endpoint"));
+    if (ui.control("Back to governance")) await ui.click(ui.control("Back to governance"));
+    await configureRollout(ui);
+    expect(bindingReads).toBeGreaterThan(before.bindingReads);
+    expect(routeReads).toBeGreaterThan(before.routeReads);
+    await ui.click(ui.control("Review rollout"));
+    await ui.click(ui.byId("confirm-dialog-confirm"));
+    await ui.until(() => expect(ui.byId("deployment-admitted")?.textContent).toContain("Exact identity readback matched"));
+    expect(writes).toHaveLength(1);
   } finally { await ui.close(); }
 });
 

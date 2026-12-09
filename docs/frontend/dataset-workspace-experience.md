@@ -13,6 +13,8 @@ Each card identifies a distinct builder ID, version, input row contract, and out
 
 ## Admission and observation
 
+If Dataset Build or Snapshot Read access changes during replay verification, restore access and explicitly recover again. The new attempt rereads the exact builder and snapshots before using the original request and key.
+
 HTTP 202 confirms durable job admission. The receipt shows the exact job, target version, and observed state. **Open admitted build job** leads to authorized status observation.
 
 If the request outcome is uncertain, the authenticated shell retains the original request and key in memory across Studio navigation. **Check existing build jobs** reads the visible collection. An empty collection or a similar job cannot resolve the original request. **Recover original admission** rechecks the original builder, its limits, and every pinned input before an explicit same-key replay. A denial keeps the intent unresolved, and a key conflict blocks replay. **Review abandonment** explains the consequences before the user can discard the local intent. Abandonment does not cancel the job or roll back publication. Logout or a principal change clears this session-scoped state.

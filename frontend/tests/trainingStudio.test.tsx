@@ -325,13 +325,16 @@ it("holds an expired admission until confirmed abandonment without sending a rep
 
 it.each([
   ["revoked capability", "TRAINING_ACCESS_REQUIRED"],
+  ["revoked then restored capability", "TRAINING_ACCESS_REQUIRED"],
   ["cancelled deadline", "TRAINING_PREFLIGHT_EXPIRED"],
   ["elapsed replay window", "The replay window elapsed"],
 ])("blocks recovery at dispatch with %s during exact readback", async (condition, explanation) => {
   let posts = 0;
+  const captured: Array<{ body: string; key: string | null }> = [];
   const ui = await mount(recipePath, ["ml:train"], ["training"], (path, request) => {
     if (path === `${trainingApi}/jobs` && request?.method === "POST") {
       posts += 1;
+      captured.push({ body: String(request.body), key: new Headers(request.headers).get("Idempotency-Key") });
       return json({ code: "UNAVAILABLE" }, 503);
     }
     return recipeRead(path) ?? json(empty);
@@ -349,7 +352,7 @@ it.each([
     let signalReady!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     const ready = new Promise<void>(resolve => { signalReady = resolve; });
-    vi.spyOn(ui.runtime.managementClient, "getDatasetVersion").mockImplementation(async (id, version, options) => {
+    const datasetRead = vi.spyOn(ui.runtime.managementClient, "getDatasetVersion").mockImplementation(async (id, version, options) => {
       const authorized = await read(id, version, options);
       signalReady();
       await held;
@@ -357,9 +360,10 @@ it.each([
     });
     await ui.click(ui.control("Recover training admission"));
     await ready;
-    if (condition === "revoked capability") {
+    if (condition.startsWith("revoked")) {
       await ui.setCapabilities([]);
       expect(ui.container.textContent).toContain("Training recovery is restricted");
+      if (condition === "revoked then restored capability") await ui.setCapabilities(["training"]);
     } else if (condition === "cancelled deadline") {
       deadline.abort();
     } else {
@@ -367,9 +371,19 @@ it.each([
     }
     await act(async () => { release(); });
     if (condition === "revoked capability") await ui.setCapabilities(["training"]);
-    await ui.until(() => expect(ui.container.textContent).toContain(explanation));
+    await ui.until(() => expect(ui.control("Recover training admission")).toBeDefined());
     expect(posts).toBe(1);
+    expect(ui.container.textContent).toContain(explanation);
     expect(ui.control("Review abandonment")).toBeDefined();
+    if (condition === "revoked then restored capability") {
+      datasetRead.mockRestore();
+      const freshRead = vi.spyOn(ui.runtime.managementClient, "getDatasetVersion");
+      await ui.click(ui.control("Recover training admission"));
+      await ui.until(() => expect(posts).toBe(2));
+      expect(freshRead).toHaveBeenCalledTimes(1);
+      expect(captured).toEqual([captured[0], captured[0]]);
+      expect(captured[0]?.key).toBeTruthy();
+    }
   } finally {
     clock.mockRestore();
     deadlineSpy.mockRestore();
@@ -435,6 +449,7 @@ it("allows owner observation without training scope and replaces attempt-qualifi
 it.each([202, 503])("requests cancellation once and requires fresh status after HTTP %s", async acknowledgement => {
   let cancellationPosts = 0;
   let canRead = true;
+  let statusReads = 0;
   let state = job.state;
   const ui = await mount(jobPath, ["ml:cancel"], [], (path, request) => {
     if (path === `${jobApi}/cancel`) {
@@ -444,7 +459,10 @@ it.each([202, 503])("requests cancellation once and requires fresh status after 
       state = "CANCEL_REQUESTED";
       return acknowledgement === 202 ? json({ ...job, state, revision: 1 }, 202) : json({ code: "UNAVAILABLE" }, 503);
     }
-    if (path === jobApi) return canRead ? json({ ...job, state }) : json({ code: "FORBIDDEN" }, 403);
+    if (path === jobApi) {
+      statusReads++;
+      return canRead ? json({ ...job, state }) : json({ code: "FORBIDDEN" }, 403);
+    }
     if (path.endsWith("/spec")) return json(stored);
     if (path.endsWith("/attempts")) return json([]);
     if (path.endsWith("/metrics")) return json({ job_id: job.job_id, attempt_id: job.attempt_id, status: "unknown", samples: [] });
@@ -460,18 +478,21 @@ it.each([202, 503])("requests cancellation once and requires fresh status after 
     expect(ui.byId("training-job-state")).toBeUndefined();
     expect(ui.control("Review cancellation recovery")).toBeUndefined();
     canRead = true;
-    await ui.click(ui.control("Resume observation"));
+    const beforeRecoveryRead = statusReads;
+    await ui.click(ui.control("Refresh status"));
     await ui.until(() => expect(ui.byId("training-job-state")?.textContent).toContain("CANCEL_REQUESTED"));
     expect(ui.container.textContent).not.toContain("Cancellation acknowledgement is uncertain");
     expect(ui.control("Review cancellation recovery")).toBeUndefined();
     expect(ui.container.textContent).toContain("Physical termination is pending confirmation");
     expect(ui.control("Request cancellation")).toBeUndefined();
     expect(ui.control("Configure a new job from this run")).toBeUndefined();
-    await ui.click(ui.control("Stop observing"));
+    expect(ui.control("Stop observing")).toBeUndefined();
+    expect(statusReads - beforeRecoveryRead).toBe(1);
     state = "CANCELLED";
-    await ui.click(ui.control("Resume observation"));
+    await ui.click(ui.control("Refresh status"));
     await ui.until(() => expect(ui.byId("training-job-state")?.textContent).toContain("CANCELLED"));
     expect(cancellationPosts).toBe(1);
+    expect(statusReads - beforeRecoveryRead).toBe(2);
   } finally { await ui.close(); }
 });
 
@@ -676,6 +697,56 @@ kind=dataset_version dataset_id=dataset-demo version=v1 content_digest=${sha}`))
     expect(ui.byId("training-dataset-readback")).toBeUndefined();
     expect(ui.byId("training-preview")).toBeUndefined();
     expect(reads).toBe(2);
+  } finally { await ui.close(); }
+});
+
+it("fences experiment-reference clipboard completion across reviewed spec and session changes", async () => {
+  const pending: Array<{ resolve(): void; reject(error: Error): void }> = [];
+  const writeText = vi.fn(() => new Promise<void>((resolve, reject) => pending.push({ resolve, reject })));
+  let spec = stored;
+  const ui = await mount(jobPath, [], [], path => {
+    if (path === jobApi) return json({ ...job, state: "SUCCEEDED" });
+    if (path === jobApi + "/spec") return json(spec);
+    if (path.endsWith("/attempts")) return json([]);
+    if (path.endsWith("/metrics")) return json({ job_id: job.job_id, attempt_id: job.attempt_id, status: "unknown", samples: [] });
+    return json(empty);
+  });
+  try {
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() => expect(ui.control("Copy experiment reference")).toBeDefined());
+    await ui.click(ui.control("Copy experiment reference"), 2);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining(stored.spec_digest));
+    await act(async () => pending[1]!.reject(new Error("fixture clipboard denied")));
+    await act(async () => pending[0]!.resolve());
+    expect(ui.byId("training-spec")?.textContent).toContain("Could not copy the experiment reference");
+    expect(ui.byId("training-spec")?.textContent).not.toContain("Experiment reference copied");
+
+    await ui.click(ui.control("Copy experiment reference"));
+    spec = { ...stored, spec_digest: "e".repeat(64), retry_of_job_id: "another-job" };
+    await act(async () => {
+      await ui.runtime.queryCache.getSnapshot().client.invalidateQueries({
+        predicate: query => query.queryKey.includes("training-job-spec"),
+      });
+    });
+    await ui.until(() => expect(ui.byId("training-spec")?.textContent).toContain("for diagnosis"));
+    await act(async () => pending[2]!.resolve());
+    expect(ui.control("Copy experiment reference")).toBeUndefined();
+    expect(ui.byId("training-spec")?.textContent).not.toContain("Experiment reference copied");
+
+    spec = stored;
+    await act(async () => {
+      await ui.runtime.queryCache.getSnapshot().client.invalidateQueries({
+        predicate: query => query.queryKey.includes("training-job-spec"),
+      });
+    });
+    await ui.until(() => expect(ui.control("Copy experiment reference")).toBeDefined());
+    await ui.click(ui.control("Copy experiment reference"));
+    await act(async () => { await ui.runtime.sessionManager.logout(); });
+    await act(async () => pending[3]!.resolve());
+    expect(ui.byId("training-spec")).toBeUndefined();
+    expect(ui.container.textContent).not.toContain("Experiment reference copied");
   } finally { await ui.close(); }
 });
 

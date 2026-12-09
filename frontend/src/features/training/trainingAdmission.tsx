@@ -24,10 +24,15 @@ export function useTrainingAdmission({ runtime, session, canTrain }: DatasetWork
   const [receipts, setReceipts] = useState(() => ({ scope, values: new Map<string, TrainingIntentEvidence>() }));
   const [expiredKey, setExpiredKey] = useState<string | null>(null);
   const replay = useRef<{ scope: string; deadline: number } | null>(null);
-  const authorityRef = useRef({ scope, canTrain });
+  // Restored authority requires fresh preflight reads for the retained request.
+  const authorityRef = useRef<{ scope: string; controller: AbortController } | null>(null);
   useLayoutEffect(() => {
-    authorityRef.current = { scope, canTrain };
-    return () => { authorityRef.current = { scope, canTrain: false }; };
+    const controller = canTrain ? new AbortController() : null;
+    authorityRef.current = controller ? { scope, controller } : null;
+    return () => {
+      controller?.abort();
+      authorityRef.current = null;
+    };
   }, [scope, canTrain]);
   const client = runtime.managementClient;
 
@@ -37,11 +42,13 @@ export function useTrainingAdmission({ runtime, session, canTrain }: DatasetWork
     contextKey: JSON.stringify([session.principal?.tenant_id, session.principal?.user_id]),
     serializePayload: evidence => JSON.stringify(evidence.request),
     executeRequest: async (evidence, { signal, idempotencyKey }) => {
-      if (!authorityRef.current.canTrain || authorityRef.current.scope !== scope || !idempotencyKey) throw trainingRejected(403, "TRAINING_ACCESS_REQUIRED");
+      const dispatchAuthority = authorityRef.current;
+      if (dispatchAuthority?.scope !== scope || !idempotencyKey) throw trainingRejected(403, "TRAINING_ACCESS_REQUIRED");
       const { request } = evidence;
       const replayUntil = replay.current?.scope === scope ? replay.current.deadline : null;
       if (replayUntil !== null || request.retry_of_job_id) {
-        const preflight = combineAbortSignals([signal, AbortSignal.timeout(25_000)]);
+        const authoritySignal = dispatchAuthority.controller.signal;
+        const preflight = combineAbortSignals([signal, authoritySignal, AbortSignal.timeout(25_000)]);
         const options = { signal: preflight.signal };
         try {
           const { recipe, dataset, resource_profile_id: profile } = request.spec;
@@ -70,6 +77,7 @@ export function useTrainingAdmission({ runtime, session, canTrain }: DatasetWork
           }
           if (preflight.signal.aborted) throw trainingRejected(409, "TRAINING_PREFLIGHT_EXPIRED");
         } catch (error) {
+          if (authoritySignal.aborted) throw trainingRejected(403, "TRAINING_ACCESS_REQUIRED");
           if (preflight.signal.aborted && !signal.aborted) throw trainingRejected(409, "TRAINING_PREFLIGHT_EXPIRED");
           throw error;
         } finally {
@@ -78,7 +86,7 @@ export function useTrainingAdmission({ runtime, session, canTrain }: DatasetWork
       }
 
       const authority = runtime.sessionManager.getSnapshot();
-      if (signal.aborted || !authorityRef.current.canTrain || authorityRef.current.scope !== scope ||
+      if (signal.aborted || authorityRef.current !== dispatchAuthority ||
           authority.epoch !== session.epoch || authority.status !== "authenticated" ||
           authority.principal?.user_id !== session.principal?.user_id ||
           authority.principal?.tenant_id !== session.principal?.tenant_id) {
@@ -89,8 +97,10 @@ export function useTrainingAdmission({ runtime, session, canTrain }: DatasetWork
         throw trainingRejected(409, "TRAINING_REPLAY_WINDOW_ELAPSED");
       }
       const response = await client.submitTraining(request, idempotencyKey, { signal });
-      if (!signal.aborted && authorityRef.current.scope === scope &&
-          runtime.sessionManager.getSnapshot().epoch === session.epoch) {
+      const current = runtime.sessionManager.getSnapshot();
+      if (!signal.aborted && current.epoch === session.epoch &&
+          current.principal?.tenant_id === session.principal?.tenant_id &&
+          current.principal?.user_id === session.principal?.user_id) {
         setReceipts(current => ({
           scope,
           values: new Map(current.scope === scope ? current.values : undefined).set(response.data.job_id, evidence),

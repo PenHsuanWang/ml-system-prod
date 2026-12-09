@@ -6,6 +6,8 @@ The existing A4 mounted suite checks the browser application's behavior with con
 
 ## Prepare the host
 
+Use the [integrated UX qualification guide](integrated-ux-qualification.md) to enroll the candidate and keep engineering, synthetic browser, and native runtime evidence separate.
+
 Use a clean Linux checkout at the candidate SHA, as an unprivileged user. Use an authorized local Docker daemon with Compose support for `!reset` and `!override`, Node.js 22.12 or newer, the repository Python environment with MLflow, and Chromium. Reserve loopback ports for Web and MLflow. Use port 5000 for the bundled tracker because its HTTP API has an explicit Host allowlist. Inspect host and Docker CPU, memory, swap, free storage and other workloads. Each full run uses one Playwright worker and trains the two models sequentially.
 
 Install the frontend dependencies using the committed lockfile and install Chromium if the host has no approved executable.

@@ -27,11 +27,16 @@ export function useDatasetBuildAdmission({
   // This hook lives in the authenticated shell, not in the builder form. Changing routes or
   // builder/inputs must leave the captured payload and key under the same controller.
   const replaying = useRef<object | null>(null);
-  const currentAuthority = useRef(canBuild);
+  // Preflight evidence belongs to one uninterrupted interval of build and snapshot access.
+  const currentAuthority = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
-    currentAuthority.current = canBuild;
-    return () => { currentAuthority.current = false; };
-  }, [canBuild]);
+    const authority = canBuild ? new AbortController() : null;
+    currentAuthority.current = authority;
+    return () => {
+      authority?.abort();
+      currentAuthority.current = null;
+    };
+  }, [canBuild, session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
   const management = runtime.managementClient;
   const mutation = useSafeMutation<DatasetBuildRequest, DatasetBuildJob>({
     session,
@@ -43,7 +48,8 @@ export function useDatasetBuildAdmission({
       session.principal?.user_id,
     ]),
     executeRequest: async (payload, { signal, idempotencyKey }) => {
-      if (!currentAuthority.current || !idempotencyKey) {
+      const dispatchAuthority = currentAuthority.current;
+      if (!dispatchAuthority || !idempotencyKey) {
         throw recoveryDenied(403);
       }
       if (replaying.current !== null) {
@@ -51,6 +57,7 @@ export function useDatasetBuildAdmission({
         // resending, recheck the original builder and every exact pinned snapshot.
         const preflight = combineAbortSignals([
           signal,
+          dispatchAuthority.signal,
           AbortSignal.timeout(30_000),
         ]);
         try {
@@ -60,19 +67,22 @@ export function useDatasetBuildAdmission({
             payload.builder_version,
             options,
           );
-          if (checkInputRefs(builder, payload.inputs)) throw recoveryDenied();
+          if (preflight.signal.aborted || checkInputRefs(builder, payload.inputs)) throw recoveryDenied();
           const details = [];
           for (const input of payload.inputs) {
             const { data } = await management.getRawSnapshot(
               input.snapshot_id,
               options,
             );
-            if (checkSnapshotReadback(input, data).status !== "verified")
+            if (preflight.signal.aborted || checkSnapshotReadback(input, data).status !== "verified")
               throw recoveryDenied();
             details.push(data);
           }
           if (preflight.signal.aborted || inputTotals(builder, details).exceedsLimit)
             throw recoveryDenied();
+        } catch (error) {
+          if (dispatchAuthority.signal.aborted) throw recoveryDenied(403);
+          throw error;
         } finally {
           preflight.dispose();
         }
@@ -80,7 +90,7 @@ export function useDatasetBuildAdmission({
       const authority = runtime.sessionManager.getSnapshot();
       if (
         signal.aborted ||
-        !currentAuthority.current ||
+        dispatchAuthority.signal.aborted || currentAuthority.current !== dispatchAuthority ||
         authority.status !== "authenticated" ||
         authority.epoch !== session.epoch ||
         authority.principal?.tenant_id !== session.principal?.tenant_id ||
