@@ -18,3 +18,86 @@
   font-family: var(--ml-font-mono, monospace);
   font-size: 0.875rem;
 }
+
+.ml-builder-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.ml-builder-cards > li,
+.ml-dataset-wizard,
+.ml-dataset-facts dd,
+.ml-dataset-inputs > li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ml-dataset-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 12px 20px;
+  margin: 12px 0;
+}
+
+.ml-dataset-facts dt {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.ml-dataset-facts dd {
+  margin: 2px 0 0;
+}
+
+.ml-dataset-steps,
+.ml-dataset-role-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.ml-dataset-steps > li,
+.ml-dataset-role-summary > li {
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+
+.ml-dataset-steps > li[aria-current="step"] {
+  border-color: var(--ml-action-primary);
+  font-weight: 700;
+}
+
+.ml-dataset-step-heading {
+  margin: 12px 0;
+  font-size: 1.125rem;
+}
+
+.ml-dataset-inputs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ml-dataset-inputs > li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.ml-dataset-digest {
+  grid-column: 1 / -1;
+}
+
+[data-testid="dataset-build-jobs-table"],
+[data-testid="dataset-families-table"],
+[data-testid="dataset-versions-table"] {
+  overflow-wrap: anywhere;
+}

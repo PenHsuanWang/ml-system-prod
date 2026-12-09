@@ -84,9 +84,21 @@ function fieldValue(job: DatasetBuildJob, field: (typeof fields)[number][1]) {
   }
 }
 
-const jobColumns: readonly ResourceTableColumn<DatasetBuildJob>[] = fields.map(
-  ([header, key]) => ({ header, key, render: (job) => fieldValue(job, key) }),
-);
+const jobColumns: readonly ResourceTableColumn<DatasetBuildJob>[] = [
+  { key: "job", header: "Job ID", render: (job) => <code>{job.job_id}</code> },
+  { key: "target", header: "Target version", render: (job) => `${job.dataset_id}@${job.version}` },
+  { key: "state", header: "State", render: (job) => fieldValue(job, "state") },
+  { key: "created", header: "Created (UTC)", render: (job) => utc(job.created_at) },
+  { key: "attempts", header: "Attempts", render: (job) => job.attempt_count },
+  {
+    key: "inspect", header: "Action",
+    render: (job) => (
+      <AppLink to={`/studio/dataset-builds/${job.job_id}`} className="ml-btn ml-btn-sm">
+        Inspect {job.job_id}
+      </AppLink>
+    ),
+  },
+];
 
 export function DatasetBuildJobsPage(props: DatasetWorkspaceProps) {
   const { applied, offset, setOffset, setFilters } = useDatasetWindow();
@@ -139,6 +151,7 @@ export function DatasetBuildJobsPage(props: DatasetWorkspaceProps) {
       {page && (
         <ResourceTable
           caption="Dataset build jobs"
+          testId="dataset-build-jobs-table"
           rows={page.items}
           getRowKey={(row) => row.job_id}
           emptyTitle="No visible dataset build jobs"
@@ -220,7 +233,7 @@ export function DatasetBuildJobPage(
   return (
     <>
       <PageHeader
-        title="Dataset build job"
+        title={`Dataset build job: ${jobId}`}
         actions={<AppLink to="/studio/dataset-builds">All build jobs</AppLink>}
       />
       <section className="ml-card">
@@ -241,6 +254,13 @@ export function DatasetBuildJobPage(
               {observed.stopReason ? "Resume observation" : "Start observing"}
             </Button>
           )}
+          <Button variant="secondary" disabled={observed.isFetching}
+            onClick={() => {
+              setInvalidStatus(null);
+              void observed.refresh();
+            }}>
+            Refresh status
+          </Button>
           {observed.isFetching && (
             <span role="status">Reading build status…</span>
           )}
@@ -284,12 +304,24 @@ export function DatasetBuildJobPage(
         <ResourceDetailLayout
           title="Durable build metadata"
           testId="dataset-build-job"
-          metadata={fields.map(([label, field]) => ({
+          summaryBanner={<p>{job.state === "SUCCEEDED"
+            ? "Build succeeded. Publication must be confirmed by result and dataset readback."
+            : "A published dataset has not been verified."}</p>}
+          metadata={fields.slice(0, 6).map(([label, field]) => ({
             label,
             value: field === "job_id" ? job.job_id : fieldValue(job, field),
             ...(field === "state" ? { testId: "dataset-build-job-state" } : {}),
           }))}
-        />
+        >
+          <details>
+            <summary>Execution details</summary>
+            <dl className="ml-dataset-facts">
+              {fields.slice(6).map(([label, field]) => (
+                <div key={field}><dt>{label}</dt><dd>{fieldValue(job, field)}</dd></div>
+              ))}
+            </dl>
+          </details>
+        </ResourceDetailLayout>
       )}
       {job?.state === "SUCCEEDED" &&
         observed.resultAvailable &&

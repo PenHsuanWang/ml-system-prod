@@ -65,7 +65,7 @@ test("B3-E2E-DATASET: build from exact published snapshots and inspect the immut
   await page.getByTestId("sign-in-button").click();
   await expect(page.getByTestId("principal-username")).toHaveText(user);
   await page.getByTestId("nav-link-studio-builders").click();
-  await page.getByRole("link", { name: version, exact: true }).click();
+  await page.getByTestId(`configure-builder-ebm-dataset-builder-${version}`).click();
   await expect(
     page.getByRole("heading", { name: `ebm-dataset-builder@${version}` }),
   ).toBeVisible();
@@ -85,10 +85,13 @@ test("B3-E2E-DATASET: build from exact published snapshots and inspect the immut
   }
   await page.getByRole("button", { name: "Verify selected inputs" }).click();
   await expect(page.getByTestId("build-verified-inputs")).toBeVisible();
+  await page.getByTestId("dataset-build-to-configure").click();
   await page.getByTestId("field-dataset_id").fill(dataset);
   await page.getByTestId("field-version").fill(datasetVersion);
   await page.getByTestId("field-configuration.recipe_id").fill(recipe);
   await page.getByTestId("field-configuration.segment_id").fill(segment);
+  await page.getByTestId("dataset-build-to-review").click();
+  await page.getByText("Exact build request JSON", { exact: true }).click();
   const preview = JSON.parse(
     await page.getByTestId("dataset-build-preview").innerText(),
   );

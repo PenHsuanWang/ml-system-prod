@@ -183,7 +183,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   }));
   await capture("builder");
   await page.getByRole("link", { name: "Open dataset builders", exact: true }).click();
-  await link(page, builder.version).click();
+  await page.getByTestId(`configure-builder-${builder.id}-${builder.version}`).click();
   await expect(page.getByLabel("Input role")).toBeVisible();
   await capture("builder", {});
   await capture("invalid-snapshot");
@@ -197,7 +197,7 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   await assign("wafer", sources[1]!.reference);
   await button(page, "Verify selected inputs").click();
   await expect(page.getByText("Snapshot identity or manifest digest did not match the pinned reference.")).toBeVisible();
-  await expect(button(page, "Review and submit build")).toBeDisabled();
+  await expect(page.getByTestId("dataset-build-to-configure")).toBeDisabled();
   await capture("invalid-snapshot", { ui_blocked: true });
   await capture("build-inputs");
   for (const input of inputs) await button(page, `Remove ${input.snapshot_id}`).click();
@@ -205,11 +205,14 @@ async function build(page: Page, settings: Setup, sources: Awaited<ReturnType<ty
   await assign("wafer", sources[1]!.reference);
   await button(page, "Verify selected inputs").click();
   await expect(page.getByTestId("build-verified-inputs")).toBeVisible();
+  await page.getByTestId("dataset-build-to-configure").click();
   await page.getByTestId("field-dataset_id").fill(settings.dataset);
   await page.getByTestId("field-version").fill("v1");
   await page.getByTestId("field-configuration.recipe_id").fill(configuration.recipe_id);
   await page.getByTestId("field-configuration.segment_id").fill(String(configuration.segment_id));
   await page.getByTestId("field-configuration.split_seed").fill(String(configuration.split_seed));
+  await page.getByTestId("dataset-build-to-review").click();
+  await page.getByText("Exact build request JSON", { exact: true }).click();
   const preview = JSON.parse(await page.getByTestId("dataset-build-preview").innerText());
   expect(preview).toMatchObject({
     builder_id: builder.id, builder_version: builder.version, dataset_id: settings.dataset, version: "v1",

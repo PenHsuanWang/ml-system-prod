@@ -103,6 +103,7 @@ export function DatasetsPage(props: DatasetWorkspaceProps) {
       {page && (
         <ResourceTable
           caption="Dataset families"
+          testId="dataset-families-table"
           rows={page.items}
           getRowKey={(row) => row.dataset_id}
           emptyTitle="No visible dataset families"
@@ -145,48 +146,22 @@ export function DatasetsPage(props: DatasetWorkspaceProps) {
 }
 
 const versionColumns: readonly ResourceTableColumn<DatasetMetadata>[] = [
-  { key: "dataset", header: "Dataset ID", render: (row) => row.dataset_id },
   {
     key: "version",
-    header: "Version",
+    header: "Immutable version",
     render: (row) => (
       <AppLink to={datasetVersionPath(row.dataset_id, row.version)}>
         {row.version}
       </AppLink>
     ),
   },
-  { key: "visibility", header: "Visibility", render: (row) => row.visibility },
-  {
-    key: "published",
-    header: "Published (UTC)",
-    render: (row) => utc(row.created_at),
-  },
-  {
-    key: "schema",
-    header: "Dataset schema",
-    render: (row) => display(row.dataset_schema_version),
-  },
-  {
-    key: "feature",
-    header: "Feature schema",
-    render: (row) => display(row.feature_schema_version),
-  },
-  {
-    key: "digest",
-    header: "Content digest",
-    render: (row) => code(row.content_digest),
-  },
-  {
-    key: "builder",
-    header: "Builder",
-    render: (row) =>
-      row.builder ? `${row.builder.id}@${row.builder.version}` : missing,
-  },
-  {
-    key: "lineage",
-    header: "Lineage summary",
-    render: (row) => row.lineage_status,
-  },
+  { key: "published", header: "Published (UTC)", render: (row) => utc(row.created_at) },
+  { key: "builder", header: "Builder", render: (row) =>
+    row.builder ? `${row.builder.id}@${row.builder.version}` : missing },
+  { key: "shape", header: "Sample dimensions", render: (row) => display(row.feature_shape?.join(" × ")) },
+  { key: "split", header: "Train / validation / test", render: (row) =>
+    row.samples ? `${row.samples.training} / ${row.samples.validation} / ${row.samples.test}` : missing },
+  { key: "lineage", header: "Lineage summary", render: (row) => row.lineage_status },
 ];
 
 export function DatasetVersionsPage(
@@ -241,6 +216,7 @@ export function DatasetVersionsPage(
       {page && (
         <ResourceTable
           caption="Dataset versions"
+          testId="dataset-versions-table"
           rows={page.items}
           getRowKey={(row) => row.version}
           emptyTitle="No visible versions"
@@ -264,61 +240,37 @@ export function DatasetVersionsPage(
 
 function DatasetMetadataPanel({ metadata }: { metadata: DatasetMetadata }) {
   return (
-    <ResourceDetailLayout
-      title={`${metadata.dataset_id}@${metadata.version}`}
-      testId="dataset-version-metadata"
-      metadata={[
-        { label: "Dataset ID", value: metadata.dataset_id },
-        { label: "Version", value: metadata.version },
-        { label: "Visibility", value: metadata.visibility },
-        { label: "Published (UTC)", value: utc(metadata.created_at) },
-        {
-          label: "Content digest",
-          value: code(metadata.content_digest),
-          testId: "dataset-content-digest",
-        },
-        {
-          label: "Dataset schema",
-          value: display(metadata.dataset_schema_version),
-        },
-        {
-          label: "Feature schema",
-          value: display(metadata.feature_schema_version),
-        },
-        {
-          label: "Per-sample dimensions (stored axis order)",
-          value: display(metadata.feature_shape?.join(" × ")),
-        },
-        { label: "Features", value: display(metadata.features?.join(", ")) },
-        {
-          label: "Signal order",
-          value: display(metadata.signal_order?.join(", ")),
-        },
-        { label: "Pad order", value: display(metadata.pad_order?.join(", ")) },
-        {
-          label: "Feature configuration",
-          value: metadata.feature_config
+    <section className="ml-card" data-testid="dataset-version-metadata">
+      <h2 className="ml-card-title">{metadata.dataset_id}@{metadata.version}</h2>
+      <dl className="ml-dataset-facts">
+        <div><dt>Published (UTC)</dt><dd>{utc(metadata.created_at)}</dd></div>
+        <div><dt>Builder</dt><dd>{metadata.builder
+          ? `${metadata.builder.id}@${metadata.builder.version}` : missing}</dd></div>
+        <div><dt>Per-sample dimensions (stored axis order)</dt><dd>{display(metadata.feature_shape?.join(" × "))}</dd></div>
+        <div><dt>Features</dt><dd>{display(metadata.features?.join(", "))}</dd></div>
+        <div><dt>Training / validation / test samples</dt><dd>{metadata.samples
+          ? `${metadata.samples.training} / ${metadata.samples.validation} / ${metadata.samples.test}` : missing}</dd></div>
+        <div className="ml-dataset-digest"><dt>Content digest</dt><dd data-testid="dataset-content-digest">
+          {code(metadata.content_digest)}
+        </dd></div>
+      </dl>
+      <details>
+        <summary>Storage and feature metadata</summary>
+        <dl className="ml-dataset-facts">
+          <div><dt>Visibility</dt><dd>{metadata.visibility}</dd></div>
+          <div><dt>Dataset schema</dt><dd>{display(metadata.dataset_schema_version)}</dd></div>
+          <div><dt>Feature schema</dt><dd>{display(metadata.feature_schema_version)}</dd></div>
+          <div><dt>Signal order</dt><dd>{display(metadata.signal_order?.join(", "))}</dd></div>
+          <div><dt>Pad order</dt><dd>{display(metadata.pad_order?.join(", "))}</dd></div>
+          <div><dt>Training samples</dt><dd>{display(metadata.samples?.training)}</dd></div>
+          <div><dt>Validation samples</dt><dd>{display(metadata.samples?.validation)}</dd></div>
+          <div><dt>Test samples</dt><dd>{display(metadata.samples?.test)}</dd></div>
+          <div><dt>Feature configuration</dt><dd>{metadata.feature_config
             ? `${metadata.feature_config.version} · log1p ${metadata.feature_config.log1p}`
-            : missing,
-        },
-        {
-          label: "Training samples",
-          value: display(metadata.samples?.training),
-        },
-        {
-          label: "Validation samples",
-          value: display(metadata.samples?.validation),
-        },
-        { label: "Test samples", value: display(metadata.samples?.test) },
-        { label: "Lineage summary", value: metadata.lineage_status },
-        {
-          label: "Builder",
-          value: metadata.builder
-            ? `${metadata.builder.id}@${metadata.builder.version}`
-            : missing,
-        },
-      ]}
-    />
+            : missing}</dd></div>
+        </dl>
+      </details>
+    </section>
   );
 }
 
@@ -344,70 +296,42 @@ function LineageReceipt({ lineage }: { lineage: DatasetLineage }) {
   }
   const receipt = lineage.receipt!;
   return (
-    <ResourceDetailLayout
-      title="Verified build lineage"
-      testId="dataset-complete-lineage"
-      summaryBanner={<StatusIndicator tone="ok" label="Complete" />}
-      metadata={[
-        { label: "Receipt version", value: receipt.receipt_version },
-        {
-          label: "Receipt digest",
-          value: code(lineage.receipt_digest!),
-          testId: "dataset-receipt-digest",
-        },
-        {
-          label: "Builder",
-          value: `${receipt.builder.id}@${receipt.builder.version}`,
-        },
-        {
-          label: "Dataset",
-          value: `${receipt.dataset.id}@${receipt.dataset.version}`,
-        },
-        {
-          label: "Content digest",
-          value: code(receipt.dataset.content_digest),
-        },
-        {
-          label: "Build configuration and feature/split policies",
-          value: (
-            <pre className="ml-dataset-evidence">
-              {JSON.stringify(receipt.configuration, null, 2)}
-            </pre>
-          ),
-        },
-        ...(receipt.receipt_version === "ebm-dataset-build-receipt-v2"
-          ? [
-              {
-                label: "Native transformation evidence",
-                value: (
-                  <pre
-                    className="ml-dataset-evidence"
-                    data-testid="dataset-native-transformation"
-                  >
-                    {JSON.stringify(receipt.transformation, null, 2)}
-                  </pre>
-                ),
-              },
-            ]
-          : []),
-      ]}
-    >
+    <section className="ml-card" data-testid="dataset-complete-lineage">
+      <h2 className="ml-card-title">Verified build lineage</h2>
+      <dl className="ml-dataset-facts">
+        <div><dt>Receipt version</dt><dd>{receipt.receipt_version}</dd></div>
+        <div><dt>Builder</dt><dd>{receipt.builder.id}@{receipt.builder.version}</dd></div>
+        <div><dt>Published snapshots</dt><dd>{receipt.inputs.length}</dd></div>
+        <div className="ml-dataset-digest"><dt>Receipt digest</dt><dd data-testid="dataset-receipt-digest">
+          {code(lineage.receipt_digest!)}
+        </dd></div>
+      </dl>
       <h3>Published inputs</h3>
       {receipt.inputs.map((input) => (
-        <details key={input.snapshot_id} open>
+        <details key={input.snapshot_id}>
           <summary>
-            {input.role} · {input.snapshot_id}
+            {input.role} · {input.snapshot_id} · {input.source_id}@{input.source_version}
           </summary>
-          <pre className="ml-dataset-evidence">
-            {JSON.stringify(input, null, 2)}
-          </pre>
+          <pre className="ml-dataset-evidence">{JSON.stringify(input, null, 2)}</pre>
         </details>
       ))}
+      <details>
+        <summary>Build configuration and feature/split policies</summary>
+        <pre className="ml-dataset-evidence">{JSON.stringify(receipt.configuration, null, 2)}</pre>
+      </details>
+      {receipt.receipt_version === "ebm-dataset-build-receipt-v2" && (
+        <details>
+          <summary>Native transformation evidence</summary>
+          <pre className="ml-dataset-evidence" data-testid="dataset-native-transformation">
+            {JSON.stringify(receipt.transformation, null, 2)}
+          </pre>
+        </details>
+      )}
       <p>
         Receipt identity was verified by Management. Raw artifact bytes and
         runtime artifact readiness were not checked in this workspace.
       </p>
-    </ResourceDetailLayout>
+    </section>
   );
 }
 
@@ -507,10 +431,15 @@ export function DatasetVersionPanel(
           Open exact dataset version
         </AppLink>
       )}
-      <section className="ml-dataset-actions">
-        <Button variant="secondary" onClick={lineageRead.refresh}>
-          Refresh lineage
-        </Button>
+      <section className="ml-dataset-actions" aria-label="Dataset lineage">
+        <h2 className="ml-dataset-step-heading">Lineage</h2>
+        <StatusIndicator
+          label={lineage
+            ? lineageMatches ? lineage.status : "Inconsistent"
+            : lineageRead.view.kind === "loading" ? "Pending" : "Unavailable"}
+          tone={lineage && lineageMatches && lineage.status === "complete" ? "ok" : "neutral"}
+        />
+        <Button variant="secondary" onClick={lineageRead.refresh}>Refresh lineage</Button>
       </section>
       <DatasetReadState view={lineageRead.view} refresh={lineageRead.refresh} />
       {lineage &&
@@ -524,11 +453,16 @@ export function DatasetVersionPanel(
         ))}
       {lineage && lineageMatches && (
         <RoleHandoffCard
+          key={JSON.stringify([
+            session.epoch, session.principal?.tenant_id, session.principal?.user_id,
+            metadata.dataset_id, metadata.version, metadata.content_digest,
+            lineage.status, lineage.receipt_digest, lineage.reason,
+          ])}
           title="Training Workspace handoff"
           targetRoleLabel="Training Workspace"
           nextStepDescription="Copy this exact dataset version and paste it into the selected training recipe for compatibility and admission checks."
           resources={[datasetRef(metadata)]}
-          destinationUrl="/studio/training/recipes"
+          destinationUrl={capabilities.hasCapability("management", "training") ? "/studio/training/recipes" : null}
           destinationLabel="Open Training Recipes"
           testId="training-dataset-handoff"
         />

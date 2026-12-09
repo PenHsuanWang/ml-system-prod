@@ -303,9 +303,12 @@ async function mount(initialPath: string, api: ReturnType<typeof workflowApi>, g
       await act(async () => props.onSubmit({ preventDefault() {} }));
     },
     close: async () => {
-      await act(async () => root.unmount());
-      runtime.dispose();
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+      await act(async () => {
+        root.unmount();
+        runtime.dispose();
+        await Promise.resolve();
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      });
       vi.unstubAllGlobals();
       dom.teardown();
     },
@@ -333,24 +336,37 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
       snapshotTexts.push(ui.id("snapshot-handoff-json")!.textContent);
     }
     await ui.link("Open dataset builders");
-    await ui.link(builder.builder_version);
-    await ui.tap("dataset-build-config-mode-json");
-    const draft = JSON.stringify({ ...build, inputs: snapshotTexts.map((text, index) => ({ ...JSON.parse(text), role: roles[index] })) });
-    const setDraft = (value: string) => ui.field(() => ui.id("dataset-build-config-raw-json-input"), value);
-    await setDraft(draft.replace(snapshots[0]!.manifest_digest, sha("0")));
+    await ui.tap(`configure-builder-${builder.builder_id}-${builder.builder_version}`);
+    const input = (index: number, reference: string) => ({
+      ...JSON.parse(reference), role: roles[index],
+    });
+    const assign = async (index: number, reference: string) => {
+      await ui.field(() => ui.id("build-input-role"), roles[index]!);
+      await ui.field(() => ui.id("build-input-reference"), reference);
+      await ui.button("Assign pasted reference");
+    };
+    await assign(0, snapshotTexts[0]!.replace(snapshots[0]!.manifest_digest, sha("0")));
+    await assign(1, snapshotTexts[1]!);
     await ui.button("Verify selected inputs");
     await ui.until(() => expect(ui.container.textContent).toContain("Snapshot identity or manifest digest did not match the pinned reference"));
-    expect(ui.label("Review and submit build")?.disabled).toBe(true);
-    await setDraft(draft.replace(snapshots[0]!.snapshot_id, "not-published"));
+    expect(ui.id("dataset-build-to-configure")?.disabled).toBe(true);
+    await ui.button(`Remove ${snapshots[0]!.snapshot_id}`);
+    await assign(0, snapshotTexts[0]!.replace(snapshots[0]!.snapshot_id, "not-published"));
     await ui.button("Verify selected inputs");
     await ui.until(() => expect(ui.container.textContent).toContain("Snapshot readback failed"));
-    expect(ui.label("Review and submit build")?.disabled).toBe(true);
+    expect(ui.id("dataset-build-to-configure")?.disabled).toBe(true);
 
     const snapshotReads = snapshots.map(snapshot => countReads(`${mgmt}/ingestion/snapshots/${snapshot.snapshot_id}`));
-    await setDraft(draft);
+    await assign(0, snapshotTexts[0]!);
+    await assign(1, snapshotTexts[1]!);
     await ui.button("Verify selected inputs");
     await ui.until(() => expect(!!ui.id("build-verified-inputs")).toBe(true));
     snapshots.forEach((snapshot, index) => expect(countReads(`${mgmt}/ingestion/snapshots/${snapshot.snapshot_id}`)).toBeGreaterThan(snapshotReads[index]!));
+    await ui.tap("dataset-build-to-configure");
+    await ui.tap("dataset-build-config-mode-json");
+    const draft = JSON.stringify({ ...build, inputs: snapshotTexts.map((text, index) => input(index, text)) });
+    await ui.field(() => ui.id("dataset-build-config-raw-json-input"), draft);
+    await ui.tap("dataset-build-to-review");
     await ui.button("Review and submit build");
     checkWrites();
     await ui.tap("confirm-dialog-confirm");
