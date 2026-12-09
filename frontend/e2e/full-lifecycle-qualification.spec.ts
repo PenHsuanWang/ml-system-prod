@@ -588,11 +588,13 @@ async function deploy(
     await link(page, "New rollout").click();
     await page.getByLabel("Paste the Model Registry deployment handoff").fill(model.handoff);
     await button(page, "Read governance evidence").click();
+    await page.getByTestId("rollout-to-endpoint").click();
     await expect(page.getByTestId("rollout-governance-verified")).toBeVisible();
     await capture(`governance-${n}`, {});
     await capture(`rollout-review-${n}`);
     await page.getByLabel("Logical endpoint").fill(settings.endpoint);
     await button(page, "Inspect endpoint for rollout").click();
+    await page.getByTestId("rollout-to-review").click();
     await button(page, "Review rollout").click();
   }
   await expect(page.getByTestId("confirm-dialog-confirm")).toBeVisible();

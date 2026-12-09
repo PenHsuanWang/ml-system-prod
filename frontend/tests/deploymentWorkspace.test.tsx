@@ -119,9 +119,12 @@ async function mount(path: string, read: (url: URL, options?: RequestInit) => Re
     });
   };
   return { ...dom, runtime, until, byId, control, click, close: async () => {
-    await act(async () => root.unmount());
-    runtime.dispose();
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    await act(async () => {
+      root.unmount();
+      runtime.dispose();
+      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
     vi.unstubAllGlobals();
     dom.teardown();
   } };
@@ -150,13 +153,15 @@ async function configureRollout(ui: Awaited<ReturnType<typeof mount>>, blocked =
   await act(async () => ui.setInputValue(find(ui.container, el => el.tagName === "TEXTAREA")!, handoff));
   await ui.click(ui.control("Read governance evidence"));
   await ui.until(() => expect(ui.byId("rollout-governance-verified")).toBeDefined());
+  await ui.click(ui.byId("rollout-to-endpoint"));
   const form = ui.byId("rollout-endpoint-form")!;
   const input = find(form, el => el.tagName === "INPUT")!;
   const inputKey = Object.keys(input).find(key => key.startsWith("__reactProps$"))!;
   const inputProps = (input as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[inputKey]!;
   await act(async () => inputProps.onChange({ target: { value: endpoint } }));
   await act(async () => submitForm(form));
-  await ui.until(() => expect(ui.control("Review rollout")?.disabled, ui.byId("deployment-action-review")?.textContent).toBe(blocked));
+  await ui.until(() => expect(ui.byId("rollout-to-review")?.disabled, ui.byId("deployment-action-review")?.textContent).toBe(blocked));
+  if (!blocked) await ui.click(ui.byId("rollout-to-review"));
 }
 
 it("B6-V09/V13/V17/V22–V25: reads the exact B5 bundle, reviews a new endpoint and verifies one HTTP 202", async () => {
@@ -170,6 +175,14 @@ it("B6-V09/V13/V17/V22–V25: reads the exact B5 bundle, reviews a new endpoint 
   try {
     await configureRollout(ui);
     await ui.click(ui.control("Review rollout"));
+    const oldConfirmation = ui.byId("confirm-dialog-confirm")!;
+    await act(async () => {
+      ui.clickElement(ui.control("Back to endpoint")!);
+      ui.clickElement(oldConfirmation);
+    });
+    expect(writes).toHaveLength(0);
+    await ui.click(ui.byId("rollout-to-review"));
+    await ui.click(ui.control("Review rollout"));
     await ui.click(ui.byId("confirm-dialog-confirm"), 2);
     await ui.until(() => expect(ui.byId("deployment-admitted")?.textContent).toContain("Exact identity readback matched"));
     expect(writes).toHaveLength(1);
@@ -180,25 +193,30 @@ it("B6-V09/V13/V17/V22–V25: reads the exact B5 bundle, reviews a new endpoint 
 
 it("B6-V14/V19/V20: evidence refresh fences open review before final confirmation", async () => {
   let forbidden = false;
-  let changedRoute = false;
+  let revision = route.route_revision;
+  let routeReads = 0;
+  let historyReads = 0;
   let posts = 0;
   const ui = await mount(`${workspace}/new`, (url, options) => {
     if (options?.method === "POST") posts++;
     if (url.pathname.endsWith("/lineage") && forbidden) return unavailable(403);
-    if (changedRoute && url.pathname === `${api}/endpoints/${endpoint}`) return json(route);
-    if (changedRoute && url.pathname.endsWith("/history")) return json(page([row(current)]));
+    if (url.pathname === `${api}/endpoints/${endpoint}`) { routeReads++; return json({ ...route, route_revision: revision }); }
+    if (url.pathname.endsWith("/history")) { historyReads++; return json(page([row(current, revision)])); }
     return governanceRead(url.pathname) ?? unavailable();
   });
   try {
     await configureRollout(ui);
     await ui.click(ui.control("Review rollout"));
-    changedRoute = true;
+    const beforeRefresh = [routeReads, historyReads];
+    revision++;
     const staleRouteConfirm = ui.byId("confirm-dialog-confirm")!;
     await act(async () => {
       ui.clickElement(ui.control("Refresh endpoint and history")!);
       ui.clickElement(staleRouteConfirm);
     });
     await ui.until(() => expect(ui.control("Review rollout")?.disabled, ui.byId("deployment-action-review")?.textContent).toBe(false));
+    expect(ui.byId("deployment-route-assignment")?.textContent).toContain(`revision ${revision}`);
+    expect([routeReads - beforeRefresh[0]!, historyReads - beforeRefresh[1]!]).toEqual([1, 1]);
     expect(posts).toBe(0);
     await ui.click(ui.control("Review rollout"));
     forbidden = true;
@@ -310,11 +328,46 @@ it("B6-V38/V40/V42–V45/V51–V55: verifies independent SQL and Gateway route e
     await ui.click(ui.control("Refresh Gateway discovery"));
     await ui.until(() => expect(ui.byId("deployment-portal-handoff")).toBeDefined());
     expect(ui.byId("deployment-gateway-verification")?.textContent).toContain("runtime readiness unknown");
+    let finishCopy!: () => void;
+    const writeText = vi.fn(() => new Promise<void>(resolve => { finishCopy = resolve; }));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await ui.click(ui.byId("deployment-portal-handoff-copy"));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`generation=${current.generation}`));
+    revision++;
+    await ui.click(ui.control("Refresh SQL route evidence"));
+    await ui.until(() => expect(ui.byId("deployment-portal-handoff")).toBeDefined());
+    await act(async () => { finishCopy(); });
+    expect(ui.byId("deployment-portal-handoff-copy-status")?.textContent).toBe("");
     assigned = false;
     revision++;
     await ui.click(ui.control("Refresh SQL route evidence"));
     await ui.until(() => expect(ui.byId("deployment-route-verification")?.textContent).toContain("Another generation"));
     expect(ui.byId("deployment-portal-handoff")).toBeUndefined();
+    expect(posts).toBe(0);
+  } finally { await ui.close(); }
+});
+
+it("refreshes a settled generation once without restarting observation", async () => {
+  let detailReads = 0;
+  let posts = 0;
+  const ui = await mount(`${workspace}/${current.deployment_id}`, (url, options) => {
+    if (options?.method === "POST") posts++;
+    if (url.pathname === `${api}/${current.deployment_id}`) { detailReads++; return json(current); }
+    if (url.pathname === `${api}/endpoints/${endpoint}`) return json(route);
+    if (url.pathname.endsWith("/history")) return json(page([row(current)]));
+    return unavailable();
+  }, { grants: ["ml:deployment:read"], management: ["deployment-read"], gateway: false });
+  try {
+    await ui.until(() => expect(ui.control("Start observing")?.disabled).toBe(false));
+    const initial = detailReads;
+    await ui.click(ui.control("Start observing"));
+    await ui.until(() => expect(ui.control("Resume observation")).toBeDefined());
+    expect(detailReads - initial).toBe(1);
+    await ui.click(ui.control("Refresh status once"));
+    await ui.until(() => expect(ui.byId("deployment-state")?.textContent).toBe("ACTIVE"));
+    expect(detailReads - initial).toBe(2);
+    expect(ui.control("Resume observation")).toBeDefined();
+    expect(ui.control("Stop observing")).toBeUndefined();
     expect(posts).toBe(0);
   } finally { await ui.close(); }
 });

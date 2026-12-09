@@ -69,6 +69,7 @@ test.describe("FE-PR06 Model Service Portal Real-HTTP Acceptance (MLP Profile)",
     await expect(page.getByTestId("contract-raw-input-schema")).toBeVisible();
 
     await page.getByTestId("portal-tab-integration").click();
+    await expect(page.getByTestId("portal-tab-integration")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("integration-guide-panel")).toBeVisible();
     await expect(page.getByTestId("integration-predict-path")).toContainText(
       "/gateway/api/v1/prediction/predict",

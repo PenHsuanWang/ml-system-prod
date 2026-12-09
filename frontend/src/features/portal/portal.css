@@ -43,6 +43,16 @@
   font-weight: 600;
 }
 
+.ml-portal-copy-feedback:empty {
+  margin: 0;
+}
+
+[data-testid="playground-endpoint-context"],
+[data-testid="portal-catalog-page"] code,
+[data-testid="integration-guide-summary"] {
+  overflow-wrap: anywhere;
+}
+
 .ml-portal-toolbar {
   display: flex;
   align-items: flex-end;

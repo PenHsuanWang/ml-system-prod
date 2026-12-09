@@ -11,7 +11,7 @@
  */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ApprovalEnvironment,
@@ -103,6 +103,7 @@ export function useModelApprovalMutation(
   const [lastCreated, setLastCreated] = useState<CreatedApprovalRecord | null>(null);
   const [recoveryReviewedSeq, setRecoveryReviewedSeq] = useState<number>(0);
   const activeScopeKey = `${session.epoch}::${session.principal?.tenant_id ?? ""}::${session.principal?.user_id ?? ""}`;
+  const lineageConflicts = useMemo(() => new Set<string>(), [activeScopeKey]);
   const prevScopeRef = useRef(activeScopeKey);
 
   // Clear all in-memory approval intent & creation evidence on session/tenant/principal change.
@@ -252,6 +253,7 @@ export function useModelApprovalMutation(
     canApprove,
     pendingIntent,
     lastCreated,
+    lineageConflicts,
     recoveryReviewedSeq,
     submitApproval,
     closeRecoveryAfterReview,

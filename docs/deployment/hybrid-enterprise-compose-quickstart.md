@@ -425,6 +425,7 @@ HTTP statuses, identifiers and digests through authorized readback rather than r
    Prediction Contract with the existing Operator command. Place the reviewed JSON and a
    private short-lived reviewer token file in the approved Operator definitions directory and
    remove the token file after use. Set `approved_private_roles` to the absolute generated role JSON directory.
+   Use **Verify governance**, **Inspect endpoint** and **Review & submit** for each rollout. [Model Delivery walkthrough](../frontend/model-delivery-experience.md)
 
 ```sh
 hybrid --profile ops run --rm --no-deps \

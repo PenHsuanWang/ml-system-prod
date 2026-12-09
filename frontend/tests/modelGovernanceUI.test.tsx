@@ -10,7 +10,7 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
 import type {
@@ -441,14 +441,15 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
   let activeRuntime: FrontendRuntime | null = null;
 
   afterEach(async () => {
-    if (activeRoot) {
-      await act(async () => {
-        activeRoot!.unmount();
-      });
-      activeRoot = null;
-    }
-    activeRuntime?.dispose();
+    await act(async () => {
+      activeRoot?.unmount();
+      activeRuntime?.dispose();
+      await Promise.resolve();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+    activeRoot = null;
     activeRuntime = null;
+    vi.unstubAllGlobals();
     activeDom?.teardown();
     activeDom = null;
   });
@@ -725,10 +726,10 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     expect(
       findByTestId(activeDom!.container, "evaluation-dataset-cmp-eval-pass-1")!.textContent,
     ).toContain("Matches dataset lineage");
-    // B5-V28: Missing null metric displayed as null (missing), never 0
+    // B5-V28: Missing null metric displayed as Unavailable, never 0
     expect(
       findByTestId(activeDom!.container, "evaluation-metrics-eval-pass-1")!.textContent,
-    ).toContain("null (missing)");
+    ).toContain("Unavailable");
 
     // B5-V15: Partial MLP contract (status=incomplete, valid contract + digest, usage=null) preserves technical metadata
     contractMode = "partial_mlp";
@@ -906,6 +907,11 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     await waitForCondition(() => element("select-approval-appr-existing-1") !== null);
     await click("select-approval-appr-existing-1");
     await waitForCondition(handoff);
+    let finishCopy!: () => void;
+    const writeText = vi.fn(() => new Promise<void>(resolve => { finishCopy = resolve; }));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await click("model-deployment-handoff-copy");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("approval_id=appr-existing-1"));
     await openReview();
 
     lineage = { ...COMPLETE_LINEAGE, dataset: { ...COMPLETE_LINEAGE.dataset!, content_digest: D_DS_BAD } };
@@ -929,7 +935,15 @@ describe("FE-PR10 Model Registry & Governance Mounted React <StrictMode> Suite",
     lineageReadFailed = false;
     lineage = { ...COMPLETE_LINEAGE, status: "incomplete", dataset: null };
     await click("model-lineage-refresh");
+    await waitForCondition(() => element("model-lineage-incomplete-notice") !== null);
+    expect(handoff()).toBe(false);
+    expect(element("approval-review-button")?.disabled).toBe(true);
+    expect(posts).toBe(0);
+    lineage = COMPLETE_LINEAGE;
+    await click("model-lineage-refresh");
     await waitForCondition(handoff);
+    await act(async () => { finishCopy(); });
+    expect(element("model-deployment-handoff-copy-status")?.textContent).toBe("");
     await openReview();
     evaluation = { ...EVAL_APPROVED, report_digest: D_REP_2 };
     await click("model-evaluations-refresh");

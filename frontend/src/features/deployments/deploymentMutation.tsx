@@ -16,12 +16,12 @@ type PendingDeployment = {
   readonly requestId?: string | null;
 };
 
-export function useDeploymentMutation(props: DatasetWorkspaceProps & { canRead: boolean; canDeploy: boolean }) {
+export function useDeploymentMutation(props: DatasetWorkspaceProps & { canRead: boolean; canDeploy: boolean; canReadModel: boolean }) {
   const { runtime, session } = props;
   const canRead = props.canRead && hasDeploymentReadPermission(session);
   const canDeploy = props.canDeploy && hasDeployPermission(session);
-  const capabilities = useRef({ canRead, canDeploy });
-  capabilities.current = { canRead, canDeploy };
+  const capabilities = useRef({ canRead, canDeploy, canReadModel: props.canReadModel });
+  capabilities.current = { canRead, canDeploy, canReadModel: props.canReadModel };
   const outstanding = useRef<DeploymentIntent | null>(null);
   // Keep only conflict markers across navigation within the authenticated authority.
   const contradictions = useMemo(() => ({
@@ -39,8 +39,8 @@ export function useDeploymentMutation(props: DatasetWorkspaceProps & { canRead: 
     const ownedIntent = outstanding.current;
     const authority = runtime.sessionManager.getSnapshot();
     if (!ownedIntent || signal.aborted || !sameAuthority(authority, intent) || !hasDeployPermission(authority) ||
-        (intent.kind === "create" && !authority.principal?.permissions.some(permission =>
-          permission === "ml:model:read" || permission === "ml.model.read")) ||
+        (intent.kind === "create" && (!capabilities.current.canReadModel || !authority.principal?.permissions.some(permission =>
+          permission === "ml:model:read" || permission === "ml.model.read"))) ||
         !capabilities.current.canRead || !capabilities.current.canDeploy) {
       throw new TransportError({
         kind: "http_error", status: 403, message: "Current deployment permission is required.",

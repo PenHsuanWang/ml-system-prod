@@ -671,7 +671,7 @@ export function verifyDeploymentHandoffBundle(
 
 export function formatEvaluationMetricValue(value: number | boolean | null | undefined): string {
   if (value === null || value === undefined) {
-    return "null (missing)";
+    return "Unavailable";
   }
   if (typeof value === "boolean") {
     return value ? "true" : "false";

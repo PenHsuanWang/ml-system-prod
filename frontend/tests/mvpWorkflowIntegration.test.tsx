@@ -444,9 +444,11 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
     await ui.until(() => expect(!!ui.id("rollout-governance-verified")).toBe(true));
     [bindingPath, `${bindingPath}/evaluation-results`, `${bindingPath}/approvals`, `${bindingPath}/lineage`].forEach((path, i) =>
       expect(countReads(path)).toBeGreaterThan(beforeDeploy[i]!));
+    await ui.tap("rollout-to-endpoint");
     const endpointForm = () => ui.id("rollout-endpoint-form");
     await ui.field(() => find(endpointForm()!, el => el.tagName === "INPUT"), endpoint);
     await ui.form(endpointForm);
+    await ui.tap("rollout-to-review");
     await ui.button("Review rollout");
     checkWrites(buildJobs, trainingJobs, `${bindingPath}/approvals`);
     await ui.tap("confirm-dialog-confirm");
@@ -478,8 +480,10 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
     await ui.link("New rollout");
     await ui.field(() => find(ui.container, el => el.getAttribute("id") === "deployment-handoff"), governanceText);
     await ui.button("Read governance evidence");
+    await ui.tap("rollout-to-endpoint");
     await ui.field(() => find(endpointForm()!, el => el.tagName === "INPUT"), endpoint);
     await ui.form(endpointForm);
+    await ui.tap("rollout-to-review");
     await ui.button("Review rollout");
     expect(ui.id("deployment-route-assignment")?.textContent).toContain(deploy.deployment_id);
     checkWrites(buildJobs, trainingJobs, `${bindingPath}/approvals`, deployments, `${gateway}/prediction/predict`);

@@ -10,7 +10,7 @@
  * - Clear boundary between human self-service interaction, developer guidance, and out-of-scope M2M qualification
  */
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import type { EndpointDetail } from "../../api/prediction/client";
 import { Button, ResourceDetailLayout, StatusIndicator } from "../../shared/ui";
@@ -30,15 +30,24 @@ function CopyableCodeBlock(props: {
   readonly testId: string;
 }) {
   const { title, code, copyLabel, testId } = props;
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "unavailable" | null>(null);
+  const copySequence = useRef(0);
+  useLayoutEffect(() => {
+    setCopyStatus(null);
+    return () => { copySequence.current += 1; };
+  }, [code]);
 
-  const handleCopy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1_500);
-      });
+  const handleCopy = async () => {
+    const sequence = ++copySequence.current;
+    setCopyStatus(null);
+    let status: "copied" | "unavailable";
+    try {
+      await navigator.clipboard.writeText(code);
+      status = "copied";
+    } catch {
+      status = "unavailable";
     }
+    if (copySequence.current === sequence) setCopyStatus(status);
   };
 
   return (
@@ -53,10 +62,13 @@ function CopyableCodeBlock(props: {
         }}
       >
         <strong style={{ fontSize: 13 }}>{title}</strong>
-        <Button size="sm" onClick={handleCopy} data-testid={`${testId}-copy`}>
-          {copied ? "Copied" : copyLabel}
+        <Button size="sm" onClick={() => void handleCopy()} data-testid={`${testId}-copy`}>
+          {copyLabel}
         </Button>
       </div>
+      <p role="status" className="ml-portal-copy-feedback" data-testid={`${testId}-copy-status`}>
+        {copyStatus === "copied" ? "Example copied." : copyStatus === "unavailable" ? "Copy failed. Select and copy the example manually." : ""}
+      </p>
       <pre className="ml-portal-code">{code}</pre>
     </div>
   );
