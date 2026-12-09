@@ -23,9 +23,11 @@ async function submitRollout(page: Page, endpoint: string, text: string): Promis
   await page.getByRole("link", { name: "New rollout" }).click();
   await page.getByLabel("Paste the Model Registry deployment handoff").fill(text);
   await page.getByRole("button", { name: "Read governance evidence" }).click();
+  await page.getByTestId("rollout-to-endpoint").click();
   await expect(page.getByTestId("rollout-governance-verified")).toBeVisible();
   await page.getByLabel("Logical endpoint").fill(endpoint);
   await page.getByRole("button", { name: "Inspect endpoint for rollout" }).click();
+  await page.getByTestId("rollout-to-review").click();
   await page.getByRole("button", { name: "Review rollout", exact: true }).click();
   return confirmAdmission(page, api);
 }

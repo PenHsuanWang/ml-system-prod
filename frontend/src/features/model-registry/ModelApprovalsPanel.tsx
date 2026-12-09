@@ -10,7 +10,8 @@
  *   editing/mutable stages, and never executes deployment.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ApprovalEnvironment,
@@ -19,7 +20,8 @@ import type {
   TrainingBinding,
   TrainingEvaluation,
 } from "../../api/management/client";
-import { PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
+import { useCapabilities } from "../../app/CapabilitiesContext";
+import { buildScopedProtectedQueryKey, PROTECTED_RESOURCE_SCOPES as scopes } from "../../shared/query/queryConventions";
 import {
   Button,
   ConfirmDialog,
@@ -44,7 +46,6 @@ import {
 import {
   APPROVAL_ENVIRONMENTS,
   APPROVED_POLICY_DECISION,
-  compareEvaluationDatasetWithLineage,
   DEFAULT_GOVERNANCE_PAGE_LIMIT,
   invalidGovernanceEvidence,
   isApprovalEligibleDecision,
@@ -62,6 +63,8 @@ export interface ModelApprovalsPanelProps extends DatasetWorkspaceProps {
   readonly lineage: ModelLineageResponse | null;
   readonly evaluationsUnavailable: boolean;
   readonly reviewReadsCurrent: () => boolean;
+  readonly evaluationSelectionCurrent: () => boolean;
+  readonly hasDatasetConflict: (evaluation: TrainingEvaluation) => boolean;
   readonly selectedEvaluation: TrainingEvaluation | null;
   readonly verifiedEvaluationsById: ReadonlyMap<string, TrainingEvaluation>;
   readonly approval: ModelApprovalMutation;
@@ -70,7 +73,9 @@ export interface ModelApprovalsPanelProps extends DatasetWorkspaceProps {
 interface PinnedReviewSnapshot {
   readonly epoch: number;
   readonly datasetDigest: string;
-  readonly lineageDatasetDigest: string | null;
+  readonly lineage: ModelLineageResponse;
+  readonly historyOffset: number;
+  readonly historyIds: readonly string[];
   readonly intent: Omit<ApprovalMutationIntent, "knownPreSubmissionApprovalIds" | "preSubmissionWasComplete">;
 }
 
@@ -84,6 +89,8 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
     lineage,
     evaluationsUnavailable,
     reviewReadsCurrent,
+    evaluationSelectionCurrent,
+    hasDatasetConflict,
     selectedEvaluation,
     verifiedEvaluationsById,
     approval,
@@ -92,26 +99,25 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   const [environment, setEnvironment] = useState<"" | ApprovalEnvironment>("");
   const [pinnedReview, setPinnedReview] = useState<PinnedReviewSnapshot | null>(null);
   const [historyOffset, setHistoryOffset] = useState(0);
+  const requestedHistoryOffset = useRef(0);
   const [selectedApproval, setSelectedApproval] = useState<ModelApprovalRecord | null>(null);
+  const queryClient = useQueryClient();
+  const canOpenDeployment = useCapabilities().hasCapability("management", "deployment-submit");
+  const pendingReview = useRef<PinnedReviewSnapshot | null>(null);
+  useLayoutEffect(() => () => { pendingReview.current = null; }, []);
 
   // Reset form selections whenever the active binding changes.
   useEffect(() => {
     setEnvironment("");
     setPinnedReview(null);
     setHistoryOffset(0);
+    requestedHistoryOffset.current = 0;
     setSelectedApproval(null);
   }, [binding.binding_id, binding.manifest_digest, session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
 
+  const historyScope = { ...scopes.modelApprovals, qualifiers: [binding.binding_id, DEFAULT_GOVERNANCE_PAGE_LIMIT, historyOffset] };
   const approvalsRead = useDatasetRead(
-    { runtime, session },
-    {
-      ...scopes.modelApprovals,
-      qualifiers: [
-        binding.binding_id,
-        DEFAULT_GOVERNANCE_PAGE_LIMIT,
-        historyOffset,
-      ],
-    },
+    { runtime, session }, historyScope,
     async (options) => {
       const response = await runtime.managementClient.listModelApprovals(
         binding.binding_id,
@@ -131,6 +137,14 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   );
 
   const historyPage = approvalsRead.view.kind === "authorized" ? approvalsRead.view.data : null;
+  const historyQueryState = () => queryClient.getQueryState(buildScopedProtectedQueryKey(session, historyScope));
+  const historyCurrent = () => {
+    const query = historyQueryState();
+    return requestedHistoryOffset.current === historyOffset && historyPage !== null &&
+      query?.status === "success" && query.fetchStatus === "idle" && query.data === historyPage;
+  };
+  const historyReviewCurrent = () => requestedHistoryOffset.current === historyOffset &&
+    (historyPage ? historyCurrent() : historyQueryState()?.fetchStatus !== "fetching");
   useEffect(() => {
     if (evaluationsUnavailable || (!historyPage && approvalsRead.view.kind !== "loading")) {
       setSelectedApproval(null);
@@ -151,9 +165,6 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   }, [historyPage]);
 
   // Evaluate explicit UI approval preconditions (separating UI readback gates from backend API rules).
-  const datasetComparison = selectedEvaluation
-    ? compareEvaluationDatasetWithLineage(selectedEvaluation, lineage)
-    : "unavailable";
   const evaluationMatchesBinding =
     selectedEvaluation !== null && isValidEvaluationRecord(selectedEvaluation, binding);
   const evaluationEligible =
@@ -188,9 +199,9 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
         `Selected evaluation decision '${selectedEvaluation.decision}' is not '${APPROVED_POLICY_DECISION}'.`,
       );
     }
-    if (datasetComparison === "mismatch") {
+    if (hasDatasetConflict(selectedEvaluation)) {
       blockers.push(
-        "Evaluation dataset_digest does not match the authorized dataset lineage content_digest.",
+        "Evaluation dataset_digest does not match the authorized dataset lineage. Read matching lineage to continue.",
       );
     }
   }
@@ -207,11 +218,13 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   }
 
   const currentReview: PinnedReviewSnapshot | null =
-    blockers.length === 0 && reviewReadsCurrent() && session.principal && selectedEvaluation && verifiedBindingDigest &&
+    blockers.length === 0 && reviewReadsCurrent() && historyReviewCurrent() && session.principal && lineage && selectedEvaluation && verifiedBindingDigest &&
     isApprovalEnvironment(environment) ? {
       epoch: session.epoch,
       datasetDigest: selectedEvaluation.dataset_digest,
-      lineageDatasetDigest: lineage?.dataset?.content_digest ?? null,
+      lineage,
+      historyOffset,
+      historyIds: historyPage?.items.map(item => item.approval_id) ?? [],
       intent: {
         bindingId: binding.binding_id,
         registeredName: binding.registered_name,
@@ -230,12 +243,18 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   const reviewIsCurrent = pinnedReview !== null && currentReview !== null &&
     JSON.stringify(pinnedReview) === JSON.stringify(currentReview);
   useEffect(() => {
-    if (!reviewIsCurrent) setPinnedReview(null);
+    if (!reviewIsCurrent) {
+      pendingReview.current = null;
+      setPinnedReview(null);
+    }
   }, [reviewIsCurrent]);
 
   const handleConfirmApproval = async () => {
+    const confirmed = pendingReview.current;
+    pendingReview.current = null;
     setPinnedReview(null);
-    if (!reviewIsCurrent || !pinnedReview || !reviewReadsCurrent()) return;
+    if (!reviewIsCurrent || !pinnedReview || confirmed !== pinnedReview ||
+        !evaluationSelectionCurrent() || !reviewReadsCurrent() || !historyReviewCurrent()) return;
     await approval.submitApproval({
       ...pinnedReview.intent,
       knownPreSubmissionApprovalIds: historyPage?.items.map((item) => item.approval_id) ?? [],
@@ -271,13 +290,16 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
   }, [selectedApproval, selectionConflicts]);
 
   // Use only current authorized history and lineage, including incomplete lineage projections.
-  const handoffVerification = selectedApproval && historyPage && lineage
+  const handoffEvaluation = selectedApproval ? verifiedEvaluationsById.get(selectedApproval.evaluation_id) ?? null : null;
+  const handoffVerification = selectedApproval && lineage && historyCurrent() && reviewReadsCurrent()
     ? selectionConflicts
       ? { ok: false as const, reason: "Approval history conflicts with the reviewed immutable approval." }
+      : handoffEvaluation && hasDatasetConflict(handoffEvaluation)
+      ? { ok: false as const, reason: "The evaluation dataset conflicts with the authorized model lineage. Read matching lineage to continue." }
       : verifyDeploymentHandoffBundle({
         binding,
         bindingDigest: verifiedBindingDigest,
-        evaluation: verifiedEvaluationsById.get(selectedApproval.evaluation_id) ?? null,
+        evaluation: handoffEvaluation,
         approval: selectedApproval,
         lineage,
       })
@@ -311,7 +333,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
           }}
         >
           <h2 className="ml-card-title" style={{ margin: 0 }}>
-            Explicit Human Approval (Environment-Specific)
+            Human approval for one environment
           </h2>
           <StatusIndicator
             label={approval.canApprove ? "ml:model:approve granted" : "read-only (no ml:model:approve)"}
@@ -320,12 +342,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
         </div>
 
         <p style={{ margin: "0 0 10px 0", fontSize: 12 }} className="ml-muted">
-          Dispatches <code>POST /api/v1/model_registry/bindings/{binding.binding_id}/approvals</code>{" "}
-          (HTTP <code>201 Created</code>, non-idempotent — no <code>Idempotency-Key</code>).
-          Backend authorization checks <code>ml:model:approve</code>; this reviewed UI also
-          requires authorized binding, binding digest, and evaluation evidence readback before
-          submitting. Approval authorizes a specific environment only and never deploys or
-          activates a serving route.
+          Select a passing evaluation and target environment, then review the exact evidence. A separate rollout request is required to deploy the binding.
         </p>
 
         {!approval.canApprove && (
@@ -356,6 +373,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
               value={environment}
               disabled={!approval.canApprove || approval.busy || approval.requiresRecovery}
               onChange={(event) => {
+                pendingReview.current = null;
                 const value = event.target.value;
                 setEnvironment(isApprovalEnvironment(value) ? value : "");
               }}
@@ -373,7 +391,12 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
           <Button
             variant="primary"
             disabled={!currentReview}
-            onClick={() => { if (reviewReadsCurrent()) setPinnedReview(currentReview); }}
+            onClick={() => {
+              if (reviewReadsCurrent() && historyReviewCurrent()) {
+                pendingReview.current = currentReview;
+                setPinnedReview(currentReview);
+              }
+            }}
             data-testid="approval-review-button"
           >
             {approval.busy ? "Submitting Approval..." : "Review & Approve Binding"}
@@ -503,7 +526,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
                 ].join(" | ")
               : ""
           }
-          onCancel={() => setPinnedReview(null)}
+          onCancel={() => { pendingReview.current = null; setPinnedReview(null); }}
           onConfirm={() => void handleConfirmApproval()}
         />
       </section>
@@ -616,7 +639,7 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
               <DatasetPageControls
                 offset={historyOffset}
                 next={historyNextOffset}
-                onPage={setHistoryOffset}
+                onPage={next => { requestedHistoryOffset.current = next; setHistoryOffset(next); }}
               />
             }
           />
@@ -625,14 +648,20 @@ export function ModelApprovalsPanel(props: ModelApprovalsPanelProps) {
 
       {/* FE10-T08 Deployment Workspace Handoff */}
       {selectedApproval && handoffVerification && (
-        <div style={{ marginTop: 16 }} data-testid="deployment-handoff-section">
+        <div style={{ marginTop: 16 }} data-testid="deployment-handoff-section" onClickCapture={event => {
+          if (!historyCurrent() || !reviewReadsCurrent()) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}>
           {handoffVerification.ok ? (
             <RoleHandoffCard
-              title="Deployment Workspace Handoff (FE-PR11 / B6)"
-              targetRoleLabel="Deployment & Requalification Workspace (FE-PR11 / B6)"
+              key={JSON.stringify([session.epoch, session.principal?.tenant_id, session.principal?.user_id, handoffVerification.resources, lineage, canOpenDeployment])}
+              title="Deployment Workspace handoff"
+              targetRoleLabel="Deployment Operator"
               nextStepDescription="Copy these verified immutable references, then paste them in the Deployment Workspace to review the rollout. Management verifies eligibility and controls route activation."
               resources={handoffVerification.resources}
-              {...(session.principal?.permissions.some(permission => permission === "ml:deploy" || permission === "ml.deploy") ? {
+              {...(canOpenDeployment ? {
                 destinationUrl: "/studio/deployments/new", destinationLabel: "Open Deployment Workspace",
               } : {})}
               testId="model-deployment-handoff"

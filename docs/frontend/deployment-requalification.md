@@ -30,6 +30,8 @@ Lists use explicit offset pagination, with 25 rows per default page and a backen
 
 ## Review and admission
 
+The rollout wizard presents **Verify governance**, **Inspect endpoint** and **Review & submit**. Use **Continue to endpoint** after exact governance verification and **Continue to review** after inspecting consistent route/history evidence. [Model Delivery walkthrough](model-delivery-experience.md#review-and-observe-a-rollout)
+
 1. Copy the multiline binding, evaluation, and approval references from [Model Registry & Governance](model-registry-governance.md). Paste the entire bundle and read the evidence. The UI verifies exact binding metadata and the digest from filtered binding discovery, passing evaluation and report, approval and environment, and current authorized lineage. Authorized incomplete lineage is supported when no dataset conflict has been confirmed. After a confirmed mismatch, review stays blocked until current authorized lineage and the exact approval evidence agree. Pending, failed, forbidden, or omitted evidence cannot resolve a conflict.
 2. Explicitly enter the existing or new logical endpoint. When both endpoint and history reads return 404, Management has exposed no visible assignment. Admission remains authoritative for that endpoint. The Management contract enforces its configured environment and does not expose it in the discovery or deployment request.
 3. Review the current assignment and bounded history. The confirmation is bound to the current session, endpoint, route and revision, loaded history, and governance evidence. Refresh or contradictory evidence invalidates the review.

@@ -12,17 +12,44 @@ import {
 import { parseDeploymentHandoff, rejectDeploymentEvidence, sameGeneration, validEndpoint, type DeploymentHandoff, type DeploymentIntent } from "./deploymentDomain";
 import type { DeploymentMutation } from "./deploymentMutation";
 import { useDeploymentRead, useHistory, useRoute } from "./deploymentReads";
+import "./deploymentExperience.css";
+
+const rolloutSteps = ["Verify governance", "Inspect endpoint", "Review & submit"] as const;
+type RolloutStep = 1 | 2 | 3;
 
 export function DeploymentConfiguration(props: DatasetWorkspaceProps & { mutation: DeploymentMutation; canReadModel: boolean }) {
   const [text, setText] = useState("");
   const [handoff, setHandoff] = useState<DeploymentHandoff | null>(null);
   const [error, setError] = useState(false);
+  const [step, setStep] = useState<RolloutStep>(1);
+  const requestedStep = useRef<RolloutStep>(1);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
+  const moveFocus = useRef(false);
+  useEffect(() => {
+    if (moveFocus.current) {
+      moveFocus.current = false;
+      stepHeading.current?.focus();
+    }
+  }, [step]);
+  function goTo(next: RolloutStep) {
+    moveFocus.current = true;
+    requestedStep.current = next;
+    setStep(next);
+  }
   const canReviewModel = props.canReadModel && props.session.principal?.permissions.some(permission =>
     permission === "ml:model:read" || permission === "ml.model.read");
   return <>
-    <PageHeader title="New deployment" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
+    <PageHeader title="New rollout" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
     {!canReviewModel ? <p>Reviewed rollout requires model-registry read access. Deployment resources remain available to authorized deployment readers.</p> : <>
-      <section className="ml-card">
+      <nav aria-label="Rollout review steps">
+        <ol className="ml-rollout-steps" data-testid="rollout-step" data-step={step}>
+          {rolloutSteps.map((label, index) => <li key={label} aria-current={step === index + 1 ? "step" : undefined}>
+            {index + 1}. {label}
+          </li>)}
+        </ol>
+      </nav>
+      <h2 ref={stepHeading} tabIndex={-1}>{rolloutSteps[step - 1]}</h2>
+      {step === 1 && <section className="ml-card" data-testid="rollout-governance-input">
         <h2>Approved model reference</h2>
         <label htmlFor="deployment-handoff">Paste the Model Registry deployment handoff</label>
         <textarea className="ml-input" id="deployment-handoff" rows={5} maxLength={4096} value={text}
@@ -33,14 +60,17 @@ export function DeploymentConfiguration(props: DatasetWorkspaceProps & { mutatio
           setHandoff(parsed);
         }}>Read governance evidence</Button>
         {error && <p role="alert">An exact binding, evaluation and approval reference is required.</p>}
-      </section>
-      {handoff && <GovernanceReview key={JSON.stringify(handoff)} {...props} handoff={handoff} />}
+      </section>}
+      {handoff && <GovernanceReview key={JSON.stringify(handoff)} {...props} handoff={handoff} step={step} goTo={goTo}
+        stepCurrent={() => requestedStep.current === step} />}
     </>}
   </>;
 }
 
-function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentMutation; handoff: DeploymentHandoff }) {
-  const { handoff } = props;
+function GovernanceReview(props: DatasetWorkspaceProps & {
+  mutation: DeploymentMutation; handoff: DeploymentHandoff; step: RolloutStep; goTo: (step: RolloutStep) => void; stepCurrent: () => boolean;
+}) {
+  const { handoff, step, goTo } = props;
   const [endpoint, setEndpoint] = useState("");
   const [selectedEndpoint, setSelectedEndpoint] = useState("");
   const [lookupError, setLookupError] = useState(false);
@@ -100,12 +130,12 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
     if (resolvesDataset) datasetConflicts.delete(handoffKey);
   }, [datasetComparison, datasetConflicts, handoffKey, resolvesDataset]);
   const verified = bundleMatches && !datasetBlocked;
-  const governanceCurrent = () => !!verified && (!datasetConflicts.has(handoffKey) || resolvesDataset) &&
+  const governanceCurrent = () => props.stepCurrent() && !!verified && (!datasetConflicts.has(handoffKey) || resolvesDataset) &&
     [detail, summary, evaluations, approvals, lineage].every(read => read.current());
 
   return <>
-    <section className="ml-card">
-      <h2>Governance qualification evidence</h2>
+    <section className="ml-card" data-testid="rollout-governance-summary">
+      <h3>Governance evidence</h3>
       <p>{name}@{version} · binding <code>{id}</code> · approval <code>{handoff.approval.approval_id}</code> for {handoff.approval.environment}</p>
       <p>Management enforces its configured environment at admission. This API does not advertise that environment.</p>
       <DatasetReadState {...detail} />
@@ -116,21 +146,23 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
       <div className="ml-dataset-actions">
         <Button variant="secondary" onClick={() => [detail, summary, evaluations, approvals, lineage].forEach(read => read.refresh())}>Refresh governance evidence</Button>
       </div>
-      {summary.view.data && <div><h3>Binding page</h3>
+      {step === 1 && summary.view.data && <div><h4>Binding page</h4>
         <p>{bindingResult?.kind === "matched" ? "Exact binding found" : "Exact binding evidence unavailable on this page"}</p>
         <DatasetPageControls offset={bindingOffset} next={nextPage(summary.view.data)} onPage={setBindingOffset} /></div>}
-      {evaluations.view.data && <div><h3>Evaluation page</h3>
+      {step === 1 && evaluations.view.data && <div><h4>Evaluation page</h4>
         <p>{evaluation ? `${evaluation.evaluation_id} · ${evaluation.decision} · ${evaluation.policy_version}` : "Exact evaluation not on this page"}</p>
         <DatasetPageControls offset={evaluationOffset} next={nextPage(evaluations.view.data)} onPage={setEvaluationOffset} /></div>}
-      {approvals.view.data && <div><h3>Approval page</h3>
+      {step === 1 && approvals.view.data && <div><h4>Approval page</h4>
         <p>{approval ? `${approval.approval_id} · ${approval.environment}` : "Exact approval not on this page"}</p>
         <DatasetPageControls offset={approvalOffset} next={nextPage(approvals.view.data)} onPage={setApprovalOffset} /></div>}
       {lineage.view.data && <p>Authorized lineage · {lineage.view.data.status}{!lineage.view.data.dataset && " · dataset comparison unavailable"}</p>}
       {datasetBlocked && <p role="alert">The evaluation dataset conflicts with model lineage. Read matching authorized lineage to continue.</p>}
       {verified ? <p role="status" data-testid="rollout-governance-verified">Verified binding, evaluation and approval.</p> :
         <p role="status">Deployment review requires matching, current authorized evidence.</p>}
+      {step === 1 && <Button variant="primary" data-testid="rollout-to-endpoint" disabled={!governanceCurrent()}
+        onClick={() => { if (governanceCurrent()) goTo(2); }}>Continue to endpoint</Button>}
     </section>
-    <form className="ml-card" data-testid="rollout-endpoint-form" onSubmit={event => {
+    {step === 2 && <form className="ml-card" data-testid="rollout-endpoint-form" onSubmit={event => {
       event.preventDefault();
       setLookupError(!validEndpoint(endpoint));
       setSelectedEndpoint(validEndpoint(endpoint) ? endpoint : "");
@@ -139,8 +171,12 @@ function GovernanceReview(props: DatasetWorkspaceProps & { mutation: DeploymentM
         onChange={event => { setEndpoint(event.target.value); setSelectedEndpoint(""); setLookupError(false); }} /></label>
       <Button type="submit" variant="secondary">Inspect endpoint for rollout</Button>
       {lookupError && <p role="alert">Use a lowercase endpoint identifier of up to 64 characters, starting with a letter.</p>}
-    </form>
-    {selectedEndpoint && <DeploymentActionReview key={selectedEndpoint} {...props} endpoint={selectedEndpoint}
+    </form>}
+    {step > 1 && <Button variant="secondary" onClick={() => goTo(step === 3 ? 2 : 1)}>
+      {step === 3 ? "Back to endpoint" : "Back to governance"}
+    </Button>}
+    {step > 1 && selectedEndpoint && <DeploymentActionReview key={selectedEndpoint} {...props} endpoint={selectedEndpoint}
+      {...(step === 2 ? { continueReview: () => goTo(3) } : {})}
       source={{ kind: "create", governance: handoff, readCurrent: governanceCurrent, evidence: verified ? {
         evaluation, approval, lineage: lineage.view.data,
       } : null }} />}
@@ -152,9 +188,9 @@ type ReviewSource =
   | { kind: "rollback"; target: DeploymentDetail; readCurrent: () => boolean };
 
 export function DeploymentActionReview(props: DatasetWorkspaceProps & {
-  mutation: DeploymentMutation; endpoint: string; source: ReviewSource;
+  mutation: DeploymentMutation; endpoint: string; source: ReviewSource; continueReview?: () => void;
 }) {
-  const { mutation, session, source, endpoint } = props;
+  const { mutation, session, source, endpoint, continueReview } = props;
   const [review, setReview] = useState<string | null>(null);
   const [targetOffset, setTargetOffset] = useState(0);
   const selectedOffset = useRef(0);
@@ -197,21 +233,28 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
     epoch: session.epoch, tenantId: session.principal.tenant_id, actorId: session.principal.user_id,
   } : null;
   const fingerprint = intent ? JSON.stringify([intent, currentRoute, page, targetRow, source.kind === "create" ? source.evidence : source.target]) : null;
-  const reviewCurrent = review !== null && review === fingerprint;
+  const reviewCurrent = !continueReview && review !== null && review === fingerprint;
   useEffect(() => { if (!reviewCurrent) setReview(null); }, [reviewCurrent]);
 
   return <section className="ml-card" data-testid="deployment-action-review">
-    <h2>{create ? "Rollout review" : "Historical rollback review"} · {endpoint}</h2>
+    <h3>{continueReview ? "Endpoint inspection" : create ? "Rollout review" : "Historical rollback review"} · {endpoint}</h3>
     <DatasetReadState {...route} />
     <DatasetReadState {...history} />
     {currentRoute === null && <p>Management returned no visible assignment for this endpoint. Admission determines whether it can be used.</p>}
     {currentRoute && <RouteSummary route={currentRoute} />}
-    {page && <>
+    {page && <details>
+      <summary>Recorded generation history</summary>
       <p>Loaded history page · {rows.length} generations. <AppLink to={`/studio/deployments/endpoints/${endpoint}`}>Endpoint history</AppLink></p>
       {rows.length > 0 && <ul>{rows.map(row => <li key={row.deployment_id}>
         Generation {row.generation} · {row.deployment_id} · {row.registered_name}@{row.model_version} · {row.state}
       </li>)}</ul>}
-    </>}
+    </details>}
+    {source.kind === "create" && !continueReview && <dl className="ml-rollout-facts">
+      <div><dt>Binding</dt><dd><code>{source.governance.binding.binding_id}</code></dd></div>
+      <div><dt>Approved model</dt><dd>{source.governance.binding.registered_name}@{source.governance.binding.model_version}</dd></div>
+      <div><dt>Approval</dt><dd><code>{source.governance.approval.approval_id}</code> · {source.governance.approval.environment}</dd></div>
+      <div><dt>Evaluation</dt><dd><code>{source.governance.evaluation.evaluation_id}</code></dd></div>
+    </dl>}
     {target && <>
       {targetOffset > 0 && <DatasetReadState {...historicalPage} />}
       <p>Historical target {target.deployment_id} · generation {target.generation} · binding {target.model_binding_id}, approval {target.approval_id}.</p>
@@ -231,9 +274,11 @@ export function DeploymentActionReview(props: DatasetWorkspaceProps & {
         setReview(null); route.refresh(); history.refresh();
         if (targetOffset > 0) historicalPage.refresh();
       }}>Refresh endpoint and history</Button>
+      {continueReview ? <Button disabled={!intent} data-testid="rollout-to-review"
+        onClick={() => { if (intent && baseCurrent()) continueReview(); }}>Continue to review</Button> :
       <Button disabled={!intent} onClick={() => { if (baseCurrent()) setReview(fingerprint); }}>
         {create ? "Review rollout" : "Review rollback"}
-      </Button>
+      </Button>}
     </div>
     <ConfirmDialog open={reviewCurrent} title={create ? "Request this rollout?" : redeploysUnassigned
       ? "Redeploy the historical model to this unassigned endpoint?" : "Replace the current assignment with a new generation?"}

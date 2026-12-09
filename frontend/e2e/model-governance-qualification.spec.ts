@@ -153,6 +153,10 @@ test("B5-E2E-GOVERNANCE: inspect real registered EBM binding, contract, lineage,
 
   // Verify verified binding_digest rendered from summary lookup
   await expect(page.getByTestId("binding-detail-binding-digest")).toHaveText(expectedBindingDigest);
+  await page.getByRole("link", { name: "Evaluations", exact: true }).click();
+  const evidence = page.getByRole("row").filter({ has: page.getByTestId(`select-evaluation-${expectedEvaluationId}`) });
+  await evidence.getByText("Report and metrics", { exact: true }).click();
+  await expect(evidence).toContainText(expectedReportDigest);
 
   // Explicitly select evaluation and target environment, review, and confirm approval
   await page.getByTestId(`select-evaluation-${expectedEvaluationId}`).click();

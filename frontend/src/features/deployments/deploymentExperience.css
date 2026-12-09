@@ -1,0 +1,39 @@
+.ml-rollout-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.ml-rollout-steps li {
+  padding: 6px 12px;
+  border: 1px solid var(--ml-border-subtle);
+  border-radius: 8px;
+}
+
+.ml-rollout-steps [aria-current="step"] {
+  font-weight: 700;
+  border-color: var(--ml-action-primary);
+}
+
+.ml-rollout-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 8px 16px;
+}
+
+.ml-rollout-facts dt {
+  font-weight: 600;
+}
+
+.ml-rollout-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+[data-testid="deployment-action-review"],
+[data-testid="rollout-governance-summary"],
+[data-testid="deployment-route-assignment"] {
+  overflow-wrap: anywhere;
+}

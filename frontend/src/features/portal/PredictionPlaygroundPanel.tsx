@@ -147,6 +147,12 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
           submission are disabled with no Raw JSON bypass. Ask the model owner to publish a verified
           contract before executing inference.
         </div>
+        {state.staleState === "awaiting_review" && <Button variant="secondary"
+          data-testid="acknowledge-refreshed-contract-button" onClick={engine.acknowledgeRefreshedContract}>
+          Acknowledge Refreshed Contract
+        </Button>}
+        {state.execution?.endpointId === detail.endpoint_id &&
+          <PredictionOutputView execution={state.execution} staleState={state.staleState} />}
       </section>
     );
   }
@@ -164,7 +170,7 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
           }}
         >
           <h3 className="ml-card-title" style={{ margin: 0 }}>
-            Prediction Eligibility Gate
+            Request eligibility
           </h3>
           <StatusIndicator
             label={canSubmit ? "ready to submit" : "submission blocked"}
@@ -177,13 +183,14 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
           Prediction Gateway checks live Serving readiness authoritatively on{" "}
           <code>POST {detail.predict_url}</code>).
         </p>
-        <ul className="ml-portal-gate-list">
-          {eligibilityChecks.map((chk) => (
-            <li key={chk.label}>
+        <details className="ml-portal-details">
+          <summary>Eligibility checks</summary>
+          <ul className="ml-portal-gate-list">
+            {eligibilityChecks.map((chk) => <li key={chk.label}>
               <StatusIndicator label={chk.label} tone={chk.ok ? "ok" : "warn"} />
-            </li>
-          ))}
-        </ul>
+            </li>)}
+          </ul>
+        </details>
       </section>
 
       <div className="ml-portal-playground-grid">
@@ -199,8 +206,12 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
             }}
           >
             <h3 className="ml-card-title" style={{ margin: 0 }}>
-              Request Editor
+              Request editor
             </h3>
+            <Button variant="primary" data-testid="submit-prediction-button" disabled={!canSubmit}
+              onClick={() => void engine.submitPrediction()}>
+              {state.submitting ? "Running Prediction..." : "Run Prediction"}
+            </Button>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <Button
                 size="sm"
@@ -492,6 +503,8 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
               </label>
               <textarea
                 id="portal-raw-prediction-json"
+                aria-describedby={evaluated?.validationErrors.length ? "prediction-request-errors" : evaluated ? "prediction-request-size" : undefined}
+                aria-invalid={evaluated ? !evaluated.canSubmit : undefined}
                 className="ml-portal-textarea"
                 data-testid="raw-json-editor"
                 rows={14}
@@ -499,8 +512,8 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
                 onChange={(e) => engine.updateRawText(e.target.value)}
               />
               <span className="ml-field-hint">
-                Validated against the published runtime JSON Schema before submission. Payloads are
-                transmitted verbatim without truncation.
+                Validated against the published runtime schema. The byte count reflects the
+                serialized request body.
               </span>
             </div>
           )}
@@ -516,7 +529,7 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
                 marginBottom: 12,
               }}
             >
-              <div data-testid="payload-byte-counter">
+              <div id="prediction-request-size" data-testid="payload-byte-counter">
                 Serialized UTF-8 Size: <code>{evaluated.byteLength.toLocaleString("en-US")}</code> /{" "}
                 <code>{formatByteLimit(evaluated.maxBodyBytes)}</code>{" "}
                 {evaluated.exceedsByteLimit ? (
@@ -531,6 +544,7 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
               {evaluated.validationErrors.length > 0 && (
                 <ul
                   role="alert"
+                  id="prediction-request-errors"
                   data-testid="validation-errors"
                   style={{
                     margin: "6px 0 0 0",
@@ -619,19 +633,6 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
             </p>
           )}
 
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <Button
-              variant="primary"
-              data-testid="submit-prediction-button"
-              disabled={!canSubmit}
-              onClick={() => void engine.submitPrediction()}
-            >
-              {state.submitting ? "Running Prediction..." : "Run Prediction"}
-            </Button>
-            <span style={{ fontSize: 12, color: "var(--ml-ink-muted)" }}>
-              Explicit submission only · Zero automatic retries
-            </span>
-          </div>
         </section>
 
         <div>
@@ -655,10 +656,7 @@ export function PredictionPlaygroundPanel(props: PredictionPlaygroundPanelProps)
             <section className="ml-card" data-testid="prediction-response-empty">
               <h3 className="ml-card-title">Prediction Response</h3>
               <p style={{ margin: 0, fontSize: 13, color: "var(--ml-ink-secondary)" }}>
-                No prediction has been executed for <code>{detail.endpoint_id}</code> in this
-                session view. Review or edit the synthetic request payload on the left and click{" "}
-                <strong>Run Prediction</strong> to send a real request to{" "}
-                <code>POST {detail.predict_url}</code>.
+                The executed response and its provenance appear here after you run a prediction.
               </p>
             </section>
           )}

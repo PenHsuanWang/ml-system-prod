@@ -14,7 +14,7 @@
  */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TrainingEvaluation } from "../../api/management/client";
 import { AppLink } from "../../app/router";
@@ -37,6 +37,7 @@ import { ModelContractPanel } from "./ModelContractPanel";
 import { ModelEvaluationsPanel, useModelEvaluations } from "./ModelEvaluationsPanel";
 import {
   DEFAULT_GOVERNANCE_PAGE_LIMIT,
+  compareEvaluationDatasetWithLineage,
   invalidGovernanceEvidence,
   isValidBindingDetail,
   isValidBindingSummaryPage,
@@ -56,8 +57,14 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
   const { runtime, session, bindingId, approval } = props;
 
   const queryClient = useQueryClient();
-  const [summaryOffset, setSummaryOffset] = useState(0);
+  const [summaryOffset, updateSummaryOffset] = useState(0);
+  const requestedSummaryOffset = useRef(0);
+  function setSummaryOffset(next: number) {
+    requestedSummaryOffset.current = next;
+    updateSummaryOffset(next);
+  }
   const [selection, setSelection] = useState<{ id: string; scope: string } | null>(null);
+  const requestedEvaluation = useRef<string | null>(null);
   const [observedEvaluations, setObservedEvaluations] = useState<{
     scope: string;
     byId: ReadonlyMap<string, TrainingEvaluation>;
@@ -65,6 +72,7 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
 
   useEffect(() => {
     setSummaryOffset(0);
+    requestedEvaluation.current = null;
     setSelection(null);
     setObservedEvaluations(null);
   }, [bindingId, session.epoch, session.principal?.tenant_id, session.principal?.user_id]);
@@ -175,6 +183,7 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
       });
     } else if (evaluationsUnavailable) {
       setObservedEvaluations(null);
+      requestedEvaluation.current = null;
       setSelection(null);
     }
   }, [evaluationPage, evaluationScope, evaluationsUnavailable]);
@@ -191,8 +200,24 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
     ? verifiedEvaluationsById.get(selection.id) ?? null
     : null;
 
+  function hasDatasetConflict(evaluation: TrainingEvaluation) {
+    const comparison = compareEvaluationDatasetWithLineage(evaluation, lineage);
+    return comparison === "mismatch" || (comparison !== "matched" &&
+      approval.lineageConflicts.has(JSON.stringify([bindingId, binding?.manifest_digest, evaluation.evaluation_id])));
+  }
+
+  useLayoutEffect(() => {
+    if (!lineage || !binding) return;
+    for (const evaluation of verifiedEvaluationsById.values()) {
+      const key = JSON.stringify([bindingId, binding.manifest_digest, evaluation.evaluation_id]);
+      const comparison = compareEvaluationDatasetWithLineage(evaluation, lineage);
+      if (comparison === "mismatch") approval.lineageConflicts.add(key);
+      if (comparison === "matched") approval.lineageConflicts.delete(key);
+    }
+  }, [approval.lineageConflicts, binding, bindingId, lineage, verifiedEvaluationsById]);
+
   // A query can start refreshing before React renders its pending state.
-  const reviewReadsCurrent = () => ([
+  const reviewReadsCurrent = () => requestedSummaryOffset.current === summaryOffset && evaluations.pageCurrent() && ([
     [detailScope, binding], [summaryScope, summaryPage],
     [lineageRead.scope, lineage], [evaluations.scope, evaluationPage],
   ] as const).every(([scope, data]) => {
@@ -205,7 +230,7 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
       <PageHeader
         workspaceLabel="Management Studio · Model Governance"
         title={binding ? `${binding.registered_name} @ ${binding.model_version}` : `Model Binding ${bindingId}`}
-        subtitle="Inspect immutable model identity, published inference contract, authorization-sensitive lineage, persisted evaluations, and explicit environment-specific approvals."
+        subtitle="Review immutable evidence and approve an exact binding for one environment."
         actions={
           <div style={{ display: "flex", gap: 8 }}>
             <Button
@@ -232,6 +257,12 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
 
       {binding && (
         <>
+          <nav className="ml-dataset-actions" aria-label="Binding review sections">
+            <a href="#binding-contract">Contract</a>
+            <a href="#binding-lineage">Lineage</a>
+            <a href="#binding-evaluations">Evaluations</a>
+            <a href="#binding-approvals">Approvals and handoff</a>
+          </nav>
           <ResourceDetailLayout
             title="Immutable Model Binding Identity"
             testId="model-binding-identity-card"
@@ -332,7 +363,7 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
                     size="sm"
                     variant="secondary"
                     onClick={() =>
-                      setSummaryOffset((prev) => Math.max(0, prev - DEFAULT_GOVERNANCE_PAGE_LIMIT))
+                      setSummaryOffset(Math.max(0, summaryOffset - DEFAULT_GOVERNANCE_PAGE_LIMIT))
                     }
                   >
                     Previous Summary Page
@@ -356,21 +387,24 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
           )}
 
           {/* FE10-T03: Published Inference Contract */}
-          <ModelContractPanel runtime={runtime} session={session} binding={binding} />
+          <div id="binding-contract"><ModelContractPanel runtime={runtime} session={session} binding={binding} /></div>
 
           {/* FE10-T04: Authorization-Sensitive Model Lineage */}
-          <ModelLineagePanel lineageRead={lineageRead} />
+          <div id="binding-lineage"><ModelLineagePanel lineageRead={lineageRead} /></div>
 
           {/* FE10-T05: Persisted Evaluation Evidence */}
-          <ModelEvaluationsPanel
+          <div id="binding-evaluations"><ModelEvaluationsPanel
             evaluations={evaluations}
             lineage={lineage}
             selectedEvaluation={selectedEvaluation}
-            onSelectEvaluation={(id) => setSelection(id === null ? null : { id, scope: evaluationScope })}
-          />
+            onSelectEvaluation={(id) => {
+              requestedEvaluation.current = id;
+              setSelection(id === null ? null : { id, scope: evaluationScope });
+            }}
+          /></div>
 
           {/* FE10-T06, FE10-T07 & FE10-T08: Explicit Approval, Recovery, History & Deployment Handoff */}
-          <ModelApprovalsPanel
+          <div id="binding-approvals"><ModelApprovalsPanel
             runtime={runtime}
             session={session}
             binding={binding}
@@ -379,10 +413,12 @@ export function ModelBindingDetail(props: ModelBindingDetailProps) {
             lineage={lineage}
             evaluationsUnavailable={evaluationsUnavailable}
             reviewReadsCurrent={reviewReadsCurrent}
+            evaluationSelectionCurrent={() => requestedEvaluation.current === (selection?.id ?? null)}
+            hasDatasetConflict={hasDatasetConflict}
             selectedEvaluation={selectedEvaluation}
             verifiedEvaluationsById={verifiedEvaluationsById}
             approval={approval}
-          />
+          /></div>
         </>
       )}
     </div>

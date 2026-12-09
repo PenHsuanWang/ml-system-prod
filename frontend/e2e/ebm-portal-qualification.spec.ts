@@ -43,6 +43,8 @@ test.describe("FE-PR06 EBM MVP Portal Real-HTTP Qualification", () => {
     await expect(page.getByTestId("portal-endpoint-playground-page")).toBeVisible();
     await expect(page.getByTestId("playground-tensor-summary")).toContainText("[7, 4, 9, 31]");
     await expect(page.getByTestId("raw-json-editor")).toBeVisible();
+    await expect(page.getByTestId("raw-json-editor")).toHaveAttribute("aria-describedby", "prediction-request-size");
+    await expect(page.getByTestId("payload-byte-counter")).toContainText("(within limit)");
     await expect(page.getByTestId("validation-status")).toContainText("valid");
     await expect(page.getByTestId("submit-prediction-button")).toBeEnabled();
     await page.getByTestId("submit-prediction-button").click();

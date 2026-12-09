@@ -186,8 +186,7 @@ function EndpointNavigationBar(props: {
       return (
         <button
           type="button"
-          role="tab"
-          aria-selected={isActive}
+          aria-current={isActive ? "page" : undefined}
           className="ml-portal-tab"
           data-testid={testId}
           onClick={() => onSelectDetailTab(tab)}
@@ -214,7 +213,6 @@ function EndpointNavigationBar(props: {
   return (
     <nav
       aria-label="Endpoint sections"
-      role={onSelectDetailTab ? "tablist" : undefined}
       className="ml-portal-tabs"
       data-testid="portal-endpoint-tabs"
     >
@@ -814,6 +812,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
                 </code>
                 <div style={{ marginTop: 3 }}>
                   <StatusIndicator label={ep.route_state} tone="info" />
+                  <StatusIndicator label={`readiness: ${ep.readiness}`} tone="neutral" />
                 </div>
               </div>
             ),
@@ -829,18 +828,10 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
             ),
           },
           {
-            key: "readiness",
-            header: "Readiness",
-            render: (ep) => <StatusIndicator label={ep.readiness} tone="neutral" />,
-          },
-          {
             key: "actions",
             header: "Actions",
             render: (ep) => (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <AppLink to={`/portal/endpoints/${ep.endpoint_id}`} className="ml-btn ml-btn-sm">
-                  Detail
-                </AppLink>
                 {ep.contract_status === "complete" && canPredict && (
                   <AppLink
                     to={`/portal/endpoints/${ep.endpoint_id}/playground`}
@@ -864,7 +855,7 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       <PageHeader
         workspaceLabel="Model Service Portal"
         title="Service Catalog"
-        subtitle="Authorized Prediction Gateway endpoints for this tenant. Endpoint discovery reports SQL routing state and does not probe live Serving health (readiness remains unknown)."
+        subtitle="Find an endpoint, inspect its contract, and open a Playground when prediction is available."
         actions={
           <Button
             size="sm"
@@ -878,14 +869,14 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       />
 
       <section className="ml-card">
-        <h2 className="ml-card-title">Assigned Endpoints</h2>
+        <h2 className="ml-card-title">Assigned endpoints</h2>
         {hasPredictionDiscovery && (
           <div className="ml-portal-toolbar">
             <div style={{ flex: "1 1 260px", maxWidth: 420 }}>
               <FieldPrimitive
                 id="portal-catalog-search-input"
-                label="Filter Loaded Endpoints (Current Page Only)"
-                hint="Client-side filter over loaded rows on this page; does not search across other pages."
+                label="Filter this page"
+                hint="Searches the endpoint records on this page."
               >
                 <input
                   id="portal-catalog-search-input"
@@ -927,12 +918,12 @@ export function PortalCatalogPage(props: PortalCatalogPageProps) {
       </section>
 
       <section className="ml-card">
-        <h2 className="ml-card-title">Direct Endpoint Lookup</h2>
+        <h2 className="ml-card-title">Find an endpoint by ID</h2>
         <form onSubmit={handleDirectLookup} style={{ maxWidth: 440 }}>
           <FieldPrimitive
             id="portal-direct-endpoint-id"
             label="Endpoint ID"
-            hint="Validates endpoint identifier format and opens /portal/endpoints/:endpointId."
+            hint="Enter the exact endpoint ID."
             error={directIdError}
           >
             <input
@@ -1071,7 +1062,11 @@ export function PortalEndpointDetailPage(props: PortalEndpointDetailPageProps) {
                 />
               )}
               {activeTab === "contract" && <TechnicalContractInspector detail={engine.detail} />}
-              {activeTab === "integration" && <IntegrationGuidePanel detail={engine.detail} />}
+              {activeTab === "integration" && <IntegrationGuidePanel key={JSON.stringify([
+                session.epoch, session.principal?.tenant_id, session.principal?.user_id, engine.detail.endpoint_id,
+                engine.detail.deployment_id, engine.detail.generation, engine.detail.route_revision,
+                engine.detail.contract_digest, engine.detail.usage_revision,
+              ])} detail={engine.detail} />}
             </>
           )}
         </>
@@ -1111,7 +1106,7 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
       <PageHeader
         workspaceLabel="Model Service Portal"
         title={`Prediction Playground: ${detail?.display_name || endpointId}`}
-        subtitle="Schema-driven request validation, explicit Prediction Gateway execution, and authoritative response provenance."
+        subtitle="Validate a request and inspect the response and provenance from Prediction Gateway."
         actions={
           <>
             <Button
@@ -1196,7 +1191,7 @@ export function PortalEndpointPlaygroundPage(props: PortalEndpointPlaygroundPage
             />
           )}
 
-          {showStaleRefreshRecovery &&
+          {!detail &&
             engine.state.execution &&
             engine.state.execution.endpointId === endpointId && (
               <PredictionOutputView

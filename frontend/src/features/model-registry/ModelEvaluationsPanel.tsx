@@ -14,7 +14,7 @@
  *   and never hides historical rejected results).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
   ModelLineageResponse,
@@ -46,10 +46,12 @@ export function useModelEvaluations(
   binding: TrainingBinding | null,
   enabled: boolean,
 ) {
-  const [offset, setOffset] = useState(0);
+  const [offset, updateOffset] = useState(0);
+  const requestedOffset = useRef(0);
 
   useEffect(() => {
-    setOffset(0);
+    requestedOffset.current = 0;
+    updateOffset(0);
   }, [binding?.binding_id, binding?.manifest_digest]);
 
   const scope = {
@@ -77,7 +79,10 @@ export function useModelEvaluations(
     },
     enabled && binding !== null,
   );
-  return { evalRead, scope, offset, setOffset };
+  return {
+    evalRead, scope, offset, pageCurrent: () => requestedOffset.current === offset,
+    setOffset: (next: number) => { requestedOffset.current = next; updateOffset(next); },
+  };
 }
 
 export function ModelEvaluationsPanel({
@@ -208,19 +213,19 @@ export function ModelEvaluationsPanel({
               },
             },
             {
-              key: "report_digest",
-              header: "Report Digest",
-              render: (row) => <code style={{ wordBreak: "break-all" }}>{row.report_digest}</code>,
-            },
-            {
               key: "metrics",
-              header: "Metric Projection",
+              header: "Recorded report",
               render: (row) => {
                 const entries = Object.entries(row.metrics);
-                if (entries.length === 0) {
-                  return <span className="ml-muted">No allowlisted metrics</span>;
-                }
                 return (
+                  <details>
+                  <summary>Report and metrics</summary>
+                  <dl>
+                    <dt>Binding</dt><dd><code>{row.model_binding_id}</code></dd>
+                    <dt>Manifest digest</dt><dd><code style={{ overflowWrap: "anywhere" }}>{row.manifest_digest}</code></dd>
+                    <dt>Report digest</dt><dd><code style={{ overflowWrap: "anywhere" }}>{row.report_digest}</code></dd>
+                  </dl>
+                  {entries.length === 0 && <p>No allowlisted metrics</p>}
                   <dl
                     className="ml-dl"
                     style={{ margin: 0, fontSize: 12 }}
@@ -237,6 +242,7 @@ export function ModelEvaluationsPanel({
                       </div>
                     ))}
                   </dl>
+                  </details>
                 );
               },
             },

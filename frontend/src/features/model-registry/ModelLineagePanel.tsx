@@ -59,7 +59,7 @@ export function ModelLineagePanel({ lineageRead }: { lineageRead: ReturnType<typ
         }}
       >
         <h2 className="ml-card-title" style={{ margin: 0 }}>
-          Model Lineage (Training &amp; Dataset Provenance)
+          Model lineage
         </h2>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {lineage && (
@@ -91,9 +91,6 @@ export function ModelLineagePanel({ lineageRead }: { lineageRead: ReturnType<typ
             <dt>Recorded Run ID</dt>
             <dd>
               <code data-testid="model-lineage-run-id">{lineage.run_id}</code>{" "}
-              <span className="ml-muted" style={{ fontSize: 12 }}>
-                (returned identifier only; no external MLflow URL is constructed)
-              </span>
             </dd>
           </dl>
 
@@ -104,12 +101,8 @@ export function ModelLineagePanel({ lineageRead }: { lineageRead: ReturnType<typ
               style={{ marginBottom: 12, fontSize: 13 }}
               data-testid="model-lineage-incomplete-notice"
             >
-              <strong>Incomplete Lineage Projection:</strong> Missing training or dataset origin
-              details may reflect authorization boundaries (job ownership /{" "}
-              <code>ml:jobs:read_all</code> or <code>ml:train</code> /{" "}
-              <code>ml:dataset:read</code>) or unavailable provenance records. Incomplete lineage
-              does not prove a data integrity defect and is not a universal backend approval
-              blocker.
+              <strong>Incomplete Lineage Projection:</strong> Training or Dataset details may
+              be unavailable to this account. Review the recorded evidence below.
             </div>
           )}
 

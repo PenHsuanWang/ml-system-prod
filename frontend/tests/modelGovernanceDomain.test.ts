@@ -316,7 +316,7 @@ describe("FE-PR10 Model Governance Domain & API Client", () => {
         dataset: null,
       }),
     ).toBe("unavailable");
-    expect(formatEvaluationMetricValue(null)).toBe("null (missing)");
+    expect(formatEvaluationMetricValue(null)).toBe("Unavailable");
     expect(formatEvaluationMetricValue(0)).toBe("0");
   });
 

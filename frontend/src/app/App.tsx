@@ -192,6 +192,7 @@ function AuthenticatedShellView(props: {
   const canDeploy = capabilities.hasCapability("management", "deployment-submit");
   const deployment = useDeploymentMutation({
     runtime, session, canDeploy, canRead: canDeploy || capabilities.hasCapability("management", "deployment-read"),
+    canReadModel: modelApproval.canReadModel,
   });
   const canDiscoverPrediction = capabilities.hasCapability("prediction", "prediction-discovery") &&
     !!session.principal?.permissions.some(permission => permission === "ml:predict" || permission === "ml.predict");

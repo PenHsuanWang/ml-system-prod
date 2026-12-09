@@ -1,5 +1,7 @@
 # Model Service Portal (FE-PR06)
 
+The [Model Delivery walkthrough](model-delivery-experience.md#discover-and-consume-a-service) covers the Service Catalog, compact request editor, explicit Run Prediction action and review after a contract refresh.
+
 This document describes the implemented **FE-PR06 Model Service Portal** within the Release 1 single-SPA frontend. For Application Shell navigation and capability guard contracts, see [architecture.md](architecture.md). For transport, same-origin proxy boundaries, OpenAPI generation, and volatile session guarantees, see [integration-contract.md](integration-contract.md). For backend technical contract semantics, see [prediction-contract.md](../prediction-contract.md).
 
 > **Qualification Status Note:** FE-PR06 is implemented on feature branch `feature/frontend-model-service-portal` integrated with hardened `master` (`652327b74339b840d0466e6cf3c108f174800e24`, including merged PR #46 / FE-PR04 hardened shell `2ab36f96d514e4f0f6046a1c675385f882bd192e`) as **`FE_PR06_UNQUALIFIED_IMPLEMENTATION`** while M1 real Compose browser acceptance, verified target OpenAPI bundle qualification, and Agent C EBM runtime fixtures remain pending.

@@ -51,7 +51,7 @@ export function DeploymentsPage(props: DatasetWorkspaceProps & { canDeploy: bool
   }
   const page = read.view.data;
   return <>
-    <PageHeader title="Deployments" subtitle="Fixed model generations and persisted SQL state."
+    <PageHeader title="Deployment generations" subtitle="Inspect recorded generations and their route assignments."
       actions={<><AppLink to="/studio/deployments/endpoints">Logical endpoints</AppLink>
         {props.canDeploy && <AppLink to="/studio/deployments/new">New rollout</AppLink>}</>} />
     <form className="ml-card ml-dataset-actions" onSubmit={filter}>
@@ -71,18 +71,21 @@ export function DeploymentsPage(props: DatasetWorkspaceProps & { canDeploy: bool
 function GenerationTable({ rows, offset, next, onPage }: {
   rows: readonly DeploymentRecord[]; offset: number; next: number | null; onPage: (offset: number) => void;
 }) {
-  return <ResourceTable caption="Recorded deployment generations" rows={rows} getRowKey={row => row.deployment_id}
+  return <ResourceTable caption="Recorded deployment generations" testId="deployment-generation-list" rows={rows} getRowKey={row => row.deployment_id}
     columns={[
       { key: "endpoint", header: "Endpoint", render: row => <AppLink to={`/studio/deployments/endpoints/${row.endpoint_id}`}>{row.endpoint_id}</AppLink> },
       { key: "id", header: "Generation", render: row => <AppLink to={`/studio/deployments/${row.deployment_id}`}>{row.generation} · {row.deployment_id}</AppLink> },
       { key: "model", header: "Fixed model", render: row => `${row.registered_name}@${row.model_version}` },
       { key: "state", header: "SQL state", render: row => row.state },
-      { key: "routed", header: "Routed at read time", render: row => row.routed ? "Yes" : "No" },
-      { key: "env", header: "Approval environment", render: row => row.environment },
-      { key: "released", header: "Recorded resource release", render: row => row.resources_released ? "Released" : "Not recorded" },
-      { key: "revision", header: "Observed route revision", render: row => row.route_revision },
-      { key: "expected", header: "Expected revision at admission", render: row => row.expected_route_revision },
-      { key: "spec", header: "Spec digest", render: row => <code className="ml-dataset-evidence">{row.spec_digest}</code> },
+      { key: "assignment", header: "Assignment", render: row => row.routed ? `Routed · revision ${row.route_revision}` : "Unassigned to this generation" },
+      { key: "evidence", header: "Recorded evidence", render: row => <details><summary>{row.environment} · generation evidence</summary>
+        <dl>
+          <dt>Resource release</dt><dd>{row.resources_released ? "Recorded" : "Unavailable"}</dd>
+          <dt>Expected revision at admission</dt><dd>{row.expected_route_revision}</dd>
+          <dt>Observed route revision</dt><dd>{row.route_revision}</dd>
+          <dt>Spec digest</dt><dd><code className="ml-dataset-evidence">{row.spec_digest}</code></dd>
+        </dl>
+      </details> },
     ]}
     footer={<DatasetPageControls offset={offset} next={next} onPage={onPage} />} />;
 }
@@ -100,7 +103,7 @@ export function DeploymentEndpointsPage(props: DatasetWorkspaceProps) {
   return <>
     <PageHeader title="Logical endpoints" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
     <DatasetReadState {...read} />
-    {page && <ResourceTable caption="Current SQL assignments" rows={page.items} getRowKey={row => row.endpoint_id}
+    {page && <ResourceTable caption="Current SQL assignments" testId="deployment-endpoint-list" rows={page.items} getRowKey={row => row.endpoint_id}
       columns={[
         { key: "id", header: "Endpoint", render: row => <AppLink to={`/studio/deployments/endpoints/${row.endpoint_id}`}>{row.endpoint_id}</AppLink> },
         { key: "state", header: "Assignment state", render: row => row.route_state },
@@ -206,14 +209,26 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
     if (runtime.sessionManager.getSnapshot().epoch === session.epoch) observed.resume();
   }
 
+  async function refreshStatus() {
+    if (!mutation.canRead || observed.isFetching) return;
+    if (!pinned.current) pinned.current = exact.view.data;
+    if (!pinned.current) return;
+    setStarted(true);
+    setFresh(false);
+    setRollback(false);
+    await observed.refresh();
+  }
+
   return <>
     <PageHeader title="Deployment generation" actions={<AppLink to="/studio/deployments">All deployments</AppLink>} />
     {!mutation.canRead ? <ForbiddenState title="Access restricted" message="Current deployment read authority is required." /> : !started && <DatasetReadState {...exact} />}
-    <section className="ml-card">
+    <section className="ml-card" data-testid="deployment-observation">
       <h2>Bounded SQL observation</h2>
       <p>Stopping observation leaves the rollout running.</p>
       {observed.observing ? <Button variant="secondary" onClick={observed.stop}>Stop observing</Button> :
         <Button disabled={!mutation.canRead || (!pinned.current && !exact.view.data)} onClick={() => void start()}>{started ? "Resume observation" : "Start observing"}</Button>}
+      {started && !observed.observing && <Button variant="secondary" disabled={!mutation.canRead || observed.isFetching}
+        onClick={() => void refreshStatus()}>Refresh status once</Button>}
       {observed.isFetching && <p role="status">Reading deployment status…</p>}
       {observed.stopReason === "observation_budget_elapsed" && <p>Observation budget elapsed. Resume to check current SQL state.</p>}
       {failure && <ErrorState title={routeFailure ? "Route observation unavailable" : "Deployment status unavailable"}
@@ -222,7 +237,7 @@ export function DeploymentGenerationPage(props: DeploymentPageProps & { deployme
       {display && <DiagnosticReference service="management" operation="deployment.status" requestId={observed.requestId} observedAtIso={observed.lastObservedIso} />}
     </section>
     {display && <>
-      <ResourceDetailLayout title="Fixed generation" metadata={[
+      <ResourceDetailLayout title="Fixed generation" testId="deployment-generation-summary" metadata={[
         { label: "Deployment", value: display.deployment_id },
         { label: "Generation", value: display.generation, testId: "deployment-generation" },
         { label: "Endpoint", value: <AppLink to={`/studio/deployments/endpoints/${display.endpoint_id}`}>{display.endpoint_id}</AppLink> },
@@ -331,9 +346,16 @@ function DeploymentProof(props: DeploymentPageProps & { detail: DeploymentDetail
         : "Gateway and Management observations disagree. Refresh both before requalification."} Gateway reports deployment {gateway.view.data.deployment_id},
         generation {gateway.view.data.generation}, revision {gateway.view.data.route_revision}.</p>}
     </>}
-    {crossService && <RoleHandoffCard title="Prediction Portal handoff" targetRoleLabel="Prediction Portal"
+    {crossService && <div onClickCapture={event => {
+      if (!routeRead.current() || !history.current() || !gateway.current()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }}><RoleHandoffCard title="Prediction Portal handoff" targetRoleLabel="Service Consumer"
+      key={JSON.stringify([session.epoch, session.principal?.tenant_id, session.principal?.user_id, endpoint,
+        detail.deployment_id, detail.generation, detail.model_binding_id, route.manifest_digest, route.route_revision])}
       nextStepDescription="The Portal re-reads the endpoint and shows the provenance of any explicit prediction. Discovery alone leaves runtime readiness unknown."
       resources={[{ kind: "prediction_endpoint", endpoint_id: endpoint, generation: detail.generation }]}
-      destinationUrl={portal} destinationLabel="Inspect current endpoint in Prediction Portal" testId="deployment-portal-handoff" />}
+      destinationUrl={portal} destinationLabel="Inspect current endpoint in Prediction Portal" testId="deployment-portal-handoff" /></div>}
   </section>;
 }

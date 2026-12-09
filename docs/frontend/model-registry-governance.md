@@ -1,5 +1,7 @@
 # Model Registry & Governance (FE-PR10)
 
+Use the [Model Delivery walkthrough](model-delivery-experience.md#review-a-registered-model) for the compact registry, evidence sections and approval task.
+
 FE-PR10 provides governed discovery, immutable model binding inspection, published inference contract and reviewed usage inspection, authorization-sensitive lineage tracing, persisted evaluation evidence review, explicit environment-specific human approval, safe non-idempotent approval recovery, and immutable Deployment Workspace handoff. The Management API remains authoritative for model registration, artifact integrity, evaluation policy decisions, approval authorization, and approval persistence.
 
 > **Qualification Status:** `FE_PR10_UNQUALIFIED_IMPLEMENTATION` — source implementation, domain/API unit tests, mounted React 19 `<StrictMode>` regression tests, and Playwright profile discovery are verified locally; formal real-runtime Compose/Nginx browser qualification (`PLAYWRIGHT_E2E_PROFILE=model-governance-mvp`) and integrated B2–B5 acceptance remain separate Agent C runtime qualification activities.

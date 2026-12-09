@@ -58,7 +58,7 @@ export function ModelContractPanel(props: ModelContractPanelProps) {
         }}
       >
         <h2 className="ml-card-title" style={{ margin: 0 }}>
-          Published Inference Contract &amp; Reviewed Usage
+          Technical contract and reviewed usage
         </h2>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {data && (
@@ -85,9 +85,8 @@ export function ModelContractPanel(props: ModelContractPanelProps) {
       </div>
 
       <p style={{ margin: "0 0 12px 0", fontSize: 12 }} className="ml-muted">
-        Model Registry displays immutable contract templates only — it is not a serving runtime
-        and does not execute predictions. Active endpoint invocation belongs to the Model Service
-        Portal.
+        An authorized operator publishes the technical contract and reviewed usage with the CLI.
+        Refresh this panel after publication. Examples here are read-only.
       </p>
 
       <DatasetReadState {...contractRead} />

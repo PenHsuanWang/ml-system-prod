@@ -206,6 +206,7 @@ export function ModelRegistryPage(props: DatasetWorkspaceProps) {
       return;
     }
     setHandoffParseError(null);
+    if (JSON.stringify(parsed) === JSON.stringify(requestedHandoff)) handoffRead.refresh();
     setRequestedHandoff(parsed);
   };
 
@@ -218,7 +219,7 @@ export function ModelRegistryPage(props: DatasetWorkspaceProps) {
       <PageHeader
         workspaceLabel="Management Studio · Model Governance"
         title="Model Registry & Governance"
-        subtitle="Discover immutable registered model bindings via bounded paginated queries. Select an exact fixed model binding to inspect contracts, lineage, persisted evaluations, and environment-specific approvals."
+        subtitle="Find an exact model version to review its evidence and approvals."
         actions={
           <Button
             variant="secondary"
@@ -331,9 +332,103 @@ export function ModelRegistryPage(props: DatasetWorkspaceProps) {
         </section>
       )}
 
+      {/* Registered Bindings Table */}
+      <section className="ml-card" data-testid="model-bindings-list-card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 8,
+            marginBottom: 8,
+          }}
+        >
+          <h2 className="ml-card-title" style={{ margin: 0 }}>
+            Registered bindings
+          </h2>
+          {loadedFamilies.length > 0 && (
+            <div
+              style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}
+              data-testid="loaded-page-families"
+            >
+              <span style={{ fontSize: 12 }} className="ml-muted">
+                Families on this loaded page:
+              </span>
+              {loadedFamilies.map((name) => (
+                <Button
+                  key={name}
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setFamilyQueryName(name)}
+                  data-testid={`inspect-family-${name}`}
+                >
+                  Inspect Family: {name}
+                </Button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <DatasetReadState {...bindingsRead} />
+
+        {page && (
+          <ResourceTable<ModelBindingSummary>
+            caption="Immutable registered model bindings (bounded page)"
+            rows={page.items}
+            getRowKey={(row) => row.binding_id}
+            emptyTitle="No registered model bindings on this page"
+            testId="model-bindings-table"
+            columns={[
+              {
+                key: "registered_name",
+                header: "Registered Name",
+                render: (row) => <code>{row.registered_name}</code>,
+              },
+              {
+                key: "model_version",
+                header: "Model Version",
+                render: (row) => <code>{row.model_version}</code>,
+              },
+              {
+                key: "binding_id",
+                header: "Binding ID",
+                render: (row) => <code>{row.binding_id}</code>,
+              },
+              {
+                key: "digests",
+                header: "Immutable evidence",
+                render: (row) => <details>
+                  <summary>Digests</summary>
+                  <dl>
+                    <dt>Manifest</dt><dd><code style={{ overflowWrap: "anywhere" }}>{row.manifest_digest}</code></dd>
+                    <dt>Binding</dt><dd><code style={{ overflowWrap: "anywhere" }}>{row.binding_digest}</code></dd>
+                  </dl>
+                </details>,
+              },
+              {
+                key: "action",
+                header: "Inspect",
+                render: (row) => (
+                  <AppLink
+                    to={`/studio/models/${row.binding_id}`}
+                    className="ml-btn ml-btn-secondary"
+                    data-testid={`open-binding-${row.binding_id}`}
+                  >
+                    Inspect Binding
+                  </AppLink>
+                ),
+              },
+            ]}
+            footer={
+              <DatasetPageControls offset={offset} next={nextOffset} onPage={setOffset} />
+            }
+          />
+        )}
+      </section>
       {/* B4 Model Binding Handoff Intake */}
       <section className="ml-card" style={{ marginBottom: 16 }} data-testid="b4-handoff-intake">
-        <h2 className="ml-card-title">Open Verified Model Binding from B4 Handoff Reference</h2>
+        <h2 className="ml-card-title">Verify a Training handoff</h2>
         <p style={{ margin: "0 0 8px 0", fontSize: 12 }} className="ml-muted">
           Paste a copyable <code>kind=model_binding</code> reference from Training Studio (B4).
           Pasted text is treated as unverified until fresh authorized readback confirms every
@@ -353,7 +448,11 @@ export function ModelRegistryPage(props: DatasetWorkspaceProps) {
             style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
             placeholder="kind=model_binding binding_id=... registered_name=... model_version=... manifest_digest=..."
             value={handoffText}
-            onChange={(e) => setHandoffText(e.target.value)}
+            onChange={(e) => {
+              setHandoffText(e.target.value);
+              setRequestedHandoff(null);
+              setHandoffParseError(null);
+            }}
             data-testid="model-handoff-textarea"
           />
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
@@ -431,99 +530,6 @@ export function ModelRegistryPage(props: DatasetWorkspaceProps) {
         )}
       </section>
 
-      {/* Registered Bindings Table */}
-      <section className="ml-card" data-testid="model-bindings-list-card">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 8,
-            marginBottom: 8,
-          }}
-        >
-          <h2 className="ml-card-title" style={{ margin: 0 }}>
-            Registered Model Bindings (Loaded Page)
-          </h2>
-          {loadedFamilies.length > 0 && (
-            <div
-              style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}
-              data-testid="loaded-page-families"
-            >
-              <span style={{ fontSize: 12 }} className="ml-muted">
-                Families on this loaded page:
-              </span>
-              {loadedFamilies.map((name) => (
-                <Button
-                  key={name}
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setFamilyQueryName(name)}
-                  data-testid={`inspect-family-${name}`}
-                >
-                  Inspect Family: {name}
-                </Button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <DatasetReadState {...bindingsRead} />
-
-        {page && (
-          <ResourceTable<ModelBindingSummary>
-            caption="Immutable registered model bindings (bounded page)"
-            rows={page.items}
-            getRowKey={(row) => row.binding_id}
-            emptyTitle="No registered model bindings on this page"
-            testId="model-bindings-table"
-            columns={[
-              {
-                key: "registered_name",
-                header: "Registered Name",
-                render: (row) => <code>{row.registered_name}</code>,
-              },
-              {
-                key: "model_version",
-                header: "Model Version",
-                render: (row) => <code>{row.model_version}</code>,
-              },
-              {
-                key: "binding_id",
-                header: "Binding ID",
-                render: (row) => <code>{row.binding_id}</code>,
-              },
-              {
-                key: "manifest_digest",
-                header: "Manifest Digest",
-                render: (row) => <code style={{ wordBreak: "break-all" }}>{row.manifest_digest}</code>,
-              },
-              {
-                key: "binding_digest",
-                header: "Binding Digest",
-                render: (row) => <code style={{ wordBreak: "break-all" }}>{row.binding_digest}</code>,
-              },
-              {
-                key: "action",
-                header: "Inspect",
-                render: (row) => (
-                  <AppLink
-                    to={`/studio/models/${row.binding_id}`}
-                    className="ml-btn ml-btn-secondary"
-                    data-testid={`open-binding-${row.binding_id}`}
-                  >
-                    Inspect Binding
-                  </AppLink>
-                ),
-              },
-            ]}
-            footer={
-              <DatasetPageControls offset={offset} next={nextOffset} onPage={setOffset} />
-            }
-          />
-        )}
-      </section>
     </div>
   );
 }
