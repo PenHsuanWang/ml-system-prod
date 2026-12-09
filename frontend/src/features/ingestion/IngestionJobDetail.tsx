@@ -1,22 +1,16 @@
 /**
- * FE07-T05, FE07-T06 & FE07-T07 Publication Gate: Ingestion Job Detail (`/studio/ingestion/jobs/:jobId`),
- * consolidated onto shared bounded observation (`useBoundedJobObservation` + `INGESTION_JOB_OBSERVATION_POLICY`)
- * and shared cancellation lock (`InFlightMutationGuard`) in AH-PR03.
+ * UX-PR05 + FE07-T05/T06/T07: Ingestion Job Detail (`/studio/ingestion/jobs/:jobId`),
+ * built on shared bounded observation (`useBoundedJobObservation` + `INGESTION_JOB_OBSERVATION_POLICY`)
+ * and shared cancellation lock (`InFlightMutationGuard`).
  *
- * Implements:
- * - Authoritative readback (`GET /mgmt/api/v1/ingestion/jobs/{jobId}`) via trusted status_url.
- * - Initial status retrieval with `autoObserve = false`, plus explicit Start/Stop/Resume bounded
- *   non-overlapping job observation and awaitable one-shot `refresh()` owned by
- *   `BoundedJobObservationController`. Stopping UI observation NEVER calls `/cancel`.
- * - Authorized cancellation (`POST /mgmt/api/v1/ingestion/jobs/{jobId}/cancel`) gated by
- *   `canRequestIngestionCancel(session)` + `<ConfirmDialog>`, with `InFlightMutationGuard` locking,
- *   mandatory authoritative status readback (`observation.refresh()`) after HTTP 202, and mandatory
- *   status reread before retry after readback failure, 409, or ambiguous failure.
- * - Publication Gate: preallocated `snapshot_id` is explicitly marked unpublished before `PUBLISHED`;
- *   only after authoritative `PUBLISHED` (without status authorization/visibility suppression) does
- *   the page fetch `GET /mgmt/api/v1/ingestion/jobs/{jobId}/result` (handling `409 STALE_REVISION`
- *   truthfully without fabricating a snapshot) and expose the published snapshot link + handoff.
- * - Scoped cache cleanup on confirmed 401/403/404 without disturbing unrelated session queries.
+ * Structured presentation:
+ * 1. Job identity & authoritative state
+ * 2. Source & immutable version
+ * 3. Live observation controls (visually separate from cancellation; pause NEVER calls `/cancel`)
+ * 4. Execution summary
+ * 5. Authorized cancellation controls (explicit confirmation + mandatory post-202 readback + reread gate)
+ * 6. Publication Gate result & immutable raw snapshot handoff (strictly gated on `observation.resultAvailable`)
+ * 7. Expandable technical details
  */
 
 import { useQuery } from "@tanstack/react-query";
@@ -52,7 +46,6 @@ import {
   LoadingState,
   NotFoundState,
   PageHeader,
-  ResourceDetailLayout,
   StatusIndicator,
   UnavailableState,
 } from "../../shared/ui";
@@ -69,6 +62,7 @@ import {
   ingestionStateTone,
   isTerminalIngestionJobState,
 } from "./ingestionDomain";
+import "./ingestionExperience.css";
 
 export interface IngestionJobDetailProps {
   readonly runtime: FrontendRuntime;
@@ -101,11 +95,13 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     readonly failure?: ApiFailure;
   } | null>(null);
   const [cancelNeedsReread, setCancelNeedsReread] = useState<boolean>(false);
-  const [copiedHandoff, setCopiedHandoff] = useState<boolean>(false);
+  const [copyFeedback, setCopyFeedback] = useState<"idle" | "copied" | "failed">("idle");
 
   const mountedRef = useRef<boolean>(true);
   const cancelGuardRef = useRef<InFlightMutationGuard>(new InFlightMutationGuard());
   const cancelAbortRef = useRef<AbortController | null>(null);
+  const copySeqRef = useRef<number>(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const epochRef = useRef<number>(session.epoch);
   const jobIdRef = useRef<string>(jobId);
   epochRef.current = session.epoch;
@@ -121,7 +117,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     [session, jobId],
   );
 
-  // Track mount status across React <StrictMode> replay.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -129,6 +124,10 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
       cancelGuardRef.current.resetOnSessionEnd();
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -141,7 +140,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     setCancelBusy(false);
     setCancelNotice(null);
     setCancelNeedsReread(false);
-    setCopiedHandoff(false);
+    setCopyFeedback("idle");
     return () => {
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
@@ -188,8 +187,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   const observing = observation.observing;
   const stopReason = observation.stopReason;
 
-  // Scoped eviction of cached publication result on status-level authorization/visibility loss so
-  // revoked or invisible job access also removes publication result and handoff availability.
+  // Scoped eviction of cached publication result on status-level authorization/visibility loss.
   useEffect(() => {
     if (
       observation.suppressProtectedState ||
@@ -210,9 +208,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     resultQueryKey,
   ]);
 
-  // Query 2: Publication Gate — ONLY fetch `/result` when authoritative state is PUBLISHED and
-  // status observation is authorized and not suppressed. Validates returned snapshot_id, job_id,
-  // source_id, source_version, and SHA-256 digests against the authoritative observed job (B2-F04).
+  // Query 2: Publication Gate — ONLY fetch `/result` when authoritative state is PUBLISHED.
   const isPublished =
     observation.resultAvailable &&
     currentJob !== null &&
@@ -257,8 +253,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     ? normalizeApiFailure(resultQuery.error, { service: "management", operationKind: "read" })
     : null;
 
-  // Scoped eviction of cached publication result on confirmed 401/403/404 so revoked result data
-  // cannot resurface without a fresh authoritative GET /result (B2-F04).
+  // Scoped eviction of cached publication result on confirmed 401/403/404.
   useEffect(() => {
     if (
       resultFailure?.status === 401 ||
@@ -321,7 +316,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     !isTerminalIngestionJobState(currentJob.state);
 
   const handleConfirmCancel = async () => {
-    // Re-verify current permission, non-terminal state, and exclusive lock at confirmation time (B2-F03).
     if (
       cancelGuardRef.current.isLocked ||
       !canRequestIngestionCancel(session) ||
@@ -359,10 +353,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       }
       setCancelDialogOpen(false);
 
-      // Immediately reread authoritative job status after HTTP 202 acceptance via shared refresh(),
-      // superseding any older pre-admission status read.
       const reread = await observation.refresh();
-      // Recheck ownership AFTER awaiting status readback (job switch or logout may have occurred).
       if (!isCancelOwned()) {
         return;
       }
@@ -371,8 +362,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         return;
       }
 
-      // Explicitly inspect refresh outcome; NEVER use stale cached data or mutation response to
-      // claim an authoritative readback succeeded (B2-F03).
       if (reread.status !== "ok") {
         const readbackFailure =
           reread.status === "error"
@@ -411,7 +400,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       });
       setCancelDialogOpen(false);
       if (normalized.status === 409 || normalized.outcome === "unknown") {
-        // Require authoritative status reread before allowing another explicit cancel request.
         setCancelNeedsReread(true);
         setCancelNotice({
           kind: normalized.status === 409 ? "conflict" : "error",
@@ -431,7 +419,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         });
       }
     } finally {
-      // Strictly fenced lock release: an older aborted/stale cancellation can NEVER unlock a newer one.
       if (cancelGuardRef.current.release(cancelToken)) {
         if (cancelAbortRef.current === controller) {
           cancelAbortRef.current = null;
@@ -445,12 +432,35 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
 
   const handleCopyHandoff = async () => {
     if (!handoff) return;
+    const seq = (copySeqRef.current += 1);
     const json = serializeSnapshotReferenceJson(handoff);
+    const scheduleClear = () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current && copySeqRef.current === seq) {
+          setCopyFeedback("idle");
+        }
+      }, 3000);
+    };
     try {
-      await globalThis.navigator?.clipboard?.writeText(json);
-      setCopiedHandoff(true);
+      const clipboard = globalThis.navigator?.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        if (mountedRef.current && copySeqRef.current === seq) {
+          setCopyFeedback("failed");
+          scheduleClear();
+        }
+        return;
+      }
+      await clipboard.writeText(json);
+      if (mountedRef.current && copySeqRef.current === seq) {
+        setCopyFeedback("copied");
+        scheduleClear();
+      }
     } catch {
-      setCopiedHandoff(false);
+      if (mountedRef.current && copySeqRef.current === seq) {
+        setCopyFeedback("failed");
+        scheduleClear();
+      }
     }
   };
 
@@ -459,7 +469,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       <PageHeader
         workspaceLabel="Management Studio · Data Engineering"
         title={`Ingestion Job: ${jobId}`}
-        subtitle="Authoritative ingestion job observation, lifecycle state, cancellation controls, and published raw snapshot gate."
+        subtitle="Observe authoritative ingestion lifecycle state, manage bounded live updates, and access published raw snapshots."
         actions={
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <AppLink to="/studio/ingestion/jobs" className="ml-btn">
@@ -469,7 +479,7 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
               onClick={() => void handleManualRefresh()}
               data-testid="job-detail-refresh"
             >
-              Refresh Status
+              Refresh status
             </Button>
           </div>
         }
@@ -513,16 +523,10 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
         )
       ) : currentJob ? (
         <>
-          <ResourceDetailLayout
-            title={`Job ${currentJob.job_id}`}
-            summaryBanner={
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
-              >
+          {/* 1, 2, 3, 4: Identity, Authoritative State, Observation Controls & Execution Summary */}
+          <section className="ml-card" data-testid="job-detail-layout">
+            <div className="ml-ing-obs-bar">
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                   <StatusIndicator
                     label={currentJob.state}
@@ -538,14 +542,14 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                   />
                   {currentJob.cancel_requested && (
                     <StatusIndicator
-                      label="cancel_requested = true"
+                      label="Cancellation requested"
                       tone="warn"
                       testId="job-detail-cancel-requested-badge"
                     />
                   )}
                   {observing && (
                     <StatusIndicator
-                      label={`Observing (${intervalMs}ms bounded)`}
+                      label={`Live updates (${intervalMs}ms bounded)`}
                       tone="info"
                       testId="job-detail-observing-badge"
                     />
@@ -555,10 +559,14 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                   {ingestionStateSummary(currentJob.state)}
                 </div>
                 {stopReason && (
-                  <div className="ml-muted" style={{ fontSize: 12 }} data-testid="job-observation-stop-reason">
-                    Observation stopped: <code>{stopReason}</code>
+                  <div
+                    className="ml-muted"
+                    style={{ fontSize: 12 }}
+                    data-testid="job-observation-stop-reason"
+                  >
+                    Live updates stopped: <code>{stopReason}</code>
                     {stopReason === "user_stopped"
-                      ? " (UI observation stopped locally; backend ingestion job was NOT cancelled)."
+                      ? " (paused locally; backend ingestion job was NOT cancelled)."
                       : stopReason === "observation_budget_elapsed"
                         ? " (local observation budget elapsed; backend ingestion job was NOT cancelled)."
                         : stopReason === "unknown_state"
@@ -567,97 +575,18 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                   </div>
                 )}
               </div>
-            }
-            metadata={[
-              { label: "Job ID", value: <code>{currentJob.job_id}</code> },
-              { label: "State", value: <code>{currentJob.state}</code> },
-              { label: "Revision", value: <code>{currentJob.revision}</code> },
-              {
-                label: "Approved Source",
-                value: (
-                  <code>
-                    {currentJob.source_id}@{currentJob.source_version}
-                  </code>
-                ),
-              },
-              {
-                label: "Attempt ID",
-                value: currentJob.attempt_id ? (
-                  <code>{currentJob.attempt_id}</code>
-                ) : (
-                  <span className="ml-muted">unclaimed</span>
-                ),
-              },
-              { label: "Attempt Count", value: <code>{currentJob.attempt_count}</code> },
-              {
-                label: "Snapshot ID",
-                value: (
-                  <span data-testid="job-detail-snapshot-id">
-                    <code>{currentJob.snapshot_id}</code>{" "}
-                    {currentJob.state !== "PUBLISHED" ? (
-                      <span className="ml-muted">(preallocated — NOT published)</span>
-                    ) : (
-                      <span className="ml-muted">(published — verify via /result below)</span>
-                    )}
-                  </span>
-                ),
-              },
-              {
-                label: "Created At",
-                value: (
-                  <span>
-                    <code>{formatUtcTimestamp(currentJob.created_at)}</code>{" "}
-                    <span className="ml-muted">
-                      (Local: {formatLocalTimestamp(currentJob.created_at)})
-                    </span>
-                  </span>
-                ),
-              },
-              {
-                label: "Deadline",
-                value: (
-                  <span>
-                    <code>{formatUtcTimestamp(currentJob.deadline)}</code>{" "}
-                    <span className="ml-muted">
-                      (Local: {formatLocalTimestamp(currentJob.deadline)})
-                    </span>
-                  </span>
-                ),
-              },
-              {
-                label: "Cancel Requested",
-                value: <code>{String(currentJob.cancel_requested)}</code>,
-              },
-              {
-                label: "Error Code",
-                value: currentJob.error_code ? (
-                  <code data-testid="job-detail-error-code">{currentJob.error_code}</code>
-                ) : (
-                  <span className="ml-muted">none</span>
-                ),
-              },
-              { label: "Trusted Status URL", value: <code>{currentJob.status_url}</code> },
-              { label: "Trusted Result URL", value: <code>{currentJob.result_url}</code> },
-              {
-                label: "Last Observed At",
-                value: observation.lastObservedIso ? (
-                  <code>{observation.lastObservedIso}</code>
-                ) : (
-                  <span className="ml-muted">unknown</span>
-                ),
-              },
-            ]}
-            actions={
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {!isTerminalIngestionJobState(currentJob.state) && (
-                  <>
+
+              {/* Observation controls strictly separated from cancellation */}
+              {!isTerminalIngestionJobState(currentJob.state) && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                     {observing ? (
                       <Button
                         size="sm"
                         onClick={handleStopObserving}
                         data-testid="ingestion-stop-observing"
                       >
-                        Stop Observing (Does Not Cancel Job)
+                        Pause live updates
                       </Button>
                     ) : (
                       <Button
@@ -666,11 +595,136 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                         onClick={handleStartObserving}
                         data-testid="ingestion-start-observing"
                       >
-                        Start Observing
+                        {stopReason ? "Resume live updates" : "Start live updates"}
                       </Button>
                     )}
-                  </>
-                )}
+                  </div>
+                  <span className="ml-muted" style={{ fontSize: 11 }}>
+                    Pausing live updates never cancels the backend job.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="ml-ing-detail-grid">
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Job ID</span>
+                <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                  <code>{currentJob.job_id}</code>
+                </span>
+              </div>
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Approved Source &amp; Version</span>
+                <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                  <code>
+                    {currentJob.source_id}@{currentJob.source_version}
+                  </code>
+                </span>
+              </div>
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Revision · Attempts</span>
+                <span className="ml-ing-meta-value">
+                  Rev <code>{currentJob.revision}</code> · Attempts{" "}
+                  <code>{currentJob.attempt_count}</code>
+                  {currentJob.attempt_id ? (
+                    <>
+                      {" "}
+                      (<code>{currentJob.attempt_id}</code>)
+                    </>
+                  ) : (
+                    <span className="ml-muted"> (unclaimed)</span>
+                  )}
+                </span>
+              </div>
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Snapshot ID</span>
+                <span className="ml-ing-meta-value ml-ing-mono-wrap" data-testid="job-detail-snapshot-id">
+                  <code>{currentJob.snapshot_id}</code>{" "}
+                  {currentJob.state !== "PUBLISHED" ? (
+                    <span className="ml-muted">(preallocated — NOT published)</span>
+                  ) : (
+                    <span className="ml-muted">(published — verify via /result below)</span>
+                  )}
+                </span>
+              </div>
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Created At (UTC)</span>
+                <span className="ml-ing-meta-value">
+                  <code>{formatUtcTimestamp(currentJob.created_at)}</code>
+                  <div className="ml-muted" style={{ fontSize: 11 }}>
+                    Local: {formatLocalTimestamp(currentJob.created_at)}
+                  </div>
+                </span>
+              </div>
+              <div className="ml-ing-meta-item">
+                <span className="ml-ing-meta-label">Deadline (UTC)</span>
+                <span className="ml-ing-meta-value">
+                  <code>{formatUtcTimestamp(currentJob.deadline)}</code>
+                  <div className="ml-muted" style={{ fontSize: 11 }}>
+                    Local: {formatLocalTimestamp(currentJob.deadline)}
+                  </div>
+                </span>
+              </div>
+              {currentJob.error_code && (
+                <div className="ml-ing-meta-item">
+                  <span className="ml-ing-meta-label">Error Code</span>
+                  <span className="ml-ing-meta-value">
+                    <code data-testid="job-detail-error-code">{currentJob.error_code}</code>
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <details className="ml-ing-tech-details" data-testid="job-technical-details">
+              <summary>Technical Details (Authoritative URLs &amp; Diagnostics)</summary>
+              <dl className="ml-dl" style={{ marginTop: 8 }}>
+                <dt>Cancel Requested</dt>
+                <dd>
+                  <code>{String(currentJob.cancel_requested)}</code>
+                </dd>
+                <dt>Trusted Status URL</dt>
+                <dd>
+                  <code className="ml-ing-mono-wrap">{currentJob.status_url}</code>
+                </dd>
+                <dt>Trusted Result URL</dt>
+                <dd>
+                  <code className="ml-ing-mono-wrap">{currentJob.result_url}</code>
+                </dd>
+                <dt>Last Observed At</dt>
+                <dd>
+                  {observation.lastObservedIso ? (
+                    <code>{observation.lastObservedIso}</code>
+                  ) : (
+                    <span className="ml-muted">unknown</span>
+                  )}
+                </dd>
+              </dl>
+              <DiagnosticReference
+                requestId={observation.requestId}
+                status={200}
+                service="management"
+              />
+            </details>
+          </section>
+
+          {/* 5: Visually separated Authorized Cancellation section (UX05-T10) */}
+          {(canCancel || cancelNotice !== null) && (
+            <section
+              className="ml-ing-cancel-card"
+              aria-label="Job cancellation controls"
+              data-testid="job-cancellation-section"
+            >
+              <div className="ml-ing-cancel-row">
+                <div>
+                  <h2 className="ml-card-title" style={{ margin: "0 0 4px 0" }}>
+                    Cancellation Control
+                  </h2>
+                  <p className="ml-muted" style={{ margin: 0, fontSize: 13 }}>
+                    Requesting cancellation sends an explicit backend mutation (HTTP 202) and
+                    requires authoritative status readback; remote execution is not confirmed
+                    stopped until state reaches <code>CANCELLED</code>.
+                  </p>
+                </div>
                 {canCancel && (
                   <Button
                     size="sm"
@@ -680,69 +734,62 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
                     data-testid="ingestion-cancel-button"
                   >
                     {cancelNeedsReread
-                      ? "Refresh Status Before Cancelling"
-                      : "Request Job Cancellation"}
+                      ? "Refresh status before cancelling"
+                      : "Request job cancellation"}
                   </Button>
                 )}
               </div>
-            }
-            testId="job-detail-layout"
-          >
-            <DiagnosticReference
-              requestId={observation.requestId}
-              status={200}
-              service="management"
-            />
 
-            {cancelNotice && (
-              <div
-                className={
-                  cancelNotice.kind === "accepted"
-                    ? "ml-notice ml-notice-info"
-                    : "ml-notice ml-notice-warn"
-                }
-                style={{ marginTop: 12 }}
-                role="status"
-                data-testid={
-                  cancelNotice.kind === "conflict"
-                    ? "job-cancel-conflict"
-                    : cancelNotice.kind === "readback_failed"
-                      ? "job-cancel-readback-failed"
-                      : cancelNotice.kind === "accepted"
-                        ? "job-cancel-accepted"
-                        : "job-cancel-error"
-                }
-              >
-                <div>{cancelNotice.message}</div>
-                {cancelNeedsReread && (
-                  <div style={{ marginTop: 8 }}>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => void handleManualRefresh()}
-                      data-testid="job-cancel-reread-button"
-                    >
-                      Reread Authoritative Job Status
-                    </Button>
-                  </div>
-                )}
-                <DiagnosticReference
-                  requestId={cancelNotice.requestId}
-                  code={cancelNotice.failure?.code}
-                  status={cancelNotice.failure?.status}
-                  service="management"
-                />
-              </div>
-            )}
-          </ResourceDetailLayout>
+              {cancelNotice && (
+                <div
+                  className={
+                    cancelNotice.kind === "accepted"
+                      ? "ml-notice ml-notice-info"
+                      : "ml-notice ml-notice-warn"
+                  }
+                  style={{ marginTop: 12 }}
+                  role="status"
+                  data-testid={
+                    cancelNotice.kind === "conflict"
+                      ? "job-cancel-conflict"
+                      : cancelNotice.kind === "readback_failed"
+                        ? "job-cancel-readback-failed"
+                        : cancelNotice.kind === "accepted"
+                          ? "job-cancel-accepted"
+                          : "job-cancel-error"
+                  }
+                >
+                  <div>{cancelNotice.message}</div>
+                  {cancelNeedsReread && (
+                    <div style={{ marginTop: 8 }}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => void handleManualRefresh()}
+                        data-testid="job-cancel-reread-button"
+                      >
+                        Reread authoritative job status
+                      </Button>
+                    </div>
+                  )}
+                  <DiagnosticReference
+                    requestId={cancelNotice.requestId}
+                    code={cancelNotice.failure?.code}
+                    status={cancelNotice.failure?.status}
+                    service="management"
+                  />
+                </div>
+              )}
+            </section>
+          )}
 
-          {/* FE07-T07 Publication Gate: Authoritative Job Result */}
+          {/* 6: Publication Gate — Authoritative Published Raw Snapshot Result */}
           <section
             className="ml-card"
             style={{ marginTop: 16 }}
             data-testid="job-publication-gate-section"
           >
-            <h2 className="ml-card-title">Published Raw Snapshot Result (Publication Gate)</h2>
+            <h2 className="ml-card-title">Published Raw Snapshot Result</h2>
             {!isPublished ? (
               <div className="ml-notice ml-notice-info" data-testid="job-not-published-notice">
                 <strong>Not Durably Published:</strong> Current authoritative job state is{" "}
@@ -782,62 +829,90 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
               )
             ) : publishedSnapshot && handoff ? (
               <div data-testid="job-result-published">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 12 }}>
                   <StatusIndicator label="Durably Published" tone="ok" />
                   <AppLink
                     to={`/studio/snapshots/${publishedSnapshot.snapshot_id}`}
                     className="ml-btn ml-btn-primary ml-btn-sm"
                     data-testid="job-result-open-snapshot-link"
                   >
-                    Open Published Raw Snapshot
+                    Open published raw snapshot
                   </AppLink>
                   <Button
                     size="sm"
                     onClick={() => void handleCopyHandoff()}
                     data-testid="job-result-copy-handoff"
                   >
-                    {copiedHandoff ? "Copied Snapshot Reference" : "Copy Snapshot Reference"}
+                    {copyFeedback === "copied"
+                      ? "Copied snapshot reference"
+                      : copyFeedback === "failed"
+                        ? "Copy failed"
+                        : "Copy snapshot reference"}
                   </Button>
+                  <span role="status" aria-live="polite" className="ml-sr-only">
+                    {copyFeedback === "copied"
+                      ? "Snapshot reference copied to clipboard."
+                      : copyFeedback === "failed"
+                        ? "Clipboard write failed."
+                        : ""}
+                  </span>
                 </div>
 
-                <dl className="ml-dl">
-                  <dt>Snapshot ID</dt>
-                  <dd>
-                    <code data-testid="result-snapshot-id">{publishedSnapshot.snapshot_id}</code>
-                  </dd>
-                  <dt>Manifest Digest</dt>
-                  <dd>
-                    <code data-testid="result-manifest-digest">
-                      {publishedSnapshot.manifest_digest}
-                    </code>
-                  </dd>
-                  <dt>Content Digest</dt>
-                  <dd>
-                    <code data-testid="result-content-digest">
-                      {publishedSnapshot.content_digest}
-                    </code>
-                  </dd>
-                  <dt>Source Configuration Digest</dt>
-                  <dd>
-                    <code data-testid="result-source-config-digest">
-                      {publishedSnapshot.source_configuration_digest}
-                    </code>
-                  </dd>
-                  <dt>Upstream Source Revision</dt>
-                  <dd>
-                    <code>{publishedSnapshot.source_revision}</code>
-                  </dd>
-                  <dt>Records / Size</dt>
-                  <dd>
-                    <code>{publishedSnapshot.record_count.toLocaleString("en-US")}</code> records ·{" "}
-                    <code>{formatByteCount(publishedSnapshot.size_bytes)}</code>
-                  </dd>
-                </dl>
-                <DiagnosticReference
-                  requestId={resultQuery.data?.requestId}
-                  status={200}
-                  service="management"
-                />
+                <div className="ml-ing-detail-grid">
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Snapshot ID</span>
+                    <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                      <code data-testid="result-snapshot-id">{publishedSnapshot.snapshot_id}</code>
+                    </span>
+                  </div>
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Records / Size</span>
+                    <span className="ml-ing-meta-value">
+                      <code>{publishedSnapshot.record_count.toLocaleString("en-US")}</code> records
+                      {" · "}
+                      <code>{formatByteCount(publishedSnapshot.size_bytes)}</code>
+                    </span>
+                  </div>
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Upstream Source Revision</span>
+                    <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                      <code>{publishedSnapshot.source_revision}</code>
+                    </span>
+                  </div>
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Manifest Digest</span>
+                    <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                      <code data-testid="result-manifest-digest">
+                        {publishedSnapshot.manifest_digest}
+                      </code>
+                    </span>
+                  </div>
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Content Digest</span>
+                    <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                      <code data-testid="result-content-digest">
+                        {publishedSnapshot.content_digest}
+                      </code>
+                    </span>
+                  </div>
+                  <div className="ml-ing-meta-item">
+                    <span className="ml-ing-meta-label">Source Configuration Digest</span>
+                    <span className="ml-ing-meta-value ml-ing-mono-wrap">
+                      <code data-testid="result-source-config-digest">
+                        {publishedSnapshot.source_configuration_digest}
+                      </code>
+                    </span>
+                  </div>
+                </div>
+
+                <details className="ml-ing-tech-details" style={{ marginTop: 10 }}>
+                  <summary>Publication Diagnostics</summary>
+                  <DiagnosticReference
+                    requestId={resultQuery.data?.requestId}
+                    status={200}
+                    service="management"
+                  />
+                </details>
               </div>
             ) : null}
           </section>

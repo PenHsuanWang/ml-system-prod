@@ -130,6 +130,15 @@ test.describe("FE-PR07 Data Discovery & Ingestion Real-HTTP Qualification", () =
       await expect(page.getByTestId("source-inspection-panel")).toBeVisible();
       await expect(page.getByTestId("inspect-source-id")).toHaveText(target.sourceId);
       await expect(page.getByTestId("inspect-source-version")).toHaveText(target.version);
+
+      // UX-PR05 three-step wizard: Step 1 (Configure) -> Step 2 (Review) -> Step 3 (Submit & Observe)
+      await expect(page.getByTestId("ingestion-step-configure")).toBeVisible();
+      await page.getByTestId("ingestion-wizard-next").click();
+      await expect(page.getByTestId("ingestion-step-review")).toBeVisible();
+      await expect(page.getByTestId("ingestion-request-preview")).toBeVisible();
+      await page.getByTestId("ingestion-wizard-next").click();
+      await expect(page.getByTestId("ingestion-step-submit")).toBeVisible();
+
       await expect(page.getByTestId("ingestion-submit-button")).toBeEnabled();
       await page.getByTestId("ingestion-submit-button").click();
 

@@ -2501,11 +2501,15 @@ describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
         await new Promise((r) => setTimeout(r, 40));
       });
 
-      // 1. Trigger an ambiguous ingestion submission on /studio/sources -> keyA recorded in volatile IngestionRecoveryStore
+      // 1. Trigger an ambiguous ingestion submission on /studio/sources via the UX-PR05 3-step wizard
       await waitFor(() => byTestId(dom.container, "select-source-c2-fdc-v1") !== undefined);
       await clickEl(byTestId(dom.container, "select-source-c2-fdc-v1")!);
-      await waitFor(() => byTestId(dom.container, "ingestion-submit-form") !== undefined);
+      await waitFor(() => byTestId(dom.container, "ingestion-step-configure") !== undefined);
+      await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
+      await waitFor(() => byTestId(dom.container, "ingestion-step-review") !== undefined);
       const keyA = byTestId(dom.container, "ingestion-idempotency-key")!.textContent;
+      await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
+      await waitFor(() => byTestId(dom.container, "ingestion-step-submit") !== undefined);
       await act(async () => {
         const props = getReactProps(byTestId(dom.container, "ingestion-submit-form")!);
         (props["onSubmit"] as (e: { preventDefault(): void }) => void)({ preventDefault() {} });
