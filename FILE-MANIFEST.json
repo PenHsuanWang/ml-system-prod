@@ -959,8 +959,8 @@
     },
     {
       "path": "docs/frontend/integrated-ux-qualification.md",
-      "bytes": 8228,
-      "sha256": "f6df78a889e0be887f0ea315920b13e9b0ad4032a6bf86123b8de9f2473e223b"
+      "bytes": 8534,
+      "sha256": "7f39abb16b3a4705373defaaefe05ba5b5a7e89deace0c3784a5d1293f291b84"
     },
     {
       "path": "docs/frontend/integration-contract.md",
@@ -1249,8 +1249,8 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 39325,
-      "sha256": "a5df519c97540c987dd280887729006ef357b666a45c32e8ecd0484bce845988"
+      "bytes": 39360,
+      "sha256": "029e6fc3b859fc466bace484aa4c45bee4117aa51cab3cbcc71aaa2296be0cab"
     },
     {
       "path": "frontend/src/app/CapabilitiesContext.tsx",
@@ -1989,8 +1989,8 @@
     },
     {
       "path": "frontend/tests/shellAndLoginUX02.test.tsx",
-      "bytes": 33571,
-      "sha256": "ed0bf1e790c2df77f5f88afaeea15489e398c57ad07cc25fa1833a83a86f5849"
+      "bytes": 34074,
+      "sha256": "adc8126293561728360b3e69a015d18c6e2901ecba50d9e1bace5d07bd6f1126"
     },
     {
       "path": "frontend/tests/trainingPollingAndClients.test.ts",

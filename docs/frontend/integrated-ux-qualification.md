@@ -20,6 +20,8 @@ Qualify the application shell and the governed source-to-prediction workflow on 
 
 Use the existing capability and qualification fixture definitions rather than granting permissions from a role label.
 
+For a prediction-only root sign-in and a sign-in after explicit logout, verify the Portal landing and zero Management business-resource requests while workspace selection settles. Record Identity and capability discovery separately. Verify ordinary refresh and direct authorized job routes independently.
+
 ## Engineering and browser evidence
 
 Run from the repository root and record the exact candidate before testing.
