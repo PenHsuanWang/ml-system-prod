@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import type {
   DatasetBuildJob,
@@ -27,6 +27,11 @@ export function useDatasetBuildAdmission({
   // This hook lives in the authenticated shell, not in the builder form. Changing routes or
   // builder/inputs must leave the captured payload and key under the same controller.
   const replaying = useRef<object | null>(null);
+  const currentAuthority = useRef(canBuild);
+  useLayoutEffect(() => {
+    currentAuthority.current = canBuild;
+    return () => { currentAuthority.current = false; };
+  }, [canBuild]);
   const management = runtime.managementClient;
   const mutation = useSafeMutation<DatasetBuildRequest, DatasetBuildJob>({
     session,
@@ -38,7 +43,7 @@ export function useDatasetBuildAdmission({
       session.principal?.user_id,
     ]),
     executeRequest: async (payload, { signal, idempotencyKey }) => {
-      if (!canBuild || !idempotencyKey) {
+      if (!currentAuthority.current || !idempotencyKey) {
         throw recoveryDenied(403);
       }
       if (replaying.current !== null) {
@@ -66,7 +71,7 @@ export function useDatasetBuildAdmission({
               throw recoveryDenied();
             details.push(data);
           }
-          if (inputTotals(builder, details).exceedsLimit)
+          if (preflight.signal.aborted || inputTotals(builder, details).exceedsLimit)
             throw recoveryDenied();
         } finally {
           preflight.dispose();
@@ -75,6 +80,7 @@ export function useDatasetBuildAdmission({
       const authority = runtime.sessionManager.getSnapshot();
       if (
         signal.aborted ||
+        !currentAuthority.current ||
         authority.status !== "authenticated" ||
         authority.epoch !== session.epoch ||
         authority.principal?.tenant_id !== session.principal?.tenant_id ||
@@ -96,6 +102,7 @@ export function useDatasetBuildAdmission({
       !canBuild ||
       !mutation.requiresRecovery ||
       mutation.busy ||
+      (mutation.outcome.kind === "rejected" && mutation.outcome.isIdempotencyConflict) ||
       replaying.current !== null
     )
       return;
@@ -167,6 +174,7 @@ export function BuildAdmissionStatus({
           </p>
         )}
         <div className="ml-dataset-actions">
+          <AppLink to="/studio/dataset-builds" className="ml-btn">Check existing build jobs</AppLink>
           <Button
             disabled={keyConflict}
             onClick={() => void admission.replay()}
@@ -181,7 +189,7 @@ export function BuildAdmissionStatus({
           <ConfirmDialog
             open
             title="Abandon local recovery?"
-            description="Check the build job collection first. The original job may still run or publish. This only forgets the browser's recovery intent."
+            description="This only forgets the browser's recovery intent. The original job may exist and may still run or publish. Abandoning does not cancel the job or roll back publication."
             confirmLabel="Abandon local recovery"
             onCancel={() => setConfirmAbandon(false)}
             onConfirm={() => {
@@ -202,7 +210,13 @@ export function BuildAdmissionStatus({
         role="status"
         data-testid="dataset-build-admitted"
       >
-        <p>Durable build admitted. Publication awaits a successful build.</p>
+        <h2 className="ml-card-title">Dataset build admitted</h2>
+        <p>HTTP 202 confirms durable job admission. Publication awaits a successful build.</p>
+        <dl className="ml-dataset-facts">
+          <div><dt>Job</dt><dd>{outcome.data.job_id}</dd></div>
+          <div><dt>Target version</dt><dd>{outcome.data.dataset_id}@{outcome.data.version}</dd></div>
+          <div><dt>Observed state</dt><dd>{outcome.data.state}</dd></div>
+        </dl>
         <AppLink to={`/studio/dataset-builds/${outcome.data.job_id}`}>
           Open admitted build job
         </AppLink>

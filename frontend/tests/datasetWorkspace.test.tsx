@@ -375,13 +375,136 @@ async function mount(
     until,
     click,
     close: async () => {
-      await act(async () => root.unmount());
-      runtime.dispose();
+      await act(async () => {
+        root.unmount();
+        runtime.dispose();
+        await Promise.resolve();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
       vi.unstubAllGlobals();
       dom.teardown();
     },
   };
 }
+
+async function assignPasted(ui: Awaited<ReturnType<typeof mount>>, input: typeof exactInputs[number]) {
+  await act(async () => {
+    const select = ui.id("build-input-role")!;
+    select.value = input.role;
+    select.dispatchEvent(new TestEvent("change", { bubbles: true }));
+    ui.setInputValue(ui.id("build-input-reference")!, JSON.stringify(input));
+  });
+  await ui.click(ui.control("Assign pasted reference"));
+}
+
+it("DS-01–06: renders distinct builder cards without detail probes and fails closed on an unsupported exact schema", async () => {
+  const requests: string[] = [];
+  const ui = await mount("/studio/builders", ["ml:dataset:manage", "ml:ingestion:read"],
+    ["dataset-build", "snapshot-read"], (url) => {
+      requests.push(url.pathname);
+      if (url.pathname.endsWith("/datasets/builders")) {
+        return json((["1.0.0", "2.0.0"] as const).map((version) => {
+          const detail = builder(version);
+          return {
+            builder_id: detail.builder_id, builder_version: detail.builder_version,
+            input_schema_version: detail.input_schema_version, output_schema_version: detail.output_schema_version,
+          };
+        }));
+      }
+      if (url.pathname.endsWith("/versions/2.0.0")) {
+        return json({ ...builder("2.0.0"), request_schema: { $ref: "https://fixture.invalid/build.json" } });
+      }
+      return json({}, 404);
+    });
+  try {
+    await ui.until(() => expect(ui.id("dataset-builder-cards")).toBeDefined());
+    expect(ui.id("configure-builder-ebm-dataset-builder-1.0.0")).toBeDefined();
+    expect(ui.id("configure-builder-ebm-dataset-builder-2.0.0")).toBeDefined();
+    expect(requests.filter((path) => path.includes("/versions/"))).toEqual([]);
+    expect(ui.id("dataset-build-step")).toBeUndefined();
+    await ui.click(ui.id("configure-builder-ebm-dataset-builder-2.0.0"));
+    await ui.until(() => expect(ui.container.textContent).toContain("Unsupported builder request schema"));
+    expect(new Set(requests.filter((path) => path.includes("/versions/")))).toEqual(new Set([
+      "/mgmt/api/v1/datasets/builders/ebm-dataset-builder/versions/2.0.0",
+    ]));
+    expect(ui.id("dataset-build-step")).toBeUndefined();
+  } finally {
+    await ui.close();
+  }
+});
+
+it("DS-10–27: verifies the assigned inputs against exact aggregate limits and fences obsolete readback", async () => {
+  const extra = publishedSnapshot("extra-fdc");
+  const invalid = { ...publishedSnapshot("wrong-format"), schema_version: "unknown" };
+  const snapshots = [...published, extra, invalid];
+  const reads: string[] = [];
+  const holds: Array<{ signal: AbortSignal; resolve: (value: Response) => void }> = [];
+  let responseMode: "bytes" | "records" | "pending" | "valid" = "bytes";
+  const ui = await mount("/studio/builders/ebm-dataset-builder/versions/1.0.0",
+    ["ml:dataset:manage", "ml:ingestion:read"], ["dataset-build", "snapshot-read"],
+    (url, init) => {
+      if (url.pathname.includes("/builders/")) {
+        return json({ ...builder("1.0.0"), max_input_snapshots: 3, max_input_bytes: 1800, max_input_records: 40 });
+      }
+      if (url.pathname.endsWith("/ingestion/snapshots")) {
+        const offset = Number(url.searchParams.get("offset"));
+        return json({ items: offset ? snapshots : [], offset, limit: 25, next_offset: offset ? null : 25 });
+      }
+      const row = snapshots.find((item) => url.pathname.endsWith("/" + item.snapshot_id));
+      if (!row) return json({}, 404);
+      reads.push(row.snapshot_id);
+      if (responseMode === "pending") {
+        return new Promise((resolve) => holds.push({ signal: init!.signal!, resolve }));
+      }
+      return json({
+        ...row,
+        size_bytes: responseMode === "bytes" && row === extra ? 1200 : row.size_bytes,
+        record_count: responseMode === "records" && row === extra ? 30 : row.record_count,
+      });
+    });
+  try {
+    await ui.until(() => expect(ui.id("build-snapshot-picker-table")).toBeDefined());
+    expect(ui.control("Verify selected inputs")?.disabled).toBe(true);
+    await ui.click(ui.control("Next page"));
+    const select = ui.id("build-input-role")!;
+    await act(async () => {
+      select.value = "fdc";
+      select.dispatchEvent(new TestEvent("change", { bubbles: true }));
+    });
+    await ui.until(() => expect(ui.id("build-snapshot-picker-select-snap-fdc")?.disabled).toBe(false));
+    expect(ui.id("build-snapshot-picker-select-snap-wrong-format")?.disabled).toBe(true);
+    await ui.click(ui.id("build-snapshot-picker-select-snap-fdc"));
+    await assignPasted(ui, { ...exactInputs[0]!, role: "wafer" });
+    expect(ui.container.textContent).toContain("This snapshot is already assigned");
+    await assignPasted(ui, { role: "fdc", snapshot_id: extra.snapshot_id, manifest_digest: extra.manifest_digest });
+    await assignPasted(ui, exactInputs[1]!);
+    expect(ui.container.textContent).toContain("2 assigned");
+    expect(reads).toEqual([]);
+    expect(ui.id("dataset-build-to-configure")?.disabled).toBe(true);
+    for (const mode of ["bytes", "records"] as const) {
+      responseMode = mode;
+      await ui.click(ui.control("Verify selected inputs"));
+      await ui.until(() => expect(ui.container.textContent).toContain("exceed this builder’s aggregate limit"));
+      expect(ui.id("dataset-build-to-configure")?.disabled).toBe(true);
+    }
+    expect(reads).toEqual(["snap-fdc", "snap-extra-fdc", "snap-wafer", "snap-fdc", "snap-extra-fdc", "snap-wafer"]);
+
+    responseMode = "pending";
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(holds).toHaveLength(1));
+    await ui.click(ui.control("Remove snap-extra-fdc"));
+    expect(holds[0]!.signal.aborted).toBe(true);
+    await act(async () => holds[0]!.resolve(json(published[0])));
+    expect(ui.id("build-verified-inputs")).toBeUndefined();
+
+    responseMode = "valid";
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")?.textContent).toContain("2 snapshots"));
+    expect(ui.id("dataset-build-to-configure")?.disabled).toBe(false);
+  } finally {
+    await ui.close();
+  }
+});
 
 it("retains exact admission under navigation, recovery denial, and an invalid 202, then resolves by identical replay", async () => {
   const posts: { body: string; key: string | null }[] = [];
@@ -390,6 +513,7 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
     resolveFirst = resolve;
   });
   let snapshotDenied = false;
+  let oversizedRecovery = false;
   const snapshotReads = new Set<string>();
   const ui = await mount(
     "/studio/builders/ebm-dataset-builder/versions/1.0.0",
@@ -411,7 +535,7 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
         snapshotReads.add(url.pathname);
         return snapshotDenied
           ? json({ code: "FORBIDDEN" }, 403)
-          : json(snapshot);
+          : json(oversizedRecovery ? { ...snapshot, size_bytes: 16_000_001 } : snapshot);
       }
       if (url.pathname === jobsPath && init?.method === "POST") {
         posts.push({
@@ -432,7 +556,18 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
     },
   );
   try {
-    await ui.until(() => expect(ui.id("field-dataset_id")).toBeDefined());
+    await ui.until(() => expect(ui.id("build-input-role")).toBeDefined());
+    expect(ui.id("dataset-build-step")?.getAttribute("data-step")).toBe("1");
+    expect(ui.id("dataset-build-to-configure")?.disabled).toBe(true);
+    for (const input of exactInputs) await assignPasted(ui, input);
+    expect(snapshotReads.size).toBe(0);
+    expect(posts).toHaveLength(0);
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
+    expect(snapshotReads.size).toBe(2);
+    await ui.click(ui.id("dataset-build-to-configure"));
+    expect(ui.id("dataset-build-step")?.getAttribute("data-step")).toBe("2");
+    expect(ui.id("field-dataset_id")).toBeDefined();
     await ui.click(ui.id("dataset-build-config-mode-json"));
     await act(async () =>
       ui.setInputValue(
@@ -441,9 +576,7 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
       ),
     );
     expect(ui.id("dataset-build-preview")).toBeUndefined();
-    await ui.click(ui.control("Verify selected inputs"));
-    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
-    expect(snapshotReads.size).toBe(2);
+    expect(ui.id("dataset-build-to-review")?.disabled).toBe(false);
     await act(async () =>
       ui.setInputValue(
         ui.id("dataset-build-config-raw-json-input")!,
@@ -464,14 +597,21 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
       ),
     );
     expect(ui.id("dataset-build-preview")).toBeUndefined();
+    expect(ui.id("dataset-build-to-review")?.disabled).toBe(true);
+    await ui.click(ui.id("dataset-build-back-inputs"));
     await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
+    await ui.click(ui.id("dataset-build-to-configure"));
+    await ui.click(ui.id("dataset-build-to-review"));
     await ui.until(() => expect(ui.id("dataset-build-preview")).toBeDefined());
+    expect(JSON.parse(ui.id("dataset-build-preview")!.textContent)).toEqual(payload);
+    expect(posts).toHaveLength(0);
     await ui.click(ui.control("Review and submit build"));
     await ui.click(ui.id("confirm-dialog-confirm"), 2);
     expect(posts).toHaveLength(1);
     await ui.click(ui.control("All builders", "A"));
-    await ui.until(() => expect(ui.control("2.0.0", "A")).toBeDefined());
-    await ui.click(ui.control("2.0.0", "A"));
+    await ui.until(() => expect(ui.id("configure-builder-ebm-dataset-builder-2.0.0")).toBeDefined());
+    await ui.click(ui.id("configure-builder-ebm-dataset-builder-2.0.0"));
     await ui.until(() =>
       expect(ui.container.textContent).toContain("ebm-native-row-v1"),
     );
@@ -497,6 +637,11 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
     );
 
     snapshotDenied = false;
+    oversizedRecovery = true;
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(ui.container.textContent).toContain("BUILD_RECOVERY_UNVERIFIED"));
+    expect(posts).toHaveLength(1);
+    oversizedRecovery = false;
     await ui.click(ui.control("Recover original admission"));
     await ui.until(() => expect(posts).toHaveLength(2));
     await ui.until(() =>
@@ -522,6 +667,64 @@ it("retains exact admission under navigation, recovery denial, and an invalid 20
       await ui.runtime.sessionManager.logout();
     });
     expect(ui.id("dataset-build-admitted")).toBeUndefined();
+  } finally {
+    await ui.close();
+  }
+});
+
+it("DS-54–58: a conflicted replay stays unresolved across read-only job inspection until explicit abandonment", async () => {
+  const postKeys: Array<string | null> = [];
+  let jobLists = 0;
+  const ui = await mount("/studio/builders/ebm-dataset-builder/versions/1.0.0",
+    ["ml:dataset:manage", "ml:ingestion:read"], ["dataset-build", "snapshot-read"],
+    (url, init) => {
+      if (url.pathname.includes("/builders/")) return json(builder("1.0.0"));
+      if (url.pathname.endsWith("/ingestion/snapshots")) return page(published);
+      if (url.pathname.includes("/ingestion/snapshots/")) {
+        return json(published.find((row) => url.pathname.endsWith(row.snapshot_id)));
+      }
+      if (url.pathname === jobsPath && init?.method === "POST") {
+        postKeys.push(new Headers(init.headers).get("Idempotency-Key"));
+        return postKeys.length === 1
+          ? json({ code: "UPSTREAM_UNAVAILABLE" }, 503)
+          : json({ code: "IDEMPOTENCY_CONFLICT" }, 409);
+      }
+      if (url.pathname === jobsPath) {
+        jobLists++;
+        return page(jobLists === 1 ? [] : [job("RUNNING")]);
+      }
+      return json({}, 404);
+    });
+  try {
+    await ui.until(() => expect(ui.id("build-input-role")).toBeDefined());
+    for (const input of exactInputs) await assignPasted(ui, input);
+    await ui.click(ui.control("Verify selected inputs"));
+    await ui.until(() => expect(ui.id("build-verified-inputs")).toBeDefined());
+    await ui.click(ui.id("dataset-build-to-configure"));
+    await ui.click(ui.id("dataset-build-config-mode-json"));
+    await act(async () => ui.setInputValue(
+      ui.id("dataset-build-config-raw-json-input")!, JSON.stringify(payload),
+    ));
+    await ui.click(ui.id("dataset-build-to-review"));
+    await ui.click(ui.control("Review and submit build"));
+    await ui.click(ui.id("confirm-dialog-confirm"));
+    await ui.until(() => expect(ui.control("Recover original admission")?.disabled).toBe(false));
+    await ui.click(ui.control("Recover original admission"));
+    await ui.until(() => expect(ui.control("Recover original admission")?.disabled).toBe(true));
+    expect(postKeys).toEqual([expect.any(String), postKeys[0]]);
+    await ui.click(ui.control("Check existing build jobs", "A"));
+    await ui.until(() => expect(ui.id("dataset-build-jobs-table")).toBeDefined());
+    expect(jobLists).toBeGreaterThan(0);
+    expect(ui.control("Recover original admission")?.disabled).toBe(true);
+    expect(postKeys).toHaveLength(2);
+
+    await ui.click(ui.control("Review abandonment"));
+    await ui.click(ui.id("confirm-dialog-cancel"));
+    expect(ui.control("Recover original admission")?.disabled).toBe(true);
+    await ui.click(ui.control("Review abandonment"));
+    await ui.click(ui.id("confirm-dialog-confirm"));
+    expect(ui.control("Recover original admission")).toBeUndefined();
+    expect(postKeys).toHaveLength(2);
   } finally {
     await ui.close();
   }
@@ -602,6 +805,12 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
     expect(ui.container.textContent).toContain("Validation samplesUnavailable");
     expect(ui.container.textContent).toContain("Test samplesUnavailable");
 
+    let finishCopy: (() => void) | undefined;
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: () => new Promise<void>((resolve) => { finishCopy = resolve; }) },
+    });
+    await ui.click(ui.id("training-dataset-handoff-copy"));
+    expect(finishCopy).toBeDefined();
     status = "restricted";
     await ui.click(ui.control("Refresh lineage"));
     await ui.until(() =>
@@ -611,6 +820,9 @@ it("requires current job status, gates result on SUCCEEDED, and removes complete
     expect(ui.container.textContent).not.toContain(sha("e"));
     expect(ui.container.textContent).not.toContain("source-fdc");
     expect(ui.id("training-dataset-handoff")).toBeDefined();
+    expect(ui.id("training-dataset-handoff-link")).toBeUndefined();
+    await act(async () => finishCopy!());
+    expect(ui.id("training-dataset-handoff-copy-status")?.textContent).toBe("");
     const entries = ui.runtime.queryCache
       .getSnapshot()
       .client.getQueryCache()
@@ -727,11 +939,14 @@ it.each([
 ])(
   "distinguishes an unavailable build profile from denied access",
   async ({ permissions, message }) => {
-    const ui = await mount("/studio/builders", permissions, [], () =>
-      json({}, 404),
-    );
+    const requests: string[] = [];
+    const ui = await mount("/studio/builders", permissions, [], (url) => {
+      requests.push(url.pathname);
+      return json({}, 404);
+    });
     try {
       expect(ui.container.textContent).toContain(message);
+      expect(requests.filter((path) => path.includes("/builders"))).toEqual([]);
     } finally {
       await ui.close();
     }
@@ -745,6 +960,11 @@ it("bounds builder inputs and keeps exact version and receipt identities distinc
   const makeDraft = (request: Record<string, unknown>) =>
     createConfigDraftFromExample(request, prepared.schemaIdentity);
   expect(checkedBuildDraft(makeDraft(payload), prepared, detail)).toBeNull();
+  for (const reserved of [{ dataset_id: "dataset-demo" }, { dataset_id: "latest" }, { version: "latest" }]) {
+    expect(checkedBuildDraft(makeDraft({
+      ...payload, builder_version: "2.0.0", ...reserved,
+    }), prepared, detail)).toBeNull();
+  }
   expect(
     checkedBuildDraft(
       makeDraft({ ...payload, builder_version: "2.0.0" }),

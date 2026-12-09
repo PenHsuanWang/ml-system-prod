@@ -604,8 +604,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 6523,
-      "sha256": "48cd518c7fb2cc23281d162462d21dc680cddd43698030c7abda5c07ba001970"
+      "bytes": 6612,
+      "sha256": "862f2845f0b3e58c3d8ded3daeb8edc80d4a2afc92c2763a7cacf1d3976016c1"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -933,9 +933,14 @@
       "sha256": "39c81872207c0b64a21225f79c8a76b6165a707febcd27e168716092905aaa71"
     },
     {
+      "path": "docs/frontend/dataset-workspace-experience.md",
+      "bytes": 5546,
+      "sha256": "e923a9dd7261c3610b22b3b478ac21beb1fc1b7a3d99e04c0647be742c0ce280"
+    },
+    {
       "path": "docs/frontend/dataset-workspace.md",
-      "bytes": 10862,
-      "sha256": "d3231a1aba5d9ac76796e406fb8b9cc84f9d07308433256421042a7414ef1cd7"
+      "bytes": 11315,
+      "sha256": "771ee4056e218d7906c9b5be3b13ade65805230e83fcd1c1c0143f71c9503f5b"
     },
     {
       "path": "docs/frontend/deployment-requalification.md",
@@ -1099,8 +1104,8 @@
     },
     {
       "path": "frontend/e2e/dataset-build-qualification.spec.ts",
-      "bytes": 7850,
-      "sha256": "beb6b5c0d95b05af33d4a3fd43c8539e73beab233ae8585375b4dc526cbb53a7"
+      "bytes": 8066,
+      "sha256": "614db419e8e27d8b140082f1fdaf46964349d7b506643fd874aa3e5419472359"
     },
     {
       "path": "frontend/e2e/deployment-qualification.spec.ts",
@@ -1114,8 +1119,8 @@
     },
     {
       "path": "frontend/e2e/full-lifecycle-qualification.spec.ts",
-      "bytes": 45555,
-      "sha256": "29e32ba727856b47f4fa13e73e08b203c8d4b208838b87cdb6948f44827aa2e0"
+      "bytes": 45807,
+      "sha256": "1fb5f9d837c7c54bc3fbbf9fb429291217c6b8a7434ca063ab50437bef5718e2"
     },
     {
       "path": "frontend/e2e/integration-spike.spec.ts",
@@ -1304,23 +1309,23 @@
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
-      "bytes": 9748,
-      "sha256": "64c59c65c1f0e36d24e20b0e4758f75700447b36c10c4ee96727d7ae8df7d6d0"
+      "bytes": 11165,
+      "sha256": "1682fcd266e5a19af610dcc1146df60bd6bfed7510f3eb209b13d46819a735e8"
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildersPage.tsx",
-      "bytes": 20367,
-      "sha256": "4ff0687025a09107c3e385361db0a966c197111616fd9bc5f94a26ce99854b2a"
+      "bytes": 26623,
+      "sha256": "40d1a5278deaabf8a0d754127692cdd86794dbcd578175d4502c22194c113d16"
     },
     {
       "path": "frontend/src/features/datasets/DatasetsPage.tsx",
-      "bytes": 15890,
-      "sha256": "5f24f9098a0c4a174a6c9b3f63b157ad3d197b23c9bbc33fd53496a5e7d450c6"
+      "bytes": 16200,
+      "sha256": "e940a0ea68c981085a1830774f40fb3177ef47ed6a9316d4a583573ebcbfc6b1"
     },
     {
       "path": "frontend/src/features/datasets/buildAdmission.tsx",
-      "bytes": 8018,
-      "sha256": "33f10182a7fb2afdfc3e0735a206df045f9d8484bbed429614c957792bd688c5"
+      "bytes": 8910,
+      "sha256": "3148510154689a0619e94274edbda24e10f9650c04ba5ceb96adbf484860d6b9"
     },
     {
       "path": "frontend/src/features/datasets/datasetBuildDomain.ts",
@@ -1329,8 +1334,8 @@
     },
     {
       "path": "frontend/src/features/datasets/datasets.css",
-      "bytes": 338,
-      "sha256": "6a4abac7c3572dd0d6bb00c31494fa533cf1257886ed2d116a4fde8e69c60ce1"
+      "bytes": 1791,
+      "sha256": "987850f79b55d9115f1ca4dd963843eacbbe1256b858421a5a231e210b197082"
     },
     {
       "path": "frontend/src/features/datasets/workspaceReads.tsx",
@@ -1834,8 +1839,8 @@
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
-      "bytes": 28997,
-      "sha256": "57de9ee85b46ef66ae57aa08560f498ed2f254909a9933a71f1fec3a78f65e58"
+      "bytes": 40460,
+      "sha256": "48b71b278eb4ec62e078ddf809a1050fa4bd6537a65e36057596d3042d35a427"
     },
     {
       "path": "frontend/tests/deploymentWorkspace.test.tsx",
@@ -1884,8 +1889,8 @@
     },
     {
       "path": "frontend/tests/mvpWorkflowIntegration.test.tsx",
-      "bytes": 32806,
-      "sha256": "ded2c3baeea67477a4c43564fdb1dacea59a5923a14af04758b596d97eb3cd05"
+      "bytes": 33480,
+      "sha256": "7e59ec8674128d5f0a7a59169bbb7fb35bf48dd9b16a4b4b7a74657d2d196921"
     },
     {
       "path": "frontend/tests/navigationBoundaries.test.ts",
