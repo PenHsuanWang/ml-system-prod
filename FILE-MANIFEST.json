@@ -924,13 +924,13 @@
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
-      "bytes": 22317,
-      "sha256": "92b4ebfab0ab08f93eae2ec86cdf5c9ba1301fe7ca19ad35bc17d9bd24f21e3d"
+      "bytes": 22445,
+      "sha256": "3e8136072a51eaf8ca887ed9ddc229c488757c45be0ba8ec987f602a225f7d2a"
     },
     {
       "path": "docs/frontend/data-ingestion-experience.md",
-      "bytes": 13653,
-      "sha256": "7e0bcc2a007cf0bf0dfc4e8b3cd8bc77353814419c04959d10d9b8357650d849"
+      "bytes": 14586,
+      "sha256": "39c81872207c0b64a21225f79c8a76b6165a707febcd27e168716092905aaa71"
     },
     {
       "path": "docs/frontend/dataset-workspace.md",
@@ -1264,8 +1264,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/ApprovedSourcesPage.tsx",
-      "bytes": 30910,
-      "sha256": "b3a4ebd430ca9ec0fb983a207c9f31c697fbde167a2977b6af7297be21ef33dc"
+      "bytes": 30361,
+      "sha256": "68a60cd7f704e7683d8ba2f5d6fc3d0898ef6ae7881fcd47cebb198b14ee4837"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
@@ -1369,8 +1369,8 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobDetail.tsx",
-      "bytes": 37454,
-      "sha256": "2e3e0cdd346539e1fe3c056250220e95f9d5965706c6adfd5d4d2b43c9b64e25"
+      "bytes": 38261,
+      "sha256": "6f816e55d051a972cf019bbde3dd92cb0ae3a1d229b1ef9fb9eba00f8229716d"
     },
     {
       "path": "frontend/src/features/ingestion/IngestionJobsPage.tsx",
@@ -1384,8 +1384,8 @@
     },
     {
       "path": "frontend/src/features/ingestion/IngestionSubmitForm.tsx",
-      "bytes": 45506,
-      "sha256": "e7780e4216695c7f6ebe8aba2204a548a387a2f1707ba519bf27285b13e8c244"
+      "bytes": 46059,
+      "sha256": "c3fdebb3e016e1ba71a0a48346bcfd360bc4487a430a2a0f4b51dad0582f5158"
     },
     {
       "path": "frontend/src/features/ingestion/ingestionDomain.ts",
@@ -1829,8 +1829,8 @@
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
-      "bytes": 43520,
-      "sha256": "ea8f4bcd275a92734f15364fcd490440a50e8b758e7f11ee5054b6e91774fcb8"
+      "bytes": 55615,
+      "sha256": "a8a473c189b687038df7c93593570c1728c25dd7c175786a3fd6dba0b3739921"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",

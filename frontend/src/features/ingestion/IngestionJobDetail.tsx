@@ -14,7 +14,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   IngestionJobMetadataResponse,
@@ -124,14 +124,10 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
       cancelGuardRef.current.resetOnSessionEnd();
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
-  // Reset local cancellation/handoff state and cancel in-flight cancellation on jobId or session change.
+  // Reset local cancellation state and cancel in-flight cancellation on jobId or session change.
   useEffect(() => {
     cancelAbortRef.current?.abort();
     cancelAbortRef.current = null;
@@ -140,7 +136,6 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
     setCancelBusy(false);
     setCancelNotice(null);
     setCancelNeedsReread(false);
-    setCopyFeedback("idle");
     return () => {
       cancelAbortRef.current?.abort();
       cancelAbortRef.current = null;
@@ -271,8 +266,18 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   }, [resultFailure?.status, runtime.queryCache, session.epoch, resultQueryKey]);
 
   // Never render or construct handoff from stale/failed result or preallocated snapshot_id.
+  const resultSnapshot = resultQuery.data?.snapshot;
   const publishedSnapshot =
-    !isPublished || resultFailure !== null ? null : (resultQuery.data?.snapshot ?? null);
+    isPublished &&
+    resultFailure === null &&
+    resultSnapshot &&
+    currentJob &&
+    resultSnapshot.job_id === jobId &&
+    resultSnapshot.snapshot_id === currentJob.snapshot_id &&
+    resultSnapshot.source_id === currentJob.source_id &&
+    resultSnapshot.source_version === currentJob.source_version
+      ? resultSnapshot
+      : null;
   const handoff = useMemo(() => {
     if (!publishedSnapshot) return null;
     try {
@@ -281,6 +286,29 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
       return null;
     }
   }, [publishedSnapshot]);
+
+  const copyScope =
+    session.status === "authenticated" && principal && handoff
+      ? JSON.stringify([
+          session.epoch,
+          principal.tenant_id,
+          principal.user_id,
+          jobId,
+          handoff.snapshot_id,
+          handoff.manifest_digest,
+        ])
+      : null;
+
+  useLayoutEffect(() => {
+    setCopyFeedback("idle");
+    return () => {
+      copySeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [runtime, copyScope]);
 
   const handleStartObserving = () => {
     if (!currentJob || isTerminalIngestionJobState(currentJob.state)) return;
@@ -431,37 +459,39 @@ export function IngestionJobDetail(props: IngestionJobDetailProps) {
   };
 
   const handleCopyHandoff = async () => {
-    if (!handoff) return;
-    const seq = (copySeqRef.current += 1);
-    const json = serializeSnapshotReferenceJson(handoff);
-    const scheduleClear = () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current && copySeqRef.current === seq) {
-          setCopyFeedback("idle");
-        }
-      }, 3000);
+    if (!handoff || copyScope === null || !principal) return;
+    const seq = ++copySeqRef.current;
+    const isCurrentCopy = () => {
+      const current = runtime.sessionManager.getSnapshot();
+      return (
+        mountedRef.current &&
+        copySeqRef.current === seq &&
+        current.status === "authenticated" &&
+        current.epoch === session.epoch &&
+        current.principal?.tenant_id === principal.tenant_id &&
+        current.principal.user_id === principal.user_id
+      );
     };
-    try {
-      const clipboard = globalThis.navigator?.clipboard;
-      if (!clipboard || typeof clipboard.writeText !== "function") {
-        if (mountedRef.current && copySeqRef.current === seq) {
-          setCopyFeedback("failed");
-          scheduleClear();
-        }
-        return;
-      }
-      await clipboard.writeText(json);
-      if (mountedRef.current && copySeqRef.current === seq) {
-        setCopyFeedback("copied");
-        scheduleClear();
-      }
-    } catch {
-      if (mountedRef.current && copySeqRef.current === seq) {
-        setCopyFeedback("failed");
-        scheduleClear();
-      }
+    if (!isCurrentCopy()) return;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
     }
+    setCopyFeedback("idle");
+
+    let feedback: "copied" | "failed";
+    try {
+      await navigator.clipboard.writeText(serializeSnapshotReferenceJson(handoff));
+      feedback = "copied";
+    } catch {
+      feedback = "failed";
+    }
+    if (!isCurrentCopy()) return;
+    setCopyFeedback(feedback);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (isCurrentCopy()) setCopyFeedback("idle");
+    }, 3000);
   };
 
   return (

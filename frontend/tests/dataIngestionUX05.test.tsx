@@ -47,6 +47,7 @@ import {
   validateIngestionSubmitDraft,
 } from "../src/features/ingestion/ingestionDomain";
 import { getIngestionRecoveryStore } from "../src/features/ingestion/ingestionRecoveryStore";
+import { createIdempotentSubmissionIntent } from "../src/shared/retry/retryPolicy";
 import {
   installReactStrictModeDom,
   type TestElement,
@@ -390,6 +391,21 @@ function stubWindowLocation(initialPath: string): void {
   winTarget["removeEventListener"] = () => {};
 }
 
+async function disposeMountedIngestion(
+  root: ReturnType<typeof createRoot>,
+  runtime: FrontendRuntime,
+  dom: ReturnType<typeof installReactStrictModeDom>,
+): Promise<void> {
+  await act(async () => {
+    root.unmount();
+    runtime.dispose();
+    // Drain scheduled query notifications while the installed DOM is still available.
+    await Promise.resolve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  dom.teardown();
+}
+
 describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () => {
   it("ING-01..07: Approved Sources compact list renders distinct immutable versions, filters current page with 0 GETs, preserves empty-page continuation, rejects invalid pagination, and selects without mutations", async () => {
     let pageMode: "distinct" | "empty_continuation" | "invalid_pagination" = "distinct";
@@ -475,11 +491,7 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
       await clickEl(byTestId(dom.container, "sources-refresh-button")!);
       await waitFor(() => byTestId(dom.container, "sources-pagination-error") !== undefined);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedIngestion(root, runtime, dom);
     }
   });
 
@@ -512,23 +524,28 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
     }
 
     let sourceLimitsMaxRecords = 100_000;
+    let sourceOnPage = true;
+    let rejectConflict = false;
     const dom = installReactStrictModeDom();
     stubWindowLocation("/studio/sources");
     const { runtime, requests } = await createAuthedTestRuntime((url, _init, rec) => {
       if (url.pathname === "/mgmt/api/v1/ingestion/available-sources") {
         return jsonRes({
-          items: [
-            {
-              ...SOURCE_FDC_V1,
-              limits: { ...SOURCE_FDC_V1.limits, max_records: sourceLimitsMaxRecords },
-            },
-          ],
+          items: sourceOnPage ? [{
+            ...SOURCE_FDC_V1,
+            limits: { ...SOURCE_FDC_V1.limits, max_records: sourceLimitsMaxRecords },
+          }] : [],
           limit: 50,
           next_offset: null,
           has_more: false,
         });
       }
       if (url.pathname === "/mgmt/api/v1/ingestion/jobs" && rec.method === "POST") {
+        if (rejectConflict) {
+          return jsonRes({
+            code: "IDEMPOTENCY_CONFLICT", message: "Key already used", request_id: "req-409",
+          }, 409);
+        }
         return jsonRes(makeJob({ job_id: "job-ing19", state: "ACQUIRING" }), 202, "req-202");
       }
       return jsonRes({});
@@ -606,6 +623,18 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
       await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
       await waitFor(() => byTestId(dom.container, "ingestion-step-submit") !== undefined);
 
+      // A valid empty page cannot turn historical metadata or a current review into new admission authority.
+      sourceOnPage = false;
+      await clickEl(byTestId(dom.container, "sources-refresh-button")!);
+      await waitFor(() =>
+        byTestId(dom.container, "source-unverified-observation-notice") !== undefined &&
+        byTestId(dom.container, "sources-refresh-button")?.disabled === false,
+      );
+      expect(byTestId(dom.container, "ingestion-submit-button")!.disabled).toBe(true);
+      await submitEl(byTestId(dom.container, "ingestion-submit-form")!);
+      expect(requests.filter((r) => r.method === "POST" && r.pathname.includes("/ingestion/"))).toHaveLength(0);
+
+      sourceOnPage = true;
       // ING-20: Newly observed source limits change on Refresh invalidates review confirmation on Step 3!
       sourceLimitsMaxRecords = 50_000;
       await clickEl(byTestId(dom.container, "sources-refresh-button")!);
@@ -627,12 +656,148 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
       expect(postReqs[0]!.body).toEqual(reviewedPayload);
       expect(postReqs[0]!.idempotencyKey).toBe(keyStep2);
       expect(byTestId(dom.container, "admitted-job-state")!.textContent).toBe("ACQUIRING");
+
+      // F02: form events still reach the handler even when the Submit button is gone or disabled.
+      const posts = () => requests.filter((r) => r.method === "POST" && r.pathname.includes("/ingestion/"));
+      await submitEl(byTestId(dom.container, "ingestion-submit-form")!);
+      expect(posts()).toHaveLength(1);
+
+      rejectConflict = true;
+      await clickEl(byTestId(dom.container, "ingestion-start-another-button")!);
+      await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
+      const conflictKey = byTestId(dom.container, "ingestion-idempotency-key")!.textContent;
+      expect(conflictKey).not.toBe(keyStep2);
+      await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
+      await submitEl(byTestId(dom.container, "ingestion-submit-form")!);
+      await waitFor(() => byTestId(dom.container, "ingestion-idempotency-conflict") !== undefined);
+      expect(byTestId(dom.container, "ingestion-submit-button")!.disabled).toBe(true);
+      await submitEl(byTestId(dom.container, "ingestion-submit-form")!);
+      expect(posts()).toHaveLength(2);
+
+      await clickEl(byTestId(dom.container, "ingestion-new-key-button")!);
+      await clickEl(byTestId(dom.container, "ingestion-wizard-next")!);
+      expect(byTestId(dom.container, "ingestion-idempotency-key")!.textContent).not.toBe(conflictKey);
+      expect(posts()).toHaveLength(2);
     } finally {
+      await disposeMountedIngestion(root, runtime, dom);
+    }
+  });
+
+  it("F01/F03: off-page recovery survives reauthorization and replay through a confirmed receipt without granting new admission", async () => {
+    const dom = installReactStrictModeDom();
+    stubWindowLocation("/studio/sources");
+    let availablePage: "other-source" | "invalid" | "empty" = "other-source";
+    const submissions: Array<{ resolve: (response: Response) => void; signal: AbortSignal }> = [];
+    const { runtime, requests } = await createAuthedTestRuntime((url, init, record) => {
+      if (url.pathname.endsWith("/ingestion/available-sources")) {
+        return jsonRes({
+          items: availablePage === "other-source" ? [SOURCE_WAFER_V1] : [],
+          limit: 50,
+          next_offset: availablePage === "empty" ? 50 : null,
+          has_more: availablePage !== "other-source",
+        });
+      }
+      if (url.pathname.endsWith("/ingestion/jobs") && record.method === "POST") {
+        return new Promise<Response>((resolve) => submissions.push({ resolve, signal: init!.signal! }));
+      }
+      return jsonRes({});
+    });
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    const session = runtime.sessionManager.getSnapshot();
+    const store = getIngestionRecoveryStore(runtime.sessionManager);
+    const payload = { source_id: SOURCE_FDC_V1.source_id, source_version: SOURCE_FDC_V1.version, max_records: 41 };
+    const key = "ingestion.submit-ux05-off-page";
+    const intent = createIdempotentSubmissionIntent(
+      "ingestion.submit",
+      { sessionEpoch: session.epoch, tenantId: session.principal!.tenant_id, actorId: session.principal!.user_id },
+      key,
+      JSON.stringify(payload),
+    );
+    const recordId = store.beginSubmission({
+      source: SOURCE_FDC_V1,
+      sourceKey: "c2-fdc@v1",
+      draft: { maxBytes: "", maxRecords: "41", timeoutSeconds: "" },
+      intent,
+    });
+    expect(recordId).not.toBeNull();
+    store.markAmbiguous(recordId!, "Original response could not be verified", null);
+
+    const node = (id: string) => byTestId(dom.container, id);
+    const submit = () => submitEl(node("ingestion-submit-form")!);
+    const resume = () => clickEl(node("unresolved-banner-resume")!);
+    try {
       await act(async () => {
-        root.unmount();
+        root.render(
+          <StrictMode>
+            <RouterProvider initialPath="/studio/sources">
+              <QueryClientProvider client={runtime.queryCache.getSnapshot().client}>
+                <CapabilitiesProvider
+                  runtime={runtime}
+                  session={session}
+                  mgmtCapabilitiesUrl={undefined}
+                  gwCapabilitiesUrl={undefined}
+                  initialOverride={makeDualCaps(["ingestion-submit"])}
+                >
+                  <ApprovedSourcesPage runtime={runtime} session={session} />
+                </CapabilitiesProvider>
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
       });
-      runtime.dispose();
-      dom.teardown();
+      await waitFor(() => node("select-source-c2-wafer-v1") !== undefined);
+      expect(node("select-source-c2-fdc-v1")).toBeUndefined();
+      await resume();
+      expect(node("source-unverified-observation-notice")).toBeDefined();
+      await submit();
+      await waitFor(() => submissions.length === 1);
+      await act(async () => {
+        submissions[0]!.resolve(jsonRes({ code: "FORBIDDEN", message: "Policy denied replay", request_id: "req-403" }, 403));
+      });
+      await waitFor(() => node("sources-error") !== undefined);
+      expect(node("ingestion-submit-form")).toBeUndefined();
+
+      availablePage = "invalid";
+      await clickEl(node("sources-refresh-button")!);
+      await waitFor(() => node("sources-refresh-button")?.disabled === false);
+      expect(node("sources-error")).toBeDefined();
+      expect(node("unresolved-banner-resume")).toBeUndefined();
+      expect(store.getSnapshot()?.intent.idempotencyKey).toBe(key);
+
+      availablePage = "empty";
+      await clickEl(node("sources-refresh-button")!);
+      await waitFor(() => node("unresolved-banner-resume") !== undefined);
+      expect(node("select-source-c2-fdc-v1")).toBeUndefined();
+      expect(node("sources-next-page")!.disabled).toBe(false);
+      await resume();
+      const form = node("ingestion-submit-form")!;
+      await submit();
+      await waitFor(() => submissions.length === 2);
+      expect(store.getSnapshot()?.status).toBe("in_flight");
+      expect(node("ingestion-submit-form")).toBe(form);
+      expect(node("ingestion-retry-same-key-button")!.textContent).toContain("Recovering");
+      expect(node("ingestion-idempotency-key")!.textContent).toBe(key);
+      expect(submissions[1]!.signal.aborted).toBe(false);
+      await submit();
+      expect(submissions).toHaveLength(2);
+
+      await act(async () => {
+        submissions[1]!.resolve(jsonRes(makeJob(), 202, "req-recovery-202"));
+      });
+      await waitFor(() => node("ingestion-submit-admitted") !== undefined);
+      expect(submissions[1]!.signal.aborted).toBe(false);
+      expect(node("ingestion-submit-form")).toBe(form);
+      expect(node("admitted-job-id")!.textContent).toBe("job-ux05-01");
+      expect(node("admitted-inspect-job-link")!.getAttribute("href")).toBe("/studio/ingestion/jobs/job-ux05-01");
+      expect(store.getSnapshot()).toBeNull();
+      expect(node("ingestion-start-another-button")!.disabled).toBe(true);
+      await submit();
+      const posts = requests.filter((r) => r.method === "POST" && r.pathname.endsWith("/ingestion/jobs"));
+      expect(posts.map((r) => ({ body: r.body, key: r.idempotencyKey }))).toEqual([
+        { body: payload, key }, { body: payload, key },
+      ]);
+    } finally {
+      await disposeMountedIngestion(root, runtime, dom);
     }
   });
 
@@ -806,11 +971,7 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
           .filter((r) => r.pathname.includes("/ingestion/")),
       ).toEqual([]);
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedIngestion(root, runtime, dom);
     }
   });
 
@@ -1007,11 +1168,100 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
         manifest_digest: SHA_A,
       });
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      runtime.dispose();
-      dom.teardown();
+      await disposeMountedIngestion(root, runtime, dom);
     }
   });
+  it("F04: only the current published snapshot and latest clipboard operation can change feedback", async () => {
+    const dom = installReactStrictModeDom();
+    stubWindowLocation("/studio/ingestion/jobs");
+    let digest = SHA_A;
+    let publicationDenied = false;
+    const { runtime } = await createAuthedTestRuntime((url) => {
+      const jobId = url.pathname.split("/")[6];
+      if (!jobId) return jsonRes({});
+      if (url.pathname.endsWith("/result")) {
+        if (publicationDenied) {
+          return jsonRes({ code: "FORBIDDEN", message: "Publication access revoked", request_id: "req-403" }, 403);
+        }
+        return jsonRes(makeSnapshot({ job_id: jobId, snapshot_id: `snap-${jobId}`, manifest_digest: digest }));
+      }
+      return jsonRes(makeJob({ job_id: jobId, state: "PUBLISHED" }));
+    });
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    const session = runtime.sessionManager.getSnapshot();
+    const copyOperations: Array<{
+      payload: string;
+      resolve: () => void;
+      reject: (error: Error) => void;
+    }> = [];
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: (payload: string) => new Promise<void>((resolve, reject) =>
+          copyOperations.push({ payload, resolve, reject }),
+        ),
+      },
+    });
+
+    const node = (id: string) => byTestId(dom.container, id);
+    const copyButton = () => node("job-result-copy-handoff");
+    const copy = () => clickEl(copyButton()!);
+    const refresh = () => clickEl(node("job-detail-refresh")!);
+    const renderJob = async (jobId: string) => {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <RouterProvider initialPath="/studio/ingestion/jobs">
+              <QueryClientProvider client={runtime.queryCache.getSnapshot().client}>
+                <IngestionJobDetail runtime={runtime} session={session} jobId={jobId} />
+              </QueryClientProvider>
+            </RouterProvider>
+          </StrictMode>,
+        );
+      });
+      await waitFor(() => node("result-snapshot-id")?.textContent === `snap-${jobId}`);
+    };
+
+    try {
+      await renderJob("job-clip-a");
+      await copy();
+      await renderJob("job-clip-b");
+      await act(async () => copyOperations[0]!.resolve());
+      expect(copyButton()!.textContent).toBe("Copy snapshot reference");
+
+      await copy();
+      await copy();
+      await act(async () => copyOperations[2]!.reject(new Error("Clipboard denied")));
+      expect(copyButton()!.textContent).toBe("Copy failed");
+      await act(async () => copyOperations[1]!.resolve());
+      expect(copyButton()!.textContent).toBe("Copy failed");
+
+      await copy();
+      digest = SHA_B;
+      await refresh();
+      await waitFor(() => node("result-manifest-digest")?.textContent === SHA_B);
+      await act(async () => copyOperations[3]!.resolve());
+      expect(copyButton()!.textContent).toBe("Copy snapshot reference");
+
+      await copy();
+      expect(JSON.parse(copyOperations[4]!.payload)).toEqual({
+        snapshot_id: "snap-job-clip-b", manifest_digest: SHA_B,
+      });
+      await act(async () => copyOperations[4]!.resolve());
+      expect(copyButton()!.textContent).toBe("Copied snapshot reference");
+
+      await copy();
+      publicationDenied = true;
+      await refresh();
+      await waitFor(() => node("job-result-error") !== undefined);
+      expect(copyButton()).toBeUndefined();
+      publicationDenied = false;
+      await refresh();
+      await waitFor(() => copyButton() !== undefined);
+      await act(async () => copyOperations[5]!.resolve());
+      expect(copyButton()!.textContent).toBe("Copy snapshot reference");
+    } finally {
+      await disposeMountedIngestion(root, runtime, dom);
+    }
+  });
+
 });

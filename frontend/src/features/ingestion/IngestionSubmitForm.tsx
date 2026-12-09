@@ -70,7 +70,7 @@ export interface IngestionSubmitFormProps {
   readonly session: SessionSnapshot;
   readonly source: AvailableSourceItem;
   /**
-   * False during temporary discovery failures when current source admission is unverified.
+   * False when no fresh authorized page contains this source version.
    * Blocks new submissions while preserving explicit same-key recovery for an existing
    * unresolved ambiguous admission (B2-F01 / B2-F02).
    */
@@ -165,7 +165,13 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   const [idempotencyKey, setIdempotencyKey] = useState<string>(
     () => matchingAmbiguous?.intent.idempotencyKey ?? generateIngestionIdempotencyKey(),
   );
-  const [submitting, setSubmitting] = useState(false);
+  const [submissionMode, setSubmissionMode] = useState<"new" | "recovery" | null>(null);
+  const submitting = submissionMode !== null;
+  const displayedRecovery =
+    matchingAmbiguous ??
+    (submissionMode === "recovery" && outstandingRecord?.sourceKey === sourceKey
+      ? outstandingRecord
+      : null);
   const [admitted, setAdmitted] = useState<{
     readonly job: IngestionJobMetadataResponse;
     readonly requestId: string | null;
@@ -180,6 +186,8 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   // Per-mutation ownership refs (B2-F01 / R01-A / R01-B), reusing shared InFlightMutationGuard.
   const mutationGuardRef = useRef<InFlightMutationGuard>(new InFlightMutationGuard());
   const activeRecordIdRef = useRef<number | null>(null);
+  // Fence repeat submit events even between an HTTP settlement and the next React commit.
+  const settledKeyRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
   const epochRef = useRef<number>(session.epoch);
@@ -223,11 +231,12 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     abortRef.current = null;
     mutationGuardRef.current.resetOnSessionEnd();
     activeRecordIdRef.current = null;
-    setSubmitting(false);
+    setSubmissionMode(null);
     setWizardStep(1);
     setLimitMode("defaults");
     setDraft(EMPTY_DRAFT);
     setReviewedConfirmation(null);
+    settledKeyRef.current = null;
     setIdempotencyKey(generateIngestionIdempotencyKey());
     setAdmitted(null);
     setFailure(null);
@@ -248,7 +257,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       abortRef.current = null;
       mutationGuardRef.current.resetOnSessionEnd();
       activeRecordIdRef.current = null;
-      setSubmitting(false);
+      setSubmissionMode(null);
       recoveryStoreRef.current.markAmbiguous(
         interruptedRecordId,
         "Source selection changed while HTTP submission was in flight. Aborting the browser request does not prove the backend did not durably admit an ingestion job.",
@@ -256,6 +265,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       );
     }
 
+    settledKeyRef.current = null;
     const currentRecord = recoveryStoreRef.current.getSnapshot();
     if (
       currentRecord !== null &&
@@ -377,6 +387,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     if (matchingAmbiguous) {
       recoveryStore.abandonExplicitly();
     }
+    settledKeyRef.current = null;
     setIdempotencyKey(generateIngestionIdempotencyKey());
     setAdmitted(null);
     setFailure(null);
@@ -385,23 +396,32 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     setWizardStep(1);
   };
 
-  const executeSubmission = async (useAmbiguousOriginalKey: boolean) => {
-    if (mutationGuardRef.current.isLocked || !validation.valid || !currentAuthority) {
+  const canDispatch =
+    wizardStep === 3 &&
+    admitted === null &&
+    !submitting &&
+    !isIdempotencyConflict &&
+    submitAuthDenied === null &&
+    validation.valid &&
+    currentAuthority !== null &&
+    blockingOtherUnresolved === null;
+  const canSubmitNew =
+    canDispatch && ambiguousIntent === null && allowNewSubmission && isReviewCurrent;
+  const canReplay = canDispatch && ambiguousIntent !== null && replayDecision?.allowed === true;
+
+  const executeSubmission = async () => {
+    const keyToSend = ambiguousIntent?.idempotencyKey ?? idempotencyKey;
+    if (
+      !mountedRef.current ||
+      mutationGuardRef.current.isLocked ||
+      settledKeyRef.current === keyToSend ||
+      !validation.valid ||
+      !currentAuthority ||
+      (!canSubmitNew && !canReplay)
+    ) {
       return;
     }
-    if (blockingOtherUnresolved !== null) {
-      return;
-    }
-    if (useAmbiguousOriginalKey) {
-      if (!ambiguousIntent || !replayDecision?.allowed) {
-        return;
-      }
-    } else {
-      // UX05-T05 / UX05-T11: Require valid current review confirmation and fresh source authority.
-      if (ambiguousIntent !== null || !allowNewSubmission || !isReviewCurrent) {
-        return;
-      }
-    }
+    const useAmbiguousOriginalKey = ambiguousIntent !== null;
 
     const mutationToken = mutationGuardRef.current.tryAcquire();
     if (mutationToken === null) {
@@ -413,18 +433,14 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
     let controller: AbortController | null = null;
 
     try {
-      const keyToSend = useAmbiguousOriginalKey
-        ? ambiguousIntent!.idempotencyKey
-        : idempotencyKey;
       const intent =
-        useAmbiguousOriginalKey && ambiguousIntent
-          ? ambiguousIntent
-          : createIdempotentSubmissionIntent(
-              "ingestion.submit",
-              currentAuthority,
-              keyToSend,
-              validation.canonicalPayload,
-            );
+        ambiguousIntent ??
+        createIdempotentSubmissionIntent(
+          "ingestion.submit",
+          currentAuthority,
+          keyToSend,
+          validation.canonicalPayload,
+        );
 
       const recordId = recoveryStore.beginSubmission({
         source,
@@ -439,7 +455,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       activeRecordIdRef.current = recordId;
       controller = new AbortController();
       abortRef.current = controller;
-      setSubmitting(true);
+      setSubmissionMode(useAmbiguousOriginalKey ? "recovery" : "new");
       setFailure(null);
 
       const activeController = controller;
@@ -468,6 +484,9 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
           service: "management",
           operationKind: "mutation",
         });
+        if (normalized.status === 409 || normalized.code === "IDEMPOTENCY_CONFLICT") {
+          settledKeyRef.current = keyToSend;
+        }
         setFailure(normalized);
         if (normalized.outcome === "unknown") {
           const isPostAdmissionValidation =
@@ -510,6 +529,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
       if (!isStillOwned()) {
         return;
       }
+      settledKeyRef.current = keyToSend;
       recoveryStore.resolveRecord(recordId);
       activeRecordIdRef.current = null;
       setSubmitAuthDenied(null);
@@ -539,7 +559,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         }
         activeRecordIdRef.current = null;
         if (mountedRef.current) {
-          setSubmitting(false);
+          setSubmissionMode(null);
         }
       }
     }
@@ -548,10 +568,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
   // UX05-T03 (ING-21): Never allow Enter or form submit on Steps 1 or 2 to dispatch ingestion.
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitAuthDenied !== null || wizardStep !== 3) {
-      return;
-    }
-    void executeSubmission(ambiguousIntent !== null);
+    void executeSubmission();
   };
 
   // Derive concise admission status indicator for Step 3 (UX05-T06)
@@ -565,7 +582,11 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
           ? { label: "Conflict requiring explicit resolution", tone: "danger" }
           : failure
             ? { label: "Request rejected", tone: "danger" }
-            : { label: "Ready to submit", tone: "neutral" };
+            : !allowNewSubmission
+              ? { label: "Source admission unverified", tone: "warn" }
+              : !isReviewCurrent
+                ? { label: "Review required", tone: "warn" }
+                : { label: "Ready to submit", tone: "neutral" };
 
   if (submitAuthDenied !== null) {
     return (
@@ -627,16 +648,15 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
         </div>
       )}
 
-      {!allowNewSubmission && !ambiguousIntent && !blockingOtherUnresolved && (
+      {!allowNewSubmission && !displayedRecovery && !admitted && !blockingOtherUnresolved && (
         <div
           className="ml-notice ml-notice-warn"
           style={{ marginBottom: 12 }}
           role="status"
           data-testid="ingestion-submit-unverified-blocked"
         >
-          <strong>New Submission Paused:</strong> Current approved-source discovery is temporarily
-          unavailable, so this source&apos;s current admission has not been re-verified. Refresh
-          Approved Data Sources before starting a new submission.
+          <strong>New Submission Paused:</strong> This version needs to appear on a fresh approved
+          sources page before you can submit a new request.
         </div>
       )}
 
@@ -867,7 +887,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
             </div>
 
             {/* Review invalidation notice when source limits or draft changed after review (ING-20) */}
-            {!admitted && !ambiguousIntent && !isReviewCurrent && (
+            {!admitted && !displayedRecovery && !isReviewCurrent && (
               <div
                 className="ml-notice ml-notice-warn"
                 style={{ marginBottom: 12 }}
@@ -881,13 +901,15 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
             )}
 
             {/* Ready-to-submit compact summary + secondary technical details */}
-            {!admitted && !ambiguousIntent && validation.valid && (
+            {!admitted && !displayedRecovery && validation.valid && (
               <div style={{ marginBottom: 12 }}>
-                <p className="ml-muted" style={{ fontSize: 13, margin: "0 0 8px 0" }}>
-                  Ready to submit an explicit durable ingestion job for{" "}
-                  <code>{sourceKey}</code>. Clicking <strong>Submit ingestion</strong> sends one{" "}
-                  <code>POST /mgmt/api/v1/ingestion/jobs</code> request with zero automatic retries.
-                </p>
+                {canSubmitNew && (
+                  <p className="ml-muted" style={{ fontSize: 13, margin: "0 0 8px 0" }}>
+                    Ready to submit an explicit durable ingestion job for{" "}
+                    <code>{sourceKey}</code>. Clicking <strong>Submit ingestion</strong> sends one{" "}
+                    <code>POST /mgmt/api/v1/ingestion/jobs</code> request with zero automatic retries.
+                  </p>
+                )}
                 <details className="ml-ing-tech-details" data-testid="ingestion-technical-details">
                   <summary>Technical Request Details (Idempotency-Key &amp; Payload)</summary>
                   <div style={{ marginTop: 8, fontSize: 12 }}>
@@ -904,13 +926,11 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
             )}
 
             {/* Uncertain admission recovery panel (UX05-T07) */}
-            {!admitted && ambiguousIntent && matchingAmbiguous && (
+            {!admitted && displayedRecovery && (
               <IngestionAdmissionRecovery
-                record={matchingAmbiguous}
+                record={displayedRecovery}
                 submitting={submitting}
-                canRetrySameKey={
-                  validation.valid && !keyBlockedByDrift && !isIdempotencyConflict
-                }
+                canRetrySameKey={canReplay}
                 keyBlockedByDrift={keyBlockedByDrift}
                 driftReason={
                   replayDecision && !replayDecision.allowed ? replayDecision.reason : null
@@ -1046,6 +1066,7 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                   </AppLink>
                   <Button
                     type="button"
+                    disabled={!allowNewSubmission}
                     onClick={startFreshSubmission}
                     data-testid="ingestion-start-another-button"
                   >
@@ -1061,24 +1082,17 @@ export function IngestionSubmitForm(props: IngestionSubmitFormProps) {
                 <Button
                   type="button"
                   disabled={submitting}
-                  onClick={() => setWizardStep(ambiguousIntent ? 1 : 2)}
+                  onClick={() => setWizardStep(displayedRecovery ? 1 : 2)}
                   data-testid="ingestion-wizard-back"
                 >
-                  {ambiguousIntent ? "Inspect limits" : "Back to review"}
+                  {displayedRecovery ? "Inspect limits" : "Back to review"}
                 </Button>
-                {!ambiguousIntent && (
+                {!displayedRecovery && (
                   <div className="ml-ing-wizard-actions">
                     <Button
                       type="submit"
                       variant="primary"
-                      disabled={
-                        submitting ||
-                        !validation.valid ||
-                        !isReviewCurrent ||
-                        isIdempotencyConflict ||
-                        !allowNewSubmission ||
-                        blockingOtherUnresolved !== null
-                      }
+                      disabled={!canSubmitNew}
                       data-testid="ingestion-submit-button"
                     >
                       {submitting ? "Submitting ingestion..." : "Submit ingestion"}

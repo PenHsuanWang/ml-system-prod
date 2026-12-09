@@ -13,10 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { CONTRACT_BUILD_METADATA } from "../../api/contractMetadata";
-import type {
-  AvailableSourceItem,
-  AvailableSourcePageResponse,
-} from "../../api/management/client";
+import type { AvailableSourceItem } from "../../api/management/client";
 import { useCapabilities } from "../../app/CapabilitiesContext";
 import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
@@ -70,11 +67,13 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   const [limit, setLimit] = useState<number>(DEFAULT_SOURCES_LIMIT);
   const [offset, setOffset] = useState<number>(0);
   const [pageFilter, setPageFilter] = useState<string>("");
-  const [selectedSourceKey, setSelectedSourceKey] = useState<string | null>(null);
-  // Last authorized selected source in this session epoch, retained ONLY during temporary discovery
-  // failures with explicit "unverified" labeling; cleared immediately on 403 or session change.
-  const [lastAuthorizedSelection, setLastAuthorizedSelection] =
-    useState<AvailableSourceItem | null>(null);
+  const selectionScope = JSON.stringify([session.epoch, principal?.tenant_id, principal?.user_id]);
+  // The task owns its selected evidence through replay and receipt display. Only a fresh
+  // page can authorize a new request; selection alone never represents current admission.
+  const [selection, setSelection] = useState<{
+    readonly scope: string;
+    readonly source: AvailableSourceItem;
+  } | null>(null);
   // Volatile session-scoped unresolved admission recovery record (R01-A & R01-B).
   const { store: recoveryStore, record: unresolvedSubmission } = useIngestionRecoveryRecord(
     runtime.sessionManager,
@@ -116,8 +115,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   useEffect(() => {
     setOffset(0);
     setPageFilter("");
-    setSelectedSourceKey(null);
-    setLastAuthorizedSelection(null);
+    setSelection(null);
     setAbandonBannerDialogOpen(false);
     setSubmitAuthDeniedFailure(null);
     setReauthorizedRecoveryRecordId(null);
@@ -129,10 +127,10 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     (capabilities.management.status === "available" &&
       !capabilities.hasCapability("management", "ingestion-submit"));
 
-  const sourcesQuery = useQuery<{
-    readonly raw: AvailableSourcePageResponse;
-    readonly requestId: string | null;
-  }>({
+  const sourcesQuery = useQuery<
+    | { readonly ok: true; readonly page: InterpretedPage<AvailableSourceItem> }
+    | { readonly ok: false; readonly message: string }
+  >({
     queryKey: principal
       ? buildProtectedQueryKeyFromPrincipal(
           CONTRACT_BUILD_METADATA.deployment_profile,
@@ -156,7 +154,12 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           ),
         { service: "management", signal },
       );
-      return { raw: res.data, requestId: res.requestId };
+      try {
+        return { ok: true, page: interpretFilteredOffsetPage(res.data, offset) };
+      } catch (error) {
+        if (!(error instanceof PaginationContractError)) throw error;
+        return { ok: false, message: error.message };
+      }
     },
   });
 
@@ -180,29 +183,31 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
       ? failure
       : submitAuthDeniedFailure ??
         (recoveryAuthDenied ? (unresolvedSubmission?.failure ?? null) : null);
-  const isTemporaryFailure = !isAuthorizationDenied && failure !== null;
+  const interpreted = sourcesQuery.data;
+  const hasFreshPage =
+    sourcesQuery.isSuccess &&
+    sourcesQuery.isFetchedAfterMount &&
+    !sourcesQuery.isFetching &&
+    interpreted?.ok === true;
 
-  // Lift recovery authorization gate ONLY after fresh authoritative GET /available-sources succeeds.
+  // A successful GET only reauthorizes recovery once its pagination contract is valid.
+  // An empty policy-filtered page is valid and can permit a same-key replay.
   useEffect(() => {
     if (
-      submitAuthDeniedFailure === null &&
       recoveryAuthDenied &&
       unresolvedSubmission !== null &&
-      sourcesQuery.status === "success" &&
-      !sourcesQuery.isFetching &&
-      sourcesQuery.data !== undefined &&
-      sourcesQuery.dataUpdatedAt > 0
+      !capabilityRevoked &&
+      submitAuthDeniedFailure === null &&
+      hasFreshPage
     ) {
       setReauthorizedRecoveryRecordId(unresolvedSubmission.recordId);
     }
   }, [
+    capabilityRevoked,
     submitAuthDeniedFailure,
     recoveryAuthDenied,
     unresolvedSubmission,
-    sourcesQuery.status,
-    sourcesQuery.isFetching,
-    sourcesQuery.data,
-    sourcesQuery.dataUpdatedAt,
+    hasFreshPage,
   ]);
 
   // Scoped protected query cache reconciliation on confirmed authorization denial.
@@ -210,8 +215,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     capabilityRevoked || failure?.status === 403 || submitAuthDeniedFailure !== null;
   useEffect(() => {
     if (isAuthorizationDenied) {
-      setSelectedSourceKey(null);
-      setLastAuthorizedSelection(null);
+      setSelection(null);
       if (activeAuthDenial) {
         clearAvailableSourcesCache();
       } else if (scopePrefix) {
@@ -225,46 +229,37 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
   }, [isAuthorizationDenied, activeAuthDenial, clearAvailableSourcesCache, queryClient, scopePrefix]);
 
   const handleRefreshSources = useCallback(async () => {
+    const deniedRecord = recoveryStore.getSnapshot();
     const result = await sourcesQuery.refetch();
-    if (!result.isError && !result.error && result.data !== undefined) {
-      setSubmitAuthDeniedFailure(null);
-      const latestUnresolved = recoveryStore.getSnapshot();
-      if (latestUnresolved?.failure?.status === 403) {
-        setReauthorizedRecoveryRecordId(latestUnresolved.recordId);
-      }
+    const current = runtime.sessionManager.getSnapshot();
+    if (
+      !result.isSuccess ||
+      result.data?.ok !== true ||
+      current.status !== "authenticated" ||
+      current.epoch !== session.epoch ||
+      current.principal?.tenant_id !== principal?.tenant_id ||
+      current.principal?.user_id !== principal?.user_id
+    ) {
+      return;
     }
-  }, [sourcesQuery, recoveryStore]);
+
+    setSubmitAuthDeniedFailure((failure) => failure === submitAuthDeniedFailure ? null : failure);
+    if (
+      deniedRecord?.failure?.status === 403 &&
+      recoveryStore.getSnapshot()?.recordId === deniedRecord.recordId
+    ) {
+      setReauthorizedRecoveryRecordId(deniedRecord.recordId);
+    }
+  }, [sourcesQuery, recoveryStore, runtime.sessionManager, session.epoch, principal, submitAuthDeniedFailure]);
 
   const handleSubmitAuthorizationDenied = useCallback(
     (denied: ApiFailure) => {
       setSubmitAuthDeniedFailure(denied);
-      setSelectedSourceKey(null);
-      setLastAuthorizedSelection(null);
+      setSelection(null);
       clearAvailableSourcesCache();
     },
     [clearAvailableSourcesCache],
   );
-
-  const interpreted:
-    | { readonly ok: true; readonly page: InterpretedPage<AvailableSourceItem> }
-    | { readonly ok: false; readonly message: string }
-    | null = useMemo(() => {
-    if (isAuthorizationDenied || !sourcesQuery.data) return null;
-    try {
-      return {
-        ok: true,
-        page: interpretFilteredOffsetPage(sourcesQuery.data.raw, offset),
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        message:
-          error instanceof PaginationContractError
-            ? error.message
-            : "Available sources pagination response violated the filtered-offset contract.",
-      };
-    }
-  }, [isAuthorizationDenied, sourcesQuery.data, offset]);
 
   const loadedItems = !isAuthorizationDenied && interpreted?.ok ? interpreted.page.items : [];
   const normalizedFilter = pageFilter.trim().toLowerCase();
@@ -280,44 +275,21 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
     );
   }, [loadedItems, normalizedFilter]);
 
-  const selectedSourceFromPage = useMemo(() => {
-    if (isAuthorizationDenied || isTemporaryFailure || !selectedSourceKey) {
-      return null;
-    }
-    const onPage = loadedItems.find((item) => sourceRowKey(item) === selectedSourceKey) ?? null;
-    if (onPage) return onPage;
-    if (
-      unresolvedSubmission !== null &&
-      unresolvedSubmission.status === "ambiguous" &&
-      sourceRowKey(unresolvedSubmission.source) === selectedSourceKey
-    ) {
-      return unresolvedSubmission.source;
-    }
-    return null;
-  }, [
-    isAuthorizationDenied,
-    isTemporaryFailure,
-    loadedItems,
-    selectedSourceKey,
-    unresolvedSubmission,
-  ]);
-
+  const selectedEvidence = selection?.scope === selectionScope ? selection.source : null;
+  const freshSelectedSource =
+    !isAuthorizationDenied && hasFreshPage && selectedEvidence
+      ? loadedItems.find((item) => sourceRowKey(item) === sourceRowKey(selectedEvidence)) ?? null
+      : null;
+  const selectedSource = isAuthorizationDenied ? null : freshSelectedSource ?? selectedEvidence;
+  const hasSelectedRecovery =
+    selectedSource !== null &&
+    unresolvedSubmission !== null &&
+    sourceRowKey(unresolvedSubmission.source) === sourceRowKey(selectedSource);
   useEffect(() => {
-    if (selectedSourceFromPage) {
-      setLastAuthorizedSelection(selectedSourceFromPage);
-    } else if (!isTemporaryFailure) {
-      setLastAuthorizedSelection(null);
+    if (freshSelectedSource && freshSelectedSource !== selectedEvidence) {
+      setSelection({ scope: selectionScope, source: freshSelectedSource });
     }
-  }, [selectedSourceFromPage, isTemporaryFailure]);
-
-  const selectedSource: AvailableSourceItem | null = isAuthorizationDenied
-    ? null
-    : isTemporaryFailure
-      ? lastAuthorizedSelection &&
-        selectedSourceKey === sourceRowKey(lastAuthorizedSelection)
-        ? lastAuthorizedSelection
-        : null
-      : selectedSourceFromPage;
+  }, [freshSelectedSource, selectedEvidence, selectionScope]);
 
   const selectedLimits = useMemo(
     () => (selectedSource ? extractApprovedSourceLimits(selectedSource) : null),
@@ -330,19 +302,16 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
       : null;
 
   const handleSelectSource = (item: AvailableSourceItem) => {
-    setSelectedSourceKey(sourceRowKey(item));
-    setLastAuthorizedSelection(item);
+    setSelection({ scope: selectionScope, source: item });
   };
 
   const handleBackToSources = () => {
-    setSelectedSourceKey(null);
-    setLastAuthorizedSelection(null);
+    setSelection(null);
   };
 
   const handleResumeUnresolved = () => {
     if (!unresolvedSubmission || isAuthorizationDenied) return;
-    setSelectedSourceKey(sourceRowKey(unresolvedSubmission.source));
-    setLastAuthorizedSelection(unresolvedSubmission.source);
+    setSelection({ scope: selectionScope, source: unresolvedSubmission.source });
   };
 
   const crossSourceUnresolved =
@@ -519,6 +488,15 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
             </div>
           )}
 
+          {interpreted?.ok === false && (
+            <ErrorState
+              title="Invalid Source Pagination Response"
+              message={interpreted.message}
+              onRetry={() => void handleRefreshSources()}
+              testId="sources-pagination-error"
+            />
+          )}
+
           <section className="ml-ing-source-summary" data-testid="source-detail-layout">
             <div className="ml-ing-source-summary-head">
               <div className="ml-ing-source-identity">
@@ -527,31 +505,30 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                   {" @ "}
                   <code data-testid="inspect-source-version">{selectedSource.version}</code>
                 </h2>
-                {isTemporaryFailure ? (
-                  <StatusIndicator
-                    label="Last Authorized Observation · Admission Unverified"
-                    tone="warn"
-                  />
-                ) : (
-                  <StatusIndicator label="Approved Immutable Version" tone="ok" />
-                )}
+                <StatusIndicator
+                  label={freshSelectedSource
+                    ? "Approved Immutable Version"
+                    : hasSelectedRecovery
+                      ? "Preserved Recovery Source · Admission Unverified"
+                      : "Last Authorized Observation · Admission Unverified"}
+                  tone={freshSelectedSource ? "ok" : "warn"}
+                />
               </div>
               <span className="ml-muted" style={{ fontSize: 12 }}>
                 Backend revalidates admission at submission time.
               </span>
             </div>
 
-            {isTemporaryFailure && (
+            {freshSelectedSource === null && (
               <div
                 className="ml-notice ml-notice-warn"
                 style={{ fontSize: 13, marginBottom: 12 }}
                 role="status"
                 data-testid="source-unverified-observation-notice"
               >
-                Approved-source discovery is currently unavailable. This metadata reflects your last
-                authorized observation in this session and does not verify current backend
-                admission. New ingestion submissions are disabled until refresh succeeds; existing
-                same-key recovery remains available if an admission was uncertain.
+                The current authorized page does not verify this source version. New submissions
+                require a fresh page containing it. An unresolved admission can still be recovered
+                using its original request and Idempotency-Key.
               </div>
             )}
 
@@ -629,7 +606,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
             runtime={runtime}
             session={session}
             source={selectedSource}
-            allowNewSubmission={!isTemporaryFailure && !isAuthorizationDenied}
+            allowNewSubmission={freshSelectedSource !== null}
             onAuthorizationDenied={handleSubmitAuthorizationDenied}
           />
         </div>
@@ -681,8 +658,8 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
               title="Invalid Source Pagination Response"
               message={interpreted.message}
               onRetry={() => {
-                setOffset(0);
-                void handleRefreshSources();
+                if (offset === 0) void handleRefreshSources();
+                else setOffset(0);
               }}
               testId="sources-pagination-error"
             />
@@ -721,8 +698,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                         onChange={(e) => {
                           setLimit(Number(e.target.value));
                           setOffset(0);
-                          setSelectedSourceKey(null);
-                          setLastAuthorizedSelection(null);
+                          setSelection(null);
                         }}
                         data-testid="sources-limit-select"
                       >
@@ -740,8 +716,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                       disabled={offset === 0}
                       onClick={() => {
                         setOffset(0);
-                        setSelectedSourceKey(null);
-                        setLastAuthorizedSelection(null);
+                        setSelection(null);
                       }}
                       data-testid="sources-first-page"
                     >
@@ -753,8 +728,7 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
                       onClick={() => {
                         if (nextOffset !== null) {
                           setOffset(nextOffset);
-                          setSelectedSourceKey(null);
-                          setLastAuthorizedSelection(null);
+                          setSelection(null);
                         }
                       }}
                       data-testid="sources-next-page"
