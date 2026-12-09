@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
-import type { TrainingJobSpec, TrainingRecipeDetail } from "../../api/management/client";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { TrainingJobSpec, TrainingRecipe, TrainingRecipeDetail, TrainingSubmission } from "../../api/management/client";
 import { AppLink } from "../../app/router";
+import { useCapabilities } from "../../app/CapabilitiesContext";
 import { PROTECTED_RESOURCE_SCOPES as scopes, type ProtectedQueryViewState } from "../../shared/query/queryConventions";
-import { createConfigDraftFromExample } from "../../shared/schema/configurationSchema";
+import { createConfigDraftFromExample, type ConfigurationDraft } from "../../shared/schema/configurationSchema";
 import {
-  Button, ConfigSchemaEditor, ConfirmDialog, PageHeader, ResourceDetailLayout,
+  Button, ConfigSchemaEditor, ConfirmDialog, ErrorState, PageHeader, StatusIndicator,
   ResourcePicker, ResourceTable, type ResourcePickerLoadStatus,
 } from "../../shared/ui";
 import {
@@ -16,8 +17,12 @@ import {
   compatibleProfile, datasetCompatibility, invalidTrainingEvidence, parseDatasetHandoff,
   prepareTrainingSchema, retryDraft, validDatasetRef, validateTrainingDraft,
 } from "./trainingDomain";
+import "./trainingExperience.css";
 
-function useProfiles(props: DatasetWorkspaceProps) {
+const steps = ["Select inputs", "Configure experiment", "Review & submit"] as const;
+type WizardStep = 1 | 2 | 3;
+
+function useProfiles(props: DatasetWorkspaceProps, enabled: boolean) {
   return useDatasetRead(props, scopes.trainingProfiles, async options => {
     const response = await props.runtime.managementClient.listTrainingResourceProfiles(options);
     if (!Array.isArray(response.data) || response.data.some(profile =>
@@ -26,35 +31,63 @@ function useProfiles(props: DatasetWorkspaceProps) {
       invalidTrainingEvidence(response);
     }
     return response.data;
-  });
+  }, enabled);
+}
+
+function RecipeFacts({ recipe, detail }: { recipe: TrainingRecipe; detail?: TrainingRecipeDetail }) {
+  return <dl className="ml-training-facts">
+    <div><dt>Architecture</dt><dd>{recipe.architecture}</dd></div>
+    <div><dt>Feature schema</dt><dd>{recipe.input_schema_version}</dd></div>
+    <div><dt>Dataset schema</dt><dd>{recipe.dataset_schema_version ?? "Unavailable"}</dd></div>
+    <div><dt>Resource profile</dt><dd>{recipe.resource_profile_id}</dd></div>
+    <div><dt>Artifact profile</dt><dd>{recipe.artifact_profile}</dd></div>
+    {detail && <>
+      <div><dt>Per-sample dimensions (stored axis order)</dt><dd>{detail.feature_shape.join(" × ")}</dd></div>
+      <div><dt>Output schema</dt><dd>{detail.output_schema_version}</dd></div>
+      <div><dt>Evaluator</dt><dd>{detail.evaluator_version}</dd></div>
+      <div><dt>Evaluation policy</dt><dd>{detail.evaluation_policy}</dd></div>
+    </>}
+  </dl>;
 }
 
 export function TrainingRecipesPage(props: DatasetWorkspaceProps) {
+  const enabled = useCapabilities().hasCapability("management", "training");
   const recipes = useDatasetRead(props, scopes.trainingRecipes, async options => {
     const response = await props.runtime.managementClient.listTrainingRecipes(options);
     if (!Array.isArray(response.data) || response.data.some(row => !row?.recipe ||
-      !SAFE_RESOURCE_KEY_PATTERN.test(row.recipe.id) || !SAFE_RESOURCE_KEY_PATTERN.test(row.recipe.version))) {
+      !SAFE_RESOURCE_KEY_PATTERN.test(row.recipe.id) || !SAFE_RESOURCE_KEY_PATTERN.test(row.recipe.version) ||
+      ![row.architecture, row.input_schema_version, row.resource_profile_id, row.artifact_profile]
+        .every(value => typeof value === "string" && value.length > 0) ||
+      (row.dataset_schema_version !== null && typeof row.dataset_schema_version !== "string")) ||
+      new Set(response.data.map(row => `${row.recipe.id}@${row.recipe.version}`)).size !== response.data.length) {
       invalidTrainingEvidence(response);
     }
     return response.data;
-  });
-  const profiles = useProfiles(props);
+  }, enabled);
+  const profiles = useProfiles(props, enabled);
   return <>
-    <PageHeader title="Training Recipes" subtitle="Choose an approved recipe version and configure a training run." />
+    <PageHeader title="Training Recipes" subtitle="Choose an approved immutable recipe version." />
     <DatasetReadState {...recipes} />
-    {recipes.view.data && <ResourceTable caption="Approved training recipes" rows={recipes.view.data}
-      getRowKey={row => `${row.recipe.id}@${row.recipe.version}`}
-      columns={[
-        { key: "recipe", header: "Recipe version", render: row => <AppLink to={`/studio/training/recipes/${row.recipe.id}/versions/${row.recipe.version}`}>{row.recipe.id} @ {row.recipe.version}</AppLink> },
-        { key: "architecture", header: "Architecture", render: row => row.architecture },
-        { key: "input", header: "Feature schema", render: row => row.input_schema_version },
-        { key: "dataset", header: "Dataset schema", render: row => row.dataset_schema_version ?? "Unavailable" },
-        { key: "resource", header: "Resource profile", render: row => row.resource_profile_id },
-        { key: "artifact", header: "Artifact profile", render: row => row.artifact_profile },
-      ]} />}
-    <section className="ml-card">
-      <h2>Resource profiles</h2>
-      <p>Profiles control training admission. Worker capacity and queue health are unavailable here.</p>
+    {recipes.view.data?.length === 0 && <p>No approved training recipes were returned.</p>}
+    {!!recipes.view.data?.length && (
+      <ul className="ml-training-recipes" data-testid="training-recipe-cards" aria-label="Approved recipe versions">
+        {recipes.view.data.map(row => (
+          <li className="ml-card" key={`${row.recipe.id}@${row.recipe.version}`}>
+            <h2 className="ml-card-title">{row.recipe.id} @ {row.recipe.version}</h2>
+            <RecipeFacts recipe={row} />
+            <AppLink className="ml-btn ml-btn-primary"
+              to={`/studio/training/recipes/${row.recipe.id}/versions/${row.recipe.version}`}
+              data-testid={`configure-training-${row.recipe.id}-${row.recipe.version}`}
+              aria-label={`Configure training ${row.recipe.id} @ ${row.recipe.version}`}>
+              Configure training
+            </AppLink>
+          </li>
+        ))}
+      </ul>
+    )}
+    {enabled && <details className="ml-card">
+      <summary>Approved resource profiles</summary>
+      <p>Profiles identify admission eligibility.</p>
       <DatasetReadState {...profiles} />
       {profiles.view.data && <ResourceTable caption="Training resource profiles" rows={profiles.view.data}
         getRowKey={profile => profile.resource_profile_id}
@@ -63,7 +96,7 @@ export function TrainingRecipesPage(props: DatasetWorkspaceProps) {
           { key: "device", header: "Device", render: row => row.device },
           { key: "recipes", header: "Approved recipes", render: row => row.recipes.map(ref => `${ref.id}@${ref.version}`).join(", ") },
         ]} />}
-    </section>
+    </details>}
   </>;
 }
 
@@ -71,37 +104,54 @@ export function TrainingRecipePage(props: DatasetWorkspaceProps & {
   recipeId: string; version: string; admission: TrainingAdmission; retry?: TrainingJobSpec | undefined;
 }) {
   const { recipeId, version, retry } = props;
+  const allowed = useCapabilities().hasCapability("management", "training");
   const recipe = useDatasetRead(props, { ...scopes.trainingRecipeDetail, qualifiers: [recipeId, version] },
-    async options => (await props.runtime.managementClient.getTrainingRecipe(recipeId, version, options)).data);
-  const profiles = useProfiles(props);
+    async options => (await props.runtime.managementClient.getTrainingRecipe(recipeId, version, options)).data, allowed);
+  const profiles = useProfiles(props, allowed);
   const detail = recipe.view.data;
+  const profile = detail && profiles.view.data?.find(value => compatibleProfile(value, detail));
+  const prepared = useMemo(() => detail && prepareTrainingSchema(detail), [detail]);
   return <>
     {!retry && <PageHeader title="Training recipe" actions={<AppLink to="/studio/training/recipes">All recipes</AppLink>} />}
     <DatasetReadState {...recipe} />
     {detail && <>
-      <ResourceDetailLayout title={`${detail.recipe.id} @ ${detail.recipe.version}`} metadata={[
-        { label: "Architecture", value: detail.architecture },
-        { label: "Feature schema", value: detail.input_schema_version },
-        { label: "Dataset schema", value: detail.dataset_schema_version ?? "Unavailable" },
-        { label: "Dataset requirements", value: <pre className="ml-dataset-evidence">{JSON.stringify(detail.dataset_requirements, null, 2)}</pre> },
-        { label: "Per-sample feature shape (stored axis order)", value: detail.feature_shape.join(" × ") },
-        { label: "Artifact profile", value: detail.artifact_profile },
-        { label: "Output schema", value: detail.output_schema_version },
-        { label: "Evaluator", value: detail.evaluator_version },
-        { label: "Evaluation policy", value: detail.evaluation_policy },
-      ]} />
-      {detail.evaluation_policy_configurable && <p>Evaluation policy is configured by the operator. The training request cannot override it.</p>}
+      <section className="ml-card" data-testid="training-recipe-inspector">
+        <h2 className="ml-card-title">{detail.recipe.id} @ {detail.recipe.version}</h2>
+        <RecipeFacts recipe={detail} detail={detail} />
+        <details><summary>Dataset requirements and request schema</summary>
+          <pre className="ml-dataset-evidence">{JSON.stringify(detail.dataset_requirements, null, 2)}</pre>
+          <pre className="ml-dataset-evidence">{JSON.stringify(detail.spec_schema, null, 2)}</pre>
+        </details>
+        {detail.evaluation_policy_configurable && <p>The operator configures evaluation policy.</p>}
+      </section>
       <DatasetReadState {...profiles} />
-      {profiles.view.data && <TrainingConfiguration key={`${recipeId}@${version}:${retry?.job_id ?? ""}`}
-        {...props} recipe={detail} profile={profiles.view.data.find(value => compatibleProfile(value, detail))?.resource_profile_id} />}
+      {prepared && !prepared.supported && <ErrorState title="Unsupported training request schema" message={prepared.reason} />}
+      {profiles.view.data && prepared?.supported && <TrainingConfiguration
+        key={JSON.stringify([props.session.epoch, props.session.principal?.tenant_id, props.session.principal?.user_id,
+          detail, profile ?? null, retry?.job_id, retry?.spec_digest])}
+        {...props} recipe={detail} profile={profile?.resource_profile_id} prepared={prepared} />}
     </>}
   </>;
 }
 
 function TrainingConfiguration(props: DatasetWorkspaceProps & {
-  recipe: TrainingRecipeDetail; admission: TrainingAdmission; profile: string | undefined; retry?: TrainingJobSpec | undefined;
+  recipe: TrainingRecipeDetail; admission: TrainingAdmission; profile: string | undefined;
+  retry?: TrainingJobSpec | undefined; prepared: ReturnType<typeof prepareTrainingSchema>;
 }) {
   const { recipe, profile, retry } = props;
+  const [step, setStep] = useState<WizardStep>(1);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusHeading = useRef(false);
+  function goTo(next: WizardStep) {
+    focusHeading.current = true;
+    setStep(next);
+  }
+  useEffect(() => {
+    if (focusHeading.current) {
+      focusHeading.current = false;
+      heading.current?.focus();
+    }
+  }, [step]);
   const [selectedProfile, setSelectedProfile] = useState("");
   const [family, setFamily] = useState("");
   const [familyOffset, setFamilyOffset] = useState(0);
@@ -130,6 +180,19 @@ function TrainingConfiguration(props: DatasetWorkspaceProps & {
     ...candidate, content_digest: metadata.view.data.content_digest,
   } : null;
   const pinKey = pin && formatCopyableResourceRef(pin);
+  const authorizedInput = pin && pinKey && selection === pinKey && assessment === "compatible" &&
+    profile && selectedProfile === profile ? pin : null;
+  useEffect(() => {
+    if (metadata.view.kind === "forbidden" || metadata.view.kind === "not_found" ||
+        metadata.view.kind === "invalid" || (assessment !== null && assessment !== "compatible")) {
+      setSelection(null);
+      if (step !== 1) {
+        focusHeading.current = true;
+        setStep(1);
+      }
+    }
+  }, [metadata.view.kind, assessment, step]);
+
   function verify(reference: DatasetVersionRef) {
     if (!validDatasetRef(reference)) {
       setIssue("Choose an exact immutable dataset version.");
@@ -142,10 +205,20 @@ function TrainingConfiguration(props: DatasetWorkspaceProps & {
         reference.content_digest === candidate.content_digest) metadata.refresh();
   }
 
-  return <>
+  return <section className="ml-training-wizard" aria-label="Configure training">
+    <nav aria-label="Training wizard steps">
+      <ol className="ml-training-steps" data-testid="training-wizard-step" data-step={step}>
+        {steps.map((label, index) => <li key={label} aria-current={step === index + 1 ? "step" : undefined}>
+          {index + 1}. {label}
+        </li>)}
+      </ol>
+    </nav>
+    <h2 ref={heading} tabIndex={-1}>{steps[step - 1]}</h2>
+    {step === 1 && <>
+    <div className="ml-training-inputs">
     <section className="ml-card">
-      <h2>Training inputs</h2>
-      <label>Resource profile <select className="ml-input" value={selectedProfile} onChange={event => setSelectedProfile(event.target.value)}>
+      <h3>Dataset and resource profile</h3>
+      <label>Resource profile <select className="ml-input" data-testid="training-resource-profile" value={selectedProfile} onChange={event => setSelectedProfile(event.target.value)}>
         <option value="">Select resource profile</option>
         {profile && <option value={profile}>{profile}</option>}
       </select></label>
@@ -161,6 +234,26 @@ function TrainingConfiguration(props: DatasetWorkspaceProps & {
       </div>}
       {issue && <p role="alert">{issue}</p>}
     </section>
+    {candidate && <DatasetReadState {...metadata} />}
+    {pin && pinKey && <section className="ml-card" data-testid="training-dataset-readback">
+      <h3>Verified dataset version</h3>
+      <pre className="ml-dataset-evidence">{pinKey}</pre>
+      <dl className="ml-training-facts">
+        <div><dt>Feature schema</dt><dd>{metadata.view.data?.feature_schema_version ?? "Unavailable"}</dd></div>
+        <div><dt>Per-sample feature shape</dt><dd>{metadata.view.data?.feature_shape?.join(" × ") ?? "Unavailable"}</dd></div>
+        <div><dt>Recorded training / validation / test samples</dt>
+        <dd>{metadata.view.data?.samples ?
+          [metadata.view.data.samples.training, metadata.view.data.samples.validation, metadata.view.data.samples.test].join(" / ") :
+          "Unavailable"}</dd></div>
+      </dl>
+      <StatusIndicator label={`Recipe compatibility from metadata · ${assessment === "unknown" ? "Cannot be determined" : assessment}`}
+        tone={assessment === "compatible" ? "ok" : "warn"} />
+      <Button disabled={assessment !== "compatible" || selection === pinKey}
+        onClick={() => setSelection(pinKey)}>Use this dataset</Button>
+    </section>}
+    </div>
+    <Button variant="primary" data-testid="training-to-configure" disabled={!authorizedInput}
+      onClick={() => { if (authorizedInput) goTo(2); }}>Continue to configuration</Button>
     {!retry && <ResourcePicker testId="training-dataset-families" title="Dataset families" caption="Authorized dataset families"
       status={pickerStatus(families.view)} failure={pickerFailure(families.view)} onRetry={families.refresh}
       items={families.view.data?.items ?? []} getKey={row => row.dataset_id} selectedKeys={family ? [family] : []}
@@ -186,25 +279,11 @@ function TrainingConfiguration(props: DatasetWorkspaceProps & {
       onSelect={row => verify({ kind: "dataset_version", dataset_id: family, version: row.version, content_digest: row.content_digest })}
       paginationFooter={versions.view.data && pageControls(versions.view.data.continuation, versionOffset, setVersionOffset)}
     />}
-    {candidate && <DatasetReadState {...metadata} />}
-    {pin && pinKey && <section className="ml-card" data-testid="training-dataset-readback">
-      <h2>Verified dataset version</h2>
-      <pre className="ml-dataset-evidence">{pinKey}</pre>
-      <dl>
-        <dt>Feature schema</dt><dd>{metadata.view.data?.feature_schema_version ?? "Unavailable"}</dd>
-        <dt>Per-sample feature shape</dt><dd>{metadata.view.data?.feature_shape?.join(" × ") ?? "Unavailable"}</dd>
-        <dt>Recorded training / validation / test samples</dt>
-        <dd>{metadata.view.data?.samples ?
-          [metadata.view.data.samples.training, metadata.view.data.samples.validation, metadata.view.data.samples.test].join(" / ") :
-          "Unavailable"}</dd>
-      </dl>
-      <p>Recipe compatibility from metadata · {assessment === "unknown" ? "Cannot be determined" : assessment}</p>
-      <Button disabled={assessment !== "compatible" || selection === pinKey}
-        onClick={() => setSelection(pinKey)}>Use this dataset</Button>
-    </section>}
-    {pin && pinKey && selection === pinKey && assessment === "compatible" && profile && selectedProfile === profile &&
-      <TrainingEditor key={`${pinKey}:${profile}`} {...props} dataset={pin} profile={profile} />}
-  </>;
+    </>}
+    {step !== 1 && !authorizedInput && <Button onClick={() => goTo(1)}>Return to inputs</Button>}
+    {authorizedInput && profile &&
+      <TrainingEditor key={`${pinKey}:${profile}`} {...props} dataset={authorizedInput} profile={profile} step={step} goTo={goTo} />}
+  </section>;
 }
 
 function pickerStatus<T>(view: ProtectedQueryViewState<T>): ResourcePickerLoadStatus {
@@ -221,11 +300,11 @@ function pageControls(continuation: { kind: string; nextOffset?: number }, offse
   return <DatasetPageControls offset={offset} next={continuation.nextOffset ?? null} onPage={onPage} />;
 }
 
-function TrainingEditor({ admission, dataset, profile, recipe, retry }: {
+function TrainingEditor({ admission, dataset, profile, recipe, retry, prepared, step, goTo }: {
   admission: TrainingAdmission; dataset: DatasetVersionRef; profile: string;
   recipe: TrainingRecipeDetail; retry?: TrainingJobSpec | undefined;
+  prepared: ReturnType<typeof prepareTrainingSchema>; step: WizardStep; goTo: (step: WizardStep) => void;
 }) {
-  const prepared = useMemo(() => prepareTrainingSchema(recipe), [recipe]);
   const example = () => {
     const source = retry ? retryDraft(retry).spec : recipe.submit_example.spec;
     return createConfigDraftFromExample({
@@ -234,24 +313,96 @@ function TrainingEditor({ admission, dataset, profile, recipe, retry }: {
     }, prepared.schemaIdentity);
   };
   const [draft, setDraft] = useState(example);
-  const [reviewing, setReviewing] = useState(false);
+  const [reviewed, setReviewed] = useState<TrainingSubmission | null>(null);
+  const reviewRef = useRef<TrainingSubmission | null>(null);
+  useLayoutEffect(() => () => { reviewRef.current = null; }, []);
+  const [submitted, setSubmitted] = useState(false);
   const checked = validateTrainingDraft(draft, prepared, recipe, dataset, profile, retry?.job_id);
-  const canSubmit = !!checked.request && !!dataset.content_digest && admission.canTrain && !admission.busy && !admission.requiresRecovery;
+  const request = checked.request;
+  const canSubmit = step === 3 && !!request && !!dataset.content_digest && admission.canTrain &&
+    !submitted && !admission.busy && !admission.requiresRecovery && admission.outcome.kind === "idle";
+
+  function clearReview() {
+    reviewRef.current = null;
+    setReviewed(null);
+  }
+
+  function updateDraft(next: ConfigurationDraft) {
+    clearReview();
+    setDraft(next);
+  }
+
+  if (step === 1) return null;
+  if (step === 2) return <>
+    <ConfigSchemaEditor prepared={prepared} draft={draft} onDraftChange={updateDraft}
+      title="Model configuration and training parameters" onResetExample={() => updateDraft(example())}
+      testId="training-config" />
+    {checked.error && <p role="status">{checked.error}</p>}
+    <div className="ml-dataset-actions">
+      <Button variant="secondary" onClick={() => { clearReview(); goTo(1); }}>Back to inputs</Button>
+      <Button variant="primary" disabled={!request} data-testid="training-to-review"
+        onClick={() => { if (request) goTo(3); }}>Continue to review</Button>
+    </div>
+  </>;
+
   return <>
-    <ConfigSchemaEditor prepared={prepared} draft={draft} onDraftChange={setDraft}
-      title="Configure training" onResetExample={() => setDraft(example())} testId="training-config" />
-    <section className="ml-card">
-      <h2>Review training request</h2>
-      {checked.error && <p>{checked.error}</p>}
-      {checked.request && <pre className="ml-dataset-evidence" data-testid="training-preview">{JSON.stringify(checked.request, null, 2)}</pre>}
-      <Button disabled={!canSubmit} onClick={() => setReviewing(true)}>Review and submit training</Button>
+    <section className="ml-card" data-testid="training-review">
+      {request && <>
+        <dl className="ml-training-facts">
+          <div><dt>Recipe</dt><dd>{recipe.recipe.id}@{recipe.recipe.version}</dd></div>
+          <div><dt>Dataset</dt><dd>{dataset.dataset_id}@{dataset.version}</dd></div>
+          <div><dt>Architecture</dt><dd>{recipe.architecture}</dd></div>
+          <div><dt>Approved profile</dt><dd>{profile}</dd></div>
+          <div><dt>Evaluation policy</dt><dd>{recipe.evaluation_policy}</dd></div>
+          {retry && <div><dt>Linked retry of</dt><dd>{retry.job_id}</dd></div>}
+          <div className="ml-training-digest"><dt>Verified Dataset content digest</dt><dd><code>{dataset.content_digest}</code></dd></div>
+        </dl>
+        <details>
+          <summary>Explicit model parameters</summary>
+          <TrainingReviewFields fields={request.spec.model?.config ?? {}} />
+        </details>
+        <details>
+          <summary>Explicit training parameters</summary>
+          <TrainingReviewFields fields={request.spec.training ?? {}} />
+        </details>
+        <details>
+          <summary>Exact training request JSON</summary>
+          <pre className="ml-dataset-evidence" data-testid="training-preview">{JSON.stringify(request, null, 2)}</pre>
+        </details>
+      </>}
+      <p>HTTP 202 confirms durable admission. The immutable execution specification is verified separately.</p>
+      <div className="ml-dataset-actions">
+        <Button variant="secondary" onClick={() => { clearReview(); goTo(2); }}>Back to configuration</Button>
+        <Button variant="primary" disabled={!canSubmit} onClick={() => {
+          if (!canSubmit || !request) return;
+          reviewRef.current = request;
+          setReviewed(request);
+        }}>Review and submit training</Button>
+        {submitted && !admission.busy && !admission.requiresRecovery && <Button variant="secondary" onClick={() => {
+          admission.reset();
+          clearReview();
+          setSubmitted(false);
+          goTo(2);
+        }}>Configure a distinct experiment</Button>}
+      </div>
     </section>
-    <ConfirmDialog open={reviewing && canSubmit} title={retry ? "Submit new job linked to the original?" : "Submit training job?"}
+    <ConfirmDialog open={reviewed !== null && reviewed === request && canSubmit}
+      title={retry ? "Submit new job linked to the original?" : "Submit training job?"}
       description="Management will admit a job for the reviewed recipe, dataset version, resource profile and configuration."
-      confirmLabel="Submit training job" onCancel={() => setReviewing(false)} onConfirm={() => {
-        if (!canSubmit || !checked.request || !dataset.content_digest) return;
-        setReviewing(false);
-        void admission.submit({ request: checked.request, datasetDigest: dataset.content_digest });
+      confirmLabel="Submit training job" onCancel={clearReview} onConfirm={() => {
+        if (!canSubmit || !request || reviewRef.current !== request || !dataset.content_digest) return;
+        clearReview();
+        setSubmitted(true);
+        void admission.submit({ request, datasetDigest: dataset.content_digest });
       }} />
   </>;
+}
+
+function TrainingReviewFields({ fields }: { fields: object }) {
+  const entries = Object.entries(fields);
+  return entries.length
+    ? <dl className="ml-training-facts">{entries.map(([field, value]) => (
+      <div key={field}><dt>{field}</dt><dd><code>{JSON.stringify(value)}</code></dd></div>
+    ))}</dl>
+    : <p>No explicit values. The recipe supplies defaults for omitted fields.</p>;
 }

@@ -3,11 +3,12 @@ import type { TrainingJobDetailResponse, TrainingJobSpec, TrainingJobSummary } f
 import { useQueryClient } from "@tanstack/react-query";
 import type { InterpretedPage } from "../../shared/pagination/pagination";
 import { AppLink } from "../../app/router";
+import { TransportError } from "../../api/transport/httpClient";
 import { useSafeMutation } from "../../shared/mutation/useSafeMutation";
 import { TRAINING_JOB_OBSERVATION_POLICY, classifyObservationState } from "../../shared/observation/jobObservation";
 import { useBoundedJobObservation } from "../../shared/observation/useBoundedJobObservation";
 import { PROTECTED_RESOURCE_SCOPES as scopes, buildScopedProtectedQueryKey } from "../../shared/query/queryConventions";
-import { Button, ConfirmDialog, DiagnosticReference, ErrorState, PageHeader, ResourceDetailLayout, ResourceTable } from "../../shared/ui";
+import { Button, ConfirmDialog, DiagnosticReference, ErrorState, PageHeader, ResourceTable } from "../../shared/ui";
 import { SAFE_RESOURCE_KEY_PATTERN, SAFE_SHA256_DIGEST_PATTERN } from "../../shared/workflow/contextHandoff";
 import {
   DatasetFilters, DatasetPageControls, DatasetReadState, useDatasetRead, useDatasetWindow, utc, workspacePage, type DatasetWorkspaceProps,
@@ -41,18 +42,16 @@ export function TrainingJobsPage(props: DatasetWorkspaceProps) {
       </select></label>
     </DatasetFilters>
     <DatasetReadState {...jobs} />
-    {page && <ResourceTable caption="Authorized training jobs" rows={page.items} getRowKey={row => row.job_id}
+    {page && <ResourceTable caption="Authorized training jobs" testId="training-jobs-table" rows={page.items} getRowKey={row => row.job_id}
       columns={[
-        { key: "job", header: "Job ID", render: row => <AppLink to={`/studio/training/jobs/${row.job_id}`}>{row.job_id}</AppLink> },
         { key: "state", header: "State", render: row => row.state },
         { key: "phase", header: "Phase", render: row => row.phase },
-        { key: "revision", header: "Revision", render: row => row.revision },
         { key: "attempt", header: "Current attempt", render: row => row.attempt_id },
-        { key: "spec", header: "Spec digest", render: row => <code className="ml-dataset-evidence">{row.spec_digest}</code> },
         { key: "created", header: "Created (UTC)", render: row => utc(row.created_at) },
-        { key: "deadline", header: "Deadline (UTC)", render: row => utc(row.deadline) },
         { key: "binding", header: "Model binding", render: row => row.model_binding_id ?? "Unavailable" },
-        { key: "error", header: "Error code", render: row => row.error_code ?? "Unavailable" },
+        { key: "action", header: "Inspect job", render: row =>
+          <AppLink to={`/studio/training/jobs/${row.job_id}`} aria-label={`Inspect ${row.job_id}`}
+            className="ml-btn ml-btn-sm" data-testid={`inspect-training-${row.job_id}`}>{row.job_id}</AppLink> },
       ]} footer={<DatasetPageControls offset={offset} next={page.continuation.kind === "offset" ? page.continuation.nextOffset : null} onPage={setOffset} />} />}
   </>;
 }
@@ -107,7 +106,17 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
     Boolean(session.principal?.permissions.includes("ml:cancel"));
   const cancel = useSafeMutation<string, TrainingJobDetailResponse>({
     session, queryCache: runtime.queryCache, service: "management", operation: "training.cancel", contextKey: jobId,
-    executeRequest: (id, { signal }) => runtime.managementClient.cancelTrainingJob(id, { signal }),
+    executeRequest: (id, { signal }) => {
+      const authority = runtime.sessionManager.getSnapshot();
+      if (signal.aborted || !canCancel || id !== jobId || authority.status !== "authenticated" ||
+          authority.epoch !== session.epoch || authority.principal?.tenant_id !== session.principal?.tenant_id ||
+          authority.principal?.user_id !== session.principal?.user_id ||
+          !authority.principal?.permissions.includes("ml:cancel")) {
+        throw new TransportError({ kind: "http_error", status: 403, errorCode: "TRAINING_CANCELLATION_ACCESS_REQUIRED",
+          requestId: null, contentType: null, message: "Cancellation requires current authorization and an eligible job." });
+      }
+      return runtime.managementClient.cancelTrainingJob(id, { signal });
+    },
     extractAsyncHandle: response => ({ jobId: response.job_id, statusUrl: response.status_url }),
     invalidationTargets: [scopes.trainingJobs],
   });
@@ -160,17 +169,19 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
 
   const modelReported = job?.state === "SUCCEEDED" && !!job.model_binding_id && SAFE_RESOURCE_KEY_PATTERN.test(job.model_binding_id);
   return <>
-    <PageHeader title="Training job" actions={<AppLink to="/studio/training/jobs">All training jobs</AppLink>} />
-    <section className="ml-card">
+    <PageHeader title={`Training job: ${jobId}`} actions={<AppLink to="/studio/training/jobs">All training jobs</AppLink>} />
+    <section className="ml-card" data-testid="training-observation">
       <h2>Status observation</h2>
       <p>Stopping observation leaves the training job running.</p>
       {observed.observing ? <Button variant="secondary" onClick={observed.stop}>Stop observing</Button> :
         <Button disabled={cancel.busy} onClick={() => void refreshObservation()}>{observed.stopReason ? "Resume observation" : "Start observing"}</Button>}
+      {" "}<Button variant="secondary" disabled={cancel.busy || observed.isFetching}
+        onClick={() => { setReviewedRecovery(null); void observed.refresh(); }}>Refresh status</Button>
       {observed.isFetching && <p role="status">Reading current job status…</p>}
       {observed.stopReason === "observation_budget_elapsed" && <p role="status">Observation budget elapsed. Resume to read the current state.</p>}
       {observed.stopReason === "unknown_state" && <ErrorState title="Unknown training state" message="Observation stopped. Resume to request current status." />}
       {observed.failure && <ErrorState title="Training status unavailable" message="Resume observation for a fresh authorized job status." failure={observed.failure} />}
-      {awaitingCancel && <p role="status">Awaiting authoritative cancellation status. Resume observation if the read did not complete.</p>}
+      {awaitingCancel && <p role="status" data-testid="training-cancellation-readback">Awaiting authoritative cancellation status. Resume observation if the read did not complete.</p>}
       {!observed.suppressProtectedState && requiresRecovery &&
         <p role="status">Cancellation acknowledgement is uncertain. Review the latest authorized job status before closing recovery.</p>}
       {recoveryJob && <>
@@ -193,17 +204,24 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
       {job && <DiagnosticReference service="management" operation="training.status" requestId={observed.requestId} observedAtIso={observed.lastObservedIso} />}
     </section>
     {job && <>
-      <ResourceDetailLayout title="Durable training job" metadata={[
-        { label: "Job ID", value: job.job_id },
-        { label: "State", value: job.state, testId: "training-job-state" },
-        { label: "Phase", value: job.phase },
-        { label: "Revision", value: job.revision },
-        { label: "Current attempt", value: job.attempt_id },
-        { label: "Created (UTC)", value: utc(job.created_at) },
-        { label: "Error code", value: job.error_code ?? "Unavailable" },
-      ]} />
-      {job.state === "CANCEL_REQUESTED" && <p>Cancellation is requested. Physical termination is pending confirmation.</p>}
-      {canCancel && !cancel.requiresRecovery && <Button variant="secondary" disabled={cancel.busy} onClick={() => setConfirming(true)}>Request cancellation</Button>}
+      <section className="ml-card" data-testid="training-job-overview">
+        <h2 className="ml-card-title">Durable training job</h2>
+        <dl className="ml-training-facts">
+          <div><dt>Job ID</dt><dd>{job.job_id}</dd></div>
+          <div><dt>State</dt><dd data-testid="training-job-state">{job.state}</dd></div>
+          <div><dt>Phase</dt><dd>{job.phase}</dd></div>
+          <div><dt>Revision</dt><dd>{job.revision}</dd></div>
+          <div><dt>Current attempt</dt><dd>{job.attempt_id}</dd></div>
+          <div><dt>Created (UTC)</dt><dd>{utc(job.created_at)}</dd></div>
+          {job.error_code && <div><dt>Error code</dt><dd>{job.error_code}</dd></div>}
+        </dl>
+      </section>
+      {(canCancel || job.state === "CANCEL_REQUESTED") && <section className="ml-card" data-testid="training-cancellation">
+        <h2 className="ml-card-title">Cancellation</h2>
+        {job.state === "CANCEL_REQUESTED" && <p>Cancellation is requested. Physical termination is pending confirmation.</p>}
+        {canCancel && !cancel.requiresRecovery && <Button variant="secondary" disabled={cancel.busy}
+          onClick={() => setConfirming(true)}>Request cancellation</Button>}
+      </section>}
       <ConfirmDialog open={confirming && canCancel && !cancel.busy} title="Request training cancellation?"
         description="Management records the request. Wait for authoritative status to confirm cancellation."
         confirmLabel="Confirm cancellation" onCancel={() => setConfirming(false)} onConfirm={() => void requestCancel()} />
@@ -213,11 +231,11 @@ export function TrainingJobPage(props: DatasetWorkspaceProps & {
       <TrainingAttempts {...props} job={job} />
       <TrainingMetricsPanel key={job.attempt_id} {...props} job={job} />
       {job.state === "SUCCEEDED" && !modelReported && <p>No verified model binding is available for this job.</p>}
-      {modelReported && <p>Job-reported binding · <code>{job.model_binding_id}</code>
-        {!props.canReadModel && ". Registry evidence requires model read access."}
-      </p>}
+      {modelReported && <p>{props.canReadModel
+        ? <>Job-reported binding · <code>{job.model_binding_id}</code></>
+        : "Registry evidence requires model read access."}</p>}
       {modelReported && props.canReadModel && spec && !inconsistent && <TrainingOutcome
-        key={job.model_binding_id!} {...props} spec={spec} job={job} bindingId={job.model_binding_id!} requestId={observed.requestId} />}
+        key={`${job.model_binding_id}:${spec.spec_digest}`} {...props} spec={spec} job={job} bindingId={job.model_binding_id!} requestId={observed.requestId} />}
       {isTerminalTraining(job.state) && !!spec && !inconsistent && props.admission.canTrain && <>
         <Button variant="secondary" onClick={() => setRetry(value => !value)}>{retry ? "Close retry configuration" : "Configure a new job from this run"}</Button>
         {retry && <TrainingRecipePage {...props} recipeId={spec.recipe.id} version={spec.recipe.version} retry={spec} />}
@@ -230,12 +248,46 @@ function ExperimentSpec({ spec, diagnosticOnly }: { spec: TrainingJobSpec; diagn
   const { job_id, spec_digest, dataset, recipe, model, training, schema_version, resource_profile_id, evaluation_policy,
     feature_schema_version, output_contract_version, retry_of_job_id } = spec;
   const experimentRef = JSON.stringify({ job_id, spec_digest, dataset, recipe }, null, 2);
+  const [copyStatus, setCopyStatus] = useState("");
+  const currentCopy = useRef(0);
+  useEffect(() => {
+    setCopyStatus("");
+    return () => { currentCopy.current += 1; };
+  }, [job_id, spec_digest, diagnosticOnly]);
   return <section className="ml-card" data-testid="training-spec">
     <h2>{diagnosticOnly ? "Recorded execution specification for diagnosis" : "Immutable execution specification"}</h2>
-    <pre className="ml-dataset-evidence">{JSON.stringify({
-      job_id, spec_digest, schema_version, recipe, dataset, model, training, resource_profile_id,
-      evaluation_policy, feature_schema_version, output_contract_version, retry_of_job_id,
-    }, null, 2)}</pre>
-    {!diagnosticOnly && <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(experimentRef)}>Copy experiment reference</Button>}
+    <dl className="ml-training-facts">
+      <div><dt>Recipe</dt><dd>{recipe.id}@{recipe.version}</dd></div>
+      <div><dt>Dataset</dt><dd>{dataset.id}@{dataset.version}</dd></div>
+      <div><dt>Schema version</dt><dd>{schema_version}</dd></div>
+      <div><dt>Model architecture</dt><dd>{model.architecture}</dd></div>
+      <div><dt>Profile</dt><dd>{resource_profile_id}</dd></div>
+      <div><dt>Evaluation policy</dt><dd>{evaluation_policy}</dd></div>
+      <div><dt>Feature schema</dt><dd>{feature_schema_version}</dd></div>
+      <div><dt>Output contract</dt><dd>{output_contract_version}</dd></div>
+      {retry_of_job_id && <div><dt>Retry of</dt><dd>{retry_of_job_id}</dd></div>}
+      <div className="ml-training-digest"><dt>Dataset content digest</dt><dd><code>{dataset.content_digest}</code></dd></div>
+      <div className="ml-training-digest"><dt>Spec digest</dt><dd><code>{spec_digest}</code></dd></div>
+    </dl>
+    <details><summary>Recorded model configuration and hyperparameters</summary>
+      <pre className="ml-dataset-evidence">{JSON.stringify({
+        job_id, spec_digest, schema_version, recipe, dataset, model, training, resource_profile_id,
+        evaluation_policy, feature_schema_version, output_contract_version, retry_of_job_id,
+      }, null, 2)}</pre>
+    </details>
+    {!diagnosticOnly && <>
+      <Button variant="secondary" onClick={async () => {
+        const copy = ++currentCopy.current;
+        let result: string;
+        try {
+          await navigator.clipboard.writeText(experimentRef);
+          result = "Experiment reference copied.";
+        } catch {
+          result = "Could not copy the experiment reference.";
+        }
+        if (currentCopy.current === copy) setCopyStatus(result);
+      }}>Copy experiment reference</Button>
+      <span role="status">{copyStatus}</span>
+    </>}
   </section>;
 }

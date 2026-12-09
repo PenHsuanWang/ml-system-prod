@@ -380,7 +380,7 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
     await ui.tap("training-dataset-handoff-link");
     checkWrites(buildJobs);
 
-    await ui.link(`${training.recipe.id} @ ${training.recipe.version}`);
+    await ui.tap(`configure-training-${training.recipe.id}-${training.recipe.version}`);
     await ui.field(() => find(ui.container, el => el.tagName === "SELECT" && el.textContent.includes("Select resource profile")), training.resource_profile_id);
     await ui.field(() => ui.id("training-dataset-handoff-input"), ui.copied.at(-1)!);
     api.returnDatasetVersion("v8");
@@ -391,6 +391,8 @@ it("carries published snapshot, dataset, binding, approval and deployment identi
     await ui.button("Read dataset reference");
     await ui.until(() => expect(ui.id("training-dataset-readback")?.textContent).toContain(dataset.content_digest));
     await ui.button("Use this dataset");
+    await ui.tap("training-to-configure");
+    await ui.tap("training-to-review");
     const recipeDraft = await (async () => {
       await ui.until(() => expect(!!ui.id("training-preview")).toBe(true));
       return JSON.parse(ui.id("training-preview")!.textContent);

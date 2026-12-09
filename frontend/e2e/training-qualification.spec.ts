@@ -31,7 +31,7 @@ test("B4-E2E-TRAINING: verify an actual EBM admission, recorded evidence and imm
   await page.getByTestId("password-input").fill(password);
   await page.getByTestId("sign-in-button").click();
   await expect(page.getByTestId("principal-username")).toHaveText(user);
-  await page.getByRole("link", { name: "ebm_poc_replay_v1 @ 1.0.0", exact: true }).click();
+  await page.getByTestId("configure-training-ebm_poc_replay_v1-1.0.0").click();
   await page.getByLabel("Resource profile").selectOption("cpu-ebm-v1");
   await page.getByLabel("Dataset handoff reference").fill(
     `handoff_role=Training Workspace\nkind=dataset_version dataset_id=${id} version=${version} content_digest=${contentDigest}`,
@@ -39,7 +39,10 @@ test("B4-E2E-TRAINING: verify an actual EBM admission, recorded evidence and imm
   await page.getByRole("button", { name: "Read dataset reference" }).click();
   await expect(page.getByTestId("training-dataset-readback")).toContainText(contentDigest);
   await page.getByRole("button", { name: "Use this dataset" }).click();
+  await page.getByTestId("training-to-configure").click();
   await expect(page.getByTestId("training-config-raw-json-input")).toBeVisible();
+  await page.getByTestId("training-to-review").click();
+  await page.getByText("Exact training request JSON", { exact: true }).click();
   const preview: TrainingSubmission = JSON.parse(await page.getByTestId("training-preview").innerText());
   expect(preview.spec).toMatchObject({
     recipe: { id: "ebm_poc_replay_v1", version: "1.0.0" },
@@ -62,9 +65,13 @@ test("B4-E2E-TRAINING: verify an actual EBM admission, recorded evidence and imm
   const accepted = await admission;
   expect(accepted.status()).toBe(202);
   expect(accepted.request().postDataJSON()).toEqual(preview);
+  expect(accepted.request().headers()["idempotency-key"]).toBeTruthy();
   const job: TrainingJobDetailResponse = await accepted.json();
   const spec: TrainingJobSpec = await (await specResponse).json();
-  expect(spec).toMatchObject({ job_id: job.job_id, recipe: preview.spec.recipe, dataset: { id, version, content_digest: contentDigest } });
+  expect(spec).toMatchObject({
+    ...preview.spec, job_id: job.job_id, dataset: { id, version, content_digest: contentDigest },
+    retry_of_job_id: preview.retry_of_job_id ?? null,
+  });
   expect(spec.spec_digest).toMatch(digest);
   await page.getByRole("link", { name: "Open admitted training job" }).click();
 

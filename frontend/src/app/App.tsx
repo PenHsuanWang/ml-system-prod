@@ -296,6 +296,13 @@ function AuthenticatedShellView(props: {
           message="Management did not advertise Dataset Build for this deployment."
           onRetry={capabilities.refetchAll} />;
       }
+      if ((match.route.id === "studio-training-recipes" || match.route.id === "studio-training-recipe") &&
+          (capabilities.management.status === "available" || capabilities.management.status === "empty") &&
+          hasCapabilityGrant("training", session.principal?.permissions ?? [])) {
+        return <UnavailableState title="Training is unavailable"
+          message="Management did not advertise training for this deployment."
+          onRetry={capabilities.refetchAll} />;
+      }
       if ((match.route.id === "studio-models" || match.route.id === "studio-model-binding") &&
           (capabilities.management.status === "available" || capabilities.management.status === "empty") &&
           (session.principal?.permissions.includes("ml.model.read") ||
