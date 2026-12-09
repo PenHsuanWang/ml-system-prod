@@ -22,6 +22,8 @@ The exact metadata read verifies identity and any copied digest. Check the compa
 
 ## Admission and recovery
 
+If Training access changes during recovery preflight, restore access and explicitly recover again. Earlier readbacks cannot authorize replay.
+
 An **HTTP 202** receipt identifies the durable job, its admitted state and any diagnostic request ID. Open the admitted job after exact immutable spec verification. Management may fill omitted defaults. Different explicitly submitted values, a different Dataset digest or an unavailable spec leave only the diagnostic link available. Execution, registration and evaluation have their own evidence.
 
 If the outcome is uncertain, **Check existing training jobs** performs authorized reads. An empty list or a similar job leaves the original intent unresolved. **Recover training admission** reuses the original request and key after a bounded 25-second readback of the exact recipe, Dataset digest, compatible profile and any retry origin. The current session, capability, cancellation signal and replay expiry must still allow dispatch. The browser's default retention is 86,400 seconds. A conflicting key or expired window requires operator review of durable jobs and explicit local abandonment if recovery is unavailable. Abandonment affects the locally retained intent. An admitted job remains in Management. Signing out also removes session-scoped intent.

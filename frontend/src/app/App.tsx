@@ -240,7 +240,8 @@ function AuthenticatedShellView(props: {
     match.kind === "not_found" ? "studio" : match.route.workspace;
 
   const renderContent = () => {
-    if (isDefaultLandingEligible && defaultLandingDecision?.status === "waiting") {
+    // Keep the root route inactive until the selected workspace has been applied.
+    if (isDefaultLandingEligible) {
       return (
         <LoadingState
           message="Checking authorized workspace access..."

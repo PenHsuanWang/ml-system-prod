@@ -539,6 +539,7 @@ describe("UX02-T06 / T07: End-to-End Mounted Login & Capability-Aware Post-Login
   }) {
     const dom = installReactStrictModeDom();
     const historyPaths: string[] = [options.initialPath];
+    const requests: { method: string; pathname: string }[] = [];
     const urlObj = new URL(options.initialPath, ORIGIN);
     const locationMock = {
       origin: ORIGIN,
@@ -588,8 +589,9 @@ describe("UX02-T06 / T07: End-to-End Mounted Login & Capability-Aware Post-Login
     let releaseMgmtCaps: (() => void) | null = null;
     let releaseGwCaps: (() => void) | null = null;
 
-    const fetchImpl: typeof fetch = async (input) => {
+    const fetchImpl: typeof fetch = async (input, init) => {
       const { pathname } = new URL(String(input), ORIGIN);
+      requests.push({ method: init?.method ?? "GET", pathname });
       if (pathname === "/mgmt/api/v1/platform/info") {
         if (options.mgmtInfoMode === "pending") {
           return new Promise<Response>(() => undefined);
@@ -682,6 +684,7 @@ describe("UX02-T06 / T07: End-to-End Mounted Login & Capability-Aware Post-Login
       runtime,
       locationMock,
       historyPaths,
+      requests,
       emitPopState,
       flush,
       submitLogin,
@@ -695,8 +698,9 @@ describe("UX02-T06 / T07: End-to-End Mounted Login & Capability-Aware Post-Login
       close: async () => {
         await act(async () => {
           root.unmount();
+          runtime.dispose();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
         });
-        runtime.dispose();
         vi.unstubAllGlobals();
         dom.teardown();
       },
@@ -747,6 +751,12 @@ describe("UX02-T06 / T07: End-to-End Mounted Login & Capability-Aware Post-Login
       await predRoot.flush();
       expect(predRoot.locationMock.pathname).toBe("/portal");
       expect(byTestId(predRoot.dom.container, "portal-catalog-page")).toBeDefined();
+      expect(predRoot.requests.filter(({ method, pathname }) =>
+        method === "GET" &&
+        pathname.startsWith("/mgmt/api/v1/") &&
+        !pathname.startsWith("/mgmt/api/v1/identity/") &&
+        !pathname.startsWith("/mgmt/api/v1/platform/"),
+      )).toEqual([]);
 
       // LOGIN-13 & SHELL-02 & SHELL-09: Workspace switch preserves session epoch; Back/Forward updates active nav; refresh does not re-trigger default redirect
       const epochBeforeSwitch = predRoot.runtime.sessionManager.getSnapshot().epoch;

@@ -986,6 +986,29 @@ describe("UX-PR01: Design System 2.0 tokens and shared presentation regressions 
         colorScheme: "light",
       });
 
+      await page.setViewportSize({ width: 600, height: 900 });
+      await page.setContent(`<!doctype html><html lang="en"><head><style>${tokensCss}\n${shellCss}</style></head>
+        <body><div class="ml-shell"><div class="ml-body">
+          <aside class="ml-sidebar ml-sidebar-collapsed"><div class="ml-sidebar-scroll">Navigation</div></aside>
+          <main class="ml-main"><button>Review historical rollback</button></main>
+        </div></div></body></html>`);
+      const sidebar = page.locator(".ml-sidebar");
+      expect(await sidebar.evaluate(element => element.getBoundingClientRect().width)).toBe(600);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const expandedViewport = await sidebar.evaluate(element => {
+        // Inspect the first transition frame even if the browser advanced during the resize.
+        const computed = getComputedStyle(element);
+        void computed.width;
+        for (const animation of element.getAnimations()) animation.currentTime = 0;
+        return {
+          sidebar: element.getBoundingClientRect().width,
+          expectedSidebar: Number.parseFloat(computed.getPropertyValue("--ml-sidebar-collapsed-width")),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      expect(expandedViewport.sidebar).toBe(expandedViewport.expectedSidebar);
+      expect(expandedViewport.overflow).toBe(0);
+
       await context.close();
     } finally {
       await browser.close();
