@@ -1714,8 +1714,8 @@
     },
     {
       "path": "frontend/src/shared/styles/shell.css",
-      "bytes": 33983,
-      "sha256": "0f475cfc15940610223603beadc2e83b4f6f4a31a38bef822219cb485cbbe858"
+      "bytes": 34103,
+      "sha256": "4dd5629f9fd3b6dca546a7db50e3017d802437290fe72b11feae64bdb5f62734"
     },
     {
       "path": "frontend/src/shared/styles/tokens.css",
@@ -1979,8 +1979,8 @@
     },
     {
       "path": "frontend/tests/shellAndComponents.test.tsx",
-      "bytes": 43991,
-      "sha256": "0ff86df58d288e709e03437519df6931a96a718b29474f97d557a7c75cdc8004"
+      "bytes": 45426,
+      "sha256": "a83549ed22fd5e0dd9f780973b621de4d9c3001a961cb0edaa5c1f8f8856ae8c"
     },
     {
       "path": "frontend/tests/shellAndLoginReviewFixes.test.tsx",

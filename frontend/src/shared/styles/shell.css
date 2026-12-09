@@ -1574,7 +1574,9 @@ textarea.ml-input {
   .ml-sidebar,
   .ml-sidebar-collapsed {
     position: static;
-    width: 100%;
+    /* Stretch on narrow layouts without interpolating the desktop sidebar from full width. */
+    width: auto;
+    align-self: stretch;
     height: auto;
     border-right: none;
     border-bottom: 1px solid var(--ml-border-subtle);
