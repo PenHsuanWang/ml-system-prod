@@ -282,12 +282,15 @@ class MLflowCredentialProvider:
             raise _timeout()
         with self._locked(deadline):
             now = self._clock()
+            if now >= deadline:
+                raise _timeout()
             cached = self._cached
             if cached is not None and now < cached.refresh_at and cached.usable(now, minimum):
                 return cached.lease()
             flight = self._flight
-            leader = flight is None
-            if flight is None:
+            leader = False
+            if flight is None or flight.done():
+                leader = True
                 flight = Future()
                 self._flight = flight
                 # Issuing another token may revoke the old one, even on a failed exchange.
@@ -306,7 +309,10 @@ class MLflowCredentialProvider:
         if isinstance(outcome, _Failure):
             raise AuthFailure(outcome)
         with self._locked(deadline):
-            if self._cached is not outcome or not outcome.usable(self._clock(), minimum):
+            now = self._clock()
+            if now >= deadline:
+                raise _timeout()
+            if self._cached is not outcome or not outcome.usable(now, minimum):
                 raise AuthFailure(_Failure(_Code.TOKEN_INVALID, _Stage.RESPONSE_VALIDATION))
             return outcome.lease()
 
@@ -326,26 +332,30 @@ class MLflowCredentialProvider:
         except Exception:
             issued = _Failure(_Code.UNEXPECTED, _Stage.HELPER)
         finally:
-            # Serialization, file reads and network I/O take place outside this lock.
-            with self._lock:
-                outcome: _CachedCredential | _Failure
-                now = self._clock()
-                if now >= deadline:
-                    outcome = _Failure(_Code.TIMEOUT, _Stage.DEADLINE)
-                elif isinstance(issued, _Failure):
-                    outcome = issued
-                else:
-                    expires_at = started + issued.lifetime
-                    remaining = expires_at - now
-                    if math.isfinite(expires_at) and remaining > 0 and remaining >= minimum:
-                        margin = min(self._config._refresh_margin, remaining / 2)
-                        outcome = _CachedCredential(
-                            issued.token, expires_at, expires_at - margin, object()
-                        )
-                        self._cached = outcome
-                    else:
-                        outcome = _Failure(_Code.TOKEN_INVALID, _Stage.RESPONSE_VALIDATION)
-                self._flight = None
+            outcome: _CachedCredential | _Failure = _Failure(_Code.TIMEOUT, _Stage.DEADLINE)
+            try:
+                with self._locked(deadline):
+                    now = self._clock()
+                    if now < deadline:
+                        if isinstance(issued, _Failure):
+                            outcome = issued
+                        else:
+                            expires_at = started + issued.lifetime
+                            remaining = expires_at - now
+                            if math.isfinite(expires_at) and remaining > 0 and remaining >= minimum:
+                                margin = min(self._config._refresh_margin, remaining / 2)
+                                outcome = _CachedCredential(
+                                    issued.token, expires_at, expires_at - margin, object()
+                                )
+                                self._cached = outcome
+                            else:
+                                outcome = _Failure(_Code.TOKEN_INVALID, _Stage.RESPONSE_VALIDATION)
+                    self._flight = None
+            except AuthFailure:
+                # No state lock is needed to complete a failed flight. The next caller
+                # holding the lock can replace the completed Future.
+                pass
+            finally:
                 flight.set_result(outcome)
 
     def invalidate(self, generation: object) -> None:

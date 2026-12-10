@@ -538,6 +538,182 @@ def test_waiter_deadline_does_not_cancel_leader(secret_file, exchange):
     print(f"in_flight_wait_ms={elapsed * 1000:.0f} budget_ms=60")
 
 
+@pytest.mark.parametrize("boundary", ["valid", "already-expired", "expires-under-lock"])
+def test_cache_hit_checks_deadline_at_return(secret_file, exchange, monkeypatch, boundary):
+    clock = Clock()
+    provider = auth.MLflowCredentialProvider(_config(secret_file), clock=clock)
+    first = _get(provider, deadline=110)
+    deadline = 101
+    if boundary == "already-expired":
+        clock.now = deadline
+    elif boundary == "expires-under-lock":
+        locked = auth.MLflowCredentialProvider._locked
+
+        @contextmanager
+        def advance_clock(instance, limit):
+            with locked(instance, limit):
+                clock.now = deadline
+                yield
+
+        monkeypatch.setattr(auth.MLflowCredentialProvider, "_locked", advance_clock)
+
+    if boundary == "valid":
+        assert _get(provider, deadline=deadline).generation is first.generation
+    else:
+        with pytest.raises(auth.AuthFailure) as failure:
+            _get(provider, deadline=deadline)
+        assert failure.value.error_code == "DEPENDENCY_TIMEOUT"
+    assert len(exchange.calls) == 2
+
+
+def _observe_waiters(monkeypatch, expected):
+    joined = threading.Event()
+    counter_lock = threading.Lock()
+    count = 0
+
+    class ObservableFlight(Future):
+        def result(self, timeout=None):
+            nonlocal count
+            with counter_lock:
+                count += 1
+                if count == expected:
+                    joined.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr(auth, "Future", ObservableFlight)
+    return joined
+
+
+def test_shared_refresh_checks_deadline_at_return(secret_file, exchange, monkeypatch):
+    clock = Clock()
+    provider = auth.MLflowCredentialProvider(_config(secret_file), clock=clock)
+    joined = _observe_waiters(monkeypatch, 1)
+    started, release = threading.Event(), threading.Event()
+    locked = auth.MLflowCredentialProvider._locked
+
+    @contextmanager
+    def expire_waiter_after_lock(instance, limit):
+        with locked(instance, limit):
+            if limit == 102 and instance._cached is not None:
+                clock.now = limit
+            yield
+
+    def held_oauth():
+        started.set()
+        assert release.wait(5)
+        return _response(value={"access_token": ACCESS})
+
+    monkeypatch.setattr(auth.MLflowCredentialProvider, "_locked", expire_waiter_after_lock)
+    exchange.oauth = held_oauth
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(_get, provider, deadline=110)
+        try:
+            assert started.wait(5)
+            waiter = pool.submit(_get, provider, deadline=102)
+            assert joined.wait(5)
+        finally:
+            release.set()
+        first = leader.result(timeout=5)
+        with pytest.raises(auth.AuthFailure) as failure:
+            waiter.result(timeout=5)
+        assert failure.value.error_code == "DEPENDENCY_TIMEOUT"
+    assert _get(provider, deadline=110).generation is first.generation
+    assert len(exchange.calls) == 2
+
+
+def test_refresh_publication_times_out_and_resolves_waiters_without_state_lock(
+    secret_file, exchange, monkeypatch
+):
+    provider = auth.MLflowCredentialProvider(_config(secret_file))
+    previous = _get(provider)
+    provider.invalidate(previous.generation)
+    joined = _observe_waiters(monkeypatch, 2)
+    completed, release = threading.Event(), threading.Event()
+    run_exchange = auth._run_exchange
+
+    def held_exchange(settings, deadline):
+        issued = run_exchange(settings, deadline)
+        completed.set()
+        assert release.wait(5)
+        return issued
+
+    with monkeypatch.context() as scoped, ThreadPoolExecutor(max_workers=3) as pool:
+        scoped.setattr(auth, "_run_exchange", held_exchange)
+        started = time.monotonic()
+        leader_deadline = started + 0.85
+        leader = pool.submit(_get, provider, deadline=leader_deadline)
+        try:
+            assert completed.wait(5), "Exchange did not complete"
+            short = pool.submit(_get, provider, deadline=time.monotonic() + 0.30)
+            long = pool.submit(_get, provider, deadline=time.monotonic() + 3)
+            assert joined.wait(5), "Both waiters did not join the existing flight"
+            with provider._lock:
+                release.set()
+                with pytest.raises(auth.AuthFailure) as leader_failure:
+                    leader.result(timeout=max(0, leader_deadline + 0.75 - time.monotonic()))
+                elapsed = time.monotonic() - started
+                with pytest.raises(auth.AuthFailure) as short_failure:
+                    short.result(timeout=0.5)
+                with pytest.raises(auth.AuthFailure) as long_failure:
+                    long.result(timeout=0.5)
+                assert leader_failure.value.error_code == "DEPENDENCY_TIMEOUT"
+                assert long_failure.value.error_code == "DEPENDENCY_TIMEOUT"
+                assert short_failure.value.failure_stage == "LOCK_WAIT"
+                assert provider._cached is None
+                assert provider._flight is not None and provider._flight.done()
+                assert len(exchange.calls) == 4
+        finally:
+            release.set()
+
+    replacement = _get(provider)
+    provider.invalidate(previous.generation)
+    assert replacement.generation is not previous.generation
+    assert _get(provider).generation is replacement.generation
+    assert len(exchange.calls) == 6
+    print(f"publication_lock_budget_ms=850 leader_elapsed_ms={elapsed * 1000:.0f}")
+
+
+@pytest.mark.parametrize("leader_minimum, waiter_minimum", [(20, 90), (90, 20)])
+def test_shared_refresh_respects_mixed_minimum_validity(
+    secret_file, exchange, monkeypatch, leader_minimum, waiter_minimum
+):
+    clock = Clock()
+    provider = auth.MLflowCredentialProvider(_config(secret_file), clock=clock)
+    joined = _observe_waiters(monkeypatch, 1)
+    started, release = threading.Event(), threading.Event()
+
+    def held_oauth():
+        started.set()
+        assert release.wait(5)
+        return _response(value={"access_token": ACCESS})
+
+    exchange.oauth = held_oauth
+    exchange.jwt = lambda: _response(value={"jwt": JWT, "expires_in_mins": 1})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(_get, provider, deadline=110, minimum_validity_seconds=leader_minimum)
+        try:
+            assert started.wait(5)
+            waiter = pool.submit(
+                _get, provider, deadline=110, minimum_validity_seconds=waiter_minimum
+            )
+            assert joined.wait(5)
+        finally:
+            release.set()
+
+        with pytest.raises(auth.AuthFailure) as failure:
+            waiter.result(timeout=5)
+        assert failure.value.error_code == "MLFLOW_TOKEN_RESPONSE_INVALID"
+        if leader_minimum == 20:
+            assert leader.result(timeout=5).token == JWT
+        else:
+            with pytest.raises(auth.AuthFailure) as failure:
+                leader.result(timeout=5)
+            assert failure.value.error_code == "MLFLOW_TOKEN_RESPONSE_INVALID"
+        assert len(exchange.calls) == 2
+    assert _get(provider, deadline=110, minimum_validity_seconds=20).token == JWT
+    assert len(exchange.calls) == (2 if leader_minimum == 20 else 4)
+
+
 def test_oauth_and_jwt_share_deadline(secret_file, exchange, monkeypatch):
     clock = Clock()
     monkeypatch.setattr(time, "monotonic", clock)

@@ -709,8 +709,8 @@
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",
-      "bytes": 8903,
-      "sha256": "0bda1e2fbe51ca0768995834d18786b6bfce60efa150e7b22e8f089195c301bc"
+      "bytes": 9480,
+      "sha256": "7abef8372100c1f5a43abb8a7d050609a1e313497a1018b2968717292f2a6e64"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -3524,8 +3524,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/auth.py",
-      "bytes": 21315,
-      "sha256": "3cf11abbbf70adfa66b65e44b2e8b6be58a83d04b0e6f7c0322b4d2997ccbb1b"
+      "bytes": 21763,
+      "sha256": "0167fa02650ce2790e10a160fe59779e45fdf5d944a9d144da8100313359c6fb"
     },
     {
       "path": "src/infrastructure/mlflow/diagnostics.py",
@@ -4359,8 +4359,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_auth.py",
-      "bytes": 36003,
-      "sha256": "dbbfec36af52f8b1be82f2f8a5bf74710d58a92d1b6e66a8baf3231e701575a1"
+      "bytes": 43207,
+      "sha256": "f51d0cebf192aced1fa22ca4e459736b2f3ab7e8cd0669b99fba1972191b563c"
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",

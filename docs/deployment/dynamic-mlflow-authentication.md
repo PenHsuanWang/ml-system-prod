@@ -67,8 +67,17 @@ trigger a refresh earlier.
 
 A short state lock selects one leader. Concurrent callers share its in-flight
 result, wait only within their own deadlines, and recheck the current
-generation and validity before receiving a lease. Concurrent waiters observe
-the same failed exchange. Later explicit calls may attempt recovery. Starting
+generation, deadline and validity at the lease decision. Cache hits use the
+same clock snapshot for deadline and validity checks. The leader's minimum
+validity governs publication. If publication succeeds, each waiter separately
+checks its own minimum. A waiter whose requirement is unmet receives a failure
+without starting another exchange. A failed publication is shared by waiters
+with time remaining, even when a waiter specified a lower minimum.
+
+Publication uses only the remaining acquisition budget for the state lock.
+If the lock is unavailable by that deadline, the leader resolves the existing
+Future with a timeout outside the state lock. A later explicit caller replaces
+that completed flight under the lock. Starting
 a refresh discards the previous cached JWT because the exchange could revoke
 it even if its response is lost. The provider does not retry the HTTP request
 or fall back to the previous JWT, a static token, passwords or anonymous
