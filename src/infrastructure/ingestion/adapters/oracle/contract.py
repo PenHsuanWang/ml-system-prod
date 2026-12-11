@@ -163,6 +163,7 @@ class Template:
                     connection.port,
                     connection.service,
                     connection.transport,
+                    connection.username,
                 ],
                 "table": [self.owner, self.table],
                 "columns": [(c.name, c.field, c.kind) for c in self.columns],

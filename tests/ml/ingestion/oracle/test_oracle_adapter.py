@@ -186,14 +186,126 @@ def test_query_uses_limit_plus_one_pinned_revision_and_value_binds(approved):
     assert template.digest(replace(connection, host="another.example.invalid")) != template.digest(
         connection
     )
-    # Authentication material and its path are not in the source contract digest.
-    assert template.digest(replace(connection, username="OTHER")) == template.digest(connection)
+    assert template.digest(replace(connection, username="OTHER")) != template.digest(connection)
     with pytest.raises(SourceRejected):
         replace(filtered, predicates=(Predicate("ID", "eq", "wrong-type"),))
     with pytest.raises(SourceRejected):
         replace(filtered, columns=filtered.columns + (Column("OTHER", "id", "integer"),))
     with pytest.raises(SourceRejected):
         replace(filtered, scn=True)
+
+
+@pytest.fixture
+def distinct_approvals(approved):
+    primary, first = approved
+    primary = replace(primary, username="SYNTHETIC_PRIMARY_READER")
+    secondary = replace(
+        primary,
+        reference="secondary-reader",
+        host="secondary.oracle.example.invalid",
+        port=2485,
+        service="OTHERPDB",
+        username="SYNTHETIC_SECONDARY_READER",
+        password_file=primary.password_file.with_name("secondary-secret"),
+    )
+    second = replace(
+        first, reference="secondary-measurements", connection_ref=secondary.reference, scn=54321
+    )
+    for connection in (primary, secondary):
+        connection.password_file.touch(mode=0o600)
+        connection.password_file.write_text("synthetic-password-sentinel")
+    return (primary, secondary), (first, second)
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+def test_each_template_uses_its_own_connection_and_snapshot_provenance(
+    distinct_approvals, tmp_path, reverse
+):
+    connections, templates = distinct_approvals
+    store = LocalRawSnapshotStore(tmp_path / "raw")
+    selected = []
+
+    class RecordingClient(FakeClient):
+        def stream(self, config, template, limits, control, deadline):
+            selected.append((config, template))
+            yield from super().stream(config, template, limits, control, deadline)
+
+    client = RecordingClient()
+    adapter = OracleSQLBatchAdapter(
+        tuple(reversed(connections)) if reverse else connections, templates, client, store
+    )
+    for index, (connection, template) in enumerate(zip(connections, templates, strict=True)):
+        request = extraction(
+            source_type="oracle-sql",
+            config=config_for(template, connection),
+            job=f"oracle-job-{index}",
+            snapshot=f"oracle-snapshot-{index}",
+        )
+        request = replace(request, source=replace(request.source, source_id=f"oracle-{index}"))
+        adapter.validate_source(request.source)
+        staged = adapter.acquire(request, Control())
+        assert selected[-1] == (connection, template)
+        snapshot = store.publish(store.prepare(request, staged))
+        assert store.verify(snapshot) == snapshot
+        assert snapshot.source_id == request.source.source_id
+        assert snapshot.source_version == request.source.version
+        assert snapshot.source_configuration_digest == request.source.configuration_digest
+        assert (
+            snapshot.source_revision == f"oracle:scn:{template.scn}:{template.digest(connection)}"
+        )
+        manifest = Path(snapshot.snapshot_ref).read_text()
+        public_evidence = request.source.configuration_json + manifest
+        for private in (
+            connection.username,
+            connection.host,
+            str(connection.password_file),
+            "synthetic-password-sentinel",
+        ):
+            assert private not in public_evidence
+        store.discard(staged)
+    assert selected == list(zip(connections, templates, strict=True))
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+def test_wrong_connection_digest_is_rejected_before_external_io(
+    distinct_approvals, tmp_path, reverse
+):
+    connections, templates = distinct_approvals
+    ordered = tuple(reversed(connections)) if reverse else connections
+    template = next(item for item in templates if item.connection_ref == ordered[0].reference)
+    request = extraction(source_type="oracle-sql", config=config_for(template, ordered[1]))
+    client = FakeClient()
+    store = LocalRawSnapshotStore(tmp_path / "raw")
+    adapter = OracleSQLBatchAdapter(ordered, templates, client, store)
+    with pytest.raises(SourceRejected, match="template is unknown or has changed"):
+        adapter.acquire(request, Control())
+    assert not client.requests
+    assert not list((store.root / ".staging").rglob("data.jsonl"))
+
+
+def test_template_digest_excludes_password_rotation_and_file_relocation(approved):
+    connection, template = approved
+    secret = connection.password_file
+    secret.touch(mode=0o600)
+    secret.write_text("synthetic-original")
+    before = template.digest(connection)
+    secret.write_text("synthetic-rotated")
+    assert template.digest(connection) == before
+    moved = secret.rename(secret.with_name("relocated-secret"))
+    assert template.digest(replace(connection, password_file=moved)) == before
+
+
+def test_former_principal_digest_is_rejected_before_external_io(approved, tmp_path):
+    connection, template = approved
+    request = extraction(source_type="oracle-sql", config=config_for(template, connection))
+    changed = replace(connection, username="SYNTHETIC_REPLACEMENT_READER")
+    client = FakeClient()
+    adapter = OracleSQLBatchAdapter(
+        (changed,), (template,), client, LocalRawSnapshotStore(tmp_path)
+    )
+    with pytest.raises(SourceRejected, match="template is unknown or has changed"):
+        adapter.acquire(request, Control())
+    assert not client.requests
 
 
 @pytest.mark.parametrize("field", ["tenant", "max_bytes", "max_records", "max_line_bytes", "time"])

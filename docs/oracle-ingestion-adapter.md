@@ -24,10 +24,12 @@ validator resolves these three fields without opening files or using the SDK.
 
 The SourceDefinition carries tenant, source ID/version, adapter ID/version,
 approved limits, and `jsonl` / `raw-json-object-v1`. Only approved templates
-can supply connection references. The template digest binds the public
-destination (host, port, service and transport), projection, predicate values,
-ordering, SCN choice and encoding version. The source and manifest never
-carry a password, login, secret path, endpoint string or CA material.
+can supply connection references. The template digest binds the approved
+destination (host, port, service and transport), Oracle username, projection,
+predicate values, ordering, SCN choice and encoding version. A principal
+change requires a newly approved digest. Password rotation and secret-file
+relocation preserve the digest. The source and manifest contain the digest
+without the raw username, password, secret path, endpoint or CA material.
 
 Use explicitly approved host, port, service and read-only Oracle account. The
 password file is an absolute path to a regular, non-symlink file, readable by
@@ -132,7 +134,9 @@ The separate live test uses an operator-approved `DIE_ORACLE_LIVE_CONFIG`
 containing a private one-line JSON file with `connection` and `template`
 objects matching the constructor keywords, `expected_records` greater than
 16 and `expected_content_digest` for the exact expected JSONL. Column objects
-contain `name`, `field` and `kind`. Use an authorized Oracle 19c-or-newer
+contain `name`, `field` and `kind`. An optional `predicates` array contains
+objects with `column`, `operation` and `value`. Omit it or use an empty array
+for an unfiltered template. Use an authorized Oracle 19c-or-newer
 endpoint, approved read-only credentials, a synthetic table with a unique
 order, the applicable CA, and an explicitly approved SCN or current-state
 policy. Keep fixture paths and contents outside Git. The test is skipped

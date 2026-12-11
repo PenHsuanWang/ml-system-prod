@@ -75,8 +75,8 @@ class OracleSQLBatchAdapter:
                 raise SourceRejected("Unknown approved Oracle connection")
             approved_templates[template.reference] = (
                 template,
-                connection,
-                template.digest(connection),
+                approved_connection,
+                template.digest(approved_connection),
             )
         self._templates = MappingProxyType(approved_templates)
         self._client, self._stager = client, stager
