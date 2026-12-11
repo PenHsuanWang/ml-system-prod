@@ -19,6 +19,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 - [Hybrid Enterprise Compose Quick Start](deployment/hybrid-enterprise-compose-quickstart.md) for a fresh single-host installation with local application services and approved external Databricks and MLflow.
 - [Enterprise release qualification](deployment/enterprise-release-qualification.md) covers C4 operator setup, supported topology, site enrollment, external dependencies and release evidence.
 - [Isolated Oracle SQL batch source adapter](oracle-ingestion-adapter.md) covers the governed query and test-only enrollment.
+- [Isolated S3-compatible batch source adapter](s3-ingestion-adapter.md) covers approved object versions, credentials and test-only enrollment.
 | Data ingress and source governance | [Ingress](data-ingress-implementation.md), [Databricks](databricks-ingestion-runbook.md), [source management](runtime-source-management.md) |
 | Workload extension | [Extension contract](workload-extension-contract.md), [validation boundaries](workload-validation.md) |
 | Runtime and configuration | [Compatibility](ml-runtime-compatibility.md), [configuration](configuration-reference.md) |
