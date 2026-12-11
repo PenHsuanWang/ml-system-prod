@@ -604,8 +604,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 7058,
-      "sha256": "2ba17adfdd638e326a508ba4c5f5a8821b4b9d7565f962b0aa0790eff8a9c8c6"
+      "bytes": 7184,
+      "sha256": "d687c3b1e045778aa37bdc1ef17ae07f994827d4049728f5cbc58fefc160abb7"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -1031,6 +1031,11 @@
       "path": "docs/module-spec.md",
       "bytes": 2463,
       "sha256": "6767d07844cd04726090993082fb4c8c329e5f17691313ade0b40b6a1c6e6ce1"
+    },
+    {
+      "path": "docs/oracle-ingestion-adapter.md",
+      "bytes": 8374,
+      "sha256": "298e96794157474f416af60f219518e942c10ea303e948151fb823da926106a5"
     },
     {
       "path": "docs/prediction-contract.md",
@@ -3383,6 +3388,31 @@
       "sha256": "6da65c99d4854502627350c5e12db4d9cc8eb6f87b7a2853614faf6446e14b03"
     },
     {
+      "path": "src/infrastructure/ingestion/adapters/oracle/__init__.py",
+      "bytes": 80,
+      "sha256": "754248297d02692eacaad879e15680e5e443733f799d2ee9abb11d5e190a050b"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/oracle/adapter.py",
+      "bytes": 5620,
+      "sha256": "2cb438a86e61b3b07594a07ae805cd7e6c78295e07dfb833271b5ab967160560"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/oracle/client.py",
+      "bytes": 13409,
+      "sha256": "e06341b6dff18f49bda943ebc1f93df074bca4e05b77398893e3e7662665c149"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/oracle/contract.py",
+      "bytes": 7096,
+      "sha256": "06161961362d27f83d460ffd370ae6041c76c659e68ec03c578557c5c1785a4c"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/oracle/serialization.py",
+      "bytes": 2751,
+      "sha256": "cb469989063822b44011e3d91c31645b0dd5af014a07046d9b901349309bdc24"
+    },
+    {
       "path": "src/infrastructure/ingestion/adapters/source_approval.py",
       "bytes": 7395,
       "sha256": "259bfb327a3fb0b5353382e972ef232ca6dccc10badcb7bc3d63dea027c339a5"
@@ -4051,6 +4081,21 @@
       "path": "tests/ml/ebm/test_training_runtime.py",
       "bytes": 17766,
       "sha256": "5840720fd9785a9367e43239bcddad0e847dd777b16ac2acf870adb0ce02c267"
+    },
+    {
+      "path": "tests/ml/ingestion/oracle/test_oracle_adapter.py",
+      "bytes": 17998,
+      "sha256": "af0f47e3ddd283d13c5a6f69327fa0218f3e3475eae258a7d0fde90c98467e26"
+    },
+    {
+      "path": "tests/ml/ingestion/oracle/test_oracle_client.py",
+      "bytes": 11327,
+      "sha256": "e00b353bbfd8a2739aca6f60758a202d1906a9214e2777050efe379444b39a61"
+    },
+    {
+      "path": "tests/ml/ingestion/oracle/test_oracle_live.py",
+      "bytes": 2627,
+      "sha256": "c4a829aa7922ec21745a3d5e2b9885a9f17d7f531249c370be75e682025a79d7"
     },
     {
       "path": "tests/ml/ingestion/runtime_source_fixture.py",
