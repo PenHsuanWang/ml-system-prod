@@ -269,10 +269,13 @@ PostgreSQL、Databricks、真實 credentials、目標 image／filesystem 若不�
 
 ## Runtime source management
 
-Databricks initialization supports connection-only setup. Authorized operators
-register immutable, policy-governed source versions through the Management API.
-Workers resolve exact SQL catalog definitions at execution. Legacy templates
-and worker-only credentials retain their existing contracts.
+Databricks initialization supports connection-only setup. Manually enrolled
+Oracle and S3 share the same immutable Source Catalog. Authorized operators
+register provider-scoped source versions through the Management API. An explicit
+dispatcher selects the approved policy for the adapter, and Workers recheck it
+when resolving the exact SQL definition before acquisition. Legacy Databricks
+templates, File Batch enrollment and worker-only credentials retain their
+existing contracts.
 See [runtime source management](runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
 

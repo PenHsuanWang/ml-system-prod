@@ -21,7 +21,7 @@ from src.domain.ingestion.errors import (
     SnapshotInvalid,
     SourceRejected,
 )
-from src.domain.ingestion.models import AdapterDescriptor, ExtractionLimits, IngestionRequest
+from src.domain.ingestion.models import ExtractionLimits, IngestionRequest
 from src.domain.ml import Conflict, NotFound
 from src.infrastructure.ingestion.adapters.databricks_sql import DatabricksSQLBatchAdapter
 from src.infrastructure.ingestion.adapters.file_batch import FileBatchAdapter
@@ -39,6 +39,10 @@ from src.infrastructure.ingestion.persistence.schema import ingestion_jobs, raw_
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import LocalRawSnapshotStore
 from src.infrastructure.mlflow.transport import MLflowTransport
 from src.infrastructure.persistence.ml_database import datasets, jobs
+from tests.ml.ingestion.multi_source_fixture import (
+    allow_synthetic_clients_without_sdk,
+    exact_enrollment,
+)
 from tests.ml.ingestion.test_file_adapter import Control, extraction
 from tests.ml.ingestion.test_service import count_rows, ingress_environment
 
@@ -489,14 +493,22 @@ def test_oracle_through_existing_sql_workflow(
         if case == "owner-replaced"
         else FakeClient([(1, b"invalid")] if case == "invalid-row" else ROWS)
     )
-    adapter = OracleSQLBatchAdapter((connection,), (template,), client, base.store)
-    ingress = build_ingestion(
-        settings,
-        database=base.database,
-        additional_registrations=(
-            (AdapterDescriptor("oracle-sql", "1"), adapter, adapter.validate_source),
-        ),
+    from src.infrastructure.ingestion.adapters.oracle import client as oracle_sdk
+
+    allow_synthetic_clients_without_sdk(monkeypatch)
+    monkeypatch.setattr(oracle_sdk, "OracleSQLClient", lambda: client)
+    enrollment, _ = exact_enrollment(
+        tmp_path,
+        "oracle-sql",
+        connection,
+        template,
+        operator.tenant_id,
+        operator.actor_id,
+        operator.actor_id,
     )
+    ingress = build_ingestion(replace(settings, oracle=enrollment), database=base.database)
+    adapter = ingress.registry.resolve("oracle-sql", "1")
+    assert isinstance(adapter, OracleSQLBatchAdapter)
     source = replace(
         file_source,
         source_id="oracle-events",
@@ -513,7 +525,16 @@ def test_oracle_through_existing_sql_workflow(
             ingress.registry.resolve("oracle-sql", "1", "stream_consume")
 
         ingress.registry.validate_source(source)
-        ingress.sources.register(operator, source)
+        registered, _ = ingress.source_management.register(
+            operator,
+            source.source_id,
+            source.version,
+            {"connection_ref": connection.reference, "template_ref": template.reference},
+            source.limits,
+            source.allowed_actor_ids,
+            adapter_type="oracle-sql",
+        )
+        assert registered == source
         counts_before = [count_rows(ingress.database, table) for table in (datasets, jobs)]
         request = IngestionRequest(source.source_id, source.version)
         job = ingress.service.submit(operator, "oracle-workflow", request)

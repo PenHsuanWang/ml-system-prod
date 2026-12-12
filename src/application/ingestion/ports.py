@@ -102,7 +102,7 @@ class SourceManagementRepository(Protocol):
 
 
 class SourceApproval(Protocol):
-    def connections(self, actor: Actor) -> list[str]: ...
+    def connections(self, actor: Actor, *, adapter_type: str = "databricks-sql") -> list[str]: ...
     def create(
         self,
         actor: Actor,
@@ -111,6 +111,8 @@ class SourceApproval(Protocol):
         configuration: dict[str, object],
         limits: ExtractionLimits,
         allowed_actor_ids: tuple[str, ...],
+        *,
+        adapter_type: str = "databricks-sql",
     ) -> SourceDefinition: ...
     def authorize(self, actor: Actor, source: SourceDefinition) -> None: ...
 

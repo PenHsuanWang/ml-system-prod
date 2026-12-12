@@ -3,7 +3,7 @@
 | Capability | Current contract |
 | --- | --- |
 | Identity and discovery | Session-backed identity, tenant and owner-scoped access, permission checks and scoped self-service discovery. [API standard](standards/api-design-standard.md) |
-| Sources and acquisition | Immutable source versions, File Batch and Databricks SQL Warehouse, governed metadata discovery, durable ingestion and immutable raw snapshots. [Source management](runtime-source-management.md) |
+| Sources and acquisition | Immutable source versions, File Batch and Databricks SQL Warehouse, manually enrolled Oracle and S3 exact-template approval, governed metadata discovery, durable ingestion and immutable raw snapshots. [Source management](runtime-source-management.md) |
 | Datasets | Version discovery, verified build receipts and lineage; explicit durable build and separate worker or authorized operator CLI. [Ingress and builds](data-ingress-implementation.md) |
 | Training | Scoped idempotency, pinned specs, SQL jobs/attempts/outbox, isolated approved CPU workloads, durable delivery deferral and paced execution reconciliation. [Training contracts](pytorch-ml-system-lld.md#training-admission-and-idempotency) |
 | Experiment tracking | Deterministic MLflow run names for new runs, resolved parameters, scoped dataset lineage and bounded reconciliation of complete fit history. [Post-fit contract](dependency-recovery.md#post-fit-experiment-tracking) |
