@@ -5,8 +5,11 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request
 
+from src.api.ingestion.schemas import SourceIdentifier
 from src.api.ingestion.source_schemas import (
+    ApprovedTemplateResponse,
     ConnectionResponse,
+    ExactSourceProvider,
     SourcePage,
     SourceProvider,
     SourceRegistration,
@@ -53,6 +56,28 @@ _SOURCE_VERSION_EXAMPLES = {
         },
     },
 }
+
+
+for _provider, _example, _label in (
+    ("oracle-sql", "oracle_sql", "Oracle SQL"),
+    ("s3-object", "s3_object", "S3 object"),
+):
+    _value = {
+        "version": "v2",
+        "adapter_type": _provider,
+        "connection_ref": "synthetic-connection",
+        "template_ref": "synthetic-exact-template",
+        "expected_template_digest": "a" * 64,
+        "allowed_actor_ids": ["synthetic-ingestion-client"],
+    }
+    _SOURCE_VERSION_EXAMPLES[_example] = {
+        "summary": f"Register a new immutable version using an approved {_label} template",
+        "value": _value,
+    }
+    _SOURCE_REGISTER_EXAMPLES[_example] = {
+        "summary": f"Register a source using an approved {_label} template",
+        "value": {**_value, "source_id": "synthetic-source", "version": "v1"},
+    }
 
 
 def management(request: Request) -> SourceManagementService:
@@ -105,6 +130,7 @@ def public_source(value: tuple[SourceDefinition, bool]) -> dict[str, object]:
     ),
     responses=management_responses(
         forbidden="The authenticated account lacks ml:source:manage or policy access.",
+        validation="SCHEMA_MISMATCH — invalid adapter_type query parameter.",
         unavailable=(
             "Source management is not configured, "
             "or Identity/SQL storage is unavailable. Retry with bounded backoff if transient."
@@ -123,6 +149,36 @@ def connections(
     ]
 
 
+@router.get(
+    "/templates",
+    response_model=list[ApprovedTemplateResponse],
+    summary="List currently authorized exact ingestion templates",
+    description=(
+        "Requires ml:source:manage and a matching exact template grant. Registration "
+        "must independently authorize the actor list and extraction limits."
+    ),
+    responses=management_responses(
+        forbidden="The provider or template policy is unavailable or access is denied.",
+        validation="Invalid provider or connection reference.",
+    ),
+)
+def approved_templates(
+    actor: ActorDependency,
+    service: SourceManagementDependency,
+    adapter_type: ExactSourceProvider,
+    connection_ref: SourceIdentifier,
+) -> list[ApprovedTemplateResponse]:
+    return [
+        ApprovedTemplateResponse(
+            adapter_type=adapter_type,
+            connection_ref=connection_ref,
+            template_ref=ref,
+            template_digest=digest,
+        )
+        for ref, digest in service.list_templates(actor, connection_ref, adapter_type=adapter_type)
+    ]
+
+
 @router.post(
     "/sources",
     operation_id="register_api_v1_ingestion_sources_post",
@@ -134,7 +190,8 @@ def connections(
         "policy. Registers an immutable `(tenant_id, source_id, version)` definition for "
         "Databricks SQL, Oracle SQL or S3 object acquisition. Databricks keeps its flat table "
         "request, including an optional adapter_type. Oracle and S3 require explicit "
-        "adapter_type, connection_ref and an exact operator-enrolled template_ref.\n\n"
+        "adapter_type, connection_ref and an exact operator-enrolled template_ref. If supplied, "
+        "expected_template_digest must match the current approved template.\n\n"
         "**Immutability & replay semantics:** No `Idempotency-Key` header is used. Repeating an "
         "equivalent canonical registration for the same `(source_id, version)` returns the "
         "existing resource with HTTP 201 preserving its current `enabled` flag (replay never "
@@ -144,7 +201,10 @@ def connections(
         "or Delta history availability)."
     ),
     responses=management_responses(
-        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        bad_request=(
+            "INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits. "
+            "SOURCE_CHANGED — the reviewed template no longer matches; reload and review again."
+        ),
         forbidden=(
             "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
             "request exceeds deployment access policy grants (connection, table scope, columns, "
@@ -187,14 +247,18 @@ def register(
     summary="Register a new immutable version of a source",
     description=(
         "Requires `ml:source:manage` and a matching deployment access policy grant. Creates a "
-        "new immutable version under `source_id` without modifying earlier versions.\n\n"
+        "new immutable version under `source_id` without modifying earlier versions. "
+        "The optional expected_template_digest precondition also applies here.\n\n"
         "**Immutability & replay semantics:** Same contract as `POST /api/v1/ingestion/sources`: "
         "identical canonical re-registration returns HTTP 201 preserving the existing `enabled` "
         "flag; conflicting configuration for an existing version returns 409. Always reports "
         "`external_qualification='not_verified'`."
     ),
     responses=management_responses(
-        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        bad_request=(
+            "INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits. "
+            "SOURCE_CHANGED — the reviewed template no longer matches; reload and review again."
+        ),
         forbidden=(
             "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
             "request exceeds deployment access policy grants."

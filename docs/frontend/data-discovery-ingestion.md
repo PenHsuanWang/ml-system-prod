@@ -1,5 +1,32 @@
 # Data Discovery and Ingestion (FE-PR07)
 
+## Provider-native discovery and Source Manager
+
+**Data Catalog** at `/studio/catalog` keeps the Databricks hierarchy and adds
+a provider selector. Oracle uses owners, tables and typed columns. S3 uses
+approved buckets and prefixes, opaque cursor paging and recorded object
+metadata. Provider changes reset incompatible selections. Native reads use
+protected keys scoped to the session, principal, provider and selected path.
+The backend reports provider disablement separately from authorized empty
+metadata. Discovery displays metadata only.
+
+**Source Manager** at `/studio/source-manager` requires `source-management`.
+Register an immutable version using governed Databricks table fields or an
+exact template from the authorized Oracle/S3 list. Review the request before
+submission. The manager can inspect and explicitly enable or disable the
+authorized version. The provider filter applies to the current SQL page.
+An empty filtered page can still have a next offset. Registration reports
+external qualification as unverified. When an acknowledgement is uncertain,
+read the exact version before explicitly closing recovery. Lifecycle toggles
+never replay automatically.
+
+**Approved Sources** at `/studio/sources` remains available with
+`ingestion-submit` independently of the Source Manager. Applications use the
+same Ingestion Wizard, idempotency and job observation contracts for all
+approved source adapters. See [deployment and API details](../multi-source-catalog-discovery.md).
+
+
+
 Deployment configuration paths, shared runtime storage and policy updates are documented in [Compose configuration and mounts](../deployment/compose-configuration-mounts.md).
 
 This document describes the implemented **FE-PR07 Data Discovery and Ingestion** workflows in Management Studio (Data Engineering). For Application Shell navigation and capability guards, see [architecture.md](architecture.md). For transport, same-origin proxy boundaries, OpenAPI generation, and volatile session guarantees, see [integration-contract.md](integration-contract.md). For backend ingress, catalog, and source governance semantics, see [data-ingress-implementation.md](../data-ingress-implementation.md), [runtime-source-management.md](../runtime-source-management.md), [ADR-022](../adr/022-runtime-data-source-management.md), and [ADR-023](../adr/023-governed-metadata-discovery.md).

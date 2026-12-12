@@ -1,0 +1,230 @@
+"""Actual pinned SDK calls using synthetic Oracle cursors and S3 TLS wire fixtures."""
+
+import time
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+import pytest
+
+from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
+from src.domain.catalog.native import ObjectQuery, OracleQuery, OracleScope
+from src.infrastructure.catalog.native_runtime import NativeRuntime
+from src.infrastructure.catalog.oracle_metadata import fetch_metadata
+from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
+from src.infrastructure.ingestion.adapters.oracle.contract import ConnectionConfig
+from tests.ml.ingestion.s3 import conftest as s3_fixtures
+from tests.ml.ingestion.s3 import test_s3_protocol as s3_protocol
+from tests.ml.ingestion.s3.test_s3_protocol import listen, respond
+
+connection = s3_fixtures.connection
+tls_material = s3_protocol.tls_material
+
+
+def test_oracle_driver_params_and_binds(monkeypatch, tmp_path):
+    sdk = pytest.importorskip("oracledb")
+    password = tmp_path / "metadata-secret"
+    password.touch(mode=0o600)
+    password.write_text("SYNTHETIC_METADATA_PASSWORD")
+    calls = []
+
+    class Cursor:
+        def execute(self, sql, parameters):
+            calls.append((sql, parameters))
+            assert self.arraysize == self.prefetchrows == 3
+
+        def fetchmany(self, limit):
+            assert limit == 3
+            return [("ID", "NUMBER", "N"), ("BINARY", "BLOB", "Y")]
+
+        def close(self):
+            calls.append("cursor-closed")
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+        def close(self):
+            calls.append("connection-closed")
+
+    def connect(*, user, password, params):
+        assert isinstance(params, sdk.ConnectParams)
+        assert user == "META_READER" and password == "SYNTHETIC_METADATA_PASSWORD"
+        assert params.protocol == "tcps" and params.ssl_server_dn_match and params.retry_count == 0
+        return Connection()
+
+    monkeypatch.setattr(sdk, "connect", connect)
+    config = ConnectionConfig("meta", "oracle.example.org", 2484, "APP", "META_READER", password)
+    data = fetch_metadata(
+        config,
+        OracleQuery("columns", "LAB", "MEASUREMENTS", limit=2, offset=2),
+        (OracleScope("LAB", "MEASUREMENTS", ("ID", "BINARY")),),
+        time.monotonic() + 3,
+    )
+    sql, params = calls[0]
+    assert "FROM ALL_TAB_COLUMNS" in sql and "MEASUREMENTS" not in sql
+    assert params["selected_table"] == "MEASUREMENTS" and params["take"] == 3
+    assert data["items"][1]["native_type"] == "BLOB" and data["items"][1]["supported"] is False
+    assert calls[1:] == ["cursor-closed", "connection-closed"]
+
+
+def test_oracle_sdk_rejects_untrusted_tls(tls_material, tmp_path):
+    sdk = pytest.importorskip("oracledb")
+    password = tmp_path / "metadata-secret"
+    password.touch(mode=0o600)
+    password.write_text("SYNTHETIC_METADATA_PASSWORD")
+
+    def unexpected(handler, state):
+        pytest.fail("TLS listener reached application request handling")
+
+    with listen(tls_material, unexpected) as (url, state):
+        config = ConnectionConfig(
+            "meta", "127.0.0.1", urlsplit(url).port, "APP", "META_READER", password
+        )
+        with pytest.raises(sdk.Error) as failure:
+            fetch_metadata(
+                config,
+                OracleQuery("owners"),
+                (OracleScope("LAB", "DATA", ("ID",)),),
+                time.monotonic() + 3,
+            )
+        assert "CERTIFICATE_VERIFY_FAILED" in str(failure.value)
+        assert not state.requests
+
+
+@pytest.mark.parametrize("case", ["listing", "redirect", "wrong-ca", "stall"])
+def test_s3_sdk_tls_listing_and_signed_scope(tls_material, connection, case, monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient-marker")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-marker")
+    monkeypatch.setenv("AWS_PROFILE", "unapproved")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    token = "opaque+/%="
+    prefix = "equipment/é &/"
+    key = prefix + "data # ?%.jsonl"
+    bucket = "synthetic-fixture"
+    query = ObjectQuery(bucket, prefix, limit=2)
+
+    def rejected(handler, state):
+        respond(handler, 403, length=0, body=b"")
+
+    with listen(tls_material, rejected) as (other, outside):
+
+        def reply(handler, state):
+            if case == "redirect":
+                respond(
+                    handler, 301, length=0, body=b"", Location=other, x_amz_bucket_region="other"
+                )
+                return
+            if case == "stall":
+                state.release.wait(5)
+                return
+            params = parse_qs(urlsplit(handler.path).query)
+            continuation = params.get("continuation-token")
+            truncated = continuation is None
+            continuation_xml = (
+                "<NextContinuationToken>opaque+/%=</NextContinuationToken>" if truncated else ""
+            )
+            xml = (
+                '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+                f"<Name>{bucket}</Name><EncodingType>url</EncodingType>"
+                f"<IsTruncated>{str(truncated).lower()}</IsTruncated>{continuation_xml}"
+                f"<CommonPrefixes><Prefix>{quote(prefix + 'nested/', safe='')}</Prefix>"
+                "</CommonPrefixes>"
+                f"<Contents><Key>{quote(key, safe='')}</Key>"
+                "<LastModified>2026-12-01T00:00:00Z</LastModified>"
+                "<ETag>&quot;opaque-3&quot;</ETag><Size>12</Size></Contents></ListBucketResult>"
+            ).encode()
+            respond(handler, length=len(xml), body=xml, Content_Type="application/xml")
+
+        with listen(tls_material, reply) as (url, observed):
+            config = replace(
+                connection,
+                endpoint_url=url,
+                ca_file=tls_material[0] if case != "wrong-ca" else None,
+            )
+            provider = S3MetadataProvider(
+                {config.reference: config}, NativeRuntime(timeout=1.5 if case == "stall" else 5)
+            )
+            if case != "listing":
+                with pytest.raises(DiscoveryTimeout if case == "stall" else DiscoveryFailed):
+                    provider.fetch(config.reference, query, None, lambda: False)
+                assert len(observed.requests) == (0 if case == "wrong-ca" else 1)
+            else:
+                first = provider.fetch(config.reference, query, None, lambda: False)
+                assert [item.key for item in first.objects] == [key]
+                assert first.objects[0].etag == '"opaque-3"'
+                assert first.prefixes == (prefix + "nested/",)
+                assert first.next_cursor == token
+                later = provider.fetch(config.reference, query, first.next_cursor, lambda: False)
+                assert later.next_cursor is None
+                assert observed.headers == {"approved_key": True, "approved_token": True}
+                assert [request[0] for request in observed.requests] == ["GET", "GET"]
+                for index, (_, target, _) in enumerate(observed.requests):
+                    parsed = urlsplit(target)
+                    assert parsed.path.rstrip("/") == "/" + bucket
+                    params = parse_qs(parsed.query)
+                    assert params["list-type"] == ["2"] and params["max-keys"] == ["2"]
+                    assert params["prefix"] == [prefix] and params["delimiter"] == ["/"]
+                    assert params.get("continuation-token") == ([token] if index else None)
+        assert not outside.requests
+
+
+@pytest.mark.parametrize("provider", ["oracle", "s3"])
+def test_opt_in_live_native_discovery(provider):
+    import os
+
+    from bootstrap.catalog_wiring import build_native_catalog
+    from bootstrap.ingestion_enrollment import private_mapping
+    from src.domain.ingestion.models import identifier
+    from src.domain.ml import Actor
+
+    name = f"DIE_LIVE_{provider.upper()}_DISCOVERY"
+    path = os.environ.get(name)
+    if not path:
+        pytest.skip(f"{name} private synthetic fixture not enrolled")
+    data = private_mapping(Path(path))
+    required = {"tenant_id", "actor_id", "connection_ref"}
+    provider_fields = (
+        {"owner", "table", "column"} if provider == "oracle" else {"bucket", "prefix", "key"}
+    )
+    assert set(data) == required | provider_fields
+    actor = Actor(
+        identifier(data["tenant_id"]), identifier(data["actor_id"]), frozenset({"ml:catalog:read"})
+    )
+    connection_ref = identifier(data["connection_ref"])
+    catalog = build_native_catalog()
+    if provider == "oracle":
+        service = catalog.oracle
+        assert connection_ref in service.connections(actor)
+        query = OracleQuery("columns", data["owner"], data["table"], limit=100)
+        page = service.browse(actor, connection_ref, query, lambda: False)
+        assert data["column"] in {item.name for item in page.items}
+    else:
+        service = catalog.s3
+        assert connection_ref in service.connections(actor)
+        assert data["bucket"] in service.buckets(actor, connection_ref)
+        query = ObjectQuery(data["bucket"], data["prefix"], limit=100)
+        page = service.browse(actor, connection_ref, query, None, lambda: False)
+        assert data["key"] in {item.key for item in page.objects}
+
+
+@pytest.mark.parametrize(
+    "native_type,ingestion_type",
+    [
+        ("NUMBER", "number"),
+        ("DATE", "date"),
+        ("TIMESTAMP(6)", "timestamp"),
+        ("TIMESTAMP(6) WITH TIME ZONE", None),
+        ("TIMESTAMP(6) WITH LOCAL TIME ZONE", None),
+        ("BLOB", None),
+        ("INTERVAL DAY TO SECOND", None),
+    ],
+)
+def test_oracle_column_ingestion_capability(native_type, ingestion_type):
+    from src.infrastructure.catalog.oracle_metadata import _column
+
+    column = _column(("MEASUREMENT", native_type, "Y"))
+    assert column.native_type == native_type
+    assert column.nullable is True
+    assert column.supported is (ingestion_type is not None)
+    assert column.ingestion_type == ingestion_type

@@ -16,6 +16,12 @@ class SourceManagementService:
             return self.approval.connections(actor)
         return self.approval.connections(actor, adapter_type=adapter_type)
 
+    def list_templates(
+        self, actor: Actor, connection_ref: str, *, adapter_type: str
+    ) -> list[tuple[str, str]]:
+        actor.require("ml:source:manage")
+        return self.approval.list_templates(actor, connection_ref, adapter_type=adapter_type)
+
     def register(
         self,
         actor: Actor,

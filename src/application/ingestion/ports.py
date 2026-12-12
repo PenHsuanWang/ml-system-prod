@@ -115,6 +115,9 @@ class SourceApproval(Protocol):
         adapter_type: str = "databricks-sql",
     ) -> SourceDefinition: ...
     def authorize(self, actor: Actor, source: SourceDefinition) -> None: ...
+    def list_templates(
+        self, actor: Actor, connection_ref: str, *, adapter_type: str
+    ) -> list[tuple[str, str]]: ...
 
 
 class IngestionDiscoveryRepository(Protocol):

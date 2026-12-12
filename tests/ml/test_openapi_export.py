@@ -1179,6 +1179,16 @@ if __name__ == "__main__":
         mgmt_spec = json.loads((bundle_dir / MANAGEMENT_FILE).read_text(encoding="utf-8"))
         pred_spec = json.loads((bundle_dir / PREDICTION_FILE).read_text(encoding="utf-8"))
 
+        schemas = mgmt_spec["components"]["schemas"]
+        for provider in ("Oracle", "S3"):
+            for action in ("Register", "Version"):
+                schema = schemas[f"{provider}Source{action}Request"]
+                assert "expected_template_digest" not in schema["required"]
+                digest = schema["properties"]["expected_template_digest"]["anyOf"][0]
+                assert digest["type"] == "string" and digest["pattern"] == r"^[0-9a-f]{64}$"
+        for schema in ("SourceRegisterRequest", "SourceVersionRequest"):
+            assert "expected_template_digest" not in schemas[schema]["properties"]
+
         for (method, path), op_id in {
             **EXPECTED_CORE_AND_IDENTITY_OPERATION_IDS,
             **EXPECTED_PRB_OPERATION_IDS,

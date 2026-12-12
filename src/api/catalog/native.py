@@ -1,0 +1,216 @@
+"""Provider-native discovery paths that do not overlap legacy connection routes."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import asdict
+from threading import Event
+from typing import Annotated, Literal, TypeVar, cast
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.api.catalog.routers import _CATALOG_BROWSE_RESPONSES, response
+from src.api.catalog.schemas import ConnectionReference, MetadataPageResponse
+from src.api.ml_http import ActorDependency
+from src.application.catalog.native import NativeCatalog, OracleDiscovery, S3Discovery
+from src.domain.catalog.native import ObjectQuery, OracleQuery, bucket_name
+from src.domain.ml import NotFound
+
+router = APIRouter(prefix="/native", tags=["catalog discovery"])
+T = TypeVar("T")
+
+
+class ProviderAvailability(BaseModel):
+    databricks: bool
+    oracle: bool
+    s3: bool
+
+
+class ObjectResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    key: str = Field(min_length=1, max_length=1024)
+    size: int = Field(ge=0)
+    last_modified: str | None = Field(max_length=128)
+    etag: str | None = Field(max_length=1024)
+
+
+class ObjectPageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    prefixes: list[str] = Field(max_length=100)
+    objects: list[ObjectResponse] = Field(max_length=100)
+    next_cursor: str | None = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    version_discovery: Literal["unavailable"]
+
+
+def _native(request: Request) -> NativeCatalog:
+    return (
+        cast(NativeCatalog | None, getattr(request.app.state, "native_catalog", None))
+        or NativeCatalog()
+    )
+
+
+def _oracle(request: Request) -> OracleDiscovery:
+    service = _native(request).oracle
+    if service is None:
+        raise NotFound("Oracle discovery is disabled")
+    return service
+
+
+def _s3(request: Request) -> S3Discovery:
+    service = _native(request).s3
+    if service is None:
+        raise NotFound("S3 discovery is disabled")
+    return service
+
+
+async def _run(request: Request, work: Callable[[Callable[[], bool]], T]) -> T:
+    cancelled = Event()
+    task = asyncio.create_task(asyncio.to_thread(work, cancelled.is_set))
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.05)
+            if not task.done() and await request.is_disconnected():
+                cancelled.set()
+                break
+        return await asyncio.shield(task)
+    finally:
+        cancelled.set()
+        if not task.done():
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@router.get("/providers", response_model=ProviderAvailability, responses=_CATALOG_BROWSE_RESPONSES)
+def discovery_providers(request: Request, actor: ActorDependency) -> ProviderAvailability:
+    actor.require("ml:catalog:read")
+    native = _native(request)
+    return ProviderAvailability(
+        databricks=getattr(request.app.state, "catalog_service", None) is not None,
+        oracle=native.oracle is not None,
+        s3=native.s3 is not None,
+    )
+
+
+@router.get(
+    "/{provider}/connections", response_model=list[str], responses=_CATALOG_BROWSE_RESPONSES
+)
+def native_connections(
+    provider: Literal["oracle", "s3"],
+    request: Request,
+    actor: ActorDependency,
+) -> list[str]:
+    actor.require("ml:catalog:read")
+    service = _oracle(request) if provider == "oracle" else _s3(request)
+    return service.connections(actor)
+
+
+Oracle = Annotated[OracleDiscovery, Depends(_oracle)]
+S3 = Annotated[S3Discovery, Depends(_s3)]
+Limit = Annotated[int, Query(ge=1, le=100)]
+Offset = Annotated[int, Query(ge=0, le=1_000_000)]
+Name = Annotated[str, Query(min_length=1, max_length=128)]
+
+
+@router.get(
+    "/oracle/{connection}/owners",
+    response_model=MetadataPageResponse,
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+async def oracle_owners(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: Oracle,
+    limit: Limit = 25,
+    offset: Offset = 0,
+) -> MetadataPageResponse:
+    query = OracleQuery("owners", limit=limit, offset=offset)
+    return response(
+        await _run(request, lambda cancelled: service.browse(actor, connection, query, cancelled))
+    )
+
+
+@router.get(
+    "/oracle/{connection}/tables",
+    response_model=MetadataPageResponse,
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+async def oracle_tables(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: Oracle,
+    owner: Name,
+    limit: Limit = 25,
+    offset: Offset = 0,
+) -> MetadataPageResponse:
+    query = OracleQuery("tables", owner, limit=limit, offset=offset)
+    return response(
+        await _run(request, lambda cancelled: service.browse(actor, connection, query, cancelled))
+    )
+
+
+@router.get(
+    "/oracle/{connection}/columns",
+    response_model=MetadataPageResponse,
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+async def oracle_columns(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: Oracle,
+    owner: Name,
+    table: Name,
+    limit: Limit = 25,
+    offset: Offset = 0,
+) -> MetadataPageResponse:
+    query = OracleQuery("columns", owner, table, limit, offset)
+    return response(
+        await _run(request, lambda cancelled: service.browse(actor, connection, query, cancelled))
+    )
+
+
+@router.get(
+    "/s3/{connection}/buckets", response_model=list[str], responses=_CATALOG_BROWSE_RESPONSES
+)
+def s3_buckets(connection: ConnectionReference, actor: ActorDependency, service: S3) -> list[str]:
+    return service.buckets(actor, connection)
+
+
+@router.get(
+    "/s3/{connection}/prefixes", response_model=list[str], responses=_CATALOG_BROWSE_RESPONSES
+)
+def s3_prefixes(
+    connection: ConnectionReference,
+    actor: ActorDependency,
+    service: S3,
+    bucket: Name,
+) -> list[str]:
+    return service.prefixes(actor, connection, bucket_name(bucket))
+
+
+@router.get(
+    "/s3/{connection}/objects",
+    response_model=ObjectPageResponse,
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+async def s3_objects(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: S3,
+    bucket: Name,
+    prefix: Annotated[str, Query(max_length=1024)] = "",
+    limit: Limit = 25,
+    cursor: Annotated[str | None, Query(min_length=43, max_length=43)] = None,
+) -> ObjectPageResponse:
+    query = ObjectQuery(bucket, prefix, limit)
+    page = await _run(
+        request, lambda cancelled: service.browse(actor, connection, query, cursor, cancelled)
+    )
+    return ObjectPageResponse(
+        prefixes=list(page.prefixes),
+        objects=[ObjectResponse(**asdict(item)) for item in page.objects],
+        next_cursor=page.next_cursor,
+        version_discovery=page.version_discovery,
+    )

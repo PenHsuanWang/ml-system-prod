@@ -213,18 +213,26 @@ def test_absent_optional_driver_is_a_scoped_failure(connection_settings, monkeyp
         list(client.sdk_stream(config, template, ExtractionLimits(), time.monotonic() + 1))
 
 
-def _blocked_connection(*args):
+def _record_worker_phase(config, phase):
+    config.password_file.with_name(phase).write_text(str(time.monotonic()))
+
+
+def _blocked_connection(config, *_):
+    _record_worker_phase(config, "connection-started")
     time.sleep(20)
     yield b'{"id":1}\n'
 
 
-def _blocked_fetch(*args):
+def _blocked_fetch(config, *_):
+    _record_worker_phase(config, "producer-entered")
     yield b'{"id":1}\n'
+    _record_worker_phase(config, "fetch-blocked")
     time.sleep(20)
 
 
-def _slow_batches(*args):
-    for index in range(20):
+def _slow_batches(config, *_):
+    _record_worker_phase(config, "producer-entered")
+    for index in range(60):
         time.sleep(0.13)
         yield f'{{"id":{index}}}\n'.encode()
 
@@ -243,24 +251,53 @@ def _worker_pids():
     }
 
 
-@pytest.mark.parametrize("producer", [_blocked_connection, _blocked_fetch, _slow_batches])
+@pytest.mark.parametrize(
+    "producer,budget,required_phase",
+    [
+        pytest.param(_blocked_connection, 0.85, None, id="startup-budget"),
+        pytest.param(_blocked_connection, 3, "connection-started", id="blocked-connection"),
+        pytest.param(_blocked_fetch, 3, "fetch-blocked", id="blocked-fetch-after-first-record"),
+        pytest.param(_slow_batches, 3, "producer-entered", id="cumulative-batches"),
+    ],
+)
 def test_real_worker_deadline_covers_connection_fetch_and_repeated_batches(
-    connection_settings, producer
+    connection_settings, producer, budget, required_phase
 ):
+    # The short case covers cold startup. The subsequent cases leave room
+    # for spawn latency while measuring the same absolute deadline end to end.
     config, template = connection_settings
     stream = client.OracleSQLClient(producer=producer)
     before = _worker_pids()
     started = time.monotonic()
+    first_record_at = None
     received = []
     with pytest.raises(AcquisitionDeadline):
-        for row in stream.stream(config, template, ExtractionLimits(), Control(), started + 0.85):
+        for row in stream.stream(config, template, ExtractionLimits(), Control(), started + budget):
+            if first_record_at is None:
+                first_record_at = time.monotonic()
             received.append(row)
-    elapsed = time.monotonic() - started
-    assert 0.8 <= elapsed <= 1.65
-    assert _worker_pids() == before
-    if producer is not _blocked_connection:
-        assert received
-    print(f"case={producer.__name__} deadline_ms=850 elapsed_ms={elapsed * 1000:.0f} reaped=true")
+    finished = time.monotonic()
+    phase = config.password_file.with_name(required_phase) if required_phase else None
+    phase_at = float(phase.read_text()) if phase and phase.exists() else None
+    reaped = _worker_pids() == before
+    print(
+        f"case={producer.__name__} budget_s={budget} elapsed_s={finished - started:.3f} "
+        f"phase={required_phase} phase_at={phase_at} first_record_at={first_record_at} "
+        f"started={started:.6f} rows={len(received)} reaped={reaped}"
+    )
+    assert budget - 0.05 <= finished - started <= budget + 0.8
+    assert reaped
+    if required_phase is not None:
+        assert phase_at is not None and started <= phase_at < started + budget
+    if producer is _blocked_connection:
+        assert received == []
+    else:
+        assert first_record_at is not None and first_record_at < started + budget
+        if producer is _blocked_fetch:
+            assert received == [b'{"id":1}\n']
+        else:
+            assert 2 <= len(received) < 60
+            assert received == [f'{{"id":{index}}}\n'.encode() for index in range(len(received))]
 
 
 @pytest.mark.parametrize("error", [IngestionCancelled, Conflict])

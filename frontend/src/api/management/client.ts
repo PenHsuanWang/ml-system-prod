@@ -57,6 +57,10 @@ import {
   validateTrainingJob,
 } from "./resourceValidation";
 
+import type {
+  CatalogProviders, ExactProvider, NativeProvider, ObjectListing, SourceConnection, SourcePage,
+  SourceProvider, SourceRecord, SourceRegistration, SourceTemplate,
+} from "./sourceManagementTypes";
 import type { CatalogConnectionsResponse, CatalogMetadataPageResponse } from "./catalogTypes";
 
 export type { CatalogConnectionsResponse, CatalogMetadataItem, CatalogMetadataPageResponse } from "./catalogTypes";
@@ -795,6 +799,89 @@ export class ManagementApiClient {
       });
     }
     return response;
+  }
+
+  discoverCatalogProviders(options: RequestOptions = {}) {
+    return this.getManagementResource<CatalogProviders>("/api/v1/catalog/native/providers", options);
+  }
+
+  nativeDiscoveryConnections(provider: NativeProvider, options: RequestOptions) {
+    return this.getManagementResource<string[]>(`/api/v1/catalog/native/${provider}/connections`, options);
+  }
+
+  async oracleMetadata(
+    connection: string, level: "owners" | "tables" | "columns",
+    path: { owner?: string; table?: string; offset: number }, options: RequestOptions,
+  ) {
+    const conn = assertValidResourceIdentifier(connection, "Connection reference");
+    const query = new URLSearchParams({ offset: String(path.offset) });
+    if (path.owner !== undefined) query.set("owner", path.owner);
+    if (path.table !== undefined) query.set("table", path.table);
+    return validateCatalogMetadataPage(await this.getManagementResource<CatalogMetadataPageResponse>(
+      `/api/v1/catalog/native/oracle/${conn}/${level}`, options, query,
+    ));
+  }
+
+  s3Buckets(connection: string, options: RequestOptions) {
+    const conn = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<string[]>(`/api/v1/catalog/native/s3/${conn}/buckets`, options);
+  }
+
+  s3Prefixes(connection: string, bucket: string, options: RequestOptions) {
+    const conn = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<string[]>(`/api/v1/catalog/native/s3/${conn}/prefixes`, options,
+      new URLSearchParams({ bucket }));
+  }
+
+  s3Objects(connection: string, bucket: string, prefix: string, cursor: string | null, options: RequestOptions) {
+    const conn = assertValidResourceIdentifier(connection, "Connection reference");
+    const query = new URLSearchParams({ bucket, prefix });
+    if (cursor !== null) query.set("cursor", cursor);
+    return this.getManagementResource<ObjectListing>(
+      `/api/v1/catalog/native/s3/${conn}/objects`, options, query,
+    );
+  }
+
+  sourceConnections(provider: SourceProvider, options: RequestOptions) {
+    return this.getManagementResource<SourceConnection[]>("/api/v1/ingestion/connections", options,
+      new URLSearchParams({ adapter_type: provider }));
+  }
+
+  sourceTemplates(provider: ExactProvider, connection: string, options: RequestOptions) {
+    return this.getManagementResource<SourceTemplate[]>("/api/v1/ingestion/templates", options,
+      new URLSearchParams({ adapter_type: provider, connection_ref: connection }));
+  }
+
+  sourcePage(sourceId: string | null, offset: number, options: RequestOptions) {
+    const path = sourceId === null ? "/api/v1/ingestion/sources" :
+      `/api/v1/ingestion/sources/${assertValidResourceIdentifier(sourceId, "Source ID")}/versions`;
+    return this.getManagementResource<SourcePage>(path, options,
+      new URLSearchParams({ limit: "25", offset: String(offset) }));
+  }
+
+  private sourceVersionPath(id: string, version: string) {
+    return `/api/v1/ingestion/sources/${assertValidResourceIdentifier(id, "Source ID")}/versions/${assertValidResourceIdentifier(version, "Source version")}`;
+  }
+
+  readManagedSource(id: string, version: string, options: RequestOptions) {
+    return this.getManagementResource<SourceRecord>(this.sourceVersionPath(id, version), options);
+  }
+
+  registerManagedSource(body: SourceRegistration, newVersion: boolean, options: RequestOptions) {
+    const { source_id, ...version } = body;
+    const path = newVersion
+      ? `/api/v1/ingestion/sources/${assertValidResourceIdentifier(source_id, "Source ID")}/versions`
+      : "/api/v1/ingestion/sources";
+    return this.authorizedRequest<SourceRecord>(resolveOperationUrl("management", path, this.config, this.origin), {
+      ...options, method: "POST", body: JSON.stringify(newVersion ? version : body),
+    });
+  }
+
+  setManagedSourceEnabled(id: string, version: string, enabled: boolean, options: RequestOptions) {
+    const path = `${this.sourceVersionPath(id, version)}/${enabled ? "enable" : "disable"}`;
+    return this.authorizedRequest<SourceRecord>(resolveOperationUrl("management", path, this.config, this.origin), {
+      ...options, method: "POST",
+    });
   }
 
   /** List authorized governed Catalog discovery connection references (FE07-T01). */

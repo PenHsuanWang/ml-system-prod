@@ -137,6 +137,16 @@ same complete gate. Public artifacts contain result and training receipts,
 sanitized failure evidence, source and image pins, Foundation smoke and
 bounded Pod status. Failure and partial receipts remain incomplete.
 
+The hosted governed job uses checksum-verified Minikube v1.39.0 and kubectl
+v1.37.0. It checks the Kubernetes pin against Minikube's bundled version list
+before provisioning. The job checks Docker free space before building and
+measures the retained host images before importing them into the node. Its
+import budget allows a full unshared node-side image set, the largest image
+in transit, and additional space for the cluster and runtime data. The
+capacity diagnostics include host and node filesystems. Cache reclamation
+targets unused build layers on the disposable hosted runner and leaves
+the images required for acceptance available.
+
 `ML contracts and CPU lifecycle` continues to run the entire existing isolated
 real-service Compose Backend acceptance, including reference workload, with zero required-suite
 skips. Keep this independent gate; do not repoint Compose tests at Kubernetes or

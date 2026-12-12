@@ -51,8 +51,10 @@ injected ports, network links between processes and data movement have their
 own views in the [diagram index](#diagram-index).
 
 Tenant, owner and permission checks govern admission and visibility.
-Discovery and acquisition use separate Databricks identities when both are
-configured. Model qualification binds source/image identity, manifest,
+Databricks, Oracle and S3 Catalog discovery have separate policies and
+credentials from ingestion when both are configured. Oracle and S3 use
+provider-specific read-only metadata paths. Source Manager resolves enrolled
+exact templates through ingestion approval before SQL registration. Model qualification binds source/image identity, manifest,
 evaluation and approval. A missing PID, elapsed lease or unreachable runtime
 does not establish physical exit. Local process isolation and Pod restrictions
 bound trusted workloads. Arbitrary user-supplied code execution is outside

@@ -25,6 +25,7 @@ import {
   type InterpretedPage,
 } from "../../shared/pagination/pagination";
 import { buildProtectedQueryKeyFromPrincipal } from "../../shared/query/sessionQueryCache";
+import { PROTECTED_RESOURCE_SCOPES } from "../../shared/query/queryConventions";
 import { executeReadWithRetry } from "../../shared/retry/retryPolicy";
 import {
   Button,
@@ -94,8 +95,8 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
             session.epoch,
             principal.tenant_id,
             principal.user_id,
-            "management",
-            "available-sources",
+            PROTECTED_RESOURCE_SCOPES.availableSources.service,
+            PROTECTED_RESOURCE_SCOPES.availableSources.resource,
           ] as const)
         : null,
     [principal, session.epoch],
@@ -136,11 +137,11 @@ export function ApprovedSourcesPage(props: ApprovedSourcesPageProps) {
           CONTRACT_BUILD_METADATA.deployment_profile,
           session.epoch,
           principal,
-          "management",
-          "available-sources",
+          PROTECTED_RESOURCE_SCOPES.availableSources.service,
+          PROTECTED_RESOURCE_SCOPES.availableSources.resource,
           [limit, offset],
         )
-      : ["anonymous", "available-sources"],
+      : ["anonymous", PROTECTED_RESOURCE_SCOPES.availableSources.resource],
     enabled:
       session.status === "authenticated" &&
       principal !== null &&

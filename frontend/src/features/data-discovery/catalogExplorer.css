@@ -528,3 +528,18 @@
     min-height: 220px;
   }
 }
+
+.ml-provider-catalog { display: grid; gap: var(--space-3, 12px); min-width: 0; }
+.ml-native-field { display: grid; gap: 6px; max-width: 26rem; min-width: 0; }
+.ml-native-grid, .ml-source-manager { display: grid; gap: 16px; min-width: 0; }
+.ml-native-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
+.ml-native-tier { min-width: 0; padding: 16px; border: 1px solid var(--ds-border, #d9e2ef); border-radius: 8px; }
+.ml-native-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ml-native-choices { display: grid; gap: 8px; padding: 0; list-style: none; }
+.ml-native-choices button, .ml-native-tier code { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.ml-native-scroll { overflow-x: auto; }
+.ml-native-table { border-collapse: collapse; width: 100%; }
+.ml-native-table td, .ml-native-table th { padding: 8px; text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--ds-border, #d9e2ef); }
+.ml-source-manager form { display: grid; gap: 12px; }
+.ml-source-manager fieldset { display: grid; gap: 8px; min-width: 0; }
+.ml-source-manager pre { white-space: pre-wrap; overflow-wrap: anywhere; }

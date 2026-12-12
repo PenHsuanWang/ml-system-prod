@@ -123,6 +123,9 @@ class DatabricksSourceApproval:
             }
         )
 
+    def list_templates(self, actor: Actor, connection_ref: str) -> list[tuple[str, str]]:
+        raise Forbidden("Databricks uses governed table registration")
+
     def create(
         self,
         actor: Actor,
@@ -196,6 +199,8 @@ class DatabricksSourceApproval:
 class ProviderApproval(Protocol):
     def connections(self, actor: Actor) -> list[str]: ...
 
+    def list_templates(self, actor: Actor, connection_ref: str) -> list[tuple[str, str]]: ...
+
     def create(
         self,
         actor: Actor,
@@ -240,6 +245,11 @@ class SourceApprovalDispatcher:
         if adapter_type == "databricks-sql" and adapter_type not in self._providers:
             return []
         return self._handler(adapter_type).connections(actor)
+
+    def list_templates(
+        self, actor: Actor, connection_ref: str, *, adapter_type: str
+    ) -> list[tuple[str, str]]:
+        return self._handler(adapter_type).list_templates(actor, connection_ref)
 
     def create(
         self,

@@ -40,6 +40,7 @@ import type { DualCapabilityState } from "../src/app/routeGuard";
 import { RouterProvider } from "../src/app/router";
 import { createFrontendRuntime, type FrontendRuntime } from "../src/app/sessionRuntime";
 import { ApprovedSourcesPage } from "../src/features/data-discovery/ApprovedSourcesPage";
+import { SourceManagerPage } from "../src/features/data-discovery/SourceManagerPage";
 import { IngestionJobDetail } from "../src/features/ingestion/IngestionJobDetail";
 import { IngestionJobsPage } from "../src/features/ingestion/IngestionJobsPage";
 import {
@@ -1264,4 +1265,123 @@ describe("UX-PR05 — Governed Data Ingestion Experience (ING-01..ING-64)", () =
     }
   });
 
+});
+
+describe("Source Manager invalidation of the Approved Sources query", () => {
+  it.each(["register", "enable", "disable"] as const)(
+    "%s invalidates the page for the initiating tenant, principal, and epoch only",
+    async (operation) => {
+      const dom = installReactStrictModeDom();
+      stubWindowLocation("/studio/sources");
+      let enabled = operation === "disable";
+      let registered = operation !== "register";
+      const record = () => ({
+        source_id: "managed", version: "v1", adapter_type: "databricks-sql",
+        configuration_digest: SHA_A,
+        configuration: {
+          connection_ref: "warehouse", table: ["catalog", "schema", "table"],
+          delta_version: 1, projection: [{ name: "id", type: "integer" }], predicates: [],
+        },
+        limits: SOURCE_FDC_V1.limits, allowed_actor_ids: ["u-ux05"],
+        enabled, external_qualification: "not_verified",
+      });
+      const { runtime, requests } = await createAuthedTestRuntime((url, _init, request) => {
+        if (url.pathname.endsWith("/available-sources")) {
+          return jsonRes({items: [SOURCE_FDC_V1], limit: 50, next_offset: null, has_more: false});
+        }
+        if (url.pathname.endsWith("/connections")) return jsonRes([{ connection_ref: "warehouse" }]);
+        if (request.method === "POST") {
+          registered = true;
+          enabled = operation !== "disable";
+          return jsonRes(record(), operation === "register" ? 201 : 200);
+        }
+        if (url.pathname.endsWith("/versions/v1")) return jsonRes(record());
+        return jsonRes({ items: registered ? [record()] : [], limit: 25, offset: 0, next_offset: 25 });
+      }, ["ml:ingest", "ml:source:manage"]);
+
+      const root = createRoot(dom.container as unknown as HTMLElement);
+      const session = runtime.sessionManager.getSnapshot();
+      const client = runtime.queryCache.getSnapshot().client;
+      function findElement(tag: string, predicate: (el: TestElement) => boolean) {
+        let found: TestElement | undefined;
+        walk(dom.container, el => {
+          if (!found && el.tagName.toLowerCase() === tag && predicate(el)) found = el;
+        });
+        return found;
+      }
+      const button = (name: string) => findElement("button", el =>
+        el.textContent === name || el.getAttribute("aria-label") === name);
+      const render = (manager: boolean) => root.render(
+        <StrictMode>
+          <RouterProvider initialPath={manager ? "/studio/source-manager" : "/studio/sources"}>
+            <QueryClientProvider client={client}>
+              <CapabilitiesProvider runtime={runtime} session={session}
+                mgmtCapabilitiesUrl={undefined} gwCapabilitiesUrl={undefined}
+                initialOverride={makeDualCaps(["ingestion-submit", "source-management"])}>
+                <ApprovedSourcesPage runtime={runtime} session={session} />
+                {manager && <SourceManagerPage runtime={runtime} session={session} />}
+              </CapabilitiesProvider>
+            </QueryClientProvider>
+          </RouterProvider>
+        </StrictMode>,
+      );
+
+      try {
+        await act(async () => render(false));
+        await waitFor(() => !!byTestId(dom.container, "select-source-c2-fdc-v1"));
+        const activeKey = client.getQueryCache().getAll().find(query =>
+          query.queryKey[6] === "available-sources")!.queryKey;
+        const otherKeys = [
+          activeKey.map((part, index) => index === 2 ? session.epoch + 1 : part),
+          activeKey.map((part, index) => index === 3 ? "other-tenant" : part),
+          activeKey.map((part, index) => index === 4 ? "other-actor" : part),
+        ];
+        for (const key of otherKeys) {
+          client.setQueryDefaults(key, { gcTime: Infinity });
+          client.setQueryData(key, { items: [] });
+        }
+        expect(client.getQueryState(activeKey)?.isInvalidated).toBe(false);
+
+        await act(async () => render(true));
+        const availableReads = () => requests.filter(request =>
+          request.method === "GET" && request.pathname.endsWith("/ingestion/available-sources"));
+        const before = availableReads().length;
+        if (operation === "register") {
+          await clickEl(button("Register new source")!);
+          const connection = () => findElement("select", el => el.textContent.includes("warehouse"));
+          await waitFor(() => !!connection());
+          await changeVal(connection()!, "warehouse");
+          const NativeFormData = FormData;
+          vi.stubGlobal("FormData", class extends NativeFormData {
+            constructor() {
+              super();
+              for (const [key, value] of Object.entries({
+                source_id: "managed", version: "v1", actors: "u-ux05",
+                catalog: "catalog", schema: "schema", table: "table", delta_version: "1",
+                "column-name-0": "id", "column-type-0": "integer",
+                max_bytes: "8192", max_records: "500", max_line_bytes: "1024", timeout_seconds: "10",
+              })) this.set(key, value);
+            }
+          });
+          await submitEl(findElement("form", () => true)!);
+          await clickEl(button("Register source version")!);
+        } else {
+          await waitFor(() => !!button("Inspect managed v1"));
+          await clickEl(button("Inspect managed v1")!);
+          const name = operation === "disable" ? "Disable version" : "Enable version";
+          await waitFor(() => !!button(name));
+          await clickEl(button(name)!);
+          await clickEl(button("Apply source state")!);
+        }
+
+        await waitFor(() => dom.container.textContent.includes("Source state confirmed by Management."));
+        expect(requests.filter(request => request.method === "POST" && request.pathname.includes("/ingestion/")))
+          .toHaveLength(1);
+        expect(availableReads()).toHaveLength(before + 1);
+        expect(otherKeys.map(key => client.getQueryState(key)?.isInvalidated)).toEqual([false, false, false]);
+      } finally {
+        await disposeMountedIngestion(root, runtime, dom);
+      }
+    },
+  );
 });

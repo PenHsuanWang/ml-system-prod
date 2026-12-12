@@ -54,12 +54,12 @@
 <text x="48" y="786" class="group">Optional ingestion, sources and metadata discovery</text>
 <rect x="48" y="801" width="518" height="90" rx="5" fill="#ede8ef" stroke="#bac5c8"/>
 <text x="60" y="825" class="name">IngestionService / SourceManagementService /</text>
-<text x="60" y="844" class="name">CatalogService</text>
+<text x="60" y="844" class="name">Databricks, Oracle and S3 discovery services</text>
 <text x="60" y="867" class="body">Authorized lifecycle, source versions and read-only discovery</text>
 <path d="M569 846 H589" class="arrow" marker-end="url(#tip)"/>
 <rect x="594" y="801" width="518" height="90" rx="5" fill="#e7ede4" stroke="#bac5c8"/>
 <text x="606" y="825" class="name">SQLIngestionJobRepository / SQLSourceCatalog /</text>
-<text x="606" y="844" class="name">DatabricksMetadataProvider</text>
-<text x="606" y="867" class="body">Discovery uses its configured policy and credential</text>
+<text x="606" y="844" class="name">Provider-specific metadata adapters</text>
+<text x="606" y="867" class="body">Discovery uses separate approved policies and credentials</text>
 <text x="34" y="943" class="source">Sources: bootstrap/ml_api.py, ml_wiring.py, ingestion_wiring.py, catalog_wiring.py</text>
 </svg>

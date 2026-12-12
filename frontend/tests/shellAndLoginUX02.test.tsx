@@ -188,6 +188,7 @@ describe("UX02-T04 / T05 / T07: Pure shell navigation metadata, active route fam
     expect(studioGroups[1]!.items.map((i) => [i.route.id, i.label])).toEqual([
       ["studio-catalog", "Data Catalog"],
       ["studio-sources", "Data Sources"],
+      ["studio-source-manager", "Source Manager"],
       ["studio-ingestion-jobs", "Ingestion Jobs"],
       ["studio-snapshots", "Raw Snapshots"],
     ]);
