@@ -604,8 +604,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 7344,
-      "sha256": "394ddde711e4c03efebb1329ab48a9c80ce0119d6ca2e0e3b945279640e2d06d"
+      "bytes": 7488,
+      "sha256": "6cc32fc8646fb8ea4c8d28234490da3081375de45570af88e4622a192c547e77"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -1071,6 +1071,11 @@
       "path": "docs/runtime-source-management.md",
       "bytes": 24939,
       "sha256": "7de128339cb2d5e1cc2ff1ccefa639671dc2685598655595e5d83675dd649f2e"
+    },
+    {
+      "path": "docs/s3-ingestion-adapter.md",
+      "bytes": 8635,
+      "sha256": "242da0812a42cf7722cdeb73113c277aa3fc632556b2b3487c43dd5366b627c9"
     },
     {
       "path": "docs/serving-runtime-recovery.md",
@@ -3423,6 +3428,31 @@
       "sha256": "cb469989063822b44011e3d91c31645b0dd5af014a07046d9b901349309bdc24"
     },
     {
+      "path": "src/infrastructure/ingestion/adapters/s3/__init__.py",
+      "bytes": 49,
+      "sha256": "3448aeed1489f822c472cbd9fae5e1163b917fd74388e436e9c668dea42388bf"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/s3/adapter.py",
+      "bytes": 6861,
+      "sha256": "6d6e721be3e619e3a16644be4c142f72b4ea9e9339b3de0201b6a52a0f458a50"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/s3/client.py",
+      "bytes": 12533,
+      "sha256": "6f3865330d78e1c3b388aaff4467efca56f0eb7b8bdc35055f0f9c82cf38f4e1"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/s3/contract.py",
+      "bytes": 5957,
+      "sha256": "2327a5bafc333038d172e1cd5af2caf5f8e3104f76c62e8ecdeb89fa833f88e6"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/s3/worker.py",
+      "bytes": 5497,
+      "sha256": "c8dddd4281acf811763b4bbee9b01442ff5e56a5cc07070fcd0103db6ae05538"
+    },
+    {
       "path": "src/infrastructure/ingestion/adapters/source_approval.py",
       "bytes": 7395,
       "sha256": "259bfb327a3fb0b5353382e972ef232ca6dccc10badcb7bc3d63dea027c339a5"
@@ -4116,6 +4146,36 @@
       "path": "tests/ml/ingestion/runtime_source_fixture.py",
       "bytes": 3253,
       "sha256": "50f389b83fda475d2fab3445bc73eec710e7beacde159db8139b6ce13c980cf4"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/conftest.py",
+      "bytes": 1628,
+      "sha256": "ed81a8a79ab94628b0adc055a2809f585aa2c32bd66d90e7cf6dd00681ec4ec1"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/test_s3_adapter.py",
+      "bytes": 14094,
+      "sha256": "e4ad82faf1a474bcdef1f98909566334402c6eff0cfd6cdd5fae49867883d843"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/test_s3_live.py",
+      "bytes": 6242,
+      "sha256": "c6126fedb2cf9deb49ba4350c11670b08c83908ec7741d6446548c1d5a41f4c2"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/test_s3_protocol.py",
+      "bytes": 17491,
+      "sha256": "c10d2ed4feac838a58b3eab671e6cb1f89161bf12ac7079d67abc827a3efdbaf"
+    },
+    {
+      "path": "tests/ml/ingestion/s3/test_s3_workflow.py",
+      "bytes": 6662,
+      "sha256": "5b75ab509d742afde5ea83e4f005c10c4f7c600939e62a3dcddcf1fa8fa70d90"
     },
     {
       "path": "tests/ml/ingestion/test_adapter_contracts.py",
