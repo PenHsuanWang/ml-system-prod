@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -32,6 +33,7 @@ from src.api.ml_platform import (
     install_platform_audit,
     install_platform_discovery,
 )
+from src.application.catalog.native import NativeCatalog
 from src.application.catalog.service import CatalogService
 from src.application.ingestion.service import IngestionService
 from src.application.ingestion.source_management import SourceManagementService
@@ -50,6 +52,7 @@ def _install_portal(
     ingestion: bool,
     source_management: bool,
     catalog: bool,
+    native_discovery: bool,
     production_factory: bool,
 ) -> None:
     app.description = (
@@ -66,6 +69,8 @@ def _install_portal(
         entries += (SOURCE_MANAGEMENT,)
     if catalog:
         entries += (CATALOG,)
+    elif native_discovery:
+        entries += (replace(CATALOG, path="/api/v1/catalog/native/providers"),)
     if services.dataset_builds is not None:
         entries += (DATASET_BUILD,)
     if services.governance is not None:
@@ -84,6 +89,7 @@ def create_app(
     ingestion_service: IngestionService | None = None,
     source_management: SourceManagementService | None = None,
     catalog_service: CatalogService | None = None,
+    native_catalog: NativeCatalog | None = None,
 ) -> FastAPI:
     if services is not None:
         if identity is None:
@@ -104,12 +110,18 @@ def create_app(
 
             app.state.catalog_service = catalog_service
             app.include_router(catalog_router, prefix="/api/v1/catalog")
+        if catalog_service is not None or native_catalog is not None:
+            from src.api.catalog.native import router as native_router
+
+            app.state.native_catalog = native_catalog
+            app.include_router(native_router, prefix="/api/v1/catalog")
         _install_portal(
             app,
             services,
             ingestion=ingestion_service is not None,
             source_management=source_management is not None,
             catalog=catalog_service is not None,
+            native_discovery=native_catalog is not None,
             production_factory=False,
         )
         app.add_middleware(MLTraceMiddleware)
@@ -134,10 +146,12 @@ def create_app(
         if ingress_enabled()
         else None
     )
-    from bootstrap.catalog_wiring import build_catalog
+    from bootstrap.catalog_wiring import build_catalog, build_native_catalog
+    from src.api.catalog.native import router as native_router
     from src.api.catalog.routers import router as catalog_router
 
     catalog = build_catalog()
+    native_catalog = build_native_catalog()
     from src.api.datasets.build_jobs import router as dataset_build_router
     from src.api.datasets.routers import router as dataset_discovery_router
     from src.api.governance_discovery import deployment_router as deployment_discovery_router
@@ -173,10 +187,9 @@ def create_app(
                 "ingestion", requires=("identity",), routers=(ingestion_router, source_router)
             )
         )
-    if catalog is not None:
-        definitions.append(
-            ModuleDefinition("catalog", requires=("identity",), routers=(catalog_router,))
-        )
+    if catalog is not None or native_catalog is not None:
+        routers = (catalog_router, native_router) if catalog is not None else (native_router,)
+        definitions.append(ModuleDefinition("catalog", requires=("identity",), routers=routers))
     app = template_factory(
         config, modules=definitions, include_default_readiness=False, include_default_docs=False
     )
@@ -203,6 +216,7 @@ def create_app(
             current.state.ml_identity = TemplateIdentity()
             if catalog is not None:
                 current.state.catalog_service = catalog
+            current.state.native_catalog = native_catalog
             if ingress is not None:
                 current.state.ingestion_service = ingress.service
                 current.state.source_management = ingress.source_management
@@ -259,6 +273,7 @@ def create_app(
         ingestion=ingress is not None,
         source_management=ingress is not None,
         catalog=catalog is not None,
+        native_discovery=native_catalog is not None,
         production_factory=True,
     )
     return app
