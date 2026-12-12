@@ -16,6 +16,13 @@ jobs:
     timeout-minutes: 50
     env:
       ML_K8S_SOURCE_REVISION: ${{ inputs.candidate || github.event.pull_request.head.sha || github.sha }}
+      MINIKUBE_VERSION: v1.39.0
+      KUBERNETES_VERSION: v1.37.0
+      MINIKUBE_WANTUPDATENOTIFICATION: 'false'
+      K8S_APPLICATION_IMAGES: >-
+        ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci
+        ml-k8s-minio:ci ml-k8s-mc:ci
+      K8S_DEPENDENCY_IMAGES: postgres:17 rabbitmq:4.4-management redis:7 nginx:1.28-alpine
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,18 +42,40 @@ jobs:
           python -m pip install 'PyYAML>=6,<7'
           mkdir -p "$RUNNER_TEMP/k8s-bin"
           cd "$RUNNER_TEMP/k8s-bin"
-          curl --fail --location --silent --show-error -o minikube https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-amd64
-          curl --fail --location --silent --show-error -o minikube.sha256 https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-amd64.sha256
+          minikube_url="https://github.com/kubernetes/minikube/releases/download/$MINIKUBE_VERSION/minikube-linux-amd64"
+          kubectl_url="https://dl.k8s.io/release/$KUBERNETES_VERSION/bin/linux/amd64/kubectl"
+          curl --fail --location --silent --show-error -o minikube "$minikube_url"
+          curl --fail --location --silent --show-error -o minikube.sha256 "$minikube_url.sha256"
           echo "$(cat minikube.sha256)  minikube" | sha256sum --check
-          curl --fail --location --silent --show-error -o kubectl https://dl.k8s.io/release/v1.37.2/bin/linux/amd64/kubectl
-          curl --fail --location --silent --show-error -o kubectl.sha256 https://dl.k8s.io/release/v1.37.2/bin/linux/amd64/kubectl.sha256
+          curl --fail --location --silent --show-error -o kubectl "$kubectl_url"
+          curl --fail --location --silent --show-error -o kubectl.sha256 "$kubectl_url.sha256"
           echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
           chmod +x minikube kubectl
+          supported=$(timeout 15s ./minikube config defaults kubernetes-version)
+          if ! awk -v version="$KUBERNETES_VERSION" '$2 == version { found = 1 } END { exit !found }' <<< "$supported"; then
+            echo "::error::Kubernetes $KUBERNETES_VERSION is absent from the pinned Minikube version list."
+            exit 1
+          fi
           echo "$RUNNER_TEMP/k8s-bin" >> "$GITHUB_PATH"
+      - name: Reclaim unused build cache on the disposable runner before building
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: timeout 120s docker builder prune --all --force
+      - name: Preflight host storage for the acceptance image builds
+        run: |
+          set -euo pipefail
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          timeout 15s df -h . "$docker_root" "$RUNNER_TEMP"
+          timeout 30s docker system df || true
+          free_bytes=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+          # A floor for multi-stage build layers. The load phase also checks the actual image sizes.
+          minimum=$((12 * 1024 ** 3))
+          if (( free_bytes < minimum )); then
+            echo "::error title=Insufficient Docker build space::Need at least $minimum bytes before building; $free_bytes available at $docker_root. Inspect runner-owned build cache and filesystem usage."
+            exit 1
+          fi
       - name: Build actual runtime, bounded operator and source-pinned infrastructure
         run: |
-          timeout 15s df -h . /var/lib/docker || true
-          timeout 30s docker system df || true
+          set -euo pipefail
           minikube version
           kubectl version --client
           docker build -f Dockerfile.ml --target production --build-arg "ML_RELEASE_CODE_REVISION=$ML_K8S_SOURCE_REVISION" -t ml-k8s-acceptance:ci .
@@ -67,19 +96,46 @@ jobs:
           df -h . "$docker_root"
           timeout 30s docker system df
           echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after."
+      - name: Preflight image import capacity using built and pulled sizes
+        run: |
+          set -euo pipefail
+          for image in $K8S_DEPENDENCY_IMAGES; do
+            docker image inspect "$image" >/dev/null 2>&1 || timeout 5m docker pull "$image"
+          done
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          free_bytes=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+          total=0
+          largest=0
+          for image in $K8S_APPLICATION_IMAGES $K8S_DEPENDENCY_IMAGES; do
+            bytes=$(timeout 15s docker image inspect --format '{{.Size}}' "$image")
+            printf 'Acceptance image %s uses %s bytes in the host image store.\n' "$image" "$bytes"
+            total=$((total + bytes))
+            if (( bytes > largest )); then largest=$bytes; fi
+          done
+          # Allow one unshared node-side image set, one temporary transfer and
+          # reserve for the Minikube node, Kubernetes services and runtime data.
+          required=$((total + largest + 4 * 1024 ** 3))
+          timeout 15s df -h "$docker_root" "$RUNNER_TEMP"
+          echo "::notice title=Governed acceptance image capacity::Host image bytes total=$total largest=$largest. Minikube import budget=$required. Docker free=$free_bytes."
+          if (( free_bytes < required )); then
+            echo "::error title=Insufficient Minikube import space::Need $required bytes after retaining the host images; $free_bytes available at $docker_root. Inspect image sizes and runner-owned build cache."
+            exit 1
+          fi
       - name: Start a disposable single-node cluster and load exact images
         id: owned-cluster
         run: |
-          minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version=v1.37.2 --cpus=2 --memory=6144
+          set -euo pipefail
+          timeout 10m minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version="$KUBERNETES_VERSION" --cpus=2 --memory=6144
           timeout 15s kubectl --context=minikube version || true
-          for image in ml-k8s-acceptance:ci ml-k8s-acceptance-tools:ci ml-k8s-mlflow:ci ml-k8s-minio:ci ml-k8s-mc:ci postgres:17 rabbitmq:4.4-management redis:7 nginx:1.28-alpine; do
+          timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
+          for image in $K8S_APPLICATION_IMAGES $K8S_DEPENDENCY_IMAGES; do
             echo "Loading $image"
-            docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
-            if ! minikube -p minikube image load "$image"; then
+            if ! timeout 5m minikube -p minikube image load "$image"; then
               echo "::error title=Minikube image load failed::$image"
               exit 1
             fi
             echo "Loaded $image"
+            timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
           done
       - name: Prepare private namespace and immutable manifest locks
         run: |
@@ -106,9 +162,12 @@ jobs:
         run: |
           mkdir -p var/k8s-acceptance-evidence
           {
-            timeout 15s df -h . /var/lib/docker || true
+            timeout 15s df -h . "$RUNNER_TEMP" || true
+            docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}') &&
+              timeout 15s df -h "$docker_root" || true
             timeout 30s docker system df || true
             timeout 15s minikube -p minikube status || true
+            timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
             timeout 15s kubectl --context=minikube version || true
           } > var/k8s-acceptance-evidence/bootstrap.txt 2>&1
           timeout 15s kubectl --context=minikube --namespace=ml-k8s-acceptance get pods -o wide > var/k8s-acceptance-evidence/pods.txt 2>&1 || true

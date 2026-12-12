@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 7589,
-      "sha256": "ccb363ac2e8e70b54cc04ebfeb34ccb05d3071ad2d9af204d023fcf486741383"
+      "bytes": 11064,
+      "sha256": "3f1d286cd39c9c8842d9f14eda727628247d3024b45ca28d0d88e16df8ab03e1"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
@@ -744,8 +744,8 @@
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
-      "bytes": 9413,
-      "sha256": "e5a57493b0dcfa996ccdcab432f17b7e84d47c231f3315f6288784dcea8b043c"
+      "bytes": 10055,
+      "sha256": "ba6e3bf9268c0ebb87edb7c647848918968fc5dc23dd354bb8a5795791ae7eda"
     },
     {
       "path": "docs/deployment/kubernetes-architecture.md",
