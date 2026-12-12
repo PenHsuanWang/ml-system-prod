@@ -388,7 +388,8 @@ def test_disabled_registration_replay_does_not_reenable(runtime):
     assert replay == source and not enabled
 
 
-def test_tampered_persisted_configuration_is_rejected(runtime):
+@pytest.mark.asyncio
+async def test_tampered_persisted_configuration_is_rejected(runtime, components):
     from sqlalchemy import update
 
     from src.infrastructure.ingestion.persistence.schema import source_definitions
@@ -412,3 +413,39 @@ def test_tampered_persisted_configuration_is_rejected(runtime):
         ingress.sources.resolve(owner, "trace", "v1")
     with pytest.raises(SourceRejected):
         ingress.source_management.get(owner, "trace", "v1")
+
+    for source_id in (None, "trace"):
+        with pytest.raises(SourceRejected, match="Source integrity verification failed"):
+            ingress.source_management.list(owner, source_id, limit=10, offset=0)
+
+    app = create_app(
+        services=components.services,
+        identity=Identity(owner),
+        ingestion_service=ingress.service,
+        source_management=ingress.source_management,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer owner"},
+    ) as client:
+        for path in ("/sources", "/sources/trace/versions"):
+            response = await client.get("/api/v1/ingestion" + path)
+            assert response.status_code == 400 and response.json()["code"] == "SOURCE_REJECTED"
+
+
+@pytest.mark.parametrize("origin", ["repository", "approval"])
+def test_unexpected_listing_errors_propagate(runtime, monkeypatch, origin):
+    ingress, owner, _, _, _ = runtime
+    register(runtime)
+    service = ingress.source_management
+
+    def unexpected(*args, **kwargs):
+        raise RuntimeError("Unexpected listing failure")
+
+    if origin == "repository":
+        monkeypatch.setattr(service.repository, "list_metadata", unexpected)
+    else:
+        monkeypatch.setattr(service.approval, "authorize", unexpected)
+    with pytest.raises(RuntimeError, match="Unexpected listing failure"):
+        service.list(owner, None, limit=10, offset=0)

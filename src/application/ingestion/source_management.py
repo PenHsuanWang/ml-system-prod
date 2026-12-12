@@ -1,7 +1,7 @@
 """Governed immutable registration and lifecycle operations through narrow ports."""
 
 from src.application.ingestion.ports import SourceApproval, SourceManagementRepository
-from src.domain.ingestion.errors import IngestionError
+from src.domain.ingestion.errors import IngestionError, SourceRejected
 from src.domain.ingestion.models import ExtractionLimits, SourceDefinition
 from src.domain.ml import Actor, Forbidden
 
@@ -61,7 +61,7 @@ class SourceManagementService:
         for value in values:
             try:
                 self.approval.authorize(actor, value[0])
-            except Forbidden:
+            except (Forbidden, SourceRejected):
                 continue
             result.append(value)
         return result

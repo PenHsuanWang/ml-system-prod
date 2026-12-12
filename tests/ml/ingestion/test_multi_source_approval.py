@@ -27,6 +27,7 @@ from tests.ml.ingestion.multi_source_fixture import (
     replace_grants,
     write_private_json,
 )
+from tests.ml.test_api import Identity
 
 PAYLOAD = b'{"id":1}\n'
 PROVIDERS = {"oracle": "oracle-sql", "s3": "s3-object"}
@@ -355,6 +356,135 @@ def test_identity_drift_and_secret_rotation(components, tmp_path, enrolled, kind
         register(worker, manager, reader, kind, version="v2")[0].configuration_digest
         != source.configuration_digest
     )
+
+
+@pytest.fixture
+def stale_source_page(components, tmp_path, enrolled, kind, replacement):
+    original_manager, reader, definitions, enrollments = enrolled
+    old_enrollment, _ = enrollments[kind]
+    original = build(components, tmp_path, **{kind: old_enrollment})
+    stale, _ = register(original, original_manager, reader, kind)
+    queued = original.service.submit(reader, "before-change", IngestionRequest(kind, "v1"))
+    assert queued.state == "QUEUED"
+    original.close()
+
+    connection, template = definitions[kind]
+    if replacement == "removed":
+        template = replace(template, reference="new-exact")
+    elif kind == "oracle":
+        template = replace(template, scn=12346)
+    else:
+        template = replace(template, expected_sha256="b" * 64)
+
+    # The new manager belongs to the same tenant and has only the replacement grant.
+    manager = replace(original_manager, actor_id="replacement-admin")
+    new_enrollment, grant = exact_enrollment(
+        tmp_path,
+        PROVIDERS[kind],
+        connection,
+        template,
+        manager.tenant_id,
+        manager.actor_id,
+        reader.actor_id,
+    )
+    stale_digest = json.loads(stale.configuration_json)["template_digest"]
+    assert grant["template_digest"] != stale_digest
+
+    current = build(components, tmp_path, **{kind: new_enrollment})
+    configuration = {"connection_ref": connection.reference, "template_ref": template.reference}
+    valid, enabled = register(
+        current, manager, reader, kind, version="v2", configuration=configuration
+    )
+    assert enabled
+    unrelated, _ = register(
+        current,
+        manager,
+        reader,
+        kind,
+        source_id="z-other",
+        configuration=configuration,
+    )
+    assert current.source_management.set_enabled(manager, "z-other", "v1", False) == (
+        unrelated,
+        False,
+    )
+    return current, manager, reader, queued, valid, unrelated
+
+
+@pytest.mark.parametrize("kind", ["oracle", "s3"])
+@pytest.mark.parametrize("replacement", ["changed", "removed"])
+@pytest.mark.parametrize("family", [True, False], ids=["versions", "collection"])
+def test_list_filters_stale_source_versions(stale_source_page, kind, family):
+    current, manager, _, _, valid, unrelated = stale_source_page
+    management = current.source_management
+    source_id = kind if family else None
+    expected = [(valid, True)] if family else [(valid, True), (unrelated, False)]
+    assert management.list(manager, source_id, limit=10, offset=0) == expected
+    assert management.list(manager, source_id, limit=1, offset=0) == []
+    assert management.list(manager, source_id, limit=1, offset=1) == [(valid, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["oracle", "s3"])
+@pytest.mark.parametrize("replacement", ["changed", "removed"])
+@pytest.mark.parametrize("family", [True, False], ids=["versions", "collection"])
+async def test_http_lists_filter_stale_source_versions(components, stale_source_page, kind, family):
+    current, manager, _, _, valid, unrelated = stale_source_page
+    app = create_app(
+        services=components.services,
+        identity=Identity(manager),
+        ingestion_service=current.service,
+        source_management=current.source_management,
+    )
+    path = PATH + (f"/sources/{kind}/versions" if family else "/sources")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer owner"},
+    ) as http:
+        page = await http.get(path, params={"limit": 10, "offset": 0})
+        assert page.status_code == 200, page.json()
+        expected = [(kind, "v2", valid.configuration_digest, True)]
+        if not family:
+            expected.append(("z-other", "v1", unrelated.configuration_digest, False))
+        assert [
+            (item["source_id"], item["version"], item["configuration_digest"], item["enabled"])
+            for item in page.json()["items"]
+        ] == expected
+        assert page.json()["next_offset"] == 10
+
+        stale_only = await http.get(path, params={"limit": 1, "offset": 0})
+        assert stale_only.status_code == 200
+        assert stale_only.json() == {"items": [], "limit": 1, "offset": 0, "next_offset": 1}
+        following = await http.get(path, params={"limit": 1, "offset": 1})
+        assert following.status_code == 200
+        assert [row["version"] for row in following.json()["items"]] == ["v2"]
+        assert following.json()["next_offset"] == 2
+
+        direct = await http.get(PATH + f"/sources/{kind}/versions/v1")
+        assert direct.status_code == 400 and direct.json()["code"] == "SOURCE_REJECTED"
+
+
+@pytest.mark.parametrize("kind", ["oracle", "s3"])
+@pytest.mark.parametrize("replacement", ["changed", "removed"])
+def test_stale_source_remains_rejected_outside_listing(stale_source_page, kind, monkeypatch):
+    current, manager, reader, queued, _, _ = stale_source_page
+
+    def unexpected_acquisition(*_args, **_kwargs):
+        pytest.fail("Stale source reached acquisition")
+
+    adapter = current.registry.resolve(PROVIDERS[kind], "1")
+    monkeypatch.setattr(adapter, "acquire", unexpected_acquisition)
+    with pytest.raises(SourceRejected):
+        current.source_management.get(manager, kind, "v1")
+    with pytest.raises(SourceRejected):
+        current.source_management.set_enabled(manager, kind, "v1", False)
+    with pytest.raises(SourceRejected):
+        current.service.submit(reader, "after-change", IngestionRequest(kind, "v1"))
+
+    completed = current.supervisor().run_once(job_id=queued.job_id)
+    assert completed.state == "FAILED" and completed.error_code == "SOURCE_REJECTED"
+    assert not list((current.store.root / "published").iterdir())
 
 
 @pytest.mark.asyncio
