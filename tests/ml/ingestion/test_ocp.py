@@ -14,6 +14,7 @@ from src.domain.ingestion.models import (
     BatchExtraction,
     IngestionRequest,
 )
+from src.domain.ml import Forbidden
 from src.infrastructure.ingestion.persistence.schema import raw_snapshots
 from src.infrastructure.persistence.ml_database import datasets
 from tests.ml.ingestion.test_service import PAYLOAD, count_rows, ingress_environment
@@ -176,7 +177,8 @@ def test_unknown_or_unsupported_adapter_never_falls_back_to_file(components, act
     ingress, _, operator, source, _ = ingress_environment(components, actor, tmp_path)
     try:
         unapproved = replace(source, source_id="unknown", adapter_type="not-registered")
-        ingress.sources.register(operator, unapproved)
+        with pytest.raises(Forbidden):
+            ingress.sources.register(operator, unapproved)
         with pytest.raises(SourceRejected):
             ingress.service.submit(operator, "unknown", IngestionRequest("unknown", "v1"))
         with pytest.raises(SourceRejected):

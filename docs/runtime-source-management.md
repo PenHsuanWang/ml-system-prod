@@ -1,5 +1,13 @@
 # Runtime source management operator walkthrough
 
+Management and the Ingestion Worker share explicit approval dispatch for
+`databricks-sql@1`, `oracle-sql@1` and `s3-object@1`. The dispatcher applies
+provider-specific policy to management and execution separately. SQL remains
+authoritative for the immutable source identity, enablement, jobs and audit.
+File Batch retains its administrative enrollment and execution path.
+
+## Existing Databricks setup
+
 Initialize with ml-system init --profile compose or --profile external.
 Select Databricks and provide the connection reference, hostname, Warehouse path
 and OAuth M2M or token authentication. Accept the default runtime template option.
@@ -100,6 +108,151 @@ Jobs referencing v1 retain its original configuration. Disable v1 with POST
 /api/v1/ingestion/sources/example-source/versions/v1/disable. Published snapshots
 retain existing result-read authorization and immutable content.
 
+## Manual Oracle and S3 enrollment
+
+Use a disposable runtime with the normal Identity, SQL and ingestion settings.
+Set `ML_INGESTION_ENABLED=true` for Management. Supply the same approved
+connection, template and policy versions to Management, CLI and Worker. Set
+each provider flag independently. Disabled providers leave their files and SDK
+unloaded.
+
+| Provider | Enablement | Static enrollment | Reloaded policy | Optional SDK |
+| --- | --- | --- | --- | --- |
+| Oracle | `ML_ORACLE_ENABLED=true` | `ML_ORACLE_ENROLLMENT_FILE` | `ML_ORACLE_POLICY_FILE` | `oracledb==3.4.2` |
+| S3 | `ML_S3_ENABLED=true` | `ML_S3_ENROLLMENT_FILE` | `ML_S3_POLICY_FILE` | `boto3==1.42.42` and `botocore==1.42.42` |
+
+These are isolated test enrollments. Use absolute paths to operator-approved
+regular files owned by the runtime account with mode `0600` or `0400`.
+The files must have one link and no symlink path components. Each file is
+bounded to 1 MiB. Run the documented SDK installation in a disposable Python
+environment. Enabled providers reject missing dependencies or invalid initial
+enrollment or policy during composition. Startup resolves metadata and file
+paths. Acquisition credentials are read by the Worker on demand. Keep actual
+credential files on the Worker and outside the configuration directory.
+
+Synthetic Oracle enrollment:
+
+~~~json
+{
+  "contract": "oracle-ingestion-enrollment-v1",
+  "connections": {
+    "reader": {
+      "host": "oracle.example.org", "port": 2484, "service": "LAB", "username": "READER",
+      "password_file": "/private/oracle/password", "ca_file": "/private/oracle/trust.pem"
+    }
+  },
+  "templates": {
+    "measurements-v1": {
+      "connection_ref": "reader", "owner": "LAB", "table": "MEASUREMENTS",
+      "columns": [{"name": "READING_ID", "field": "reading_id", "kind": "integer"}],
+      "order_by": ["READING_ID"], "scn": 12345
+    }
+  }
+}
+~~~
+
+Synthetic S3 enrollment:
+
+~~~json
+{
+  "contract": "s3-ingestion-enrollment-v1",
+  "connections": {
+    "reader": {
+      "endpoint_url": "https://objects.example.org",
+      "region": "us-east-1", "addressing_style": "path", "principal": "lab-reader",
+      "access_key_id_file": "/private/s3/access-id",
+      "secret_access_key_file": "/private/s3/access-secret"
+    }
+  },
+  "templates": {
+    "measurements-v1": {
+      "connection_ref": "reader", "bucket": "example-samples", "key": "measurements.jsonl",
+      "revision_mode": "version", "version_id": "enrolled-test-version"
+    }
+  }
+}
+~~~
+
+The provider contract covers startup-loaded connections and exact templates.
+Restart affected processes after changing that enrollment. Compute the grant's
+digest through the existing typed adapter algorithm. For example, in the
+repository's isolated Python environment:
+
+~~~sh
+python - "$ML_ORACLE_ENROLLMENT_FILE" <<'PYTHON'
+import sys
+from pathlib import Path
+from bootstrap.ingestion_enrollment import oracle_enrollment
+
+connections, templates = oracle_enrollment(Path(sys.argv[1]))
+template = templates["measurements-v1"]
+print(template.digest(connections[template.connection_ref]))
+PYTHON
+~~~
+
+Use `s3_enrollment` and `ML_S3_ENROLLMENT_FILE` for S3. The policy file for
+each provider binds each grant to the exact type, version, connection, template
+and digest. One grant must cover the tenant, requesting manager or execution
+actor, every source actor, and all stored limits. Permissions from separate grants
+are never combined. An empty grants list denies all access. The policy is
+validated again on each relevant operation.
+
+~~~json
+{
+  "contract": "exact-source-access-v1",
+  "grants": [{
+    "tenant_id": "synthetic-tenant",
+    "manager_ids": ["source-operator"],
+    "actor_ids": ["ingestion-client"],
+    "adapter_type": "oracle-sql",
+    "adapter_version": "1",
+    "connection_ref": "reader",
+    "template_ref": "measurements-v1",
+    "template_digest": "<digest from exact approved enrollment>",
+    "limits": {
+      "max_bytes": 16777216,
+      "max_records": 100000,
+      "max_line_bytes": 1048576,
+      "timeout_seconds": 30
+    }
+  }]
+}
+~~~
+
+An operator can use `GET /api/v1/ingestion/connections?adapter_type=oracle-sql`
+or `adapter_type=s3-object` to list permitted connection references. Obtain the
+exact template reference from approved private enrollment. The same reference can
+exist in multiple providers. Register Oracle with this body on the existing
+POST /api/v1/ingestion/sources endpoint:
+
+~~~json
+{
+  "source_id": "oracle-measurements",
+  "version": "v1",
+  "adapter_type": "oracle-sql",
+  "connection_ref": "reader",
+  "template_ref": "measurements-v1",
+  "allowed_actor_ids": ["ingestion-client"]
+}
+~~~
+
+For S3, choose `adapter_type=s3-object` and a distinct source_id or version.
+The server resolves the exact template and computes the adapter configuration
+without accepting raw SQL, connection settings, credentials, object locations
+or revision overrides. Treat provider options as disjoint. The CLI
+`register-source` path also validates the complete source and its current grant.
+CLI Oracle/S3 registration requires a grant for the existing trusted CLI identity
+`ingestion-operator`. The existing `templates` CLI output remains the
+legacy Databricks template digest list.
+
+Rotate credentials within the same principal contract to retain source identity.
+A changed principal, approved query, endpoint, object identity or revision
+requires an updated operator grant and a new immutable source version.
+Registration returns `external_qualification=not_verified`. See the
+[Oracle adapter](oracle-ingestion-adapter.md) and [S3 adapter](s3-ingestion-adapter.md)
+for acquisition limits and opt-in provider checks. Packaging, Init Wizard,
+Compose, Kubernetes and enterprise site qualification remain deferred.
+
 ## API contract
 
 All paths below are under /api/v1/ingestion. Management operations require
@@ -107,7 +260,7 @@ authentication, ml:source:manage and matching deployment policy grants.
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| GET | /connections | Permitted connection_ref values only |
+| GET | /connections?adapter_type={provider} | Permitted connection references for one provider. Omitting the filter selects Databricks and preserves the legacy response. |
 | POST | /sources | Register source_id plus immutable version, 201 |
 | GET | /sources | Authorized metadata page |
 | GET | /sources/{source_id}/versions | Authorized version page |
@@ -116,15 +269,20 @@ authentication, ml:source:manage and matching deployment policy grants.
 | POST | /sources/{source_id}/versions/{version}/enable | Set lifecycle flag, 200 |
 | POST | /sources/{source_id}/versions/{version}/disable | Set lifecycle flag, 200 |
 
-Requests accept adapter_type=databricks-sql, connection_ref, three-part table,
-fixed delta_version, typed projection, structured predicates, optional limits
-and required allowed_actor_ids. Unknown fields are rejected at every DTO level.
-Tenant identity comes from the Actor. Digests are generated on the server.
+Databricks requests keep the existing flat fields and default adapter_type.
+Oracle requests use `adapter_type=oracle-sql`, `connection_ref` and `template_ref`.
+S3 requests use `adapter_type=s3-object` and the same two provider-scoped references.
+All three require a version and nonempty allowed_actor_ids. The creation path
+also requires source_id. Limits are optional and are checked against one grant.
+Unknown fields are rejected at every DTO level. Tenant identity comes from the
+Actor. The server computes the digests.
 
 Responses contain source_id, version, adapter_type, configuration_digest,
 configuration, limits, allowed_actor_ids, enabled and external_qualification.
-Configuration contains the approved typed table settings. Connection endpoint
-and credential metadata are excluded.
+Databricks configuration contains the approved typed table settings.
+Oracle and S3 return only the approved template reference, template digest and
+serialization version. Connection endpoints, query details, object locations
+and credential metadata stay private.
 
 Equivalent same-version replay returns the same resource with 201, including its
 current enabled flag. Different content returns 409. Replay never enables a
@@ -152,14 +310,17 @@ immutable source identity. Audit events never include credentials or table data.
 Admission and acquisition recheck enablement, actor grants, immutable digest,
 current policy and public connection identity. Policies are bounded JSON read on
 each check. Deployment administration owns policy changes and cross-instance
-propagation. A single-file Docker bind mount may retain an old inode across
-atomic host replacement. Update the mounted inode or recreate the mount during
-policy administration. Runtime source registration requires no policy refresh.
+propagation. Replace a policy file atomically within the same visible directory.
+A single-file Docker bind mount may retain the old inode after replacement.
+Recreate an affected single-file mount before relying on the new policy.
 
-Disablement does not promise immediate remote query cancellation. Queued/retried
-acquisition rejects revoked grants. Existing durable publication intents reconcile
-their staged candidate under the existing recovery contract. Historical snapshots
-are retained.
+Submission and the Worker authorization checkpoint before each new acquisition
+read the current policy independently. Revocation or a missing/invalid policy
+at that checkpoint blocks further acquisition. Active requests already past
+authorization can continue. SQL checks source enablement and immutable source
+identity again at stage completion. Durable publication intents continue
+reconciling their frozen candidates under the existing recovery contract.
+Historical snapshots are retained.
 
 Legacy template sources retain their fingerprints, static resolution and CLI
 management commands. New HTTP management of a legacy source additionally requires

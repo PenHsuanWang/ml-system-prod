@@ -8,9 +8,10 @@ from fastapi import APIRouter, Body, Depends, Path, Query, Request
 from src.api.ingestion.source_schemas import (
     ConnectionResponse,
     SourcePage,
-    SourceRegisterRequest,
+    SourceProvider,
+    SourceRegistration,
     SourceResponse,
-    SourceVersionRequest,
+    SourceVersionRegistration,
 )
 from src.api.ml_error_schemas import management_responses
 from src.api.ml_http import ActorDependency
@@ -67,13 +68,21 @@ SourceManagementDependency = Annotated[SourceManagementService, Depends(manageme
 def public_source(value: tuple[SourceDefinition, bool]) -> dict[str, object]:
     source, enabled = value
     configuration = json.loads(source.configuration_json)
-    # Only the typed runtime template crosses this management boundary.
+    # Management approval validates the template before serialization. Keep
+    # the provider-specific projection explicit to exclude private enrollment.
+    if source.adapter_type in ("oracle-sql", "s3-object"):
+        public_config = {
+            name: configuration[name]
+            for name in ("template_ref", "template_digest", "serialization_version")
+        }
+    else:
+        public_config = configuration.get("template", {})
     return {
         "source_id": source.source_id,
         "version": source.version,
         "adapter_type": source.adapter_type,
         "configuration_digest": source.configuration_digest,
-        "configuration": configuration.get("template", {}),
+        "configuration": public_config,
         "limits": source.limits.to_dict(),
         "allowed_actor_ids": list(source.allowed_actor_ids),
         "enabled": enabled,
@@ -91,20 +100,27 @@ def public_source(value: tuple[SourceDefinition, bool]) -> dict[str, object]:
         "Synchronous read-only listing (safe for bounded retry on transient 503) of backend-"
         "owned `connection_ref` identifiers permitted for the authenticated tenant by the "
         "deployment access policy. Credentials, hostnames, and tokens are never returned. "
-        "Returns 503 when ingestion is enabled without Databricks source management."
+        "Filter by adapter_type to select a provider. Omission selects Databricks. "
+        "Returns 503 when no source management provider is enabled."
     ),
     responses=management_responses(
         forbidden="The authenticated account lacks ml:source:manage or policy access.",
         unavailable=(
-            "Source management is not configured (for example ML_DATABRICKS_ENABLED=false), "
+            "Source management is not configured, "
             "or Identity/SQL storage is unavailable. Retry with bounded backoff if transient."
         ),
     ),
 )
 def connections(
-    actor: ActorDependency, service: SourceManagementDependency
+    actor: ActorDependency,
+    service: SourceManagementDependency,
+    adapter_type: Annotated[
+        SourceProvider, Query(description="Connection provider. Defaults to Databricks SQL.")
+    ] = "databricks-sql",
 ) -> list[dict[str, str]]:
-    return [{"connection_ref": ref} for ref in service.connections(actor)]
+    return [
+        {"connection_ref": ref} for ref in service.connections(actor, adapter_type=adapter_type)
+    ]
 
 
 @router.post(
@@ -116,9 +132,9 @@ def connections(
     description=(
         "Requires `ml:source:manage` and a matching tenant grant in the deployment access "
         "policy. Registers an immutable `(tenant_id, source_id, version)` definition for "
-        "`adapter_type='databricks-sql'` referencing a backend-owned `connection_ref`, three-"
-        "part `table`, fixed `delta_version`, typed `projection`, structured AND `predicates`, "
-        "`limits`, and `allowed_actor_ids`.\n\n"
+        "Databricks SQL, Oracle SQL or S3 object acquisition. Databricks keeps its flat table "
+        "request, including an optional adapter_type. Oracle and S3 require explicit "
+        "adapter_type, connection_ref and an exact operator-enrolled template_ref.\n\n"
         "**Immutability & replay semantics:** No `Idempotency-Key` header is used. Repeating an "
         "equivalent canonical registration for the same `(source_id, version)` returns the "
         "existing resource with HTTP 201 preserving its current `enabled` flag (replay never "
@@ -146,7 +162,7 @@ def connections(
     ),
 )
 def register(
-    body: Annotated[SourceRegisterRequest, Body(openapi_examples=_SOURCE_REGISTER_EXAMPLES)],
+    body: Annotated[SourceRegistration, Body(openapi_examples=_SOURCE_REGISTER_EXAMPLES)],
     actor: ActorDependency,
     service: SourceManagementDependency,
 ) -> dict[str, object]:
@@ -158,6 +174,7 @@ def register(
             body.configuration(),
             ExtractionLimits(**body.limits.model_dump()),
             tuple(body.allowed_actor_ids),
+            adapter_type=body.adapter_type,
         )
     )
 
@@ -193,7 +210,7 @@ def register(
 )
 def version(
     source_id: Annotated[str, Path(description="Tenant-scoped source family identifier.")],
-    body: Annotated[SourceVersionRequest, Body(openapi_examples=_SOURCE_VERSION_EXAMPLES)],
+    body: Annotated[SourceVersionRegistration, Body(openapi_examples=_SOURCE_VERSION_EXAMPLES)],
     actor: ActorDependency,
     service: SourceManagementDependency,
 ) -> dict[str, object]:
@@ -205,6 +222,7 @@ def version(
             body.configuration(),
             ExtractionLimits(**body.limits.model_dump()),
             tuple(body.allowed_actor_ids),
+            adapter_type=body.adapter_type,
         )
     )
 

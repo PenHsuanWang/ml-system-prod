@@ -41,10 +41,8 @@ def read_source(
         raise SourceRejected("Approved source is unavailable")
     definition = source_from_row(row)
     if (
-        definition.tenant_id != tenant_id
-        or expected_digest is not None
+        expected_digest is not None
         and definition.configuration_digest != expected_digest
-        or definition.configuration_digest != row["configuration_digest"]
         or definition.allowed_actor_ids
         and actor_id not in definition.allowed_actor_ids
     ):
@@ -53,7 +51,17 @@ def read_source(
 
 
 def source_from_row(row: Mapping[str, Any]) -> SourceDefinition:
-    return SourceDefinition.parse(json.loads(row["definition_json"]))
+    try:
+        source = SourceDefinition.parse(json.loads(row["definition_json"]))
+    except (IngestionError, ValueError, TypeError, KeyError, RecursionError):
+        raise SourceRejected("Source integrity verification failed") from None
+    if (source.tenant_id, source.source_id, source.version) != (
+        row["tenant_id"],
+        row["source_id"],
+        row["version"],
+    ) or source.configuration_digest != row["configuration_digest"]:
+        raise SourceRejected("Source integrity verification failed")
+    return source
 
 
 class SQLSourceCatalog:
@@ -87,10 +95,24 @@ class SQLSourceCatalog:
 
     @staticmethod
     def _metadata(row: Mapping[str, Any]) -> tuple[SourceDefinition, bool]:
-        source = source_from_row(row)
-        if source.configuration_digest != row["configuration_digest"]:
-            raise SourceRejected("Source integrity verification failed")
-        return source, bool(row["enabled"])
+        return source_from_row(row), bool(row["enabled"])
+
+    @staticmethod
+    def _require_administrative_file(source: SourceDefinition) -> None:
+        if (source.adapter_type, source.adapter_version) != ("file", "1"):
+            raise SourceRejected("Source approval is not configured")
+
+    def _authorize_registration(self, actor: Actor, source: SourceDefinition) -> None:
+        if self.authorize_registration is None:
+            self._require_administrative_file(source)
+        else:
+            self.authorize_registration(actor, source)
+
+    def _authorize_execution(self, source: SourceDefinition, actor_id: str) -> None:
+        if self.authorize_execution is None:
+            self._require_administrative_file(source)
+        else:
+            self.authorize_execution(source, actor_id)
 
     def list_metadata(
         self, actor: Actor, source_id: str | None, limit: int, offset: int
@@ -125,8 +147,7 @@ class SQLSourceCatalog:
         actor.require("ml:source:manage")
         if definition.tenant_id != actor.tenant_id:
             raise NotFound("Source not found")
-        if self.authorize_registration is not None:
-            self.authorize_registration(actor, definition)
+        self._authorize_registration(actor, definition)
         frozen = canonical_json(definition.to_dict())
         with self.db.transaction() as connection:
             lock_tenant(connection, actor.tenant_id)
@@ -171,8 +192,7 @@ class SQLSourceCatalog:
     def resolve(self, actor: Actor, source_id: str, version: str) -> SourceDefinition:
         with self.db.transaction() as connection:
             source = read_source(connection, actor.tenant_id, source_id, version, actor.actor_id)
-            if self.authorize_execution is not None:
-                self.authorize_execution(source, actor.actor_id)
+            self._authorize_execution(source, actor.actor_id)
             return source
 
     def for_execution(self, job: IngestionJob) -> SourceDefinition:
@@ -185,8 +205,7 @@ class SQLSourceCatalog:
                 job.owner_id,
                 expected_digest=job.source_digest,
             )
-            if self.authorize_execution is not None:
-                self.authorize_execution(source, job.owner_id)
+            self._authorize_execution(source, job.owner_id)
             return source
 
     def set_enabled(self, actor: Actor, source_id: str, version: str, enabled: bool) -> None:
@@ -209,8 +228,7 @@ class SQLSourceCatalog:
             if row is None:
                 raise NotFound("Source not found")
             source, _ = self._metadata(row)
-            if self.authorize_registration is not None:
-                self.authorize_registration(actor, source)
+            self._authorize_registration(actor, source)
             changed = connection.execute(
                 update(source_definitions)
                 .where(

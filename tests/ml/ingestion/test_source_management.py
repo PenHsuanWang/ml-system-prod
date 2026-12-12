@@ -269,6 +269,14 @@ async def test_source_api_security_idempotency_queries_and_audit(runtime, compon
         assert first.status_code == 201, first.text
         assert first.json()["external_qualification"] == "not_verified"
         assert first.json()["allowed_actor_ids"] == [owner.actor_id]
+        explicit = await client.post(
+            base + "/sources", headers=headers, json={**body, "adapter_type": "databricks-sql"}
+        )
+        assert explicit.status_code == 201 and explicit.json() == first.json()
+        filtered = await client.get(
+            base + "/connections?adapter_type=databricks-sql", headers=headers
+        )
+        assert filtered.json() == [{"connection_ref": "warehouse"}]
         assert "hostname" not in first.text and "TEST_DBX_TOKEN" not in first.text
         ungranted = {"Authorization": "Bearer ungranted"}
         assert (await client.get(base + "/connections", headers=ungranted)).json() == []

@@ -1,9 +1,10 @@
 """Deployment-owned access grants. No network clients or credential reads."""
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Protocol
 
 from src.domain.ingestion.models import ExtractionLimits, SourceDefinition, identifier
 from src.domain.ml import Actor, Forbidden, canonical_json
@@ -190,3 +191,78 @@ class DatabricksSourceApproval:
     def registration(self, actor: Actor, source: SourceDefinition) -> None:
         if self._requires_policy(source):
             self.authorize(actor, source)
+
+
+class ProviderApproval(Protocol):
+    def connections(self, actor: Actor) -> list[str]: ...
+
+    def create(
+        self,
+        actor: Actor,
+        source_id: str,
+        version: str,
+        configuration: dict[str, object],
+        limits: ExtractionLimits,
+        allowed_actor_ids: tuple[str, ...],
+    ) -> SourceDefinition: ...
+
+    def authorize(self, actor: Actor, source: SourceDefinition) -> None: ...
+    def registration(self, actor: Actor, source: SourceDefinition) -> None: ...
+    def execution(self, source: SourceDefinition, actor_id: str) -> None: ...
+
+
+_MANAGED_TYPES = frozenset({"databricks-sql", "oracle-sql", "s3-object"})
+
+
+class SourceApprovalDispatcher:
+    """Managed adapter authorization is independent of acquisition registration."""
+
+    def __init__(
+        self,
+        providers: Mapping[str, ProviderApproval],
+        administrative_extensions: Iterable[tuple[str, str]],
+    ) -> None:
+        self._providers = MappingProxyType(dict(providers))
+        self._administrative = frozenset(
+            (kind, version)
+            for kind, version in administrative_extensions
+            if kind not in _MANAGED_TYPES and kind != "file"
+        ) | {("file", "1")}
+
+    def _handler(self, kind: str, version: str = "1") -> ProviderApproval:
+        handler = self._providers.get(kind) if version == "1" else None
+        if handler is None:
+            raise Forbidden("Source adapter is unavailable for this operation")
+        return handler
+
+    def connections(self, actor: Actor, *, adapter_type: str = "databricks-sql") -> list[str]:
+        # Preserve the response shape and implicit choice of the legacy endpoint.
+        if adapter_type == "databricks-sql" and adapter_type not in self._providers:
+            return []
+        return self._handler(adapter_type).connections(actor)
+
+    def create(
+        self,
+        actor: Actor,
+        source_id: str,
+        version: str,
+        configuration: dict[str, object],
+        limits: ExtractionLimits,
+        allowed_actor_ids: tuple[str, ...],
+        *,
+        adapter_type: str = "databricks-sql",
+    ) -> SourceDefinition:
+        return self._handler(adapter_type).create(
+            actor, source_id, version, configuration, limits, allowed_actor_ids
+        )
+
+    def authorize(self, actor: Actor, source: SourceDefinition) -> None:
+        self._handler(source.adapter_type, source.adapter_version).authorize(actor, source)
+
+    def registration(self, actor: Actor, source: SourceDefinition) -> None:
+        if (source.adapter_type, source.adapter_version) not in self._administrative:
+            self._handler(source.adapter_type, source.adapter_version).registration(actor, source)
+
+    def execution(self, source: SourceDefinition, actor_id: str) -> None:
+        if (source.adapter_type, source.adapter_version) not in self._administrative:
+            self._handler(source.adapter_type, source.adapter_version).execution(source, actor_id)

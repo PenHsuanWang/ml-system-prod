@@ -10,9 +10,11 @@ class SourceManagementService:
     def __init__(self, repository: SourceManagementRepository, approval: SourceApproval) -> None:
         self.repository, self.approval = repository, approval
 
-    def connections(self, actor: Actor) -> list[str]:
+    def connections(self, actor: Actor, *, adapter_type: str = "databricks-sql") -> list[str]:
         actor.require("ml:source:manage")
-        return self.approval.connections(actor)
+        if adapter_type == "databricks-sql":
+            return self.approval.connections(actor)
+        return self.approval.connections(actor, adapter_type=adapter_type)
 
     def register(
         self,
@@ -22,10 +24,15 @@ class SourceManagementService:
         configuration: dict[str, object],
         limits: ExtractionLimits,
         allowed_actor_ids: tuple[str, ...],
+        *,
+        adapter_type: str = "databricks-sql",
     ) -> tuple[SourceDefinition, bool]:
         actor.require("ml:source:manage")
-        source = self.approval.create(
-            actor, source_id, version, configuration, limits, allowed_actor_ids
+        arguments = (actor, source_id, version, configuration, limits, allowed_actor_ids)
+        source = (
+            self.approval.create(*arguments)
+            if adapter_type == "databricks-sql"
+            else self.approval.create(*arguments, adapter_type=adapter_type)
         )
         self.repository.register(actor, source)
         return self.get(actor, source_id, version)

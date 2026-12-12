@@ -7,7 +7,7 @@ from sqlalchemy import update
 
 from bootstrap.ingestion_wiring import build_ingestion
 from src.domain.ingestion.errors import SourceRejected
-from src.domain.ingestion.models import AdapterDescriptor, IngestionRequest
+from src.domain.ingestion.models import IngestionRequest
 from src.domain.ml import IdempotencyConflict, NotFound, digest
 from src.infrastructure.ingestion.adapters.databricks_sql import DatabricksSQLBatchAdapter
 from src.infrastructure.ingestion.adapters.file_batch import FileBatchAdapter
@@ -15,6 +15,10 @@ from src.infrastructure.ingestion.adapters.s3.adapter import S3ObjectBatchAdapte
 from src.infrastructure.ingestion.persistence.schema import ingestion_jobs, raw_snapshots
 from src.infrastructure.mlflow.transport import MLflowTransport
 from src.infrastructure.persistence.ml_database import datasets, jobs
+from tests.ml.ingestion.multi_source_fixture import (
+    allow_synthetic_clients_without_sdk,
+    exact_enrollment,
+)
 from tests.ml.ingestion.s3.conftest import CONTENT_DIGEST, PAYLOAD, request_for
 from tests.ml.ingestion.s3.test_s3_adapter import MemoryClient
 from tests.ml.ingestion.test_service import count_rows, ingress_environment
@@ -61,14 +65,22 @@ def test_existing_sql_ingress_supervisor(
         if case == "corrupt"
         else MemoryClient()
     )
-    adapter = S3ObjectBatchAdapter((connection,), (template,), client, base.store)
-    extended = build_ingestion(
-        settings,
-        database=base.database,
-        additional_registrations=(
-            (AdapterDescriptor("s3-object", "1"), adapter, adapter.validate_source),
-        ),
+    from src.infrastructure.ingestion.adapters.s3 import worker
+
+    allow_synthetic_clients_without_sdk(monkeypatch)
+    monkeypatch.setattr(worker, "S3ObjectClient", lambda: client)
+    enrollment, _ = exact_enrollment(
+        tmp_path,
+        "s3-object",
+        connection,
+        template,
+        operator.tenant_id,
+        operator.actor_id,
+        operator.actor_id,
     )
+    extended = build_ingestion(replace(settings, s3=enrollment), database=base.database)
+    adapter = extended.registry.resolve("s3-object", "1")
+    assert isinstance(adapter, S3ObjectBatchAdapter)
     try:
         assert type(extended.service) is type(base.service)
         with pytest.raises(SourceRejected):
@@ -77,7 +89,16 @@ def test_existing_sql_ingress_supervisor(
         with pytest.raises(SourceRejected):
             extended.registry.resolve("s3-object", "1", "incremental_extract")
         extended.registry.validate_source(source)
-        extended.sources.register(operator, source)
+        registered, _ = extended.source_management.register(
+            operator,
+            source.source_id,
+            source.version,
+            {"connection_ref": connection.reference, "template_ref": template.reference},
+            source.limits,
+            source.allowed_actor_ids,
+            adapter_type="s3-object",
+        )
+        assert registered == source
         counts = [count_rows(extended.database, table) for table in (datasets, jobs)]
         request = IngestionRequest(source.source_id, source.version)
         job = extended.service.submit(operator, "s3-workflow", request)

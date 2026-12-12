@@ -178,9 +178,14 @@
       "sha256": "c81f474388a1460482d65bdb82098fcf07ce91df89c5106abf991d4476eb3f4f"
     },
     {
+      "path": "bootstrap/ingestion_enrollment.py",
+      "bytes": 5542,
+      "sha256": "94bfd106bd9779409e6f02a865e668d19e1b187abb3d61acb4b87e5675a1cb52"
+    },
+    {
       "path": "bootstrap/ingestion_wiring.py",
-      "bytes": 12081,
-      "sha256": "23d6e174d1ab8693faa04cbd361b2d6d85a69877c60aa94feae88df3ab2bbe4e"
+      "bytes": 16905,
+      "sha256": "b00f84b7581913955e45e1660acf8a2f5635adc9481127ea08fb0035e7b1c74d"
     },
     {
       "path": "bootstrap/init_cli.py",
@@ -684,8 +689,8 @@
     },
     {
       "path": "docs/data-ingress-implementation.md",
-      "bytes": 21795,
-      "sha256": "40ff754c4cc5e27a783f287b0735334d2d50e0ba4109185d8c31eaf8dfbb6171"
+      "bytes": 21982,
+      "sha256": "81d0c1eca78f790a9b85e8614613076b394b7066efa4e0a2238c1b2e74e35f01"
     },
     {
       "path": "docs/databricks-ingestion-runbook.md",
@@ -1019,8 +1024,8 @@
     },
     {
       "path": "docs/implementation-status.md",
-      "bytes": 4677,
-      "sha256": "21edd1e0cce30339a4868cb1384ecb679168fddbce152e48312ec48f4d6d114f"
+      "bytes": 4734,
+      "sha256": "a7630cd66b1f0c9b123c985e993b068997a3a640bd2a9e52724f06f37892ca9c"
     },
     {
       "path": "docs/microservice-contracts.md",
@@ -1044,8 +1049,8 @@
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",
-      "bytes": 8675,
-      "sha256": "87c6a8fae3de2e7db8fd41d0b98cf8278342d0f4dc2501dc571c2f87e8de6d85"
+      "bytes": 8667,
+      "sha256": "76580371b7b083beeac9f7c0d08015686cbbdbb82f0c08c08ad37823e5dbd59b"
     },
     {
       "path": "docs/prediction-contract.md",
@@ -1069,13 +1074,13 @@
     },
     {
       "path": "docs/runtime-source-management.md",
-      "bytes": 24939,
-      "sha256": "7de128339cb2d5e1cc2ff1ccefa639671dc2685598655595e5d83675dd649f2e"
+      "bytes": 31773,
+      "sha256": "208c7a6109cd2ec59b4d65acef28a68d28633c726d770b9e5f52f8db9c6caf0b"
     },
     {
       "path": "docs/s3-ingestion-adapter.md",
-      "bytes": 8635,
-      "sha256": "242da0812a42cf7722cdeb73113c277aa3fc632556b2b3487c43dd5366b627c9"
+      "bytes": 8705,
+      "sha256": "19de7ede9bca0ae1a9e7ea2a5ecec7f75d35cf77eaa6095524295948af80b148"
     },
     {
       "path": "docs/serving-runtime-recovery.md",
@@ -2644,13 +2649,13 @@
     },
     {
       "path": "src/api/ingestion/source_routers.py",
-      "bytes": 17241,
-      "sha256": "c286e66b7c7a6bee553f2b819799959bd53ee329a6583a93bd0ebc044bb7cde1"
+      "bytes": 17953,
+      "sha256": "c14996bb15ce7d71c03a77011cc3db3a0a5716b13d2c377b178aa0c40a1844d2"
     },
     {
       "path": "src/api/ingestion/source_schemas.py",
-      "bytes": 6860,
-      "sha256": "f875486df5a1d042d6d3faf4c283adebaca83822ef3b738087d246b46a04a670"
+      "bytes": 8694,
+      "sha256": "b66d329a01e5456e4a05ae9637b72b3a263179f6acf94ed6b5103b6944a2d670"
     },
     {
       "path": "src/api/jobs/__init__.py",
@@ -2844,8 +2849,8 @@
     },
     {
       "path": "src/application/ingestion/ports.py",
-      "bytes": 4650,
-      "sha256": "da1f2a47c52e3923fad1d28e261e98a2be10f317e0a965baab5c2f41940b3822"
+      "bytes": 4748,
+      "sha256": "e1e222a7a66ddd4875f8d88712ccf318947d0ef7303b424eb1c0ea7034d74709"
     },
     {
       "path": "src/application/ingestion/registry.py",
@@ -2859,8 +2864,8 @@
     },
     {
       "path": "src/application/ingestion/source_management.py",
-      "bytes": 2700,
-      "sha256": "602635a2dafc002ad8243a09114ec86b654a971734ce5ea20c0e3ff0d1366c41"
+      "bytes": 3082,
+      "sha256": "456c37d33bf8ee8f63aa3edc34a93a8dcb3a8aa7a129e2afba7dbdb3a2cd403f"
     },
     {
       "path": "src/application/ingestion/supervisor.py",
@@ -3454,8 +3459,13 @@
     },
     {
       "path": "src/infrastructure/ingestion/adapters/source_approval.py",
-      "bytes": 7395,
-      "sha256": "259bfb327a3fb0b5353382e972ef232ca6dccc10badcb7bc3d63dea027c339a5"
+      "bytes": 10421,
+      "sha256": "b4d7f130611e52ae7852b6db2f4ba54df908f669d87e0baf414bd8a806b45eb2"
+    },
+    {
+      "path": "src/infrastructure/ingestion/adapters/template_approval.py",
+      "bytes": 6720,
+      "sha256": "dc73db2a25adee12ac6c486aa9b7f3fefdab2513b08bee638c4688409737cdde"
     },
     {
       "path": "src/infrastructure/ingestion/persistence/__init__.py",
@@ -3479,8 +3489,8 @@
     },
     {
       "path": "src/infrastructure/ingestion/persistence/source_catalog.py",
-      "bytes": 9499,
-      "sha256": "de179af79a5c7dbf20b21314e66bafb8e2e6fb02d3b1dc9ccf3753d24a44cb91"
+      "bytes": 10204,
+      "sha256": "38c01a0f82d8b709459eabfd025aff95045961ad551854997e256395ca88674e"
     },
     {
       "path": "src/infrastructure/ingestion/storage/__init__.py",
@@ -4128,9 +4138,14 @@
       "sha256": "5840720fd9785a9367e43239bcddad0e847dd777b16ac2acf870adb0ce02c267"
     },
     {
+      "path": "tests/ml/ingestion/multi_source_fixture.py",
+      "bytes": 2229,
+      "sha256": "9d71fa35da0a13ca0f5b0d5e1c2e8ead779c55f50ebe65dc4e7ad1e556e26b93"
+    },
+    {
       "path": "tests/ml/ingestion/oracle/test_oracle_adapter.py",
-      "bytes": 22896,
-      "sha256": "751997b83ae2ae30b247bad99ddaa1d1a3306d45867be71c6a76ee529ce8679c"
+      "bytes": 23637,
+      "sha256": "afd1d0ce4e6e80566614531ab59e538893233dbe74ea6b7bff59e6369509590c"
     },
     {
       "path": "tests/ml/ingestion/oracle/test_oracle_client.py",
@@ -4144,8 +4159,8 @@
     },
     {
       "path": "tests/ml/ingestion/runtime_source_fixture.py",
-      "bytes": 3253,
-      "sha256": "50f389b83fda475d2fab3445bc73eec710e7beacde159db8139b6ce13c980cf4"
+      "bytes": 4523,
+      "sha256": "9c11037bbd77abb31694cd0f96d23db01a6665ab680c4509f3a7abba63d127aa"
     },
     {
       "path": "tests/ml/ingestion/s3/__init__.py",
@@ -4174,8 +4189,8 @@
     },
     {
       "path": "tests/ml/ingestion/s3/test_s3_workflow.py",
-      "bytes": 6662,
-      "sha256": "5b75ab509d742afde5ea83e4f005c10c4f7c600939e62a3dcddcf1fa8fa70d90"
+      "bytes": 7375,
+      "sha256": "3a0f331ce42161d61564f8c5175f00d9655b3d8121775be7cab3847392f4e48b"
     },
     {
       "path": "tests/ml/ingestion/test_adapter_contracts.py",
@@ -4258,9 +4273,14 @@
       "sha256": "f50bb3fc760e8be8dcdaff27ee510e960edfc2d504cd796e5e0a28074e42f31d"
     },
     {
+      "path": "tests/ml/ingestion/test_multi_source_approval.py",
+      "bytes": 24793,
+      "sha256": "07a855da4ab77209ad0fbcc4ffe95da71418d35fc450aef09c2ec10a436a90f1"
+    },
+    {
       "path": "tests/ml/ingestion/test_ocp.py",
-      "bytes": 7852,
-      "sha256": "4ebff868504ecb093fac906eb0a84b077a1092834ef1609c04f0b85fb5309067"
+      "bytes": 7931,
+      "sha256": "e689bcd74a7937daef7e5e97d5543b2be37d06cdc5a425e92249e130025e140e"
     },
     {
       "path": "tests/ml/ingestion/test_operations.py",
@@ -4319,8 +4339,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_source_management.py",
-      "bytes": 17075,
-      "sha256": "35df6d40bade700b2571d2284a73d943071804d4ffa9d52a5091677fc89200cb"
+      "bytes": 17492,
+      "sha256": "ec8462d27fdd64a8429f80c4e77e2d457547782e96ca6315dfb6a816ba0a815d"
     },
     {
       "path": "tests/ml/init_setup/conftest.py",

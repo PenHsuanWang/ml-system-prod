@@ -3,8 +3,10 @@
 The `s3-object@1` adapter stages one privately enrolled UTF-8 JSONL object under
 `raw-json-object-v1`. It implements the existing batch extraction port. The
 registry, SQL admission, supervisor, snapshot publisher and manifest verifier
-retain their existing responsibilities. Only isolated composition can register
-the adapter in this work package.
+retain their existing responsibilities. Explicit manual S3 enrollment adds
+this adapter and an exact template approval policy to the shared Management,
+CLI and Worker composition. See
+[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment).
 
 ## Operator enrollment
 
@@ -165,7 +167,6 @@ object and its approved digest. Keep object identity and settings outside
 Git. For bounded multi-read evidence, enroll a JSONL object larger than
 64 KiB. This fixture publishes only to a disposable local snapshot directory.
 
-Production startup registration, SourceApproval, Catalog Discovery, SDK
-packaging, initializer, Compose, Kubernetes deployment and CI enrollment
-remain integration work. Provider, IAM, egress and enterprise qualification
-require separate evidence. The DIE release merge gate remains v1.1.1.
+Catalog Discovery, SDK packaging, initializer, Compose, Kubernetes deployment
+and CI enrollment remain integration work. Provider, IAM, egress and enterprise
+qualification require separate evidence.

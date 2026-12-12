@@ -3,9 +3,10 @@
 DIE-PR01 adds `oracle-sql` version `1` for `batch_extract`. The adapter
 implements the existing BatchSourceAdapter contract structurally. The
 Registry, IngestionService, IngestionSupervisor and LocalRawSnapshotStore
-supply admission, ownership, staging and publication. Test-side composition
-uses `build_ingestion(..., additional_registrations=...)`. Production wiring
-has no Oracle enrollment. [Ingestion architecture](data-ingress-implementation.md#2-程式位置與-port-ownership)
+supply admission, ownership, staging and publication. Explicit manual Oracle
+enrollment adds this adapter and an exact template approval policy to the
+shared Management, CLI and Worker composition. See
+[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment). [Ingestion architecture](data-ingress-implementation.md#2-程式位置與-port-ownership)
 
 ## Operator-approved inputs
 
@@ -145,9 +146,7 @@ when this fixture is absent.
 
 ## Deferred integration
 
-Review may proceed on controlled adapter evidence while live Oracle and
-pinned SCN qualification are pending. Later work owns approved production
-registration, Oracle SourceApproval and Catalog Discovery, packaged
-dependencies, Init Wizard support, Compose and Kubernetes enrollment, and
-enterprise site qualification. Branch synchronization and requalification
-follow the establishment of v1.1.1.
+Controlled acquisition and exact-template approval can be reviewed while
+live Oracle and pinned SCN qualification are pending. Later work owns Catalog
+Discovery, packaged dependencies, Init Wizard support, Compose and Kubernetes
+enrollment, and enterprise site qualification.

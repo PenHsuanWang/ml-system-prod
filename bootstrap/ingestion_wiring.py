@@ -7,8 +7,11 @@ import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
 
+from bootstrap.ingestion_enrollment import oracle_enrollment, private_mapping, s3_enrollment
 from src.application.ingestion.ports import AdapterRegistration
 from src.application.ingestion.registry import ApprovedSourceAdapterRegistry
 from src.application.ingestion.service import IngestionService
@@ -17,7 +20,15 @@ from src.application.ingestion.supervisor import IngestionSupervisor
 from src.domain.ingestion.models import AdapterDescriptor
 from src.domain.ingestion.runtime_limits import validate_job_limits, validate_poll_seconds
 from src.infrastructure.ingestion.adapters.file_batch import FileBatchAdapter
-from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
+from src.infrastructure.ingestion.adapters.source_approval import (
+    DatabricksSourceApproval,
+    ProviderApproval,
+    SourceApprovalDispatcher,
+)
+from src.infrastructure.ingestion.adapters.template_approval import (
+    ApprovedTemplate,
+    ExactTemplateApproval,
+)
 from src.infrastructure.ingestion.persistence.ingestion_jobs import SQLIngestionJobRepository
 from src.infrastructure.ingestion.persistence.source_catalog import SQLSourceCatalog
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import (
@@ -43,7 +54,7 @@ def ingress_enabled() -> bool:
     return value in {"true", "1"}
 
 
-def _databricks_flag(key: str) -> bool:
+def _provider_flag(key: str) -> bool:
     value = os.environ.get(key, "false").lower()
     if value not in {"true", "false", "1", "0"}:
         raise ValueError(f"{key} must be an explicit boolean")
@@ -66,6 +77,39 @@ def _approved_mapping(path: Path) -> dict[str, object]:
 
 
 @dataclass(frozen=True)
+class ExactSourceEnrollment:
+    enabled: bool = False
+    enrollment_file: Path | None = None
+    policy_file: Path | None = None
+
+    @classmethod
+    def from_env(cls, prefix: str) -> ExactSourceEnrollment:
+        enrollment = os.environ.get(prefix + "_ENROLLMENT_FILE")
+        policy = os.environ.get(prefix + "_POLICY_FILE")
+        return cls(
+            _provider_flag(prefix + "_ENABLED"),
+            Path(enrollment) if enrollment else None,
+            Path(policy) if policy else None,
+        )
+
+    def __post_init__(self) -> None:
+        paths = (self.enrollment_file, self.policy_file)
+        if (
+            type(self.enabled) is not bool
+            or any(
+                path is not None
+                and (not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts)
+                for path in paths
+            )
+            or self.enabled
+            and None in paths
+        ):
+            raise ValueError(
+                "Enabled source provider requires approved absolute enrollment and policy files"
+            )
+
+
+@dataclass(frozen=True)
 class IngestionSettings:
     database_url: str = "sqlite:///./var/ml.db"
     raw_root: Path = Path("var/raw-snapshots")
@@ -82,6 +126,8 @@ class IngestionSettings:
     databricks_sources_file: Path | None = None
     databricks_policy_file: Path | None = None
     databricks_require_runtime_contract: bool = False
+    oracle: ExactSourceEnrollment = ExactSourceEnrollment()
+    s3: ExactSourceEnrollment = ExactSourceEnrollment()
 
     @classmethod
     def from_env(cls) -> IngestionSettings:
@@ -109,8 +155,10 @@ class IngestionSettings:
             queue_timeout=float(os.environ.get("ML_INGESTION_QUEUE_TIMEOUT", "600")),
             max_pending=int(os.environ.get("ML_INGESTION_MAX_PENDING", "100")),
             poll_seconds=float(os.environ.get("ML_INGESTION_POLL_SECONDS", "1")),
-            databricks_enabled=_databricks_flag("ML_DATABRICKS_ENABLED"),
-            databricks_require_runtime_contract=_databricks_flag(
+            databricks_enabled=_provider_flag("ML_DATABRICKS_ENABLED"),
+            oracle=ExactSourceEnrollment.from_env("ML_ORACLE"),
+            s3=ExactSourceEnrollment.from_env("ML_S3"),
+            databricks_require_runtime_contract=_provider_flag(
                 "ML_DATABRICKS_REQUIRE_RUNTIME_CONTRACT"
             ),
             databricks_connections_file=(
@@ -213,8 +261,9 @@ def build_ingestion(
     database: Database | None = None,
     additional_registrations: Iterable[AdapterRegistration] = (),
 ) -> IngestionComponents:
-    registrations = []
-    approval = None
+    registrations: list[AdapterRegistration] = []
+    providers: dict[str, ProviderApproval] = {}
+    extensions = tuple(additional_registrations)
     template_digests: tuple[tuple[str, str], ...] = ()
     if settings.databricks_enabled:
         from src.infrastructure.ingestion.adapters.databricks_client import DatabricksSQLClient
@@ -237,7 +286,7 @@ def build_ingestion(
                 return {"contract": "databricks-access-v1", "grants": []}
             return _approved_mapping(settings.databricks_policy_file)
 
-        approval = DatabricksSourceApproval(
+        providers["databricks-sql"] = DatabricksSourceApproval(
             connections,
             templates,
             policy,
@@ -249,24 +298,87 @@ def build_ingestion(
             (key, template.digest(connections[template.connection_ref]))
             for key, template in sorted(templates.items())
         )
+    # Legacy Databricks enrollment must be validated before touching raw storage.
     store = LocalRawSnapshotStore(settings.raw_root)
-    file_adapter = FileBatchAdapter(dict(settings.file_roots), store)
     if settings.databricks_enabled:
         databricks = DatabricksSQLBatchAdapter(connections, templates, DatabricksSQLClient(), store)
         registrations.append(
             (AdapterDescriptor("databricks-sql", "1"), databricks, databricks.validate_source)
         )
+    if settings.oracle.enabled:
+        from src.infrastructure.ingestion.adapters.oracle.adapter import OracleSQLBatchAdapter
+        from src.infrastructure.ingestion.adapters.oracle.client import OracleSQLClient
+        from src.infrastructure.ingestion.adapters.oracle.contract import SERIALIZATION
+
+        if find_spec("oracledb") is None:
+            raise ValueError("Enabled Oracle source provider requires the optional oracledb SDK")
+        oracle_config = settings.oracle
+        assert oracle_config.enrollment_file is not None and oracle_config.policy_file is not None
+        oracle_connections, oracle_templates = oracle_enrollment(oracle_config.enrollment_file)
+        oracle = OracleSQLBatchAdapter(
+            oracle_connections.values(), oracle_templates.values(), OracleSQLClient(), store
+        )
+        providers["oracle-sql"] = ExactTemplateApproval(
+            "oracle-sql",
+            SERIALIZATION,
+            {
+                key: ApprovedTemplate(
+                    template.connection_ref,
+                    template.digest(oracle_connections[template.connection_ref]),
+                )
+                for key, template in oracle_templates.items()
+            },
+            oracle.validate_source,
+            partial(private_mapping, oracle_config.policy_file),
+        )
+        registrations.append((AdapterDescriptor("oracle-sql", "1"), oracle, oracle.validate_source))
+
+    if settings.s3.enabled:
+        from src.infrastructure.ingestion.adapters.s3.adapter import S3ObjectBatchAdapter
+        from src.infrastructure.ingestion.adapters.s3.contract import (
+            SERIALIZATION as S3_SERIALIZATION,
+        )
+        from src.infrastructure.ingestion.adapters.s3.worker import S3ObjectClient
+
+        if find_spec("boto3") is None or find_spec("botocore") is None:
+            raise ValueError(
+                "Enabled S3 source provider requires the optional boto3 and botocore SDKs"
+            )
+        s3_config = settings.s3
+        assert s3_config.enrollment_file is not None and s3_config.policy_file is not None
+        s3_connections, s3_templates = s3_enrollment(s3_config.enrollment_file)
+        s3 = S3ObjectBatchAdapter(
+            s3_connections.values(), s3_templates.values(), S3ObjectClient(), store
+        )
+        providers["s3-object"] = ExactTemplateApproval(
+            "s3-object",
+            S3_SERIALIZATION,
+            {
+                key: ApprovedTemplate(
+                    template.connection_ref,
+                    template.digest(s3_connections[template.connection_ref]),
+                )
+                for key, template in s3_templates.items()
+            },
+            s3.validate_source,
+            partial(private_mapping, s3_config.policy_file),
+        )
+        registrations.append((AdapterDescriptor("s3-object", "1"), s3, s3.validate_source))
+
+    file_adapter = FileBatchAdapter(dict(settings.file_roots), store)
     registry = ApprovedSourceAdapterRegistry(
         [
             (AdapterDescriptor("file", "1"), file_adapter, file_adapter.validate_source),
             *registrations,
-            *additional_registrations,
+            *extensions,
         ]
     )
     db = database or Database(settings.database_url)
-    sources = SQLSourceCatalog(
-        db, approval.execution if approval else None, approval.registration if approval else None
+    approval = SourceApprovalDispatcher(
+        providers,
+        ((descriptor.adapter_type, descriptor.version) for descriptor, _, _ in extensions),
     )
+    sources = SQLSourceCatalog(db, approval.execution, approval.registration)
     jobs = SQLIngestionJobRepository(
         db,
         lease_seconds=settings.lease_seconds,
@@ -286,5 +398,5 @@ def build_ingestion(
         service,
         database is None,
         template_digests,
-        SourceManagementService(sources, approval) if approval else None,
+        SourceManagementService(sources, approval) if providers else None,
     )

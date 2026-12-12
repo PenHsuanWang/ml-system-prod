@@ -57,6 +57,37 @@ def main():
     from bootstrap import ingestion_wiring
     from src.infrastructure.ingestion.adapters import databricks_client
 
+    if sys.argv[1] == "exact-worker":
+        from unittest.mock import patch
+
+        from pytest import MonkeyPatch
+
+        from src.infrastructure.ingestion.adapters.oracle import client
+        from src.infrastructure.ingestion.adapters.s3 import worker
+        from tests.ml.ingestion.multi_source_fixture import allow_synthetic_clients_without_sdk
+
+        class ExactClient:
+            def __init__(self, provider):
+                self.provider = provider
+
+            def stream(self, config, template, limits, control, deadline):
+                control.check()
+                Path(os.environ["FIXTURE_EXACT_TRACE"]).write_text(self.provider)
+                yield b'{"id":1}\n'
+
+        with MonkeyPatch.context() as monkeypatch:
+            allow_synthetic_clients_without_sdk(monkeypatch)
+            with (
+                patch.object(client, "OracleSQLClient", lambda: ExactClient("oracle")),
+                patch.object(worker, "S3ObjectClient", lambda: ExactClient("s3")),
+            ):
+                ingress = ingestion_wiring.build_ingestion(IngestionSettings.from_env())
+            try:
+                assert ingress.supervisor().run_once(job_id=sys.argv[2]) is not None
+            finally:
+                ingress.close()
+        return
+
     databricks_client.DatabricksSQLClient = SyntheticClient
     ingress = ingestion_wiring.build_ingestion(IngestionSettings.from_env())
     if sys.argv[1] == "worker":

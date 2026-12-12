@@ -70,7 +70,7 @@ class SourceVersionRequest(StrictSourceModel):
     )
     adapter_type: Literal["databricks-sql"] = Field(
         default="databricks-sql",
-        description="Approved runtime source adapter type (currently only 'databricks-sql').",
+        description="Selects the Databricks SQL registration shape. Defaults to databricks-sql.",
     )
     connection_ref: SourceIdentifier = Field(
         description=(
@@ -126,6 +126,56 @@ class SourceRegisterRequest(SourceVersionRequest):
     )
 
 
+class ExactSourceVersionRequest(StrictSourceModel):
+    version: SourceIdentifier = Field(description="Immutable source version identifier.")
+    connection_ref: SourceIdentifier = Field(
+        description="Approved connection reference within the selected provider."
+    )
+    template_ref: SourceIdentifier = Field(
+        description="Exact operator-enrolled template reference."
+    )
+    limits: LimitsRequest = Field(
+        default_factory=LimitsRequest, description="Bounded extraction limits."
+    )
+    allowed_actor_ids: list[SourceIdentifier] = Field(
+        min_length=1, max_length=256, description="Actors covered by one exact template grant."
+    )
+
+    def configuration(self) -> dict[str, object]:
+        return {"connection_ref": self.connection_ref, "template_ref": self.template_ref}
+
+
+class OracleSourceVersionRequest(ExactSourceVersionRequest):
+    adapter_type: Literal["oracle-sql"] = Field(
+        description="Selects an approved Oracle query template."
+    )
+
+
+class S3SourceVersionRequest(ExactSourceVersionRequest):
+    adapter_type: Literal["s3-object"] = Field(
+        description="Selects an approved S3 object template."
+    )
+
+
+class OracleSourceRegisterRequest(OracleSourceVersionRequest):
+    source_id: SourceIdentifier = Field(
+        description="Tenant-scoped source family identifier to register."
+    )
+
+
+class S3SourceRegisterRequest(S3SourceVersionRequest):
+    source_id: SourceIdentifier = Field(
+        description="Tenant-scoped source family identifier to register."
+    )
+
+
+SourceRegistration = SourceRegisterRequest | OracleSourceRegisterRequest | S3SourceRegisterRequest
+SourceVersionRegistration = (
+    SourceVersionRequest | OracleSourceVersionRequest | S3SourceVersionRequest
+)
+SourceProvider = Literal["databricks-sql", "oracle-sql", "s3-object"]
+
+
 class SourceResponse(StrictSourceModel):
     source_id: str = Field(description="Tenant-scoped source family identifier.")
     version: str = Field(description="Immutable registered source version identifier.")
@@ -135,8 +185,8 @@ class SourceResponse(StrictSourceModel):
     )
     configuration: dict[str, object] = Field(
         description=(
-            "Approved typed table template (connection_ref, table, delta_version, projection, "
-            "predicates). Connection endpoints and credentials are excluded."
+            "Approved Databricks table configuration or the exact Oracle/S3 template reference, "
+            "template digest and serialization version. Endpoints and credentials are excluded."
         )
     )
     limits: LimitsRequest = Field(description="Approved extraction limits for this source version.")
@@ -153,7 +203,7 @@ class SourceResponse(StrictSourceModel):
         default="not_verified",
         description=(
             "Always 'not_verified' at registration/read time. Structural and policy checks do "
-            "not verify live warehouse connectivity, schema compatibility, or Delta history."
+            "not verify live external connectivity or provider revision availability."
         ),
     )
 
