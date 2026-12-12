@@ -5,11 +5,12 @@ import json
 import os
 import resource
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic
+from unittest.mock import patch
 from uuid import uuid4
 
 import numpy as np
@@ -30,7 +31,6 @@ from src.domain.datasets.ebm_builder import (
 from src.domain.datasets.ebm_native import EBM_NATIVE_BUILDER_VERSION, NATIVE_ROWS
 from src.domain.datasets.lineage import DatasetBuildReceipt
 from src.domain.ingestion.models import (
-    AdapterDescriptor,
     ExtractionLimits,
     IngestionRequest,
     SourceDefinition,
@@ -38,20 +38,18 @@ from src.domain.ingestion.models import (
 from src.domain.ml import Conflict, MLError, NotFound, SchemaMismatch, canonical_json
 from src.infrastructure.datasets.ebm_snapshots import EBMFileDatasetSource
 from src.infrastructure.ingestion.adapters.databricks_contract import (
-    SERIALIZATION_VERSION,
     Column,
-    ConnectionConfig,
     Predicate,
     Template,
     encode_row,
 )
-from src.infrastructure.ingestion.adapters.databricks_sql import DatabricksSQLBatchAdapter
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import LocalRawSnapshotStore
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
 from src.infrastructure.persistence.ml_datasets import SQLDatasetCatalog
 from src.plugins.features.ebm_canonical_transform_v1 import EBMNativeDatasetBuilder, canonicalize
 from src.plugins.features.ebm_dataset_builder_v1 import EBMDatasetBuilderV1
 from tests.ml.dataset_builder.conftest import jsonl, raw_records, verified_snapshot_set
+from tests.ml.ingestion.multi_source_fixture import write_private_json
 
 CONFIG = EBMDatasetBuilderConfig("recipe-a", 1, split_seed=17)
 BUILDER = "ebm-dataset-builder"
@@ -121,15 +119,8 @@ def _bounded_records():
 
 
 def _publish(components, actor, root, fdc, wafers):
-    store = LocalRawSnapshotStore(root / "raw")
     columns = {"fdc": FDC_COLUMNS, "wafer": WAFER_COLUMNS}
     rows = {"fdc": lambda: _native_fdc(fdc), "wafer": lambda: _native_wafers(wafers)}
-    connection = ConnectionConfig(
-        "synthetic.cloud.databricks.com",
-        "/sql/1.0/warehouses/000000",
-        "fixture",
-        Path("/synthetic/unused-secret"),
-    )
     templates = {
         role: Template(
             "fixture",
@@ -155,20 +146,6 @@ def _publish(components, actor, root, fdc, wafers):
                     values.append(value)
                 yield encode_row(template, values, limits.max_line_bytes)
 
-    adapter = DatabricksSQLBatchAdapter({"fixture": connection}, templates, SyntheticRows(), store)
-    directory = root / "canonical"
-    directory.mkdir(parents=True)
-    ingress = build_ingestion(
-        IngestionSettings(
-            database_url=components.settings.database_url,
-            raw_root=store.root,
-            file_roots=(("fixture", directory),),
-        ),
-        database=components.database,
-        additional_registrations=(
-            (AdapterDescriptor("databricks-sql", "1"), adapter, adapter.validate_source),
-        ),
-    )
     operator = replace(
         actor,
         permissions=actor.permissions
@@ -179,23 +156,64 @@ def _publish(components, actor, root, fdc, wafers):
             "ml:dataset:manage",
         },
     )
+    requests = {
+        role: json.loads(canonical_json(asdict(template))) for role, template in templates.items()
+    }
+    limits = ExtractionLimits(MAX_INPUT_BYTES, NATIVE_ROWS, 4096)
+    connections = root / "connections.json"
+    policy = root / "access-policy.json"
+    write_private_json(
+        connections,
+        {
+            "fixture": {
+                "server_hostname": "synthetic.cloud.databricks.com",
+                "http_path": "/sql/1.0/warehouses/000000",
+                "access_token_env": "ML_SYNTHETIC_DATABRICKS_TOKEN",
+            }
+        },
+    )
+    write_private_json(
+        policy,
+        {
+            "contract": "databricks-access-v1",
+            "grants": [
+                {
+                    "tenant_id": operator.tenant_id,
+                    "manager_ids": [operator.actor_id],
+                    "actor_ids": [operator.actor_id],
+                    "template": request,
+                    "limits": limits.to_dict(),
+                }
+                for request in requests.values()
+            ],
+        },
+    )
+    directory = root / "canonical"
+    directory.mkdir(parents=True)
+    with patch(
+        "src.infrastructure.ingestion.adapters.databricks_client.DatabricksSQLClient",
+        SyntheticRows,
+    ):
+        ingress = build_ingestion(
+            IngestionSettings(
+                database_url=components.settings.database_url,
+                raw_root=root / "raw",
+                file_roots=(("fixture", directory),),
+                databricks_enabled=True,
+                databricks_require_runtime_contract=True,
+                databricks_connections_file=connections,
+                databricks_policy_file=policy,
+            ),
+            database=components.database,
+        )
+    assert ingress.source_management is not None
     sources = {}
     for role, records in (("fdc", fdc), ("wafer", wafers)):
-        sources[role] = SourceDefinition(
-            "native-" + role,
-            "v1",
-            actor.tenant_id,
-            "databricks-sql",
-            "1",
-            canonical_json(
-                {
-                    "template_ref": role,
-                    "template_digest": templates[role].digest(connection),
-                    "serialization_version": SERIALIZATION_VERSION,
-                }
-            ),
-            limits=ExtractionLimits(MAX_INPUT_BYTES, NATIVE_ROWS, 4096),
+        source, enabled = ingress.source_management.register(
+            operator, "native-" + role, "v1", requests[role], limits, (operator.actor_id,)
         )
+        assert enabled
+        sources[role] = source
         (directory / (role + ".jsonl")).write_bytes(jsonl(records))
         sources["canonical-" + role] = SourceDefinition(
             "canonical-" + role,
@@ -208,7 +226,8 @@ def _publish(components, actor, root, fdc, wafers):
     snapshots = {}
     for key, source in sources.items():
         ingress.registry.validate_source(source)
-        ingress.sources.register(operator, source)
+        if source.adapter_type == "file":
+            ingress.sources.register(operator, source)
         job = ingress.service.submit(operator, key, IngestionRequest(source.source_id, "v1"))
         assert ingress.supervisor().run_once(job_id=job.job_id).state == "PUBLISHED"
         snapshots[key] = ingress.service.result(operator, job.job_id)

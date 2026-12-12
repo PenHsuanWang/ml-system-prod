@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from pydantic import BaseModel
+from pydantic import TypeAdapter
 from sqlalchemy import insert, update
 
 import server as server_mod
@@ -21,7 +21,7 @@ from bootstrap.ml_api import create_app as create_management
 from src.api.auth import IdentityServices
 from src.api.identity.routers import router as identity_router
 from src.api.ingestion.schemas import IngestionSubmitRequest
-from src.api.ingestion.source_schemas import SourceRegisterRequest, SourceVersionRequest
+from src.api.ingestion.source_schemas import SourceRegistration, SourceVersionRegistration
 from src.application.catalog.service import CatalogService
 from src.application.identity.service import IdentityService
 from src.config.settings import Settings
@@ -120,10 +120,12 @@ EXPECTED_DATASET_AUDIT_OPERATION_IDS: dict[tuple[str, str], str] = {
     ("get", "/api/v1/datasets/build-jobs/{job_id}/result"): "get_dataset_build_result",
 }
 
-PRB_EXAMPLE_MODELS: dict[tuple[str, str], type[BaseModel]] = {
-    ("post", "/api/v1/ingestion/jobs"): IngestionSubmitRequest,
-    ("post", "/api/v1/ingestion/sources"): SourceRegisterRequest,
-    ("post", "/api/v1/ingestion/sources/{source_id}/versions"): SourceVersionRequest,
+PRB_EXAMPLE_MODELS = {
+    ("post", "/api/v1/ingestion/jobs"): TypeAdapter(IngestionSubmitRequest),
+    ("post", "/api/v1/ingestion/sources"): TypeAdapter(SourceRegistration),
+    ("post", "/api/v1/ingestion/sources/{source_id}/versions"): TypeAdapter(
+        SourceVersionRegistration
+    ),
 }
 
 
@@ -176,6 +178,13 @@ def test_prb_openapi_preserves_operation_ids_reuses_dtos_and_hardens_errors(comp
         assert op.get("security") == [{"HTTPBearer": []}]
         assert "HTTPValidationError" not in json.dumps(op["responses"])
         assert "401" in op["responses"] and "503" in op["responses"]
+
+    connections = spec["paths"]["/api/v1/ingestion/connections"]["get"]
+    validation = connections["responses"]["422"]
+    assert "SCHEMA_MISMATCH" in validation["description"]
+    assert validation["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/CollectionError"
+    }
 
     # Five previously untyped ingestion routes now reuse IngestionJobMetadata / RawSnapshotMetadata.
     for method, path, code, expected_ref in (
@@ -256,12 +265,18 @@ def test_prb_openapi_preserves_operation_ids_reuses_dtos_and_hardens_errors(comp
 
     # All synthetic request examples validate strictly against their request DTOs.
     for (method, path), model in PRB_EXAMPLE_MODELS.items():
-        examples = spec["paths"][path][method]["requestBody"]["content"]["application/json"][
-            "examples"
+        body = spec["paths"][path][method]["requestBody"]["content"]["application/json"]
+        assert body["examples"]
+        examples = [
+            model.validate_python(example["value"]) for example in body["examples"].values()
         ]
-        assert examples
-        for name, example in examples.items():
-            assert model.model_validate(example["value"]) is not None, f"{name} invalid"
+        if path != "/api/v1/ingestion/jobs":
+            assert {example.adapter_type for example in examples} == {
+                "databricks-sql",
+                "oracle-sql",
+                "s3-object",
+            }
+            assert len(body["schema"]["anyOf"]) == 3
 
 
 @pytest.mark.asyncio
@@ -436,6 +451,12 @@ async def test_ingestion_wire_contracts_idempotency_states_and_source_management
         conns = await client.get("/management/api/v1/ingestion/connections")
         assert conns.status_code == 200 and conns.json() == [{"connection_ref": "warehouse"}]
         assert "dbc-synthetic" not in conns.text
+        invalid_provider = await client.get(
+            "/management/api/v1/ingestion/connections", params={"adapter_type": "unregistered"}
+        )
+        assert invalid_provider.status_code == 422
+        assert invalid_provider.json()["code"] == "SCHEMA_MISMATCH"
+        assert "detail" not in invalid_provider.json()
 
         reg_body = {
             "source_id": "trace",

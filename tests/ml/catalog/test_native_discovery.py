@@ -17,8 +17,10 @@ from src.domain.ml import Actor, CapacityExceeded, Forbidden, SchemaMismatch
 from src.infrastructure.catalog.native_policy import FileDiscoveryPolicy, object_scope, oracle_scope
 from src.infrastructure.catalog.native_runtime import MAX_RESPONSE_BYTES, NativeRuntime
 from src.infrastructure.catalog.oracle_metadata import metadata_statement
+from tests.ml.ingestion import test_multi_source_approval
 from tests.ml.ingestion.multi_source_fixture import write_private_json
-from tests.ml.ingestion.test_multi_source_approval import enrolled as enrolled
+
+enrolled = test_multi_source_approval.enrolled
 
 
 def grants(kind, *scopes, tenant="synthetic", connection="shared"):

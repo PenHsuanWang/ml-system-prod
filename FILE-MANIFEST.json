@@ -2689,8 +2689,8 @@
     },
     {
       "path": "src/api/ingestion/source_routers.py",
-      "bytes": 19539,
-      "sha256": "9c8fef05960f7a9c4dbd2c2181bb1ee892054b3afc99c4c61e2111c50a244ba8"
+      "bytes": 20416,
+      "sha256": "c9ff8a3977c1d53dfd5cc62cc1812e7fbdb2745221de3678dc965be72c1bc09a"
     },
     {
       "path": "src/api/ingestion/source_schemas.py",
@@ -4104,8 +4104,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery.py",
-      "bytes": 16034,
-      "sha256": "2e7133a2a6b235c871c90f09ca9258788c939c77f82cbe776b3b16f343f20f85"
+      "bytes": 16061,
+      "sha256": "aa3321ba09b953323e40a06be07d53fbe0292165ad05515fa53b8ccef0489dc7"
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
@@ -4159,8 +4159,8 @@
     },
     {
       "path": "tests/ml/dataset_builder/test_native.py",
-      "bytes": 39957,
-      "sha256": "fec9402bdba571a7d391fec4d6e80cd2e1830fd8fa3feaf7241f32caffe5937d"
+      "bytes": 40680,
+      "sha256": "b5800f878c62d652391510a4baadf38230d640f5d209c22e15b2c2065afb14f9"
     },
     {
       "path": "tests/ml/ebm/test_artifact_safety.py",
@@ -4234,8 +4234,8 @@
     },
     {
       "path": "tests/ml/ingestion/oracle/test_oracle_client.py",
-      "bytes": 11327,
-      "sha256": "e00b353bbfd8a2739aca6f60758a202d1906a9214e2777050efe379444b39a61"
+      "bytes": 13129,
+      "sha256": "1bd531771e1bde4bc9da061d45ef484bc770c9164ab063ba222031ec1b2b8aba"
     },
     {
       "path": "tests/ml/ingestion/oracle/test_oracle_live.py",
@@ -4529,8 +4529,8 @@
     },
     {
       "path": "tests/ml/test_data_api_contract.py",
-      "bytes": 33088,
-      "sha256": "b0755c88915c1d7ff2a405a7e8e2039128b8442e989a4f172869722f8e21a68e"
+      "bytes": 33975,
+      "sha256": "6598ea3ac577e23488f57cd4efa33b07fa8249bf602e32d780db768d882093e9"
     },
     {
       "path": "tests/ml/test_datasets.py",

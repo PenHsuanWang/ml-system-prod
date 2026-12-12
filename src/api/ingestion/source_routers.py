@@ -58,6 +58,28 @@ _SOURCE_VERSION_EXAMPLES = {
 }
 
 
+for _provider, _example, _label in (
+    ("oracle-sql", "oracle_sql", "Oracle SQL"),
+    ("s3-object", "s3_object", "S3 object"),
+):
+    _value = {
+        "version": "v2",
+        "adapter_type": _provider,
+        "connection_ref": "synthetic-connection",
+        "template_ref": "synthetic-exact-template",
+        "expected_template_digest": "a" * 64,
+        "allowed_actor_ids": ["synthetic-ingestion-client"],
+    }
+    _SOURCE_VERSION_EXAMPLES[_example] = {
+        "summary": f"Register a new immutable version using an approved {_label} template",
+        "value": _value,
+    }
+    _SOURCE_REGISTER_EXAMPLES[_example] = {
+        "summary": f"Register a source using an approved {_label} template",
+        "value": {**_value, "source_id": "synthetic-source", "version": "v1"},
+    }
+
+
 def management(request: Request) -> SourceManagementService:
     service = getattr(request.app.state, "source_management", None)
     if service is None:
@@ -108,6 +130,7 @@ def public_source(value: tuple[SourceDefinition, bool]) -> dict[str, object]:
     ),
     responses=management_responses(
         forbidden="The authenticated account lacks ml:source:manage or policy access.",
+        validation="SCHEMA_MISMATCH — invalid adapter_type query parameter.",
         unavailable=(
             "Source management is not configured, "
             "or Identity/SQL storage is unavailable. Retry with bounded backoff if transient."
