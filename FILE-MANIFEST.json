@@ -604,8 +604,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 7184,
-      "sha256": "d687c3b1e045778aa37bdc1ef17ae07f994827d4049728f5cbc58fefc160abb7"
+      "bytes": 7344,
+      "sha256": "394ddde711e4c03efebb1329ab48a9c80ce0119d6ca2e0e3b945279640e2d06d"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -706,6 +706,11 @@
       "path": "docs/deployment/day1-deployment-runbook.md",
       "bytes": 29411,
       "sha256": "5e98666c7b87a6271e0a5c0c7e998ba1cc8e943b3cf691fb5d8694705e8c935f"
+    },
+    {
+      "path": "docs/deployment/dynamic-mlflow-authentication.md",
+      "bytes": 9480,
+      "sha256": "7abef8372100c1f5a43abb8a7d050609a1e313497a1018b2968717292f2a6e64"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -811,6 +816,11 @@
       "path": "docs/diagrams/backend-platform.svg",
       "bytes": 4602,
       "sha256": "b883d6d54a98b2c7bf7e9c5cb345e9621af435c04aeceba308e4ab6a54be795e"
+    },
+    {
+      "path": "docs/diagrams/dynamic-mlflow-credential-exchange.svg",
+      "bytes": 2490,
+      "sha256": "b479f996e2c06df15b78c5a16ea1694d537c7709a0534e9db451418d127862bb"
     },
     {
       "path": "docs/diagrams/ml-system-c4/01-c4-l1-system-context.svg",
@@ -3543,6 +3553,11 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
+      "path": "src/infrastructure/mlflow/auth.py",
+      "bytes": 21763,
+      "sha256": "0167fa02650ce2790e10a160fe59779e45fdf5d944a9d144da8100313359c6fb"
+    },
+    {
       "path": "src/infrastructure/mlflow/diagnostics.py",
       "bytes": 6382,
       "sha256": "5578dd18a5f95c8dcee4f84b74bfc0d85a844e830872b465e3c4d70e931eae72"
@@ -4386,6 +4401,11 @@
       "path": "tests/ml/test_local_serving_recovery.py",
       "bytes": 30125,
       "sha256": "07eafadce0b3b00137310160639105b37828bd33541ebc4083e176e15315d976"
+    },
+    {
+      "path": "tests/ml/test_mlflow_auth.py",
+      "bytes": 43207,
+      "sha256": "f51d0cebf192aced1fa22ca4e459736b2f3ab7e8cd0669b99fba1972191b563c"
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
