@@ -4,6 +4,7 @@ import type { SourcePage, SourceProvider, SourceRecord, SourceRegistration } fro
 import { AppLink } from "../../app/router";
 import { hasCapabilityGrant } from "../../shared/capabilities/capabilities";
 import { useSafeMutation } from "../../shared/mutation/useSafeMutation";
+import { PROTECTED_RESOURCE_SCOPES } from "../../shared/query/queryConventions";
 import { Button, ConfirmDialog } from "../../shared/ui";
 import { SOURCE_PROVIDERS, SourceRegistrationForm, providerLabel } from "./SourceRegistrationForm";
 import { DiscoveryReadState, invalidMetadata, resourceId, useDiscoveryRead,
@@ -62,6 +63,7 @@ function SourceManager(workspace: DiscoveryWorkspace) {
   const [registration, setRegistration] = useState<string | null | undefined>(undefined);
   const [intent, setIntent] = useState<Intent | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [templateReloadRequired, setTemplateReloadRequired] = useState(false);
   const [inspect, setInspect] = useState<Pick<SourceRecord, "source_id" | "version"> | null>(null);
   const [reviewOnly, setReviewOnly] = useState(false);
   const collection = useDiscoveryRead(workspace, sourceScope.resource, [family, offset],
@@ -83,7 +85,7 @@ function SourceManager(workspace: DiscoveryWorkspace) {
         : await client.registerManagedSource(action.body, action.kind === "version", { signal });
       return { ...response, data: exactSource(response.data, expected) };
     },
-    invalidationTargets: [sourceScope, { service: "management", resource: "ingestion-available-sources" }],
+    invalidationTargets: [sourceScope, PROTECTED_RESOURCE_SCOPES.availableSources],
   });
   const blocked = mutation.busy || mutation.requiresRecovery || confirm;
   const row = exact.view.data;
@@ -107,6 +109,10 @@ function SourceManager(workspace: DiscoveryWorkspace) {
     if (!confirm || !intent || !validToggle || mutation.busy || mutation.requiresRecovery) return;
     setConfirm(false);
     const result = await mutation.submit(intent);
+    if (intent.kind !== "toggle" && result?.kind === "rejected" && result.failure.code === "SOURCE_CHANGED") {
+      setIntent(null);
+      setTemplateReloadRequired(true);
+    }
     if (result?.kind === "completed") {
       setRegistration(undefined);
       setInspect(result.data);
@@ -129,7 +135,7 @@ function SourceManager(workspace: DiscoveryWorkspace) {
     </header>
     <div className="ml-native-actions">
       {family !== null && <Button variant="secondary" disabled={blocked} onClick={() => browseFamily(null)}>All sources</Button>}
-      <Button disabled={blocked} onClick={() => setRegistration(null)}>Register new source</Button>
+      <Button disabled={blocked || templateReloadRequired} onClick={() => setRegistration(null)}>Register new source</Button>
       <label>Filter current page by provider
         <select value={filter} disabled={blocked} onChange={event => {
           const value = SOURCE_PROVIDERS.find(item => item === event.target.value);
@@ -179,7 +185,7 @@ function SourceManager(workspace: DiscoveryWorkspace) {
         <div className="ml-native-actions">
           <Button variant="secondary" disabled={blocked}
             onClick={() => prepare({ kind: "toggle", source: row, enabled: !row.enabled })}>{row.enabled ? "Disable version" : "Enable version"}</Button>
-          <Button variant="secondary" disabled={blocked} onClick={() => {
+          <Button variant="secondary" disabled={blocked || templateReloadRequired} onClick={() => {
             const found = SOURCE_PROVIDERS.find(item => item === row.adapter_type);
             if (found) setProvider(found);
             setRegistration(row.source_id);
@@ -190,7 +196,7 @@ function SourceManager(workspace: DiscoveryWorkspace) {
     {registration !== undefined && <section className="ml-native-tier">
       <h2>Source registration</h2>
       <label className="ml-native-field">Source provider
-        <select disabled={blocked} value={provider} onChange={event => {
+        <select disabled={blocked || templateReloadRequired} value={provider} onChange={event => {
           const value = SOURCE_PROVIDERS.find(item => item === event.target.value);
           if (value) setProvider(value);
         }}>
@@ -199,8 +205,12 @@ function SourceManager(workspace: DiscoveryWorkspace) {
       </label>
       <SourceRegistrationForm key={JSON.stringify([provider, registration])} workspace={workspace}
         provider={provider} family={registration} busy={blocked}
+        reloadRequired={templateReloadRequired} onReload={() => setTemplateReloadRequired(false)}
         review={(body, newVersion) => prepare({ kind: newVersion ? "version" : "register", body })} />
-      <Button variant="secondary" disabled={blocked} onClick={() => setRegistration(undefined)}>Close registration</Button>
+      <Button variant="secondary" disabled={blocked} onClick={() => {
+        setRegistration(undefined);
+        setTemplateReloadRequired(false);
+      }}>Close registration</Button>
     </section>}
     {confirm && intent && intent.kind !== "toggle" && <section className="ml-native-tier" aria-label="Registration review">
       <h2>Review registration</h2>
@@ -210,7 +220,8 @@ function SourceManager(workspace: DiscoveryWorkspace) {
         <dt>Source</dt><dd>{intent.body.source_id} / {intent.body.version}</dd>
         <dt>Approved connection</dt><dd>{intent.body.connection_ref}</dd>
         {"template_ref" in intent.body
-          ? <><dt>Approved template</dt><dd>{intent.body.template_ref}</dd></>
+          ? <><dt>Approved template</dt><dd>{intent.body.template_ref}</dd>
+            <dt>Reviewed template digest</dt><dd><code>{intent.body.expected_template_digest}</code></dd></>
           : <><dt>Table and version</dt><dd>{intent.body.table.join(".")} @ {intent.body.delta_version}</dd></>}
         <dt>Allowed actors</dt><dd>{intent.body.allowed_actor_ids?.join(", ")}</dd>
         <dt>Extraction limits</dt><dd>{intent.body.limits?.max_records} records, {intent.body.limits?.max_bytes} bytes,
@@ -230,7 +241,8 @@ function SourceManager(workspace: DiscoveryWorkspace) {
       onConfirm={() => void send()} onCancel={() => setConfirm(false)} />
     {confirm && !validToggle && <Button variant="secondary" onClick={() => setConfirm(false)}>Close outdated confirmation</Button>}
     {mutation.outcome.kind === "completed" && <p role="status">Source state confirmed by Management.</p>}
-    {"failure" in mutation.outcome && <p role="alert">{mutation.outcome.failure.status === 409
+    {templateReloadRequired && <p role="alert">The approved template changed. Reload templates and review again.</p>}
+    {"failure" in mutation.outcome && mutation.outcome.failure.code !== "SOURCE_CHANGED" && <p role="alert">{mutation.outcome.failure.status === 409
       ? "An immutable version already exists with different configuration."
       : mutation.outcome.failure.message}</p>}
     {mutation.requiresRecovery && <section className="ml-native-tier">

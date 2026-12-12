@@ -27,8 +27,11 @@ The Oracle provider selects fixed dictionary fields from ALL_TABLES and
 ALL_TAB_COLUMNS. Owner, table, column scope and pagination are bound values.
 Metadata comes from Thin mode over TCPS with certificate verification and
 server DN matching. The supported identifier subset is unquoted uppercase
-Oracle names. Unsupported native types are reported separately. The
-approved acquisition template governs the SCN.
+Oracle names. Unsupported native types are reported separately. Discovery
+reports both Oracle timestamp types with a time zone as unsupported. The
+pinned driver can return a timestamp without its offset for these types, and
+the acquisition serializer rejects that value to preserve timezone integrity.
+The approved acquisition template governs the SCN.
 
 The S3 provider performs only ListObjectsV2 against the exact approved HTTPS
 destination, bucket and prefix, with explicit identity, TLS verification,
@@ -114,9 +117,16 @@ authorization, capacity, timeout or unavailable responses.
 In **Data Catalog**, choose Databricks, Oracle or S3. Oracle and S3 remote
 discovery do not expose a direct registration action. An exact authorized
 template can be picked independently in **Source Manager**. Review the source
-ID/version, approved template, actors and limits before submitting. The
-existing **Approved Sources** workflow allows ingest-only users to select
-published source definitions without Source Manager access.
+ID/version, approved template and digest, actors and limits before submitting.
+Oracle and S3 submissions include the reviewed digest as
+`expected_template_digest`. Both registration endpoints accept this optional
+precondition for callers. Management authorizes the current enrollment and
+rejects a digest mismatch with HTTP 400 and `SOURCE_CHANGED` before persisting
+a source version. Reload approved templates, reselect the template, and review
+the new digest before submitting again. Clients that omit the field continue
+to register against the current approved enrollment. The existing **Approved
+Sources** workflow allows ingest-only users to select published source
+definitions without Source Manager access.
 
 Run the backend Catalog and Ingestion suites, the existing OpenAPI export
 and frontend generation, and the `native-discovery` Playwright profile.

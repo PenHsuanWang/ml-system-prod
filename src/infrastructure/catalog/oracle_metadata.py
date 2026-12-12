@@ -67,11 +67,10 @@ def _column(row: tuple[Any, ...]) -> MetadataItem:
         "DATE": "date",
     }
     kind = supported.get(native)
-    if native.startswith("TIMESTAMP"):
-        if native.endswith("WITH TIME ZONE"):
-            kind = "timestamp-tz"
-        elif "TIME ZONE" not in native:
-            kind = "timestamp"
+    # The pinned driver can discard timezone offsets. The acquisition
+    # serializer rejects those values, so only plain TIMESTAMP is supported.
+    if native.startswith("TIMESTAMP") and "TIME ZONE" not in native:
+        kind = "timestamp"
     return MetadataItem(
         oracle_name(name),
         native_type=native,

@@ -6,8 +6,10 @@ import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import patch
 
 import uvicorn
@@ -173,20 +175,18 @@ async def build(root: Path, assets: Path) -> FastAPI:
             }
         )
     )
+    ingress_settings = IngestionSettings(
+        database_url=settings.database_url,
+        raw_root=root / "raw",
+        databricks_enabled=True,
+        databricks_require_runtime_contract=True,
+        databricks_connections_file=databricks_connections,
+        databricks_policy_file=databricks_policy,
+        oracle=oracle_inputs,
+        s3=s3_inputs,
+    )
     with patch.object(worker, "S3ObjectClient", ObjectAcquisition):
-        ingress = build_ingestion(
-            IngestionSettings(
-                database_url=settings.database_url,
-                raw_root=root / "raw",
-                databricks_enabled=True,
-                databricks_require_runtime_contract=True,
-                databricks_connections_file=databricks_connections,
-                databricks_policy_file=databricks_policy,
-                oracle=oracle_inputs,
-                s3=s3_inputs,
-            ),
-            database=components.database,
-        )
+        ingress = build_ingestion(ingress_settings, database=components.database)
 
     def policy(kind, scope, parser):
         value = grants(kind, scope)
@@ -290,6 +290,29 @@ async def build(root: Path, assets: Path) -> FastAPI:
     site.mount("/mgmt", management)
     site.mount("/gateway", gateway)
     site.mount("/assets", StaticFiles(directory=assets / "assets"), name="assets")
+
+    @site.post("/_fixture/replace-template/{provider}")
+    def replace_template(provider: Literal["oracle", "s3"]) -> dict[str, str]:
+        # Simulate operator replacement and reload the Management approval
+        # composition against the same database while the browser stays open.
+        if provider == "oracle":
+            connection = oracle_connection
+            template = replace(oracle_template, scn=12346)
+        else:
+            connection = s3_connection
+            template = replace(s3_template, expected_sha256="b" * 64)
+        _, grant = exact_enrollment(
+            root,
+            "oracle-sql" if provider == "oracle" else "s3-object",
+            connection,
+            template,
+            TENANT,
+            manager.user_id,
+            reader.user_id,
+        )
+        reloaded = build_ingestion(ingress_settings, database=components.database)
+        management.state.source_management = reloaded.source_management
+        return {"template_digest": grant["template_digest"]}
 
     @site.get("/{route:path}")
     async def spa(route: str):

@@ -842,3 +842,100 @@ async def test_approved_template_discovery_reloads_independent_policy(
         assert (await client.post(PATH + "/sources", json=body)).status_code == 403
         replace_grants(enrollment, grant)
         assert (await client.post(PATH + "/sources", json=body)).status_code == 201
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["oracle", "s3"])
+@pytest.mark.parametrize("new_version", [False, True], ids=["registration", "version"])
+async def test_reviewed_template_precondition_rejects_replacement(
+    components, tmp_path, enrolled, kind, new_version
+):
+    manager, reader, definitions, enrollments = enrolled
+    old_enrollment, old_grant = enrollments[kind]
+    old = build(components, tmp_path, **{kind: old_enrollment})
+    provider = PROVIDERS[kind]
+    family = "reviewed-source"
+
+    def app(ingress):
+        return httpx.ASGITransport(
+            create_app(
+                services=components.services,
+                identity=Identity(manager),
+                source_management=ingress.source_management,
+            )
+        )
+
+    async with httpx.AsyncClient(
+        transport=app(old), base_url="http://test", headers={"Authorization": "Bearer owner"}
+    ) as browser:
+        listed = await browser.get(
+            PATH + "/templates", params={"adapter_type": provider, "connection_ref": "warehouse"}
+        )
+        assert listed.status_code == 200
+        reviewed = listed.json()[0]
+        assert reviewed["template_digest"] == old_grant["template_digest"]
+        if new_version:
+            register(old, manager, reader, kind, source_id=family)
+    old.close()
+
+    connection, template = definitions[kind]
+    replacement = (
+        replace(template, scn=12346)
+        if kind == "oracle"
+        else replace(template, expected_sha256="b" * 64)
+    )
+    enrollment, current_grant = exact_enrollment(
+        tmp_path,
+        provider,
+        connection,
+        replacement,
+        manager.tenant_id,
+        manager.actor_id,
+        reader.actor_id,
+    )
+    assert current_grant["template_digest"] != reviewed["template_digest"]
+    current = build(components, tmp_path, **{kind: enrollment})
+    version = "v2" if new_version else "v1"
+    path = f"{PATH}/sources/{family}/versions" if new_version else f"{PATH}/sources"
+    body = {
+        "adapter_type": provider,
+        "version": version,
+        "connection_ref": reviewed["connection_ref"],
+        "template_ref": reviewed["template_ref"],
+        "allowed_actor_ids": [reader.actor_id],
+        **({} if new_version else {"source_id": family}),
+    }
+    exact_path = f"{PATH}/sources/{family}/versions/{version}"
+    async with httpx.AsyncClient(
+        transport=app(current), base_url="http://test", headers={"Authorization": "Bearer owner"}
+    ) as browser:
+        replay = {**body, "expected_template_digest": reviewed["template_digest"]}
+        outcome = await browser.post(path, json=replay)
+        assert outcome.status_code == 400
+        assert outcome.json()["code"] == "SOURCE_CHANGED"
+        assert "Reload templates" in outcome.json()["message"]
+        assert (await browser.get(exact_path)).status_code == 404
+
+        for malformed in ("A" * 64, "a" * 63, "a" * 64 + "\n", 123):
+            rejected = await browser.post(
+                path, json={**body, "expected_template_digest": malformed}
+            )
+            assert rejected.status_code == 422
+        assert (await browser.get(exact_path)).status_code == 404
+
+        revised = {**body, "expected_template_digest": current_grant["template_digest"]}
+        replace_grants(enrollment)
+        assert (await browser.post(path, json=revised)).status_code == 403
+        assert (await browser.get(exact_path)).status_code == 404
+        replace_grants(enrollment, current_grant)
+
+        matching = await browser.post(path, json=revised)
+        assert matching.status_code == 201
+        definition = matching.json()
+        assert definition["configuration"]["template_digest"] == current_grant["template_digest"]
+        assert "expected_template_digest" not in definition["configuration"]
+        assert (await browser.post(exact_path + "/disable")).status_code == 200
+        for replay_body in (revised, body):
+            equivalent = await browser.post(path, json=replay_body)
+            assert equivalent.status_code == 201
+            assert equivalent.json() == {**definition, "enabled": False}

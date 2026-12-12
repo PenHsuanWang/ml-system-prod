@@ -134,6 +134,16 @@ class ExactSourceVersionRequest(StrictSourceModel):
     template_ref: SourceIdentifier = Field(
         description="Exact operator-enrolled template reference."
     )
+    expected_template_digest: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-f]{64}$",
+        description=(
+            "Optional SHA-256 of the approved template reviewed by the caller. "
+            "A mismatch rejects registration before persistence."
+        ),
+    )
     limits: LimitsRequest = Field(
         default_factory=LimitsRequest, description="Bounded extraction limits."
     )
@@ -142,7 +152,10 @@ class ExactSourceVersionRequest(StrictSourceModel):
     )
 
     def configuration(self) -> dict[str, object]:
-        return {"connection_ref": self.connection_ref, "template_ref": self.template_ref}
+        return self.model_dump(
+            include={"connection_ref", "template_ref", "expected_template_digest"},
+            exclude_none=True,
+        )
 
 
 class OracleSourceVersionRequest(ExactSourceVersionRequest):

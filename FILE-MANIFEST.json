@@ -1049,8 +1049,8 @@
     },
     {
       "path": "docs/multi-source-catalog-discovery.md",
-      "bytes": 7150,
-      "sha256": "3804aeecde789dfc4f1058f86f5f61b8edff730ffcbf924442673b763b30ec68"
+      "bytes": 7896,
+      "sha256": "aaec23628ec9a316a9a1071d03d7435b2c97fc6b8fa0ab8eda9c0f368a746274"
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",
@@ -1184,8 +1184,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 14974,
-      "sha256": "59ed64757b451eaec245988e74cbf1fdc982a200fb94e34c25ec9f9da75c9847"
+      "bytes": 18884,
+      "sha256": "cc5340e55b2a36133bcb3c0c94999a6c38d5234fa04724f3267ecbe6474e8656"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -1269,8 +1269,8 @@
     },
     {
       "path": "frontend/src/api/management/sourceManagementTypes.ts",
-      "bytes": 2607,
-      "sha256": "1927c45c3c4346430143c7cfc6504943a85943fc3ab52126959625d9a23e61bd"
+      "bytes": 2691,
+      "sha256": "3c2d6f0748ece3dcda8d9dcaa0772ed80a74c291dfd0564f1f30ff058b6a15a6"
     },
     {
       "path": "frontend/src/api/prediction/client.ts",
@@ -1324,8 +1324,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/ApprovedSourcesPage.tsx",
-      "bytes": 30361,
-      "sha256": "68a60cd7f704e7683d8ba2f5d6fc3d0898ef6ae7881fcd47cebb198b14ee4837"
+      "bytes": 30614,
+      "sha256": "fe659efdab60653507f898809c2d7c7534e7ede3c39e1fc3dd400d3228fb12e4"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
@@ -1349,18 +1349,18 @@
     },
     {
       "path": "frontend/src/features/data-discovery/NativeCatalogExplorer.tsx",
-      "bytes": 11453,
-      "sha256": "eca0ee113d77ceab3799049e0190d914638aea73d9f7879f1b573c186bedaed1"
+      "bytes": 11477,
+      "sha256": "f710c879bc448941a1681c77c5ed748465c8a38bdf406f0aa0fc934a6f66f725"
     },
     {
       "path": "frontend/src/features/data-discovery/SourceManagerPage.tsx",
-      "bytes": 14990,
-      "sha256": "63fe18a4cbe3d000038378b2cf206ad8dc6b9565b785ef9b7c1295bded8f0cc7"
+      "bytes": 15820,
+      "sha256": "1fbafbe5c07553711a551ff802da0555b34f76249614d642f3563119cb1ba28e"
     },
     {
       "path": "frontend/src/features/data-discovery/SourceRegistrationForm.tsx",
-      "bytes": 11729,
-      "sha256": "83cf74d65da8ed02024ff82db2605944f04555683b985a1e800eef9e3168db10"
+      "bytes": 12188,
+      "sha256": "8eb429697bb456a64c4d2a0f41fe44b106b93ffa08bdfdc03dc7d1cd1aaafc56"
     },
     {
       "path": "frontend/src/features/data-discovery/catalogExplorer.css",
@@ -1749,8 +1749,8 @@
     },
     {
       "path": "frontend/src/shared/query/queryConventions.ts",
-      "bytes": 12458,
-      "sha256": "46d791ba4fecb733f3cdac361de6da043779ba65c1e6e1050e74a81c53c69243"
+      "bytes": 12448,
+      "sha256": "4a9ebfd9419a1102cca71d996124c1571f480fbf676c4619b02eb62fe0b2121b"
     },
     {
       "path": "frontend/src/shared/query/sessionQueryCache.ts",
@@ -1919,8 +1919,8 @@
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
-      "bytes": 55615,
-      "sha256": "a8a473c189b687038df7c93593570c1728c25dd7c175786a3fd6dba0b3739921"
+      "bytes": 61780,
+      "sha256": "fd29e15a334afe33ae10c549fc7917dd5ba0e1b6fa94a718b0f4a31da336880c"
     },
     {
       "path": "frontend/tests/datasetWorkspace.test.tsx",
@@ -2689,13 +2689,13 @@
     },
     {
       "path": "src/api/ingestion/source_routers.py",
-      "bytes": 19119,
-      "sha256": "cb64be863681e43571f5d371d50ed5cf6ecb0f6d0a8d9e3c0fd6fb2860dedda5"
+      "bytes": 19539,
+      "sha256": "9c8fef05960f7a9c4dbd2c2181bb1ee892054b3afc99c4c61e2111c50a244ba8"
     },
     {
       "path": "src/api/ingestion/source_schemas.py",
-      "bytes": 9019,
-      "sha256": "0018dad97d56966da0d266fd00cef6d707e4da593aeab5aa782fca9aac78e5e9"
+      "bytes": 9425,
+      "sha256": "848ffd77fb192af8e1cbb60abbbc4e816401129ad40f968c61c6a99264503fd9"
     },
     {
       "path": "src/api/jobs/__init__.py",
@@ -3344,8 +3344,8 @@
     },
     {
       "path": "src/infrastructure/catalog/oracle_metadata.py",
-      "bytes": 5714,
-      "sha256": "e2fd641746a9ceab290e3e59f0e2c68e55470ef8b39a95014485eb3e5da6d6b7"
+      "bytes": 5767,
+      "sha256": "f47a97a14ffb18559a14a89abdc3447bd1f188207c12d72605097d3c2aa20877"
     },
     {
       "path": "src/infrastructure/catalog/policy.py",
@@ -3534,8 +3534,8 @@
     },
     {
       "path": "src/infrastructure/ingestion/adapters/template_approval.py",
-      "bytes": 7238,
-      "sha256": "9ae7a25423dc3bb90acb02472b04cef17bd0fe529ea3533c768c3e90a5cd946c"
+      "bytes": 7719,
+      "sha256": "f07773235fa2e08bd3454496eafeca46c0c9cd766f2baa22e8cb0c773971c38c"
     },
     {
       "path": "src/infrastructure/ingestion/persistence/__init__.py",
@@ -4074,8 +4074,8 @@
     },
     {
       "path": "tests/ml/catalog/native_browser_fixture.py",
-      "bytes": 11300,
-      "sha256": "eae0099eabd1530cbf34a59fbcf2e68c5c548d5a469ee6ecb232c99ef98eccfe"
+      "bytes": 12310,
+      "sha256": "d066dd84617f3af932bbd0b0661b3ce4aa7482b4a8ca9b4d23623b13fb727481"
     },
     {
       "path": "tests/ml/catalog/test_available_sources.py",
@@ -4109,8 +4109,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 9337,
-      "sha256": "4bba3c7ff8074f945a2d3fefecf8f62c9953d5f8c15a50b180a0b49e4a98b3d2"
+      "bytes": 10064,
+      "sha256": "ab8efe51cbf8c82988b6e7fbb6f1974177a14939591b45903de352a4ad2de11e"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
@@ -4359,8 +4359,8 @@
     },
     {
       "path": "tests/ml/ingestion/test_multi_source_approval.py",
-      "bytes": 33186,
-      "sha256": "ce56929f7a8e972a0d7e658a28558faed8665d9b8b27a461229de1aabf43009f"
+      "bytes": 37317,
+      "sha256": "3a1bc41edcbdd269257d0d367d62dc0a203de18fa32b4966d77fabd74f79ad4d"
     },
     {
       "path": "tests/ml/ingestion/test_ocp.py",
@@ -4594,8 +4594,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 54122,
-      "sha256": "dbe20d98f8c69edbf266e4c6216468aa7f2bc92fa68aa4d4ce8a9a23a4730f5e"
+      "bytes": 54749,
+      "sha256": "8a6a63feea51213d3e7f22e9a8ea42a126f557e554d96253387fdfed0fa5f100"
     },
     {
       "path": "tests/ml/test_platform_portal.py",

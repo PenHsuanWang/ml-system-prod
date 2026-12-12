@@ -247,3 +247,69 @@ test("Catalog drops obsolete provider evidence and distinguishes native read out
   await expect(page.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
   expect(calls).toHaveLength(beforeReader);
 });
+
+for (const [provider, enrollment] of [["oracle-sql", "oracle"], ["s3-object", "s3"]] as const) {
+  test(`Source Manager reloads and reviews the replacement ${provider} digest before registering`, async ({ page }) => {
+    const reader = process.env["DIE_BROWSER_READER_ID"];
+    if (!reader) throw new Error("DIE_BROWSER_READER_ID must come from the disposable native fixture");
+
+    const writes: Array<{ expected_template_digest: string }> = [];
+    const templates = "/mgmt/api/v1/ingestion/templates";
+    const sources = "/mgmt/api/v1/ingestion/sources";
+    let templateReads = 0;
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "GET" && path === templates) templateReads += 1;
+      if (request.method() === "POST" && path === sources) writes.push(request.postDataJSON());
+    });
+    const source = provider + "-review";
+    await signIn(page, "/studio/source-manager", "manager");
+    await page.getByRole("button", { name: "Register new source" }).click();
+    await page.getByLabel("Source provider").selectOption(provider);
+    await page.getByLabel("Source ID").fill(source);
+    await page.getByLabel("Version", { exact: true }).fill("v1");
+    const originalTemplates = page.waitForResponse(response => new URL(response.url()).pathname === templates);
+    await page.getByLabel("Approved connection").selectOption("shared");
+    const [original] = await (await originalTemplates).json();
+    await page.getByLabel("Approved template").selectOption("fixture-template");
+    await page.getByLabel(/Allowed actor IDs/).fill(reader);
+    const review = page.getByRole("region", { name: "Registration review" });
+    await page.getByRole("button", { name: "Review registration" }).click();
+    await expect(review).toContainText(original.template_digest);
+
+    const replaced = await page.request.post(`/_fixture/replace-template/${enrollment}`);
+    expect(replaced.ok()).toBe(true);
+    const replacement = await replaced.json();
+    expect(replacement.template_digest).not.toBe(original.template_digest);
+    const response = () => page.waitForResponse(result =>
+      result.request().method() === "POST" && new URL(result.url()).pathname === sources);
+    const stale = response();
+    await page.getByRole("button", { name: "Register source version", exact: true }).click();
+    const rejected = await stale;
+    expect(rejected.status()).toBe(400);
+    expect(await rejected.json()).toMatchObject({ code: "SOURCE_CHANGED" });
+    await expect(page.getByRole("alert").filter({ hasText: "Reload templates and review again" })).toBeVisible();
+    await expect(review).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Review registration" })).toBeDisabled();
+    expect(writes.map(body => body.expected_template_digest)).toEqual([original.template_digest]);
+    expect(templateReads).toBe(1);
+
+    await page.getByRole("button", { name: "Reload approved templates" }).click();
+    await expect(page.getByLabel("Approved template")).toHaveValue("");
+    await page.getByLabel("Approved template").selectOption("fixture-template");
+    await expect(page.getByLabel("Source ID")).toHaveValue(source);
+    await page.getByRole("button", { name: "Review registration" }).click();
+    await expect(review).toContainText(replacement.template_digest);
+    expect(writes).toHaveLength(1);
+    expect(templateReads).toBe(2);
+
+    const confirmed = response();
+    await page.getByRole("button", { name: "Register source version", exact: true }).click();
+    const admitted = await confirmed;
+    expect(admitted.status()).toBe(201);
+    expect(await admitted.json()).toMatchObject({
+      source_id: source, configuration: { template_digest: replacement.template_digest },
+    });
+    expect(writes.map(body => body.expected_template_digest)).toEqual([original.template_digest, replacement.template_digest]);
+  });
+}

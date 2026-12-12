@@ -48,8 +48,8 @@ export type SourceRegistration =
     projection: { name: string; type: ColumnType }[]; predicates?: Predicate[];
   }>
   | Schema<"OracleSourceRegisterRequest", RegisterBase & {
-    adapter_type: "oracle-sql"; template_ref: string;
+    adapter_type: "oracle-sql"; template_ref: string; expected_template_digest?: string | null;
   }>
   | Schema<"S3SourceRegisterRequest", RegisterBase & {
-    adapter_type: "s3-object"; template_ref: string;
+    adapter_type: "s3-object"; template_ref: string; expected_template_digest?: string | null;
   }>;

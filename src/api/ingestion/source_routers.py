@@ -167,7 +167,8 @@ def approved_templates(
         "policy. Registers an immutable `(tenant_id, source_id, version)` definition for "
         "Databricks SQL, Oracle SQL or S3 object acquisition. Databricks keeps its flat table "
         "request, including an optional adapter_type. Oracle and S3 require explicit "
-        "adapter_type, connection_ref and an exact operator-enrolled template_ref.\n\n"
+        "adapter_type, connection_ref and an exact operator-enrolled template_ref. If supplied, "
+        "expected_template_digest must match the current approved template.\n\n"
         "**Immutability & replay semantics:** No `Idempotency-Key` header is used. Repeating an "
         "equivalent canonical registration for the same `(source_id, version)` returns the "
         "existing resource with HTTP 201 preserving its current `enabled` flag (replay never "
@@ -177,7 +178,10 @@ def approved_templates(
         "or Delta history availability)."
     ),
     responses=management_responses(
-        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        bad_request=(
+            "INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits. "
+            "SOURCE_CHANGED — the reviewed template no longer matches; reload and review again."
+        ),
         forbidden=(
             "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
             "request exceeds deployment access policy grants (connection, table scope, columns, "
@@ -220,14 +224,18 @@ def register(
     summary="Register a new immutable version of a source",
     description=(
         "Requires `ml:source:manage` and a matching deployment access policy grant. Creates a "
-        "new immutable version under `source_id` without modifying earlier versions.\n\n"
+        "new immutable version under `source_id` without modifying earlier versions. "
+        "The optional expected_template_digest precondition also applies here.\n\n"
         "**Immutability & replay semantics:** Same contract as `POST /api/v1/ingestion/sources`: "
         "identical canonical re-registration returns HTTP 201 preserving the existing `enabled` "
         "flag; conflicting configuration for an existing version returns 409. Always reports "
         "`external_qualification='not_verified'`."
     ),
     responses=management_responses(
-        bad_request="INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits.",
+        bad_request=(
+            "INGESTION_INVALID or SOURCE_REJECTED — invalid source definition or limits. "
+            "SOURCE_CHANGED — the reviewed template no longer matches; reload and review again."
+        ),
         forbidden=(
             "Caller lacks ml:source:manage, connection_ref is unknown or unauthorized, or "
             "request exceeds deployment access policy grants."

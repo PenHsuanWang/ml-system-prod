@@ -206,3 +206,25 @@ def test_opt_in_live_native_discovery(provider):
         query = ObjectQuery(data["bucket"], data["prefix"], limit=100)
         page = service.browse(actor, connection_ref, query, None, lambda: False)
         assert data["key"] in {item.key for item in page.objects}
+
+
+@pytest.mark.parametrize(
+    "native_type,ingestion_type",
+    [
+        ("NUMBER", "number"),
+        ("DATE", "date"),
+        ("TIMESTAMP(6)", "timestamp"),
+        ("TIMESTAMP(6) WITH TIME ZONE", None),
+        ("TIMESTAMP(6) WITH LOCAL TIME ZONE", None),
+        ("BLOB", None),
+        ("INTERVAL DAY TO SECOND", None),
+    ],
+)
+def test_oracle_column_ingestion_capability(native_type, ingestion_type):
+    from src.infrastructure.catalog.oracle_metadata import _column
+
+    column = _column(("MEASUREMENT", native_type, "Y"))
+    assert column.native_type == native_type
+    assert column.nullable is True
+    assert column.supported is (ingestion_type is not None)
+    assert column.ingestion_type == ingestion_type

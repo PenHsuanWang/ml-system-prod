@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from src.domain.ingestion.errors import IngestionError, SourceRejected
+from src.domain.ingestion.errors import IngestionError, SourceChanged, SourceRejected
 from src.domain.ingestion.models import ExtractionLimits, SourceDefinition, identifier, sha256
 from src.domain.ml import Actor, Forbidden, canonical_json
 
@@ -146,7 +146,7 @@ class ExactTemplateApproval:
         ref = configuration.get("template_ref")
         template = self._templates.get(ref) if isinstance(ref, str) else None
         if (
-            set(configuration) != {"connection_ref", "template_ref"}
+            set(configuration) - {"expected_template_digest"} != {"connection_ref", "template_ref"}
             or template is None
             or template.connection_ref != configuration["connection_ref"]
         ):
@@ -168,6 +168,14 @@ class ExactTemplateApproval:
             allowed_actor_ids=tuple(sorted(allowed_actor_ids)),
         )
         self.authorize(actor, source)
+        if "expected_template_digest" in configuration:
+            expected = configuration["expected_template_digest"]
+            if not isinstance(expected, str):
+                raise IngestionError("Invalid expected template digest")
+            if sha256(expected) != template.digest:
+                raise SourceChanged(
+                    "The approved template changed. Reload templates and review again."
+                )
         return source
 
     def _check(self, source: SourceDefinition, actor_id: str, *, manage: bool) -> None:

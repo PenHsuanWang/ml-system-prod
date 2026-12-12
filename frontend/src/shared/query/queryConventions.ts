@@ -32,7 +32,7 @@ export const PROTECTED_RESOURCE_SCOPES = Object.freeze({
   // Data Discovery & Ingestion (FE-PR07)
   catalogEntries: { service: "management", resource: "catalog-entries" } as const,
   ingestionSources: { service: "management", resource: "ingestion-sources" } as const,
-  availableSources: { service: "management", resource: "ingestion-available-sources" } as const,
+  availableSources: { service: "management", resource: "available-sources" } as const,
   ingestionJobs: { service: "management", resource: "ingestion-jobs" } as const,
   ingestionJobDetail: { service: "management", resource: "ingestion-job-detail" } as const,
   rawSnapshots: { service: "management", resource: "raw-snapshots" } as const,

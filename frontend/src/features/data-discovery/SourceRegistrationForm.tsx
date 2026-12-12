@@ -38,8 +38,9 @@ function parseOperand(value: string): string | number | boolean {
   return parsed;
 }
 
-export function SourceRegistrationForm({ workspace, provider, family, busy, review }: {
+export function SourceRegistrationForm({ workspace, provider, family, busy, reloadRequired, onReload, review }: {
   workspace: DiscoveryWorkspace; provider: SourceProvider; family: string | null; busy: boolean;
+  reloadRequired: boolean; onReload: () => void;
   review: (body: SourceRegistration, newVersion: boolean) => void;
 }) {
   const [connection, setConnection] = useState("");
@@ -66,7 +67,7 @@ export function SourceRegistrationForm({ workspace, provider, family, busy, revi
       return data;
     }, selectedConnection && provider !== "databricks-sql");
   const verifiedTemplate = templates.view.data?.find(item => item.template_ref === template);
-  const ready = selectedConnection && (provider === "databricks-sql" || verifiedTemplate !== undefined);
+  const ready = !reloadRequired && selectedConnection && (provider === "databricks-sql" || verifiedTemplate !== undefined);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -111,7 +112,11 @@ export function SourceRegistrationForm({ workspace, provider, family, busy, revi
         review({ ...base, adapter_type: provider, delta_version, projection, predicates,
           table: ["catalog", "schema", "table"].map(key => metadataName(inputValue(data, key))) }, family !== null);
       } else if (verifiedTemplate) {
-        const fields = { ...base, template_ref: verifiedTemplate.template_ref };
+        const fields = {
+          ...base,
+          template_ref: verifiedTemplate.template_ref,
+          expected_template_digest: verifiedTemplate.template_digest,
+        };
         review(provider === "oracle-sql"
           ? { ...fields, adapter_type: "oracle-sql" }
           : { ...fields, adapter_type: "s3-object" }, family !== null);
@@ -138,13 +143,19 @@ export function SourceRegistrationForm({ workspace, provider, family, busy, revi
       {selectedConnection && provider !== "databricks-sql" && <>
         <DiscoveryReadState {...templates} />
         <label className="ml-native-field">Approved template
-          <select required value={verifiedTemplate ? template : ""} onChange={event => setTemplate(event.target.value)}>
+          <select required disabled={reloadRequired} value={verifiedTemplate ? template : ""} onChange={event => setTemplate(event.target.value)}>
             <option value="">Select template</option>
             {templates.view.data?.map(item => <option key={item.template_ref}>{item.template_ref}</option>)}
           </select>
         </label>
         {templates.view.data?.length === 0 && <p>No exact templates are authorized for this connection.</p>}
-        {verifiedTemplate && <p>Approved digest <code>{verifiedTemplate.template_digest}</code></p>}
+        {reloadRequired
+          ? <Button type="button" variant="secondary" onClick={() => {
+              setTemplate("");
+              templates.refresh();
+              onReload();
+            }}>Reload approved templates</Button>
+          : verifiedTemplate && <p>Approved digest <code>{verifiedTemplate.template_digest}</code></p>}
       </>}
       {provider === "databricks-sql" && <>
         {["catalog", "schema", "table"].map(key => <label className="ml-native-field" key={key}>{key}

@@ -76,7 +76,7 @@ function OracleTree({ workspace, connection }: { workspace: DiscoveryWorkspace; 
         owner={owner} selected={table} choose={setTable}
         descendants={table && <OracleLevel key={table} workspace={workspace}
           connection={connection} kind="columns" owner={owner} table={table} />} />} />
-    <p>SCN and historical reproducibility are determined by approved templates and the provider.</p>
+    <p>Acquisition compatibility, SCN and historical reproducibility depend on approved templates and provider behavior.</p>
   </>;
 }
 
