@@ -121,6 +121,19 @@ class ExactTemplateApproval:
             }
         )
 
+    def list_templates(self, actor: Actor, connection_ref: str) -> list[tuple[str, str]]:
+        actor.require("ml:source:manage")
+        return sorted(
+            {
+                (grant.template_ref, template.digest)
+                for grant in self._grants()
+                if grant.tenant_id == actor.tenant_id
+                and actor.actor_id in grant.managers
+                and (template := self._templates[grant.template_ref]).connection_ref
+                == connection_ref
+            }
+        )
+
     def create(
         self,
         actor: Actor,

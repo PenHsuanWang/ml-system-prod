@@ -5,8 +5,11 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request
 
+from src.api.ingestion.schemas import SourceIdentifier
 from src.api.ingestion.source_schemas import (
+    ApprovedTemplateResponse,
     ConnectionResponse,
+    ExactSourceProvider,
     SourcePage,
     SourceProvider,
     SourceRegistration,
@@ -120,6 +123,36 @@ def connections(
 ) -> list[dict[str, str]]:
     return [
         {"connection_ref": ref} for ref in service.connections(actor, adapter_type=adapter_type)
+    ]
+
+
+@router.get(
+    "/templates",
+    response_model=list[ApprovedTemplateResponse],
+    summary="List currently authorized exact ingestion templates",
+    description=(
+        "Requires ml:source:manage and a matching exact template grant. Registration "
+        "must independently authorize the actor list and extraction limits."
+    ),
+    responses=management_responses(
+        forbidden="The provider or template policy is unavailable or access is denied.",
+        validation="Invalid provider or connection reference.",
+    ),
+)
+def approved_templates(
+    actor: ActorDependency,
+    service: SourceManagementDependency,
+    adapter_type: ExactSourceProvider,
+    connection_ref: SourceIdentifier,
+) -> list[ApprovedTemplateResponse]:
+    return [
+        ApprovedTemplateResponse(
+            adapter_type=adapter_type,
+            connection_ref=connection_ref,
+            template_ref=ref,
+            template_digest=digest,
+        )
+        for ref, digest in service.list_templates(actor, connection_ref, adapter_type=adapter_type)
     ]
 
 

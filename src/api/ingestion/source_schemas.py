@@ -229,3 +229,14 @@ class ConnectionResponse(StrictSourceModel):
     connection_ref: str = Field(
         description="Backend-owned connection reference permitted by deployment access policy."
     )
+
+
+ExactSourceProvider = Literal["oracle-sql", "s3-object"]
+
+
+class ApprovedTemplateResponse(StrictSourceModel):
+    adapter_type: ExactSourceProvider
+    connection_ref: str
+    template_ref: str
+    template_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    external_qualification: Literal["not_verified"] = "not_verified"

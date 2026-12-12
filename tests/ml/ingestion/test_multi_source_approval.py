@@ -770,3 +770,75 @@ def test_worker_process_revalidates_after_admission(components, tmp_path, enroll
         if outcome == "revoked":
             replace_grants(enrollment, grant)
             assert ingress.sources.resolve(reader, kind, "v1") == source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["oracle", "s3"])
+async def test_approved_template_discovery_reloads_independent_policy(
+    components,
+    tmp_path,
+    enrolled,
+    kind,
+):
+    manager, reader, _, enrollments = enrolled
+    actor = replace(reader, permissions=frozenset({"ml:catalog:read"}))
+    enrollment, grant = enrollments[kind]
+    ingress = build(components, tmp_path, **{kind: enrollment})
+
+    class Identities:
+        async def resolve(self, token):
+            if token == "manager":
+                return manager
+            if token == "observer":
+                return actor
+            return replace(manager, tenant_id="foreign")
+
+    app = create_app(
+        services=components.services,
+        identity=Identities(),
+        ingestion_service=ingress.service,
+        source_management=ingress.source_management,
+    )
+    params = {"adapter_type": PROVIDERS[kind], "connection_ref": "warehouse"}
+    body = {
+        "source_id": kind,
+        "version": "v1",
+        **params,
+        "template_ref": "exact",
+        "allowed_actor_ids": [reader.actor_id],
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://test",
+        headers={"Authorization": "Bearer manager"},
+    ) as client:
+        response = await client.get(PATH + "/templates", params=params)
+        assert response.status_code == 200
+        assert response.json() == [
+            {
+                **params,
+                "template_ref": "exact",
+                "template_digest": grant["template_digest"],
+                "external_qualification": "not_verified",
+            }
+        ]
+        assert (
+            await client.get(PATH + "/templates", params={**params, "connection_ref": "ungranted"})
+        ).json() == []
+        assert (
+            await client.get(
+                PATH + "/templates", params=params, headers={"Authorization": "Bearer other"}
+            )
+        ).json() == []
+        observer = {"Authorization": "Bearer observer"}
+        assert (
+            await client.get(PATH + "/templates", params=params, headers=observer)
+        ).status_code == 403
+        assert (
+            await client.post(PATH + "/sources", json=body, headers=observer)
+        ).status_code == 403
+        replace_grants(enrollment)
+        assert (await client.get(PATH + "/templates", params=params)).json() == []
+        assert (await client.post(PATH + "/sources", json=body)).status_code == 403
+        replace_grants(enrollment, grant)
+        assert (await client.post(PATH + "/sources", json=body)).status_code == 201
