@@ -71,6 +71,7 @@ export type ImplementedRouteId =
   | "studio-overview"
   | "studio-catalog"
   | "studio-sources"
+  | "studio-source-manager"
   | "studio-ingestion-jobs"
   | "studio-ingestion-job-detail"
   | "studio-snapshots"
@@ -173,6 +174,17 @@ export const IMPLEMENTED_ROUTES: readonly ImplementedRouteDef[] = Object.freeze(
     requiredCapabilities: [
       { service: "management", anyOf: ["ingestion-submit"], optionalProfile: true },
     ],
+  },
+  {
+    id: "studio-source-manager",
+    pathPattern: "/studio/source-manager",
+    workspace: "studio",
+    label: "Source Manager",
+    navGroup: "Data Engineering",
+    showInSidebar: true,
+    allowReturnTo: true,
+    summary: "Register and manage approved immutable source versions.",
+    requiredCapabilities: [{ service: "management", anyOf: ["source-management"], optionalProfile: true }],
   },
   {
     id: "studio-ingestion-jobs",

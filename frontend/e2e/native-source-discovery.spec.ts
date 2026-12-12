@@ -1,0 +1,249 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function signIn(page: Page, path: string, username: string) {
+  await page.goto(path);
+  await page.getByTestId("tenant-input").fill("synthetic");
+  await page.getByTestId("username-input").fill(username);
+  await page.getByTestId("password-input").fill("a-test-password-123");
+  await page.getByTestId("sign-in-button").click();
+  await expect(page.getByTestId("principal-username")).toHaveText(username);
+}
+
+test("native discovery, policy-qualified registration, and the real browser ingestion flow", async ({ page, browser }, info) => {
+  const reader = process.env["DIE_BROWSER_READER_ID"];
+  if (!reader) throw new Error("DIE_BROWSER_READER_ID must come from the disposable native fixture");
+  const requests: string[] = [];
+  page.on("request", request => requests.push(`${request.method()} ${new URL(request.url()).pathname}`));
+  await signIn(page, "/studio/catalog", "manager");
+  await page.getByLabel("Discovery provider").selectOption("oracle");
+  await page.getByRole("button", { name: "shared", exact: true }).click();
+  await page.getByRole("button", { name: "APP", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
+  await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "BLOB" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("oracle-catalog.png") });
+
+  await page.getByLabel("Discovery provider").selectOption("s3");
+  await expect(page.getByRole("button", { name: "APP", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "shared", exact: true }).click();
+  await page.getByRole("button", { name: "sample-data", exact: true }).click();
+  await page.getByRole("button", { name: "equipment/", exact: true }).click();
+  await expect(page.getByRole("rowheader", { name: "equipment/data # é%?.jsonl" })).toBeVisible();
+  await page.getByRole("button", { name: "Next objects" }).click();
+  await expect(page.getByRole("button", { name: "Next objects" })).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("s3-catalog.png") });
+  expect(requests.filter(request => request.startsWith("POST ") && request.includes("/ingestion/"))).toEqual([]);
+
+  await page.getByTestId("nav-link-studio-source-manager").click();
+  for (const provider of ["s3-object", "oracle-sql"]) {
+    await page.getByRole("button", { name: "Register new source" }).click();
+    await page.getByLabel("Source provider").selectOption(provider);
+    await page.getByLabel("Source ID").fill(provider + "-browser");
+    await page.getByLabel("Version", { exact: true }).fill("v1");
+    await page.getByLabel("Approved connection").selectOption("shared");
+    await page.getByLabel("Approved template").selectOption("fixture-template");
+    await page.getByLabel(/Allowed actor IDs/).fill(reader);
+    await page.getByRole("button", { name: "Review registration" }).click();
+    await expect(page.getByRole("region", { name: "Registration review" })).toContainText("fixture-template");
+    if (provider === "s3-object") await page.screenshot({ path: info.outputPath("source-registration-review.png") });
+    const result = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/ingestion/sources"));
+    await page.getByRole("button", { name: "Register source version", exact: true }).click();
+    expect((await result).status()).toBe(201);
+    await expect(page.getByRole("status").filter({ hasText: "Source state confirmed" })).toBeVisible();
+  }
+  await expect(page.getByText("Not verified", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("source-manager.png") });
+
+  const consumer = await browser.newPage({ baseURL: page.url() });
+  const consumerRequests: string[] = [];
+  consumer.on("request", request => consumerRequests.push(new URL(request.url()).pathname));
+  try {
+    await signIn(consumer, "/studio/sources", "reader");
+    await expect(consumer.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
+    await expect(consumer.getByTestId("select-source-oracle-sql-browser-v1")).toBeVisible();
+    await consumer.getByTestId("select-source-s3-object-browser-v1").click();
+    await expect(consumer.getByTestId("inspect-source-id")).toHaveText("s3-object-browser");
+    await consumer.getByTestId("ingestion-wizard-next").click();
+    await consumer.getByTestId("ingestion-wizard-next").click();
+    const admitted = consumer.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/ingestion/jobs"));
+    await consumer.getByTestId("ingestion-submit-button").click();
+    const response = await admitted;
+    expect(response.status()).toBe(202);
+    expect(response.request().headers()["idempotency-key"]).toBeTruthy();
+    await expect(consumer.getByTestId("ingestion-submit-admitted")).toBeVisible();
+    await consumer.getByTestId("admitted-inspect-job-link").click();
+    await expect(consumer.getByText("PUBLISHED", { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+    expect(consumerRequests.filter(path => path.endsWith("/ingestion/sources") || path.endsWith("/ingestion/templates"))).toEqual([]);
+    await consumer.screenshot({ path: info.outputPath("published-ingestion.png") });
+  } finally {
+    await consumer.close();
+  }
+});
+
+test("Source Manager sends typed Databricks registration and verifies immutable source state", async ({ page }, info) => {
+  const reader = process.env["DIE_BROWSER_READER_ID"];
+  if (!reader) throw new Error("DIE_BROWSER_READER_ID must come from the disposable native fixture");
+  const mutations: { path: string; body: Record<string, unknown> | null }[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path.startsWith("/mgmt/api/v1/ingestion/"))
+      mutations.push({ path, body: request.postDataJSON() });
+  });
+  await signIn(page, "/studio/source-manager", "manager");
+
+  async function draft(version: string, maxRecords = 100_000) {
+    await page.getByLabel("Source provider").selectOption("databricks-sql");
+    const sourceId = page.getByLabel("Source ID");
+    if (await sourceId.count()) await sourceId.fill("dbx-browser");
+    await page.getByLabel("Version", { exact: true }).fill(version);
+    await page.getByLabel("Approved connection").selectOption("shared");
+    await page.getByLabel("catalog", { exact: true }).fill("synthetic");
+    await page.getByLabel("schema", { exact: true }).fill("fdc");
+    await page.getByLabel("table", { exact: true }).fill("trace");
+    await page.getByLabel("Delta version").fill("128");
+    await page.getByLabel("Column 1", { exact: true }).fill("temperature");
+    await page.getByRole("combobox", { name: "Type 1", exact: true }).selectOption("float");
+    await page.getByRole("button", { name: "Add predicate" }).click();
+    await page.getByLabel("Predicate column 1", { exact: true }).fill("temperature");
+    await page.getByRole("combobox", { name: "Operator 1", exact: true }).selectOption("ge");
+    await page.getByLabel("Value 1 (JSON scalar)", { exact: true }).fill("0");
+    await page.getByLabel("Maximum records").fill(String(maxRecords));
+  }
+
+  async function register(status: number, path: string) {
+    await page.getByLabel(/Allowed actor IDs/).fill(reader!);
+    const result = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith(path));
+    const previous = mutations.length;
+    await page.getByRole("button", { name: "Review registration" }).click();
+    await expect(page.getByRole("region", { name: "Registration review" })).toContainText("synthetic.fdc.trace @ 128");
+    expect(mutations).toHaveLength(previous);
+    await page.getByRole("button", { name: "Register source version", exact: true }).click();
+    expect((await result).status()).toBe(status);
+    expect(mutations).toHaveLength(previous + 1);
+  }
+
+  await page.getByRole("button", { name: "Register new source" }).click();
+  await draft("v1");
+  await page.getByRole("button", { name: "Review registration" }).click();
+  await expect(page.getByRole("region", { name: "Registration review" })).toHaveCount(0);
+  expect(mutations).toEqual([]);
+  await register(201, "/ingestion/sources");
+  expect(mutations[0]?.body).toEqual({
+    source_id: "dbx-browser", version: "v1", adapter_type: "databricks-sql", connection_ref: "shared",
+    table: ["synthetic", "fdc", "trace"], delta_version: 128,
+    projection: [{ name: "temperature", type: "float" }],
+    predicates: [{ column: "temperature", operator: "ge", value: 0 }],
+    allowed_actor_ids: [reader], limits: {
+      max_bytes: 16_777_216, max_records: 100_000, max_line_bytes: 1_048_576, timeout_seconds: 30,
+    },
+  });
+
+  const disablePath = "/mgmt/api/v1/ingestion/sources/dbx-browser/versions/v1/disable";
+  await page.route("**" + disablePath, async route => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Disable version", exact: true }).click();
+  await page.getByRole("button", { name: "Apply source state", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Source action outcome unknown" })).toBeVisible();
+  await page.getByRole("button", { name: "Read current source version" }).click();
+  await expect(page.getByRole("button", { name: "Enable version", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close recovery after review" }).click();
+  expect(mutations.filter(item => item.path === disablePath)).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Register new source" }).click();
+  await draft("v1");
+  await register(201, "/ingestion/sources");
+  await expect(page.getByRole("button", { name: "Enable version", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Register new source" }).click();
+  await draft("v1", 100);
+  await register(409, "/ingestion/sources");
+  await expect(page.getByRole("alert").filter({ hasText: "An immutable version already exists" })).toBeVisible();
+  await page.getByRole("button", { name: "Close registration" }).click();
+
+  await page.getByRole("button", { name: "Register new version", exact: true }).click();
+  await draft("v2");
+  await register(201, "/ingestion/sources/dbx-browser/versions");
+  expect(mutations[4]?.body).not.toHaveProperty("source_id");
+  await expect(page.getByRole("button", { name: "Disable version", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Inspect dbx-browser v1" }).click();
+  await page.getByRole("button", { name: "Enable version", exact: true }).click();
+  await page.getByRole("button", { name: "Apply source state", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Disable version", exact: true })).toBeVisible();
+  expect(mutations).toHaveLength(6);
+  await page.screenshot({ path: info.outputPath("source-version-lifecycle.png") });
+});
+
+test("Catalog drops obsolete provider evidence and distinguishes native read outcomes", async ({ page }) => {
+  const calls: string[] = [];
+  page.on("request", request => {
+    const { pathname } = new URL(request.url());
+    if (pathname.includes("/catalog/native/")) calls.push(request.method() + " " + pathname);
+  });
+  const oraclePath = "**/catalog/native/oracle/connections";
+  const s3Path = "**/catalog/native/s3/connections";
+  let release: () => void = () => undefined;
+  let dispatched: () => void = () => undefined;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const requested = new Promise<void>(resolve => { dispatched = resolve; });
+  let obsoleteFinished: Promise<void> | undefined;
+  await page.route(oraclePath, route => {
+    obsoleteFinished = held.then(async () => {
+      try {
+        await route.fulfill({ json: ["obsolete-oracle"] });
+      } catch (error) {
+        if (!route.request().failure()) throw error;
+      }
+    });
+    dispatched();
+    return obsoleteFinished;
+  }, { times: 1 });
+  await page.route(s3Path, route => route.fulfill({ json: [] }), { times: 1 });
+
+  await signIn(page, "/studio/catalog", "manager");
+  await page.getByLabel("Discovery provider").selectOption("oracle");
+  await requested;
+  await expect(page.getByText("Reading authorized metadata…", { exact: true })).toBeVisible();
+  await page.getByLabel("Discovery provider").selectOption("s3");
+  await expect(page.getByText("No authorized connections", { exact: true })).toBeVisible();
+  release();
+  await obsoleteFinished;
+  await expect(page.getByRole("button", { name: "obsolete-oracle", exact: true })).toHaveCount(0);
+
+  for (const { status, code, title } of [
+    { status: 403, code: "FORBIDDEN", title: "Access restricted" },
+    { status: 504, code: "CATALOG_TIMEOUT", title: "Metadata request timed out" },
+    { status: 503, code: "CATALOG_UNAVAILABLE", title: "Metadata unavailable" },
+  ]) {
+    await page.route(oraclePath, route => route.fulfill({
+      status, json: { code, message: "Synthetic metadata response", request_id: "fixture-request", retryable: false },
+    }), { times: 1 });
+    await page.getByLabel("Discovery provider").selectOption("oracle");
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "obsolete-oracle", exact: true })).toHaveCount(0);
+    await page.getByLabel("Discovery provider").selectOption("databricks");
+  }
+  expect(calls.filter(line => line.endsWith("/catalog/native/oracle/connections"))).toHaveLength(4);
+  expect(calls.filter(line => line.endsWith("/catalog/native/s3/connections"))).toHaveLength(1);
+  expect(calls.every(line => line.startsWith("GET "))).toBe(true);
+
+  await page.getByLabel("Discovery provider").selectOption("oracle");
+  await page.getByRole("button", { name: "shared", exact: true }).click();
+  await expect(page.getByRole("button", { name: "APP", exact: true })).toBeVisible();
+  await page.getByTestId("account-menu-trigger").click();
+  await page.getByTestId("sign-out-button").click();
+  await expect(page.getByTestId("login-form")).toBeVisible();
+  await expect(page.getByRole("button", { name: "APP", exact: true })).toHaveCount(0);
+  const beforeReader = calls.length;
+  await page.getByTestId("tenant-input").fill("synthetic");
+  await page.getByTestId("username-input").fill("reader");
+  await page.getByTestId("password-input").fill("a-test-password-123");
+  await page.getByTestId("sign-in-button").click();
+  await expect(page.getByTestId("principal-username")).toHaveText("reader");
+  await expect(page.getByLabel("Discovery provider")).toHaveCount(0);
+  await expect(page.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
+  expect(calls).toHaveLength(beforeReader);
+});

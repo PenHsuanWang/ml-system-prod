@@ -221,8 +221,13 @@ validated again on each relevant operation.
 
 An operator can use `GET /api/v1/ingestion/connections?adapter_type=oracle-sql`
 or `adapter_type=s3-object` to list permitted connection references. Obtain the
-exact template reference from approved private enrollment. The same reference can
-exist in multiple providers. Register Oracle with this body on the existing
+exact template reference from the Source Manager or
+`GET /api/v1/ingestion/templates?adapter_type=oracle-sql&connection_ref=reader`.
+Use `adapter_type=s3-object` for S3. Template listing requires
+`ml:source:manage`, checks the current grant, and returns approved references
+and digests only. The same reference can exist in multiple providers.
+Registration independently checks the actor list and limits under one current
+grant. Register Oracle with this body on the existing
 POST /api/v1/ingestion/sources endpoint:
 
 ~~~json
@@ -261,6 +266,7 @@ authentication, ml:source:manage and matching deployment policy grants.
 | Method | Path | Behavior |
 | --- | --- | --- |
 | GET | /connections?adapter_type={provider} | Permitted connection references for one provider. Omitting the filter selects Databricks and preserves the legacy response. |
+| GET | /templates?adapter_type={exact-provider}&connection_ref={ref} | Authorized Oracle or S3 template metadata |
 | POST | /sources | Register source_id plus immutable version, 201 |
 | GET | /sources | Authorized metadata page |
 | GET | /sources/{source_id}/versions | Authorized version page |

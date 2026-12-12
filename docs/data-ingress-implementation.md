@@ -280,6 +280,19 @@ See [runtime source management](runtime-source-management.md) for permissions,
 lifecycle behavior and separate external qualification requirements.
 
 
+## Provider-native Catalog Discovery
+
+Catalog authorization is independent of Source Management and Ingestion.
+Databricks continues to use the existing Catalog → Schema → Table → Columns
+routes. Manual Oracle enrollment exposes Owner → Table → Columns, and S3
+enrollment exposes Bucket → Approved Prefix → Objects through
+`/api/v1/catalog/native`. Both native providers re-read policy after bounded
+remote execution and filter provider results against the approved scope.
+The SQL Source Catalog remains authoritative for registered versions.
+
+See [multi-source discovery](multi-source-catalog-discovery.md) for API paths,
+enrollment, credentials, cursor behavior and runtime qualification.
+
 ## Bounded job and raw snapshot discovery
 
 Authenticated `GET /api/v1/ingestion/jobs` and `/snapshots` reuse existing read permissions,

@@ -1,0 +1,138 @@
+# Multi-source Catalog Discovery
+
+Discovery requires `ml:catalog:read`. Source Manager and template discovery
+require `ml:source:manage`. Submitting ingestion requires `ml:ingest`.
+Each service makes its own authorization decision. Remote resources never
+become an approved template or a registered source through browsing.
+
+## Provider routes
+
+The Databricks `/api/v1/catalog/connections` and
+`/{connection_ref}/{catalogs,schemas,tables,columns}` routes retain their
+existing behavior. The following paths are relative to
+`/api/v1/catalog/native` and select a provider before the connection.
+
+| Path | Contract |
+| --- | --- |
+| `/providers` | Configured provider flags for callers with discovery access. |
+| `/{oracle,s3}/connections` | Current policy-scoped connection references. |
+| `/oracle/{connection}/owners` | Authorized owners using limit and offset. |
+| `/oracle/{connection}/tables?owner=LAB` | Table names in the exact approved owner scope. |
+| `/oracle/{connection}/columns?owner=LAB&table=MEASUREMENTS` | Column identifiers, native types and nullability, with an ingestion type where supported. |
+| `/s3/{connection}/buckets` | Approved bucket references derived from policy. |
+| `/s3/{connection}/prefixes?bucket=sample-data` | Approved prefix roots derived from policy. |
+| `/s3/{connection}/objects?bucket=sample-data&prefix=equipment/` | Bounded page of direct child prefixes and object metadata. Add the returned cursor to continue. |
+
+The Oracle provider selects fixed dictionary fields from ALL_TABLES and
+ALL_TAB_COLUMNS. Owner, table, column scope and pagination are bound values.
+Metadata comes from Thin mode over TCPS with certificate verification and
+server DN matching. The supported identifier subset is unquoted uppercase
+Oracle names. Unsupported native types are reported separately. The
+approved acquisition template governs the SCN.
+
+The S3 provider performs only ListObjectsV2 against the exact approved HTTPS
+destination, bucket and prefix, with explicit identity, TLS verification,
+one SDK attempt and no redirect. A prefix root terminates in slash or is the
+explicit empty root for a bucket. Object keys retain UTF-8 metadata semantics.
+The bounded cursor is an opaque process-local handle. It binds tenant, actor,
+connection, bucket, prefix, page size and matching policy scope. A Management
+restart, another replica, five minutes of age, or eviction after 1,024
+handles invalidates continuation. Restart from the first page after a
+cursor rejection. ETags are opaque provider validators. Version discovery
+is unavailable. The adapter never requests an object body.
+
+## Manual enrollment
+
+Use private bounded approved JSON files with no symlink components. The files
+are read as the runtime user and must have owner-only mode and one link.
+Flags are `ML_CATALOG_ORACLE_ENABLED` and `ML_CATALOG_S3_ENABLED`. For
+each enabled provider set its `ML_CATALOG_<PROVIDER>_CONNECTIONS_FILE` and
+`ML_CATALOG_<PROVIDER>_POLICY_FILE` to absolute paths. A disabled provider
+requires no SDK or credential reads. Install `oracledb==3.4.2` or
+`boto3==1.42.42` with `botocore==1.42.42` in the disposable runtime
+environment as applicable.
+
+Connections follow the corresponding adapter DTO shape with a separate
+enrollment envelope. For example:
+
+~~~json
+{
+  "contract": "oracle-discovery-connections-v1",
+  "connections": {
+    "metadata-reader": {
+      "host": "oracle.example.org",
+      "port": 2484,
+      "service": "LAB",
+      "username": "DISCOVERY",
+      "password_file": "/private/discovery/oracle-password",
+      "ca_file": "/private/discovery/oracle-ca.pem"
+    }
+  }
+}
+~~~
+
+For S3 use `s3-discovery-connections-v1` with explicit endpoint_url, region,
+addressing_style, principal, access_key_id_file and secret_access_key_file.
+An optional session_token_file and ca_file follow the existing S3 connection
+contract. Discovery settings must point to distinct credential files from
+acquisition. When acquisition definitions are present, startup rejects
+overlapping Oracle identity or password reference and overlapping S3
+principal alias or credential references. Operators must verify the actual
+remote identities independently and provision the minimal metadata grants.
+Discovery has no acquisition or MLflow credential fallback.
+
+An Oracle policy binds exact owners, tables and column lists:
+
+~~~json
+{
+  "contract": "oracle-discovery-v1",
+  "grants": [{
+    "tenant_id": "synthetic",
+    "actor_ids": ["metadata-reviewer"],
+    "connection_ref": "metadata-reader",
+    "scope": {"owner": "LAB", "table": "MEASUREMENTS", "columns": ["READING_ID"]}
+  }]
+}
+~~~
+
+An S3 policy uses `s3-discovery-v1` and the scope
+`{"bucket":"sample-data","prefix":"equipment/","operations":["list"]}`.
+The listing scope covers direct child prefixes and basic object metadata.
+Only a local list of approved bucket and root names is derived from grants.
+Replace policy atomically within a visible directory. Connection definitions
+are startup-loaded. Current policy is loaded again before return. Changed
+scope denies the response. The empty grant list authorizes no discovery.
+
+Native providers share two concurrent SDK workers per Management process.
+Each has a 30-second total deadline and a 256 KiB result bound. SDK execution
+runs in an isolated child with cancellation on observed disconnect. The
+child is reaped before releasing capacity. Errors are mapped to sanitized
+authorization, capacity, timeout or unavailable responses.
+
+## Operator and browser workflow
+
+In **Data Catalog**, choose Databricks, Oracle or S3. Oracle and S3 remote
+discovery do not expose a direct registration action. An exact authorized
+template can be picked independently in **Source Manager**. Review the source
+ID/version, approved template, actors and limits before submitting. The
+existing **Approved Sources** workflow allows ingest-only users to select
+published source definitions without Source Manager access.
+
+Run the backend Catalog and Ingestion suites, the existing OpenAPI export
+and frontend generation, and the `native-discovery` Playwright profile.
+To exercise a built frontend against the disposable synthetic fixture, run
+`python -m tests.ml.catalog.native_browser_fixture --work <private-directory>
+--assets frontend/dist --port <owned-loopback-port>` from the checkout root.
+Use the reader ID in the fixture's `actors.json` as `DIE_BROWSER_READER_ID`,
+set the fixture origin as `PLAYWRIGHT_BASE_URL`, then run
+`PLAYWRIGHT_E2E_PROFILE=native-discovery npm run test:e2e` from frontend.
+Use a fresh directory and stop the owned fixture after the test.
+
+Opt-in live native discovery uses `DIE_LIVE_ORACLE_DISCOVERY` or
+`DIE_LIVE_S3_DISCOVERY` with an approved private JSON path. The file includes
+tenant_id, actor_id and connection_ref, plus owner/table/column for Oracle or
+bucket/prefix/key for S3. Enroll the approved dedicated connections and
+policy first. Run `pytest tests/ml/catalog/test_native_discovery_sdk.py -k
+opt_in_live_native_discovery -q -rs`. Record the exact provider version and
+synthetic scenario privately. Shared SDK packaging, Init Wizard,
+Compose, Kubernetes, egress and site qualification remain deferred.

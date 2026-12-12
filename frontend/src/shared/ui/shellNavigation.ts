@@ -73,6 +73,13 @@ const SIDEBAR_PRESENTATION: Readonly<Partial<Record<ImplementedRouteId, SidebarI
       order: 2,
       icon: "source",
     },
+    "studio-source-manager": {
+      label: "Source Manager",
+      group: "Data",
+      groupOrder: 2,
+      order: 2.5,
+      icon: "source",
+    },
     "studio-ingestion-jobs": {
       label: "Ingestion Jobs",
       group: "Data",
@@ -234,6 +241,7 @@ const ROUTE_TO_NAV_FAMILY: Readonly<Record<ImplementedRouteId, ImplementedRouteI
   "studio-overview": "studio-overview",
   "studio-catalog": "studio-catalog",
   "studio-sources": "studio-sources",
+  "studio-source-manager": "studio-source-manager",
   "studio-ingestion-jobs": "studio-ingestion-jobs",
   "studio-ingestion-job-detail": "studio-ingestion-jobs",
   "studio-snapshots": "studio-snapshots",

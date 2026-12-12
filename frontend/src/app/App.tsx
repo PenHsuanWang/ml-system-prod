@@ -19,6 +19,7 @@ import type { ManagementPlatformInfo } from "../api/management/client";
 import type { PredictionPlatformInfo } from "../api/prediction/client";
 import { TransportError } from "../api/transport/httpClient";
 import { UrlResolutionError } from "../api/transport/urlResolver";
+import { SourceManagerPage } from "../features/data-discovery/SourceManagerPage";
 import { ApprovedSourcesPage } from "../features/data-discovery/ApprovedSourcesPage";
 import { CatalogExplorerPage } from "../features/data-discovery/CatalogExplorerPage";
 import { TrainingAdmissionStatus, useTrainingAdmission } from "../features/training/trainingAdmission";
@@ -360,6 +361,8 @@ function AuthenticatedShellView(props: {
         return <LifecycleOverviewPage runtime={runtime} session={session} />;
       case "studio-catalog":
         return <CatalogExplorerPage runtime={runtime} session={session} />;
+      case "studio-source-manager":
+        return <SourceManagerPage runtime={runtime} session={session} />;
       case "studio-sources":
         return <ApprovedSourcesPage runtime={runtime} session={session} />;
       case "studio-ingestion-jobs":

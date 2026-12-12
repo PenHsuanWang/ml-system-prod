@@ -12,6 +12,8 @@
  *   joining), separated from contract-invalid recovery (`recoverConnections`).
  */
 
+import { useState } from "react";
+
 import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
@@ -26,6 +28,7 @@ import { classifyCatalogFailure } from "./catalogExplorerDomain";
 import { CatalogHierarchy } from "./CatalogHierarchy";
 import { CatalogTableInspector } from "./CatalogTableInspector";
 import { useCatalogExplorer } from "./useCatalogExplorer";
+import { NativeCatalogExplorer } from "./NativeCatalogExplorer";
 import "./catalogExplorer.css";
 
 export interface CatalogExplorerPageProps {
@@ -40,7 +43,7 @@ export interface CatalogExplorerPageProps {
   readonly capabilityAdvertised?: boolean;
 }
 
-export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
+function DatabricksExplorer(props: CatalogExplorerPageProps) {
   const { runtime, session, capabilityAdvertised = true } = props;
 
   const controller = useCatalogExplorer({
@@ -221,4 +224,29 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
       {renderRootBody()}
     </div>
   );
+}
+
+export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
+  const principal = props.session.principal;
+  return <ProviderCatalog key={JSON.stringify([props.session.epoch, principal])} {...props} />;
+}
+
+function ProviderCatalog(props: CatalogExplorerPageProps) {
+  const [provider, setProvider] = useState<"databricks" | "oracle" | "s3">("databricks");
+  const advertised = props.capabilityAdvertised !== false;
+  return <div className="ml-provider-catalog">
+    {advertised && <label className="ml-native-field">
+      Discovery provider
+      <select value={provider} onChange={event => {
+        const value = event.target.value;
+        if (value === "databricks" || value === "oracle" || value === "s3") setProvider(value);
+      }}>
+        <option value="databricks">Databricks</option>
+        <option value="oracle">Oracle</option>
+        <option value="s3">S3 compatible</option>
+      </select>
+    </label>}
+    {!advertised || provider === "databricks" ? <DatabricksExplorer {...props} />
+      : <NativeCatalogExplorer key={provider} workspace={props} provider={provider} />}
+  </div>;
 }

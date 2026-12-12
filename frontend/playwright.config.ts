@@ -24,6 +24,7 @@ const executablePath =
  * - `deployment-mvp`: FE-PR11 real EBM rollout, replacement, rollback, and prediction.
  * - `full-lifecycle-mvp`: C3 real browser lifecycle on fresh, runner-enrolled resources.
  */
+const NATIVE_DISCOVERY_SPEC_PATTERN = /native-source-discovery\.spec\.ts$/;
 const EBM_SPEC_PATTERN = /ebm-portal-qualification\.spec\.ts$/;
 const INGESTION_SPEC_PATTERN = /data-ingestion-qualification\.spec\.ts$/;
 
@@ -46,7 +47,8 @@ type AcceptanceProfile =
   | "training-mvp"
   | "model-governance-mvp"
   | "deployment-mvp"
-  | "full-lifecycle-mvp";
+  | "full-lifecycle-mvp"
+  | "native-discovery";
 
 function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
   const normalized = (raw ?? "m1").trim().toLowerCase();
@@ -59,12 +61,13 @@ function resolveAcceptanceProfile(raw: string | undefined): AcceptanceProfile {
     normalized === "training-mvp" ||
     normalized === "model-governance-mvp" ||
     normalized === "deployment-mvp" ||
-    normalized === "full-lifecycle-mvp"
+    normalized === "full-lifecycle-mvp" ||
+    normalized === "native-discovery"
   ) {
     return normalized;
   }
   throw new Error(
-    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', 'model-governance-mvp', 'deployment-mvp', or 'full-lifecycle-mvp'.`,
+    `Unsupported PLAYWRIGHT_E2E_PROFILE '${raw}'. Expected 'm1', 'ebm-mvp', 'all', 'ingestion-mvp', 'dataset-build-mvp', 'training-mvp', 'model-governance-mvp', 'deployment-mvp', 'full-lifecycle-mvp', or 'native-discovery'.`,
   );
 }
 
@@ -80,6 +83,7 @@ const M1_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] = {
     MODEL_GOVERNANCE_SPEC_PATTERN,
     DEPLOYMENT_SPEC_PATTERN,
     FULL_LIFECYCLE_SPEC_PATTERN,
+    NATIVE_DISCOVERY_SPEC_PATTERN,
   ],
   use: { browserName: "chromium" },
 };
@@ -122,6 +126,9 @@ const DEPLOYMENT_PROJECT: NonNullable<PlaywrightTestConfig["projects"]>[number] 
 
 const profiles: Record<AcceptanceProfile, NonNullable<PlaywrightTestConfig["projects"]>> = {
   m1: [M1_PROJECT],
+  "native-discovery": [{
+    name: "native-discovery", testMatch: [NATIVE_DISCOVERY_SPEC_PATTERN], use: { browserName: "chromium" },
+  }],
   "ebm-mvp": [EBM_PROJECT],
   "ingestion-mvp": [INGESTION_PROJECT],
   "dataset-build-mvp": [DATASET_PROJECT],
