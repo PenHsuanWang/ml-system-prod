@@ -78,9 +78,14 @@
       "sha256": "f538b2539282276438cf530f311451bfc412a51cd10267bcac0a1650ff1ac63b"
     },
     {
+      "path": "DIE_PR06_FIX_QUALIFICATION_CORRECTNESS_REPORT.md",
+      "bytes": 19135,
+      "sha256": "26f37f0d15de5381361dd6c6f29f056c5b832edcb8c280746f8c7965ddcf9678"
+    },
+    {
       "path": "DIE_PR06_INTEGRATED_QUALIFICATION_DELIVERY_REPORT.md",
-      "bytes": 31479,
-      "sha256": "0fac3382fc232907604e91106c2d60b569167cc8709b7d016a9c86ccfd9feacb"
+      "bytes": 21217,
+      "sha256": "6b53ca3ae07a23aa32a8973dfecf255e52ba51d589364046ebf9324d94fc0709"
     },
     {
       "path": "Dockerfile",
@@ -101,6 +106,11 @@
       "path": "Dockerfile.mlflow",
       "bytes": 1030,
       "sha256": "b81a2638d416602ca7b05714511f5f92043ff8b01ebd34558225fab5c073bcc0"
+    },
+    {
+      "path": "FULLSTACK_ENGINEERING_DEVELOPMENT_PLAN_v1.1.1.md",
+      "bytes": 125794,
+      "sha256": "9bfb80ddfa6e18152a1de0ec3d3af736f4bf3715ae7d697c7ab03a4c3fc4e52c"
     },
     {
       "path": "README.md",
@@ -733,6 +743,26 @@
       "sha256": "02201cad95ba551002bf495c38fc1404e53847b89825d744ba5ed84f9923b6fb"
     },
     {
+      "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
+      "bytes": 35994,
+      "sha256": "7c8399fa22c04e5b02f5a3e05c0674531da9157370ad7dca460b68e0dc7cfb53"
+    },
+    {
+      "path": "docs/architecture/tools/accept_docs.py",
+      "bytes": 5998,
+      "sha256": "7b891517a05f0c3c5ee0e53e6ad324243ad2b93e6fe6b3bcf43066445c65f45d"
+    },
+    {
+      "path": "docs/architecture/tools/normalize_svg.py",
+      "bytes": 4189,
+      "sha256": "a5f032bf7e2dcaa66b995f213512901fe9df76d0aa4e3d3e25ed5b52870c4a05"
+    },
+    {
+      "path": "docs/architecture/tools/svg_model.py",
+      "bytes": 3427,
+      "sha256": "2c67f5671b142f0e934326649ed42409e85327b01248bb46e5b2dbf846731bf0"
+    },
+    {
       "path": "docs/configuration-reference.md",
       "bytes": 26368,
       "sha256": "a0609a586ac35506419af87aea276d5133bcafd03f253920726457a499eaabe9"
@@ -849,13 +879,13 @@
     },
     {
       "path": "docs/deployment/multi-source-integrated-qualification.md",
-      "bytes": 13017,
-      "sha256": "ef6cef80bc0bd1a4c88adb5b3f5d2ccd23c3f82eb01100e83b5b7dad1837df45"
+      "bytes": 14448,
+      "sha256": "f207fc37176a38a305bcc1a4a9d31cd152d6a01a3c9c5783e64d997a40a524d7"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
-      "bytes": 11930,
-      "sha256": "e8674a730c1fbf860663598127c75dc497fdf39785c382fe90be4400f7da0cf2"
+      "bytes": 11932,
+      "sha256": "1fab76ef626f8bf7907a99623ac1e89f29eff01f57634b41364a69f4dda794cb"
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
@@ -2369,8 +2399,8 @@
     },
     {
       "path": "scripts/fixtures/ebm_public_api.py",
-      "bytes": 38732,
-      "sha256": "cb5fe133ee5925692f2f5a8ad255b530272548fa039c7f751e2dbaf8fd2ee7cf"
+      "bytes": 49902,
+      "sha256": "a9ed6f0e0d692278f4abed471000060b5b73af3142974b8e483e9236ee666e01"
     },
     {
       "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
@@ -2443,6 +2473,11 @@
       "sha256": "162711a38932099d142e3e23b9094827549eb7427c11bc3c9a4a7c7557b440d0"
     },
     {
+      "path": "scripts/qualification_provenance.py",
+      "bytes": 9851,
+      "sha256": "aaf1c99979031540239c7d77d9b5d041cceba845e90e74e8abfc6863824a65d4"
+    },
+    {
       "path": "scripts/qualify_catalog_runtime.py",
       "bytes": 43263,
       "sha256": "5f845ccdf721d5bcbb9624bde2ca60e2b438371ec3b805ffe41b5bb2960d827f"
@@ -2459,8 +2494,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 21118,
-      "sha256": "8b676b3af568de61bb237b279ba82c580615ee776e66488d7e214273d80b5d4a"
+      "bytes": 59705,
+      "sha256": "7fef3ffb5ab204356adf6960029b19fd955c6deb1531246ac518d5ed6d96354f"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2474,8 +2509,8 @@
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
-      "bytes": 26671,
-      "sha256": "2663b9d576795da8bf94d0b8499116715cd8d3dae32e6fadabf633a04761542a"
+      "bytes": 30808,
+      "sha256": "57919014b3cb35ef6ff97de14bf9b7a2780f61c0b570411c89883648d962c3a0"
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
@@ -2539,8 +2574,8 @@
     },
     {
       "path": "scripts/verify_k8s_provider_runtime.py",
-      "bytes": 10051,
-      "sha256": "78fa5fd31f4ada0af2a7e0dba32aca5101e66cb1eaeb650b3e8252e41fd04c63"
+      "bytes": 34799,
+      "sha256": "aac59bfcca171236bc15b82f3ae09491de6de9277f910cbffaac29153f9b5a4e"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -2564,8 +2599,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 14188,
-      "sha256": "9dccedcb544b71b62b8317f572c897bdb41fcb6068651fd2bed745a654cd9060"
+      "bytes": 14190,
+      "sha256": "daab1410b9d4d1d59d9be15dc9e608dc3e16cf98e7442d3ae2e4a05a68b82d0d"
     },
     {
       "path": "scripts/verify_package.py",
@@ -4289,8 +4324,8 @@
     },
     {
       "path": "tests/ml/ebm/test_public_api_runner.py",
-      "bytes": 14055,
-      "sha256": "100025363a10e621677f5b3456c4119cb14571b8b2362c6f9912e6ba9c2d034a"
+      "bytes": 23646,
+      "sha256": "676e70b20cc487efc7c7bd0af1ba60707b54c73c1b268abd5c2d5fea537151c8"
     },
     {
       "path": "tests/ml/ebm/test_realdata_e2e.py",
@@ -4538,6 +4573,11 @@
       "sha256": "f795e157a0a078f6545d876c9f9c732649f59040ac9f0dad08db147ca2f34db1"
     },
     {
+      "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
+      "bytes": 9099,
+      "sha256": "2ac9791a833d2d375bdc9ba6e5177095aa3d54a07d252faadb0846cb61e27c7a"
+    },
+    {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",
       "bytes": 14057,
       "sha256": "5225d5f28c3c464124d70a596c4a71ab8da933436538df9453f10f3a524f4a16"
@@ -4559,8 +4599,8 @@
     },
     {
       "path": "tests/ml/integration/test_multi_source_operations.py",
-      "bytes": 9469,
-      "sha256": "ba7ff4a3109b4624cbc13f04eefb562462b58db9b394b761a4fd5d31f116c45c"
+      "bytes": 9529,
+      "sha256": "ecc8a9eaa8974d7bf3778221117f15cd08751d78e4250f035fe162b9e017f8cb"
     },
     {
       "path": "tests/ml/integration/test_receiver.py",
@@ -4584,8 +4624,8 @@
     },
     {
       "path": "tests/ml/k8s/test_provider_runtime_qualification.py",
-      "bytes": 4066,
-      "sha256": "7cf971c97511ed71bdbbe98b74088f0f5a57dcb2f549ad2268127bdcc4797cb5"
+      "bytes": 17868,
+      "sha256": "998fbc9a80bb0f5d8351bae6807fdd1f62aac1a5bc7efaf073ec5ec62ba3ad5f"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
@@ -4731,6 +4771,11 @@
       "path": "tests/ml/test_pytorch_e2e.py",
       "bytes": 4318,
       "sha256": "8af2a5e84fbd20289e4defba0d17a6753c1d02bd1e53390dd727631d981de660"
+    },
+    {
+      "path": "tests/ml/test_qualification_provenance.py",
+      "bytes": 3420,
+      "sha256": "cd4a95cacbd8d2b3c94aeb21841b66213de762d503e9db6f700216421dda28d9"
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
