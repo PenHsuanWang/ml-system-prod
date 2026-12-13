@@ -54,8 +54,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 30608,
-      "sha256": "1f56703e4246fc7c42b78b45d8f5a53f9086b24bd00fd579714ab2701e08f64a"
+      "bytes": 31337,
+      "sha256": "7998267bbf91707b192271185ed48ba9fa3200d8e5e9a5eb4dbb61c930501564"
     },
     {
       "path": ".github/workflows/mvp-qualification.yml",
@@ -844,8 +844,8 @@
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
-      "bytes": 11487,
-      "sha256": "3fb3cdee5deadde0f715912d53cc4496e4985a05be3ba19a81f87b320d9c5433"
+      "bytes": 11930,
+      "sha256": "e8674a730c1fbf860663598127c75dc497fdf39785c382fe90be4400f7da0cf2"
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
@@ -2544,8 +2544,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 14019,
-      "sha256": "ec28f85e4391cf9d0346f5189dd931fb7cae3daec6fcbcd0e02aa51eb4440782"
+      "bytes": 14188,
+      "sha256": "9dccedcb544b71b62b8317f572c897bdb41fcb6068651fd2bed745a654cd9060"
     },
     {
       "path": "scripts/verify_package.py",
@@ -4489,8 +4489,8 @@
     },
     {
       "path": "tests/ml/init_setup/conftest.py",
-      "bytes": 2952,
-      "sha256": "0de188dd626400543ddf8e7031acb5b68a6c4d49eda06fd01d3e78794adb24a3"
+      "bytes": 3491,
+      "sha256": "b3945bc22c689cc751c85ed879348df533aa126504322c6843715d17bace72f1"
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
@@ -4508,9 +4508,14 @@
       "sha256": "a0f21c1af6118509e0a0fc8fa78195cf818da31820eda109ff77e50697b79220"
     },
     {
+      "path": "tests/ml/init_setup/test_provider_compose_deployment.py",
+      "bytes": 4044,
+      "sha256": "6677d91d47d36bf88bc02bc37b4bb1a38597e6e7a47d8e3835754e239f2c041b"
+    },
+    {
       "path": "tests/ml/init_setup/test_providers.py",
-      "bytes": 7201,
-      "sha256": "9b0a30b8ce72875583a17c1f34b7aa29846d137698eb14c77b92fe5673f0825c"
+      "bytes": 3059,
+      "sha256": "f795e157a0a078f6545d876c9f9c732649f59040ac9f0dad08db147ca2f34db1"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",
@@ -4564,8 +4569,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 30779,
-      "sha256": "676c5c27909de2fcc3666eeba1d4c61c8690a5e6ec8788e9cf77cda30d8c5680"
+      "bytes": 31313,
+      "sha256": "43e61e7095e5f5b0d02881c62c08dd361654d3804cb25213c9ddc940f1df6279"
     },
     {
       "path": "tests/ml/test_api.py",

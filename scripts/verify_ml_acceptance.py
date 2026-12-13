@@ -26,6 +26,8 @@ CORE = ["src/domain/ml.py", "src/domain/training", "src/domain/deployments",
 SEPARATE_QUALIFICATIONS = {
     "tests/ml/catalog/test_catalog_deployment.py":
         "Contracts jobs run discovery Compose model checks on the Docker-enabled host",
+    "tests/ml/init_setup/test_provider_compose_deployment.py":
+        "Interactive Init and Contracts run six provider Compose model cases on the Docker-enabled host",
     "tests/ml/ingestion/test_databricks_live.py":
         "Protected databricks-live job requires an approved external Warehouse fixture",
     "tests/ml/ingestion/test_ingestion_deployment.py":

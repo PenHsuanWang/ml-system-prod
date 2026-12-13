@@ -308,6 +308,11 @@ def test_acceptance_collection_keeps_backend_services_and_separates_other_gates(
     assert ("test_live_warehouse_postgres_and_independent_worker" in collected) is not require_stack
     assert ("test_worker_and_management_share_raw_storage_with_least_privilege_mounts" in collected) is not require_stack
     assert ("test_identity_sql.py" in collected) is not require_stack
+    assert collected.count("<Function test_imported_providers_render_only_role_scoped_mounts[") == (0 if require_stack else 5)
+    assert ("<Function test_native_provider_on_prebuilt_external_without_databricks>" in collected) is not require_stack
+    assert "<Function test_identical_rerun_preserves_private_files_and_disable_retains_them>" in collected
+    assert "test_invalid_private_enrollment_rejected_before_publication" in collected
+    assert "test_multifile_failure_restores_old_removes_new_and_cleans_staging" in collected
     for node in runner.EXTERNAL_PROVIDER_CASES:
         test_name = node.split("::", 1)[1]
         assert (f"<Function {test_name}>" in collected) is not require_stack
