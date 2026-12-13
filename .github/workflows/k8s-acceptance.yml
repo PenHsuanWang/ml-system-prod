@@ -65,12 +65,14 @@ jobs:
           set -euo pipefail
           docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
           timeout 15s df -h . "$docker_root" "$RUNNER_TEMP"
+          timeout 15s df -Pi . "$docker_root" "$RUNNER_TEMP"
+          free_inodes=$(timeout 15s df -Pi "$docker_root" | awk 'NR == 2 {print $4}')
           timeout 30s docker system df || true
           free_bytes=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
-          # A floor for multi-stage build layers. The load phase also checks the actual image sizes.
-          minimum=$((12 * 1024 ** 3))
-          if (( free_bytes < minimum )); then
-            echo "::error title=Insufficient Docker build space::Need at least $minimum bytes before building; $free_bytes available at $docker_root. Inspect runner-owned build cache and filesystem usage."
+          # Provisional build floor. The import gate also accounts for the measured host images.
+          minimum=$((16 * 1024 ** 3))
+          if (( free_bytes < minimum || free_inodes < 150000 )); then
+            echo "::error title=Insufficient Docker build space::Need at least $minimum bytes before building; $free_bytes available at $docker_root with $free_inodes free inodes (150000 required). Inspect runner-owned build cache and filesystem usage."
             exit 1
           fi
       - name: Build actual runtime, bounded operator and source-pinned infrastructure
@@ -95,7 +97,7 @@ jobs:
           free_after=$(df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
           df -h . "$docker_root"
           timeout 30s docker system df
-          echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after."
+          echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after. Delta: $((free_after - free_before)) bytes."
       - name: Preflight image import capacity using built and pulled sizes
         run: |
           set -euo pipefail
@@ -112,13 +114,17 @@ jobs:
             total=$((total + bytes))
             if (( bytes > largest )); then largest=$bytes; fi
           done
-          # Allow one unshared node-side image set, one temporary transfer and
-          # reserve for the Minikube node, Kubernetes services and runtime data.
+          # PR #91's successful standard-runner import lost about 13 GiB of free
+          # host space. Retain a 16 GiB import floor plus a size-based cross-check.
           required=$((total + largest + 4 * 1024 ** 3))
+          floor=$((16 * 1024 ** 3))
+          if (( required < floor )); then required=$floor; fi
+          free_inodes=$(timeout 15s df -Pi "$docker_root" | awk 'NR == 2 {print $4}')
+          timeout 15s df -Pi "$docker_root" "$RUNNER_TEMP"
           timeout 15s df -h "$docker_root" "$RUNNER_TEMP"
           echo "::notice title=Governed acceptance image capacity::Host image bytes total=$total largest=$largest. Minikube import budget=$required. Docker free=$free_bytes."
-          if (( free_bytes < required )); then
-            echo "::error title=Insufficient Minikube import space::Need $required bytes after retaining the host images; $free_bytes available at $docker_root. Inspect image sizes and runner-owned build cache."
+          if (( free_bytes < required || free_inodes < 150000 )); then
+            echo "::error title=Insufficient Minikube import space::Need $required bytes after retaining the host images; $free_bytes available at $docker_root with $free_inodes free inodes (150000 required). Inspect image sizes and runner-owned build cache."
             exit 1
           fi
       - name: Start a disposable single-node cluster and load exact images
@@ -128,13 +134,17 @@ jobs:
           timeout 10m minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version="$KUBERNETES_VERSION" --cpus=2 --memory=6144
           timeout 15s kubectl --context=minikube version || true
           timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
           for image in $K8S_APPLICATION_IMAGES $K8S_DEPENDENCY_IMAGES; do
+            before=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
             echo "Loading $image"
             if ! timeout 5m minikube -p minikube image load "$image"; then
               echo "::error title=Minikube image load failed::$image"
               exit 1
             fi
-            echo "Loaded $image"
+            after=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+            echo "Loaded $image. Available bytes before=$before after=$after delta=$((after - before))."
+            timeout 15s df -Pi "$docker_root"
             timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
           done
       - name: Prepare private namespace and immutable manifest locks

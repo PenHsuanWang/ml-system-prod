@@ -44,8 +44,8 @@
     },
     {
       "path": ".github/workflows/k8s-acceptance.yml",
-      "bytes": 11064,
-      "sha256": "3f1d286cd39c9c8842d9f14eda727628247d3024b45ca28d0d88e16df8ab03e1"
+      "bytes": 12007,
+      "sha256": "8a83bcf6f71d7cb783a970cda43e417b9d49a1a4f89af49ab91ffce7200d2698"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
