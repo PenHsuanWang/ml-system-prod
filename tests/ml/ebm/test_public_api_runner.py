@@ -389,11 +389,7 @@ def test_native_provider_sources_registers_via_public_api_and_forbids_file_subst
             from src.domain.ingestion.models import SourceDefinition
             from src.domain.ml import canonical_json as cjson
 
-            ser = (
-                "oracle-jsonl-v1"
-                if body["adapter_type"] == "oracle-sql"
-                else "s3-jsonl-v1"
-            )
+            ser = "oracle-jsonl-v1" if body["adapter_type"] == "oracle-sql" else "s3-jsonl-v1"
             cfg_digest = SourceDefinition(
                 body["source_id"],
                 body["version"],
@@ -530,10 +526,11 @@ def test_assemble_distributed_lineage_requires_real_mlflow_route_and_native_revi
             },
         ],
         "dataset": {
-            "dataset_id": "ds-1",
+            "id": "ds-1",
             "version": "v1",
             "content_digest": sha,
             "receipt_digest": sha,
+            "builder": {"id": "ebm-dataset-builder", "version": "2.0.0"},
         },
         "training": {"job_id": "train-1", "attempt_id": "att-1", "spec_digest": sha},
         "binding": {
@@ -579,6 +576,401 @@ def test_assemble_distributed_lineage_requires_real_mlflow_route_and_native_revi
     with pytest.raises(Failure, match="FILE_BATCH_SUBSTITUTION_FORBIDDEN"):
         c2.assemble_distributed_lineage(file_sub, require_native_providers=True)
 
+    # Missing dataset id fails closed (reproducing F06 mismatch on wrong key).
+    missing_id = json.loads(json.dumps(valid_report))
+    del missing_id["dataset"]["id"]
+    with pytest.raises(Failure, match="INVALID_PUBLIC_IDENTITY"):
+        c2.assemble_distributed_lineage(missing_id, require_native_providers=True)
+
+
+@pytest.mark.parametrize(
+    ("native_mode", "builder_spec", "input_schema"),
+    [
+        (False, c2.BUILDER, "ebm-raw-input-v1"),
+        (True, c2.NATIVE_BUILDER, c2.NATIVE_INPUT_SCHEMA),
+    ],
+)
+def test_build_dataset_producer_and_assemble_distributed_lineage_consumer_contract(
+    tmp_path, monkeypatch, native_mode, builder_spec, input_schema
+):
+    """Verify FIX2-01..FIX2-04: real build_dataset output feeds assemble_distributed_lineage."""
+    sha = "a" * 64
+    run_id = "1" * 32
+    tenant = "tenant-contract"
+    dataset_id = "ds-contract"
+    snapshots = [
+        {
+            "role": "fdc",
+            "adapter_type": "oracle-sql" if native_mode else "file",
+            "snapshot_id": "snap-fdc",
+            "job_id": "job-fdc",
+            "source_id": "src-fdc",
+            "source_version": "v1",
+            "source_configuration_digest": sha,
+            "manifest_digest": sha,
+            "content_digest": sha,
+            "source_revision": f"oracle:scn:10:{sha}" if native_mode else f"sha256:{sha}",
+        },
+        {
+            "role": "wafer",
+            "adapter_type": "s3-object" if native_mode else "file",
+            "snapshot_id": "snap-wafer",
+            "job_id": "job-wafer",
+            "source_id": "src-wafer",
+            "source_version": "v1",
+            "source_configuration_digest": sha,
+            "manifest_digest": sha,
+            "content_digest": sha,
+            "source_revision": f"s3:content:{sha}" if native_mode else f"sha256:{sha}",
+        },
+    ]
+    receipt_inputs = [
+        {k: v for k, v in s.items() if k not in {"job_id", "created_at", "adapter_type"}}
+        for s in snapshots
+    ]
+    receipt = {
+        "builder": builder_spec,
+        "dataset": {"id": dataset_id, "version": "v1", "content_digest": sha},
+        "tenant_id": tenant,
+        "receipt_version": "ebm-dataset-build-receipt-v1",
+        "configuration": {
+            "recipe_id": "recipe-a",
+            "segment_id": 1,
+            "split_seed": 17,
+            "log1p": True,
+        },
+        "inputs": receipt_inputs,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/datasets/builders":
+            return httpx.Response(
+                200,
+                json=[
+                    {"builder_id": "ebm-dataset-builder", "builder_version": "1.0.0"},
+                    {"builder_id": "ebm-dataset-builder", "builder_version": "2.0.0"},
+                ],
+            )
+        if (
+            path
+            == f"/api/v1/datasets/builders/ebm-dataset-builder/versions/{builder_spec['version']}"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "builder_id": "ebm-dataset-builder",
+                    "builder_version": builder_spec["version"],
+                    "feature_shape": list(c2.EBM_FEATURE_SHAPE),
+                    "input_schema_version": input_schema,
+                    "input_roles": ["fdc", "wafer"],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/datasets/build-jobs":
+            body = json.loads(request.content)
+            if (
+                request.headers.get("Idempotency-Key") == "bad-build-input"
+                or body["version"] == "v2"
+            ):
+                return httpx.Response(409)
+            return httpx.Response(
+                202,
+                json={
+                    "job_id": "bjob-1",
+                    "status_url": "/api/v1/datasets/build-jobs/bjob-1",
+                    "result_url": "/api/v1/datasets/build-jobs/bjob-1/result",
+                },
+            )
+        if path == "/api/v1/datasets/build-jobs/bjob-1":
+            return httpx.Response(
+                200,
+                json={
+                    "job_id": "bjob-1",
+                    "dataset_id": dataset_id,
+                    "version": "v1",
+                    "state": "SUCCEEDED",
+                    "attempt_count": 1,
+                },
+            )
+        if path == "/api/v1/datasets/build-jobs/bjob-1/result":
+            return httpx.Response(
+                200,
+                json={
+                    "job_id": "bjob-1",
+                    "dataset_id": dataset_id,
+                    "version": "v1",
+                    "content_digest": sha,
+                    "receipt_digest": sha,
+                    "dataset_url": f"/api/v1/datasets/{dataset_id}/versions/v1",
+                },
+            )
+        if path == f"/api/v1/datasets/{dataset_id}/versions/v1":
+            return httpx.Response(
+                200,
+                json={
+                    "dataset_id": dataset_id,
+                    "version": "v1",
+                    "content_digest": sha,
+                    "dataset_schema_version": c2.EBM_DATASET_SCHEMA,
+                    "feature_schema_version": c2.INPUT_SCHEMA,
+                    "feature_shape": list(c2.EBM_FEATURE_SHAPE),
+                    "builder": builder_spec,
+                    "lineage_status": "recorded",
+                },
+            )
+        if path == f"/api/v1/datasets/{dataset_id}/versions/v1/lineage":
+            return httpx.Response(
+                200,
+                json={
+                    "dataset_id": dataset_id,
+                    "version": "v1",
+                    "content_digest": sha,
+                    "status": "complete",
+                    "receipt_digest": sha,
+                    "receipt": receipt,
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        c2, "verify_dataset_artifacts", lambda _rt, _rec, _rd, _cd: ([20, 7, 4, 9, 31], 4)
+    )
+    report: dict[str, object] = {
+        "scenarios": {},
+        "snapshots": snapshots,
+        "native_provider_sources": (
+            [
+                {"role": "fdc", "adapter_type": "oracle-sql", "template_digest": sha},
+                {"role": "wafer", "adapter_type": "s3-object", "template_digest": sha},
+            ]
+            if native_mode
+            else []
+        ),
+        "training": {"job_id": "train-1", "attempt_id": "att-1", "spec_digest": sha},
+        "binding": {
+            "binding_id": "bind-1",
+            "model_version": "1",
+            "manifest_digest": sha,
+            "run_id": run_id,
+        },
+        "tracking": {"run_id": run_id, "status": "FINISHED", "verified_bundle_digest": sha},
+        "evaluation": {"evaluation_id": "eval-1", "report_digest": sha},
+        "approval": {"approval_id": "app-1", "approver_id": "rev-1"},
+        "deployment": {
+            "deployment_id": "dep-1",
+            "generation": 1,
+            "route_revision": 1,
+            "spec_digest": sha,
+        },
+        "prediction": {"request_id": "req-1", "provenance": {"deployment_id": "dep-1"}},
+    }
+    with httpx.Client(
+        base_url="http://127.0.0.1:18010", transport=httpx.MockTransport(respond)
+    ) as producer:
+        c2.build_dataset(
+            producer,
+            snapshots,
+            tmp_path,
+            tenant,
+            dataset_id,
+            report,
+            builder_spec=builder_spec,
+            input_schema=input_schema,
+        )
+
+    assert report["dataset"]["id"] == dataset_id  # type: ignore[index]
+    assert report["dataset"]["builder"] == builder_spec  # type: ignore[index]
+    lineage = c2.assemble_distributed_lineage(report, require_native_providers=native_mode)
+    assert lineage["dataset"]["dataset_id"] == dataset_id
+    assert lineage["dataset"]["builder"] == builder_spec
+
+
+def test_native_provider_identity_handshake_enforces_exact_grants_without_mutating_operator_files(
+    tmp_path, monkeypatch
+):
+    """Verify FIX2-05..FIX2-08: disposable identity binding preserves grants and operator files."""
+    from bootstrap.ingestion_wiring import (
+        ExactSourceEnrollment,
+        IngestionSettings,
+        build_ingestion,
+    )
+    from scripts.run_ebm_public_api_e2e import (
+        bind_disposable_native_identities,
+        prepare_disposable_native_providers,
+    )
+    from src.domain.ingestion.models import ExtractionLimits
+    from src.domain.ml import Actor, Forbidden
+    from src.infrastructure.ingestion.adapters.oracle import contract as oracle_contract
+    from src.infrastructure.ingestion.adapters.s3 import contract as s3_contract
+    from src.infrastructure.persistence.ml_database import metadata
+    from tests.ml.ingestion.multi_source_fixture import (
+        allow_synthetic_clients_without_sdk,
+        exact_enrollment,
+    )
+
+    allow_synthetic_clients_without_sdk(monkeypatch)
+    op_root = tmp_path / "operator-approved"
+    ora_dir = op_root / "oracle"
+    s3_dir = op_root / "s3"
+    for d in (ora_dir / "config", ora_dir / "secrets", s3_dir / "config", s3_dir / "secrets"):
+        d.mkdir(mode=0o700, parents=True)
+
+    ora_pw = ora_dir / "secrets" / "pw"
+    ora_pw.touch(mode=0o600)
+    ora_pw.write_bytes(b"op-oracle-pw")
+    s3_ak = s3_dir / "secrets" / "ak"
+    s3_ak.touch(mode=0o600)
+    s3_ak.write_bytes(b"op-s3-ak")
+    s3_sk = s3_dir / "secrets" / "sk"
+    s3_sk.touch(mode=0o600)
+    s3_sk.write_bytes(b"op-s3-sk")
+
+    ora_conn = oracle_contract.ConnectionConfig(
+        "ora-conn", "oracle.example.test", 2484, "APP", "READER", ora_pw
+    )
+    ora_tpl = oracle_contract.Template(
+        "fdc-rows",
+        "ora-conn",
+        "APP",
+        "FDC",
+        (oracle_contract.Column("ID", "id", "integer"),),
+        ("ID",),
+        10,
+    )
+    s3_conn = s3_contract.ConnectionConfig(
+        "s3-conn", "https://s3.example.test", "us-east-1", "path", "reader", s3_ak, s3_sk
+    )
+    s3_tpl = s3_contract.Template(
+        "wafer-rows",
+        "s3-conn",
+        "bucket",
+        "wafer.jsonl",
+        "content",
+        expected_sha256="a" * 64,
+    )
+    ora_cfg, ora_grant = exact_enrollment(
+        ora_dir / "config", "oracle-sql", ora_conn, ora_tpl, "orig-tenant", "orig-mgr", "orig-act"
+    )
+    ora_cfg.enrollment_file.rename(ora_dir / "config" / "enrollment.json")
+    ora_cfg.policy_file.rename(ora_dir / "config" / "policy.json")
+
+    s3_cfg, s3_grant = exact_enrollment(
+        s3_dir / "config", "s3-object", s3_conn, s3_tpl, "orig-tenant", "orig-mgr", "orig-act"
+    )
+    s3_cfg.enrollment_file.rename(s3_dir / "config" / "enrollment.json")
+    s3_cfg.policy_file.rename(s3_dir / "config" / "policy.json")
+
+    orig_ora_bytes = (ora_dir / "config" / "policy.json").read_bytes()
+    orig_s3_bytes = (s3_dir / "config" / "policy.json").read_bytes()
+
+    native_cfg = {
+        "oracle_acquisition_dir": str(ora_dir),
+        "s3_acquisition_dir": str(s3_dir),
+        "sources": [
+            {
+                "role": "fdc",
+                "adapter_type": "oracle-sql",
+                "connection_ref": "ora-conn",
+                "template_ref": "fdc-rows",
+            },
+            {
+                "role": "wafer",
+                "adapter_type": "s3-object",
+                "connection_ref": "s3-conn",
+                "template_ref": "wafer-rows",
+                "expected_sha256": "a" * 64,
+            },
+        ],
+    }
+
+    # Unapproved template not in operator policy must fail closed.
+    unapproved_cfg = json.loads(json.dumps(native_cfg))
+    unapproved_cfg["sources"][0]["template_ref"] = "unapproved-template"
+    with pytest.raises(Failure, match="NATIVE_TEMPLATE_NOT_PREAPPROVED"):
+        prepare_disposable_native_providers(tmp_path / "bad-work", unapproved_cfg)
+
+    work = tmp_path / "run-work"
+    work.mkdir(mode=0o700)
+    materialized = prepare_disposable_native_providers(work, native_cfg)
+
+    # Before identity binding, disposable policy has zero grants.
+    pre_pol = json.loads((materialized["oracle_dir"] / "config" / "policy.json").read_text())
+    assert pre_pol["grants"] == []
+
+    # Bind to newly generated test tenant and provisioned actor IDs.
+    tenant = "ml-c2-random-tenant"
+    mgr_id = "user-mgr-001"
+    prod_id = "user-prod-002"
+    bind_disposable_native_identities(
+        materialized, tenant_id=tenant, source_manager_id=mgr_id, producer_id=prod_id
+    )
+
+    # Verify with REAL ExactTemplateApproval via build_ingestion.
+    ingress = build_ingestion(
+        IngestionSettings(
+            database_url=f"sqlite:///{work / 'test.db'}",
+            raw_root=work / "raw",
+            oracle=ExactSourceEnrollment(
+                True,
+                materialized["oracle_dir"] / "config" / "enrollment.json",
+                materialized["oracle_dir"] / "config" / "policy.json",
+            ),
+            s3=ExactSourceEnrollment(
+                True,
+                materialized["s3_dir"] / "config" / "enrollment.json",
+                materialized["s3_dir"] / "config" / "policy.json",
+            ),
+        )
+    )
+    metadata.create_all(ingress.database.engine)
+    try:
+        mgr_actor = Actor(tenant, mgr_id, frozenset({"ml:source:manage"}))
+        wrong_mgr = Actor(tenant, "user-other-mgr", frozenset({"ml:source:manage"}))
+        wrong_tenant = Actor("other-tenant", mgr_id, frozenset({"ml:source:manage"}))
+
+        ora_templates = ingress.source_management.list_templates(
+            mgr_actor, "ora-conn", adapter_type="oracle-sql"
+        )
+        s3_templates = ingress.source_management.list_templates(
+            mgr_actor, "s3-conn", adapter_type="s3-object"
+        )
+        assert ora_templates == [("fdc-rows", ora_grant["template_digest"])]
+        assert s3_templates == [("wafer-rows", s3_grant["template_digest"])]
+
+        # Mismatched manager or mismatched tenant must remain rejected (empty / Forbidden).
+        assert (
+            ingress.source_management.list_templates(
+                wrong_mgr, "ora-conn", adapter_type="oracle-sql"
+            )
+            == []
+        )
+        assert (
+            ingress.source_management.list_templates(
+                wrong_tenant, "ora-conn", adapter_type="oracle-sql"
+            )
+            == []
+        )
+        with pytest.raises(Forbidden):
+            ingress.source_management.register(
+                wrong_mgr,
+                "denied",
+                "v1",
+                {
+                    "connection_ref": "ora-conn",
+                    "template_ref": "fdc-rows",
+                    "expected_template_digest": ora_grant["template_digest"],
+                },
+                ExtractionLimits(),
+                (prod_id,),
+                adapter_type="oracle-sql",
+            )
+    finally:
+        ingress.close()
+
+    # Operator's original policy files remain completely unmodified.
+    assert (ora_dir / "config" / "policy.json").read_bytes() == orig_ora_bytes
+    assert (s3_dir / "config" / "policy.json").read_bytes() == orig_s3_bytes
+
 
 def test_stack_preserves_file_default_and_attaches_native_overlays_in_cross_provider_mode(tmp_path):
     """Verify FIX16 & FIX17: File Batch stack stays intact; native mode adds official overlays."""
@@ -588,6 +980,8 @@ def test_stack_preserves_file_default_and_attaches_native_overlays_in_cross_prov
     assert not any("oracle-acquisition" in arg for arg in file_stack.compose)
     assert not any("s3-acquisition" in arg for arg in file_stack.compose)
 
+    (tmp_path / "ora").mkdir()
+    (tmp_path / "s3").mkdir()
     native_cfg = {
         "oracle_acquisition_dir": str(tmp_path / "ora"),
         "s3_acquisition_dir": str(tmp_path / "s3"),
@@ -600,8 +994,9 @@ def test_stack_preserves_file_default_and_attaches_native_overlays_in_cross_prov
         {},
         provider_mode="native-cross-provider",
         native_provider_config=native_cfg,
+        check_config_only=True,
     )
     for overlay in NATIVE_PROVIDER_OVERLAYS:
         assert any(arg.endswith(overlay) for arg in native_stack.compose)
-    assert native_stack.env["ML_ORACLE_ACQUISITION_DIR"] == str(tmp_path / "ora")
-    assert native_stack.env["ML_S3_ACQUISITION_DIR"] == str(tmp_path / "s3")
+    assert native_stack.env["ML_ORACLE_ACQUISITION_DIR"].endswith("native-providers/oracle")
+    assert native_stack.env["ML_S3_ACQUISITION_DIR"].endswith("native-providers/s3")

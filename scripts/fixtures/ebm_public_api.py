@@ -633,7 +633,7 @@ def build_dataset(
         shape, held_out = verify_dataset_artifacts(runtime, receipt, receipt_digest, content)
         report["dataset"] = {
             **reference,
-            "builder": BUILDER,
+            "builder": builder_spec,
             "job_id": job_id,
             "receipt_digest": receipt_digest,
             "feature_shape": shape,
@@ -1269,15 +1269,24 @@ def assemble_distributed_lineage(
         "PREDICTION_DEPLOYMENT_MISMATCH",
     )
 
+    dataset_builder = dataset.get("builder")
+    require(isinstance(dataset_builder, dict), "DATASET_BUILDER_MISSING")
+    expected_builder = NATIVE_BUILDER if require_native_providers else BUILDER
+    match(dataset_builder, expected_builder, "DATASET_BUILDER_MISMATCH")
+
     lineage = {
         "provider_mode": "native-cross-provider" if require_native_providers else "file",
         "native_provider_sources": report.get("native_provider_sources", []),
         "snapshots": snapshots,
         "dataset": {
-            "dataset_id": safe(str(dataset.get("dataset_id", ""))),
+            "dataset_id": safe(str(dataset.get("id", ""))),
             "version": safe(str(dataset.get("version", ""))),
             "content_digest": safe(str(dataset.get("content_digest", "")), SHA),
             "receipt_digest": safe(str(dataset.get("receipt_digest", "")), SHA),
+            "builder": {
+                "id": safe(str(dataset_builder.get("id", ""))),
+                "version": safe(str(dataset_builder.get("version", ""))),
+            },
         },
         "training": {
             "job_id": safe(str(training.get("job_id", ""))),

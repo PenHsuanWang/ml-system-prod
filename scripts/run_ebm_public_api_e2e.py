@@ -26,6 +26,7 @@ from scripts.fixtures.ebm_public_api import (
     NATIVE_BUILDER,
     NATIVE_INPUT_SCHEMA,
     REVIEW,
+    SHA,
     SOURCE_MANAGER_GRANTS,
     SPLIT_SEED,
     WEB,
@@ -119,6 +120,207 @@ def check_ports(ports: list[int]) -> None:
                 raise Failure(f"LOOPBACK_PORT_UNAVAILABLE_{port}") from None
 
 
+def _write_private_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write a mode ``0600`` JSON document without modifying external files."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _copy_private_regular_files(source_dir: Path, dest_dir: Path) -> None:
+    """Copy regular non-symlink files into a private ``0700`` directory with mode ``0600``."""
+    require(source_dir.is_dir() and not source_dir.is_symlink(), "NATIVE_PROVIDER_DIR_INVALID")
+    dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(dest_dir, 0o700)
+    for item in sorted(source_dir.iterdir()):
+        require(item.is_file() and not item.is_symlink(), "NATIVE_PROVIDER_FILE_UNSAFE")
+        target = dest_dir / item.name
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(item.read_bytes())
+            os.chmod(target, 0o600)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
+def prepare_disposable_native_providers(
+    work: Path,
+    native_provider_config: dict[str, Any],
+    *,
+    allow_empty_sources_for_config_check: bool = False,
+) -> dict[str, Any]:
+    """Create disposable copies of approved Oracle & S3 enrollment without mutating operator files.
+
+    Validates that every requested source template is already approved in the
+    operator's original ``exact-source-access-v1`` policy, preserves its exact
+    ``template_digest`` and ``limits``, and initializes disposable ``policy.json``
+    files with empty grants until real test identities are provisioned.
+
+    :param work: Disposable run workspace directory.
+    :param native_provider_config: Approved private native provider configuration.
+    :param allow_empty_sources_for_config_check: Allow empty ``sources`` list ONLY
+        during ``--check-config`` Compose rendering without execution.
+    :return: Materialization descriptor containing disposable directory paths and
+        preapproved grant templates for identity binding.
+    """
+    require(isinstance(native_provider_config, dict), "NATIVE_PROVIDER_CONFIG_REQUIRED")
+    sources = native_provider_config.get("sources")
+    require(isinstance(sources, list), "NATIVE_PROVIDER_SOURCES_INVALID")
+    if not allow_empty_sources_for_config_check:
+        require(len(sources) == 2, "NATIVE_PROVIDER_PAIR_REQUIRED")
+        adapters = {item.get("adapter_type") for item in sources if isinstance(item, dict)}
+        roles = {item.get("role") for item in sources if isinstance(item, dict)}
+        require(roles == {"fdc", "wafer"}, "NATIVE_PROVIDER_ROLES_REQUIRED")
+        require(adapters == {"oracle-sql", "s3-object"}, "FILE_BATCH_SUBSTITUTION_FORBIDDEN")
+
+    provider_dirs: dict[str, Path] = {}
+    approved_grants: dict[str, list[dict[str, Any]]] = {"oracle": [], "s3": []}
+    source_map = {("oracle-sql" if p == "oracle" else "s3-object"): p for p in ("oracle", "s3")}
+
+    for provider, cfg_key in (
+        ("oracle", "oracle_acquisition_dir"),
+        ("s3", "s3_acquisition_dir"),
+    ):
+        raw_dir = native_provider_config.get(cfg_key)
+        require(isinstance(raw_dir, str) and bool(raw_dir), f"MISSING_{cfg_key.upper()}")
+        src_root = Path(raw_dir)
+        require(src_root.is_dir() and not src_root.is_symlink(), "NATIVE_PROVIDER_DIR_INVALID")
+
+        disposable_root = work / "native-providers" / provider
+        disposable_config = disposable_root / "config"
+        disposable_secrets = disposable_root / "secrets"
+        disposable_config.mkdir(mode=0o700, parents=True)
+        os.chmod(disposable_root, 0o700)
+        os.chmod(disposable_config, 0o700)
+
+        if allow_empty_sources_for_config_check and not sources:
+            disposable_secrets.mkdir(mode=0o700, parents=True)
+            os.chmod(disposable_secrets, 0o700)
+            provider_dirs[provider] = disposable_root
+            continue
+
+        src_config = src_root / "config"
+        src_secrets = src_root / "secrets"
+        enr_src = src_config / "enrollment.json"
+        pol_src = src_config / "policy.json"
+        require(enr_src.is_file() and not enr_src.is_symlink(), "NATIVE_ENROLLMENT_MISSING")
+        require(pol_src.is_file() and not pol_src.is_symlink(), "NATIVE_POLICY_MISSING")
+
+        # Copy enrollment.json and secrets/* into disposable private dirs (operator untouched).
+        _copy_private_regular_files(src_secrets, disposable_secrets)
+        enr_dst = disposable_config / "enrollment.json"
+        fd = os.open(enr_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(enr_src.read_bytes())
+        os.chmod(enr_dst, 0o600)
+
+        # Read operator's approved policy read-only and extract preapproved grant templates.
+        orig_policy = object_json(json.loads(pol_src.read_text(encoding="utf-8")))
+        require(
+            orig_policy.get("contract") == "exact-source-access-v1"
+            and isinstance(orig_policy.get("grants"), list),
+            "NATIVE_POLICY_CONTRACT_INVALID",
+        )
+        adapter_type = "oracle-sql" if provider == "oracle" else "s3-object"
+        requested = [
+            item
+            for item in sources
+            if isinstance(item, dict) and item.get("adapter_type") == adapter_type
+        ]
+        require(len(requested) == 1, "NATIVE_PROVIDER_PAIR_REQUIRED")
+        req_conn = safe(str(requested[0].get("connection_ref", "")))
+        req_tpl = safe(str(requested[0].get("template_ref", "")))
+        matching_grants = [
+            g
+            for g in orig_policy["grants"]
+            if isinstance(g, dict)
+            and g.get("adapter_type") == adapter_type
+            and g.get("connection_ref") == req_conn
+            and g.get("template_ref") == req_tpl
+        ]
+        require(len(matching_grants) >= 1, "NATIVE_TEMPLATE_NOT_PREAPPROVED")
+        base_grant = matching_grants[0]
+        approved_grants[provider].append(
+            {
+                "adapter_type": adapter_type,
+                "adapter_version": str(base_grant.get("adapter_version", "1")),
+                "connection_ref": req_conn,
+                "template_ref": req_tpl,
+                "template_digest": safe(str(base_grant.get("template_digest", "")), SHA),
+                "limits": dict(base_grant["limits"])
+                if isinstance(base_grant.get("limits"), dict)
+                else {},
+            }
+        )
+
+        # Initialize disposable policy with zero grants until real test identities are provisioned.
+        _write_private_json_atomic(
+            disposable_config / "policy.json",
+            {"contract": "exact-source-access-v1", "grants": []},
+        )
+        provider_dirs[provider] = disposable_root
+
+    return {
+        "oracle_dir": provider_dirs["oracle"],
+        "s3_dir": provider_dirs["s3"],
+        "approved_grants": approved_grants,
+        "adapter_to_provider": source_map,
+    }
+
+
+def bind_disposable_native_identities(
+    materialized: dict[str, Any],
+    *,
+    tenant_id: str,
+    source_manager_id: str,
+    producer_id: str,
+) -> dict[str, Path]:
+    """Atomically bind disposable exact-source policies to newly provisioned test identities.
+
+    Grants strictly ``tenant_id``, ``[source_manager_id]``, and ``[producer_id]``
+    on the preapproved template digest and limits—no wildcard access and zero
+    mutation of the operator's original policy files.
+
+    :param materialized: Output from ``prepare_disposable_native_providers``.
+    :param tenant_id: Newly generated isolated test tenant ID.
+    :param source_manager_id: Newly provisioned Source Manager ``user_id``.
+    :param producer_id: Newly provisioned Producer ``user_id``.
+    :return: Mapping of provider name to updated disposable ``policy.json`` path.
+    """
+    safe(tenant_id)
+    safe(source_manager_id)
+    safe(producer_id)
+    updated: dict[str, Path] = {}
+    for provider in ("oracle", "s3"):
+        policy_path = Path(materialized[f"{provider}_dir"]) / "config" / "policy.json"
+        grants = [
+            {
+                "tenant_id": tenant_id,
+                "manager_ids": [source_manager_id],
+                "actor_ids": [producer_id],
+                **base,
+            }
+            for base in materialized["approved_grants"][provider]
+        ]
+        require(len(grants) == 1, "NATIVE_BIND_GRANT_REQUIRED")
+        _write_private_json_atomic(
+            policy_path,
+            {"contract": "exact-source-access-v1", "grants": grants},
+        )
+        updated[provider] = policy_path
+    return updated
+
+
 class Stack:
     """Only this invocation's project, credential file and absolute bind source paths."""
 
@@ -131,12 +333,14 @@ class Stack:
         *,
         provider_mode: str = "file",
         native_provider_config: dict[str, Any] | None = None,
+        check_config_only: bool = False,
     ):
         self.project = project
         self.work = work
         self.report = report
         self.provider_mode = provider_mode
         self.native_provider_config = native_provider_config
+        self.native_materialized: dict[str, Any] | None = None
         self.runtime = work / "runtime"
         self.inbox = work / "inbox"
         for path in (
@@ -164,13 +368,16 @@ class Stack:
                 isinstance(native_provider_config, dict),
                 "NATIVE_PROVIDER_CONFIG_REQUIRED",
             )
-            oracle_dir = str(native_provider_config["oracle_acquisition_dir"])
-            s3_dir = str(native_provider_config["s3_acquisition_dir"])
+            self.native_materialized = prepare_disposable_native_providers(
+                work,
+                native_provider_config,
+                allow_empty_sources_for_config_check=check_config_only,
+            )
             self.env.update(
                 ML_UID=str(os.geteuid()),
                 ML_GID=str(os.getegid()),
-                ML_ORACLE_ACQUISITION_DIR=oracle_dir,
-                ML_S3_ACQUISITION_DIR=s3_dir,
+                ML_ORACLE_ACQUISITION_DIR=str(self.native_materialized["oracle_dir"]),
+                ML_S3_ACQUISITION_DIR=str(self.native_materialized["s3_dir"]),
             )
             active_profiles.extend(NATIVE_PROVIDER_OVERLAYS)
         self.compose = [
@@ -349,6 +556,18 @@ class Stack:
             )
         finally:
             self.env.pop("APP_IDENTITY_DATABASE_URL")
+
+    def bind_native_identities(
+        self, tenant_id: str, source_manager_id: str, producer_id: str
+    ) -> dict[str, Path]:
+        """Bind disposable exact-source policies to the real provisioned test identities."""
+        require(self.native_materialized is not None, "NATIVE_PROVIDER_CONFIG_REQUIRED")
+        return bind_disposable_native_identities(
+            self.native_materialized,
+            tenant_id=tenant_id,
+            source_manager_id=source_manager_id,
+            producer_id=producer_id,
+        )
 
     def register_source(self, tenant: str, role: str) -> dict[str, Any]:
         output = self.command(
@@ -553,6 +772,7 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
         producer = roles["producer"]
         if stack.provider_mode == "native-cross-provider":
             assert stack.native_provider_config is not None
+            stack.bind_native_identities(tenant, actors["source_manager"], actors["producer"])
             definitions = native_provider_sources(
                 roles["source_manager"],
                 tenant,
@@ -788,6 +1008,7 @@ def main() -> int:
                 report,
                 provider_mode=args.provider_mode,
                 native_provider_config=native_cfg,
+                check_config_only=args.check_config,
             )
             stack.configure()
             report["compose_config"] = "PASS"
