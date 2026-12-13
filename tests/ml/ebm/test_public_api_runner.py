@@ -363,3 +363,245 @@ def test_approval_digest_must_match_authoritative_binding(bad_readback):
         )
     assert report["scenarios"]["S09"]["status"] == "FAIL"
     assert "approval" not in report
+
+
+def test_native_provider_sources_registers_via_public_api_and_forbids_file_substitution():
+    """Verify FIX17: native_provider_sources uses Management API and forbids File Batch."""
+    ora_digest = "a" * 64
+    s3_digest = "b" * 64
+    calls: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/ingestion/templates":
+            adapter = request.url.params.get("adapter_type")
+            if adapter == "oracle-sql":
+                return httpx.Response(
+                    200,
+                    json=[{"template_ref": "fdc-rows", "template_digest": ora_digest}],
+                )
+            return httpx.Response(
+                200,
+                json=[{"template_ref": "wafer-rows", "template_digest": s3_digest}],
+            )
+        if request.method == "POST" and request.url.path == "/api/v1/ingestion/sources":
+            body = json.loads(request.content)
+            from src.domain.ingestion.models import SourceDefinition
+            from src.domain.ml import canonical_json as cjson
+
+            ser = (
+                "oracle-jsonl-v1"
+                if body["adapter_type"] == "oracle-sql"
+                else "s3-jsonl-v1"
+            )
+            cfg_digest = SourceDefinition(
+                body["source_id"],
+                body["version"],
+                "tenant",
+                body["adapter_type"],
+                "1",
+                cjson(
+                    {
+                        "template_ref": body["template_ref"],
+                        "template_digest": body["expected_template_digest"],
+                        "serialization_version": ser,
+                    }
+                ),
+            ).configuration_digest
+            return httpx.Response(
+                201,
+                json={
+                    "source_id": body["source_id"],
+                    "version": body["version"],
+                    "adapter_type": body["adapter_type"],
+                    "configuration_digest": cfg_digest,
+                },
+            )
+        if request.method == "GET" and request.url.path.startswith("/api/v1/ingestion/sources/"):
+            sid = request.url.path.split("/")[5]
+            adapter = "oracle-sql" if "fdc" in sid else "s3-object"
+            tpl_ref = "fdc-rows" if "fdc" in sid else "wafer-rows"
+            tpl_dig = ora_digest if "fdc" in sid else s3_digest
+            ser = "oracle-jsonl-v1" if adapter == "oracle-sql" else "s3-jsonl-v1"
+            from src.domain.ingestion.models import SourceDefinition
+            from src.domain.ml import canonical_json as cjson
+
+            cfg_digest = SourceDefinition(
+                sid,
+                "v1",
+                "tenant",
+                adapter,
+                "1",
+                cjson(
+                    {
+                        "template_ref": tpl_ref,
+                        "template_digest": tpl_dig,
+                        "serialization_version": ser,
+                    }
+                ),
+            ).configuration_digest
+            return httpx.Response(
+                200,
+                json={
+                    "source_id": sid,
+                    "version": "v1",
+                    "adapter_type": adapter,
+                    "configuration_digest": cfg_digest,
+                },
+            )
+        return httpx.Response(404)
+
+    report: dict[str, object] = {}
+    with httpx.Client(
+        base_url="http://127.0.0.1:18010", transport=httpx.MockTransport(respond)
+    ) as client:
+        # Substituting File Batch must fail closed.
+        with pytest.raises(Failure, match="FILE_BATCH_SUBSTITUTION_FORBIDDEN"):
+            c2.native_provider_sources(
+                client,
+                "tenant",
+                "producer-1",
+                [
+                    {
+                        "role": "fdc",
+                        "adapter_type": "file",
+                        "connection_ref": "x",
+                        "template_ref": "y",
+                    },
+                    {
+                        "role": "wafer",
+                        "adapter_type": "s3-object",
+                        "connection_ref": "s",
+                        "template_ref": "w",
+                    },
+                ],
+                report,
+            )
+
+        definitions = c2.native_provider_sources(
+            client,
+            "tenant",
+            "producer-1",
+            [
+                {
+                    "role": "fdc",
+                    "adapter_type": "oracle-sql",
+                    "connection_ref": "ora-conn",
+                    "template_ref": "fdc-rows",
+                },
+                {
+                    "role": "wafer",
+                    "adapter_type": "s3-object",
+                    "connection_ref": "s3-conn",
+                    "template_ref": "wafer-rows",
+                    "expected_sha256": "d" * 64,
+                },
+            ],
+            report,
+        )
+    assert [d[0] for d in definitions] == ["fdc", "wafer"]
+    assert [d[1].adapter_type for d in definitions] == ["oracle-sql", "s3-object"]
+    assert len(report["native_provider_sources"]) == 2  # type: ignore[arg-type]
+
+
+def test_assemble_distributed_lineage_requires_real_mlflow_route_and_native_revisions():
+    """Verify FIX18 & FIX19: lineage rejects missing MLflow Run ID, route, or file fallback."""
+    sha = "e" * 64
+    run_id = "1" * 32
+    valid_report: dict[str, object] = {
+        "native_provider_sources": [
+            {"role": "fdc", "adapter_type": "oracle-sql", "template_digest": sha},
+            {"role": "wafer", "adapter_type": "s3-object", "template_digest": sha},
+        ],
+        "snapshots": [
+            {
+                "role": "fdc",
+                "adapter_type": "oracle-sql",
+                "snapshot_id": "snap-fdc",
+                "source_revision": f"oracle:scn:100:{sha}",
+                "manifest_digest": sha,
+            },
+            {
+                "role": "wafer",
+                "adapter_type": "s3-object",
+                "snapshot_id": "snap-wafer",
+                "source_revision": f"s3:content:{sha}",
+                "manifest_digest": sha,
+            },
+        ],
+        "dataset": {
+            "dataset_id": "ds-1",
+            "version": "v1",
+            "content_digest": sha,
+            "receipt_digest": sha,
+        },
+        "training": {"job_id": "train-1", "attempt_id": "att-1", "spec_digest": sha},
+        "binding": {
+            "binding_id": "bind-1",
+            "model_version": "1",
+            "manifest_digest": sha,
+            "run_id": run_id,
+        },
+        "tracking": {"run_id": run_id, "status": "FINISHED", "verified_bundle_digest": sha},
+        "evaluation": {"evaluation_id": "eval-1", "report_digest": sha},
+        "approval": {"approval_id": "app-1", "approver_id": "rev-1"},
+        "deployment": {
+            "deployment_id": "dep-1",
+            "generation": 1,
+            "route_revision": 1,
+            "spec_digest": sha,
+        },
+        "prediction": {
+            "request_id": "req-1",
+            "provenance": {"deployment_id": "dep-1"},
+        },
+    }
+    lineage = c2.assemble_distributed_lineage(valid_report, require_native_providers=True)
+    assert lineage["mlflow"]["run_id"] == run_id
+    assert lineage["deployment"]["route_revision"] == 1
+    assert lineage["prediction"]["request_id"] == "req-1"
+
+    # Missing MLflow run_id fails closed.
+    no_mlflow = json.loads(json.dumps(valid_report))
+    no_mlflow["tracking"]["run_id"] = ""
+    with pytest.raises(Failure, match="INVALID_PUBLIC_IDENTITY"):
+        c2.assemble_distributed_lineage(no_mlflow, require_native_providers=True)
+
+    # Missing active route_revision fails closed.
+    no_route = json.loads(json.dumps(valid_report))
+    no_route["deployment"]["route_revision"] = 0
+    with pytest.raises(Failure, match="ACTIVE_ROUTE_REVISION_MISSING"):
+        c2.assemble_distributed_lineage(no_route, require_native_providers=True)
+
+    # File Batch substitution in native mode fails closed.
+    file_sub = json.loads(json.dumps(valid_report))
+    file_sub["snapshots"][0]["adapter_type"] = "file"
+    with pytest.raises(Failure, match="FILE_BATCH_SUBSTITUTION_FORBIDDEN"):
+        c2.assemble_distributed_lineage(file_sub, require_native_providers=True)
+
+
+def test_stack_preserves_file_default_and_attaches_native_overlays_in_cross_provider_mode(tmp_path):
+    """Verify FIX16 & FIX17: File Batch stack stays intact; native mode adds official overlays."""
+    from scripts.run_ebm_public_api_e2e import NATIVE_PROVIDER_OVERLAYS, Stack
+
+    file_stack = Stack(tmp_path / "file", "proj-file", [18010, 18011, 5000], {})
+    assert not any("oracle-acquisition" in arg for arg in file_stack.compose)
+    assert not any("s3-acquisition" in arg for arg in file_stack.compose)
+
+    native_cfg = {
+        "oracle_acquisition_dir": str(tmp_path / "ora"),
+        "s3_acquisition_dir": str(tmp_path / "s3"),
+        "sources": [],
+    }
+    native_stack = Stack(
+        tmp_path / "native",
+        "proj-native",
+        [18010, 18011, 5000],
+        {},
+        provider_mode="native-cross-provider",
+        native_provider_config=native_cfg,
+    )
+    for overlay in NATIVE_PROVIDER_OVERLAYS:
+        assert any(arg.endswith(overlay) for arg in native_stack.compose)
+    assert native_stack.env["ML_ORACLE_ACQUISITION_DIR"] == str(tmp_path / "ora")
+    assert native_stack.env["ML_S3_ACQUISITION_DIR"] == str(tmp_path / "s3")

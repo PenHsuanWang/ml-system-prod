@@ -2,8 +2,9 @@
 
 Qualifies:
 - Atomic policy updates and pre-acquisition revocation (I01, I02).
-- Controlled credential rotation preserving logical digest for secret-only
-  changes while requiring reapproval on principal/endpoint/template changes (I04, I05).
+- Credential-content digest invariance vs. principal/endpoint/template
+  reapproval contract (distinct from live remote reauthentication after
+  rotation or cluster workload rollout, which require live external endpoints).
 - S3 discovery cursor TTL expiration, process restart isolation, policy
   revocation, and cross-tenant cursor rejection (Section 15.3).
 - Bounded acquisition limits (I09).

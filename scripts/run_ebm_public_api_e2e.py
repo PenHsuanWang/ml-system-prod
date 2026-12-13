@@ -23,10 +23,14 @@ from bootstrap.init_files import env_values
 from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
 from scripts.fixtures.ebm_public_api import (
     GRANTS,
+    NATIVE_BUILDER,
+    NATIVE_INPUT_SCHEMA,
     REVIEW,
+    SOURCE_MANAGER_GRANTS,
     SPLIT_SEED,
     WEB,
     Failure,
+    assemble_distributed_lineage,
     build_dataset,
     deploy_and_predict,
     fixture_sources,
@@ -34,6 +38,7 @@ from scripts.fixtures.ebm_public_api import (
     ingest,
     login,
     match,
+    native_provider_sources,
     object_json,
     public,
     require,
@@ -44,6 +49,7 @@ from scripts.fixtures.ebm_public_api import (
     wait_ready,
 )
 from scripts.prepare_backend_acceptance import SERVICES, ready, service_states
+from scripts.qualification_provenance import evidence_sha256, git_candidate_identity
 from src.domain.ml import digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +59,11 @@ PROFILES = (
     "compose.ml.ingestion.yaml",
     "compose.ml.dataset-build.yaml",
     "scripts/fixtures/ebm-public-api.compose.yaml",
+)
+NATIVE_PROVIDER_OVERLAYS = (
+    "compose.ml.native-provider-runtime.yaml",
+    "compose.ml.oracle-acquisition.yaml",
+    "compose.ml.s3-acquisition.yaml",
 )
 WORKERS = ("ingestion-worker", "dataset-build-worker")
 MODELS = ("migrate", "management", "relay", "supervisor", "control", "gateway")
@@ -111,10 +122,21 @@ def check_ports(ports: list[int]) -> None:
 class Stack:
     """Only this invocation's project, credential file and absolute bind source paths."""
 
-    def __init__(self, work: Path, project: str, ports: list[int], report: dict[str, Any]):
+    def __init__(
+        self,
+        work: Path,
+        project: str,
+        ports: list[int],
+        report: dict[str, Any],
+        *,
+        provider_mode: str = "file",
+        native_provider_config: dict[str, Any] | None = None,
+    ):
         self.project = project
         self.work = work
         self.report = report
+        self.provider_mode = provider_mode
+        self.native_provider_config = native_provider_config
         self.runtime = work / "runtime"
         self.inbox = work / "inbox"
         for path in (
@@ -136,6 +158,21 @@ class Stack:
             ML_EBM_QUALITY_POLICY_JSON=policy_fixture(),
             OTEL_EXPORTER_OTLP_ENDPOINT="",
         )
+        active_profiles = list(PROFILES)
+        if provider_mode == "native-cross-provider":
+            require(
+                isinstance(native_provider_config, dict),
+                "NATIVE_PROVIDER_CONFIG_REQUIRED",
+            )
+            oracle_dir = str(native_provider_config["oracle_acquisition_dir"])
+            s3_dir = str(native_provider_config["s3_acquisition_dir"])
+            self.env.update(
+                ML_UID=str(os.geteuid()),
+                ML_GID=str(os.getegid()),
+                ML_ORACLE_ACQUISITION_DIR=oracle_dir,
+                ML_S3_ACQUISITION_DIR=s3_dir,
+            )
+            active_profiles.extend(NATIVE_PROVIDER_OVERLAYS)
         self.compose = [
             "docker",
             "compose",
@@ -149,7 +186,7 @@ class Stack:
             "ingestion",
             "--profile",
             "dataset-build",
-            *(argument for name in PROFILES for argument in ("-f", str(ROOT / name))),
+            *(argument for name in active_profiles for argument in ("-f", str(ROOT / name))),
         ]
         self.started = False
 
@@ -284,7 +321,8 @@ class Stack:
             self.report["runtime_image_ids"][service] = safe(image_id)
 
     def admin(self, tenant: str, password: str, users: list[str]) -> None:
-        permissions = sorted({permission for name in users for permission in GRANTS[name]})
+        role_grants = {**GRANTS, "source_manager": SOURCE_MANAGER_GRANTS}
+        permissions = sorted({permission for name in users for permission in role_grants[name]})
         self.env["APP_IDENTITY_DATABASE_URL"] = operator_identity_url(
             env_values((self.work / ".env.ml").read_text())
         )
@@ -462,10 +500,16 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
                 contract_hashes[role] = digest(document.json())
             report["openapi_document_digests"] = contract_hashes
 
+        role_grants = {**GRANTS, "source_manager": SOURCE_MANAGER_GRANTS}
+        tenant_roles = (
+            [*GRANTS, "source_manager"]
+            if stack.provider_mode == "native-cross-provider"
+            else list(GRANTS)
+        )
         roles: dict[str, httpx.Client] = {}
         actors: dict[str, str] = {}
         reviewer_token = ""
-        for scope, names in ((tenant, list(GRANTS)), (foreign, ["predictor"])):
+        for scope, names in ((tenant, tenant_roles), (foreign, ["predictor"])):
             password = secrets.token_urlsafe(24)
             stack.admin(scope, password, names)
             admin = client(clients, management, login(manager, scope, "c2-admin", password))
@@ -479,7 +523,7 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
                     json={
                         "username": name,
                         "password": password,
-                        "permissions": sorted(GRANTS[name]),
+                        "permissions": sorted(role_grants[name]),
                     },
                 )
                 token = login(manager, scope, name, password)
@@ -490,7 +534,7 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
                     {
                         "tenant_id": scope,
                         "username": name,
-                        "permissions": sorted(GRANTS[name]),
+                        "permissions": sorted(role_grants[name]),
                     },
                     "ROLE_ISOLATION",
                 )
@@ -504,29 +548,55 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
                 )
                 if name == "predictor":
                     url_request(principal_client, "GET", WEB + "/datasets", 403)
-        require(len(set(actors.values())) == 4, "DISTINCT_SYNTHETIC_ACTORS")
+        require(len(set(actors.values())) == len(tenant_roles), "DISTINCT_SYNTHETIC_ACTORS")
         report["actors"] = actors
         producer = roles["producer"]
-        definitions = fixture_sources(stack.inbox, tenant, actors["producer"])
-        for role, definition, _ in definitions:
-            match(
-                stack.register_source(tenant, role),
-                {
-                    "source_id": definition.source_id,
-                    "version": "v1",
-                    "configuration_digest": definition.configuration_digest,
-                },
-                "ENROLLED_SOURCE",
+        if stack.provider_mode == "native-cross-provider":
+            assert stack.native_provider_config is not None
+            definitions = native_provider_sources(
+                roles["source_manager"],
+                tenant,
+                actors["producer"],
+                stack.native_provider_config["sources"],
+                report,
             )
-        snapshots = ingest(
-            producer,
-            definitions,
-            lambda sid, value: stack.verify_snapshot(tenant, sid, value),
-            report,
-        )
-        dataset, held_out = build_dataset(
-            producer, snapshots, stack.runtime, tenant, dataset_id, report
-        )
+            snapshots = ingest(
+                producer,
+                definitions,
+                lambda sid, value: stack.verify_snapshot(tenant, sid, value),
+                report,
+            )
+            dataset, held_out = build_dataset(
+                producer,
+                snapshots,
+                stack.runtime,
+                tenant,
+                dataset_id,
+                report,
+                builder_spec=NATIVE_BUILDER,
+                input_schema=NATIVE_INPUT_SCHEMA,
+            )
+        else:
+            definitions = fixture_sources(stack.inbox, tenant, actors["producer"])
+            for role, definition, _ in definitions:
+                match(
+                    stack.register_source(tenant, role),
+                    {
+                        "source_id": definition.source_id,
+                        "version": "v1",
+                        "configuration_digest": definition.configuration_digest,
+                    },
+                    "ENROLLED_SOURCE",
+                )
+            snapshots = ingest(
+                producer,
+                definitions,
+                lambda sid, value: stack.verify_snapshot(tenant, sid, value),
+                report,
+            )
+            dataset, held_out = build_dataset(
+                producer, snapshots, stack.runtime, tenant, dataset_id, report
+            )
         binding = train(
             producer,
             dataset,
@@ -590,6 +660,10 @@ def exercise(stack: Stack, ports: list[int], report: dict[str, Any]) -> None:
             report,
         )
         require(len(report["idempotency"]) == 4, "IDEMPOTENCY_EVIDENCE_INCOMPLETE")
+        assemble_distributed_lineage(
+            report,
+            require_native_providers=(stack.provider_mode == "native-cross-provider"),
+        )
         report["scenarios"]["S15"] = {
             "status": "PASS",
             "verified": "admission_replay_and_conflicts",
@@ -639,9 +713,26 @@ def main() -> int:
     parser.add_argument(
         "--check-config", action="store_true", help="Render only; start no services"
     )
+    parser.add_argument(
+        "--provider-mode",
+        choices=("file", "native-cross-provider"),
+        default="file",
+        help="Input acquisition mode: default File Batch reference or native Oracle FDC + S3 Wafer",
+    )
+    parser.add_argument(
+        "--native-provider-config",
+        type=Path,
+        default=None,
+        help="Approved private JSON file for --provider-mode native-cross-provider",
+    )
     args = parser.parse_args()
     if args.report.resolve().is_relative_to(ROOT):
         parser.error("--report must be outside the checkout")
+    native_cfg: dict[str, Any] | None = None
+    if args.provider_mode == "native-cross-provider":
+        if args.native_provider_config is None or not args.native_provider_config.is_file():
+            parser.error("--native-provider-config is required for native-cross-provider mode")
+        native_cfg = json.loads(args.native_provider_config.read_text(encoding="utf-8"))
     os.umask(0o077)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, interrupted)
@@ -652,10 +743,19 @@ def main() -> int:
     project = "ml-c2-" + secrets.token_hex(8)
     report: dict[str, Any] = {
         "report_version": "ebm-public-api-c2-v1",
-        "fixture_version": "ebm-canonical-ten-lot-v1",
+        "fixture_version": (
+            "ebm-native-cross-provider-ten-lot-v1"
+            if args.provider_mode == "native-cross-provider"
+            else "ebm-canonical-ten-lot-v1"
+        ),
+        "provider_mode": args.provider_mode,
         "test_seed": SPLIT_SEED,
         "project": project,
-        "execution_profile": "compose-ebm-public-http",
+        "execution_profile": (
+            "compose-ebm-native-cross-provider-http"
+            if args.provider_mode == "native-cross-provider"
+            else "compose-ebm-public-http"
+        ),
         "started_at": datetime.now(UTC).isoformat(),
         "production_accepted": False,
         "status": "NOT_RUN",
@@ -667,12 +767,9 @@ def main() -> int:
         stack = None
         stage = "ENVIRONMENT_BLOCKER"
         try:
-            report["source_revision"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"],
-                cwd=ROOT,
-                text=True,
-                timeout=10,
-            ).strip()
+            git_id = git_candidate_identity(ROOT)
+            report["source_revision"] = git_id["candidate_sha"]
+            report["git_tree_id"] = git_id["git_tree_id"]
             require(os.getuid() > 0, "RUN_AS_NON_ROOT")
             if not args.check_config:
                 status = subprocess.check_output(
@@ -684,7 +781,14 @@ def main() -> int:
                 require(not status, "QUALIFICATION_REQUIRES_CLEAN_CHECKOUT")
                 check_ports(ports)
             work = Path(tempfile.mkdtemp(prefix=f".{project}-", dir=args.report.absolute().parent))
-            stack = Stack(work, project, ports, report)
+            stack = Stack(
+                work,
+                project,
+                ports,
+                report,
+                provider_mode=args.provider_mode,
+                native_provider_config=native_cfg,
+            )
             stack.configure()
             report["compose_config"] = "PASS"
             if not args.check_config:
@@ -712,6 +816,7 @@ def main() -> int:
             if not args.check_config:
                 report["scenarios"]["S20"] = {"status": report["cleanup"]}
             report["completed_at"] = datetime.now(UTC).isoformat()
+            report["evidence_sha256"] = evidence_sha256(report)
             json.dump(report, destination, indent=2, allow_nan=False)
             destination.write("\n")
     print(
