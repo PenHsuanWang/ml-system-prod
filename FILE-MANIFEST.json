@@ -78,6 +78,11 @@
       "sha256": "f538b2539282276438cf530f311451bfc412a51cd10267bcac0a1650ff1ac63b"
     },
     {
+      "path": "DIE_PR06_INTEGRATED_QUALIFICATION_DELIVERY_REPORT.md",
+      "bytes": 31479,
+      "sha256": "0fac3382fc232907604e91106c2d60b569167cc8709b7d016a9c86ccfd9feacb"
+    },
+    {
       "path": "Dockerfile",
       "bytes": 1217,
       "sha256": "100b17a42282785ee9584cc3140b732a951d500581b307ed9372918670f9b3fa"
@@ -654,8 +659,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 7747,
-      "sha256": "4b91c2787548a82934ddab63896a3a88065042aa268c962de08e6af82696ef6e"
+      "bytes": 8007,
+      "sha256": "b256a123be03b8afabd6c4faf2d781b60a8ec30e61de91afaf9e3a70a2621463"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -841,6 +846,11 @@
       "path": "docs/deployment/kubernetes-training-runtime.md",
       "bytes": 6726,
       "sha256": "d2fefedd6549777aba2cfde19df1d5a8ea746cbd46efae3a7af723c3efe32187"
+    },
+    {
+      "path": "docs/deployment/multi-source-integrated-qualification.md",
+      "bytes": 13017,
+      "sha256": "ef6cef80bc0bd1a4c88adb5b3f5d2ccd23c3f82eb01100e83b5b7dad1837df45"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
@@ -2448,6 +2458,11 @@
       "sha256": "69868b0dde08c839feaceeb3a44be1afa7dcd301258d35845355bb7eb4fad206"
     },
     {
+      "path": "scripts/qualify_provider_compose_runtime.py",
+      "bytes": 21118,
+      "sha256": "8b676b3af568de61bb237b279ba82c580615ee776e66488d7e214273d80b5d4a"
+    },
+    {
       "path": "scripts/qualify_serving_compose.py",
       "bytes": 16670,
       "sha256": "74dfb28f5534a4fc88f4ada0bda279f63ee3995c272d090f09410adc93d52bb8"
@@ -2521,6 +2536,11 @@
       "path": "scripts/verify_k8s_production_acceptance.py",
       "bytes": 39860,
       "sha256": "b59932f81ad92e48d66627fc98b744fa9467ee733f1a5c54677e45b8bcfdf79e"
+    },
+    {
+      "path": "scripts/verify_k8s_provider_runtime.py",
+      "bytes": 10051,
+      "sha256": "78fa5fd31f4ada0af2a7e0dba32aca5101e66cb1eaeb650b3e8252e41fd04c63"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -4509,8 +4529,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_provider_compose_deployment.py",
-      "bytes": 4044,
-      "sha256": "6677d91d47d36bf88bc02bc37b4bb1a38597e6e7a47d8e3835754e239f2c041b"
+      "bytes": 10025,
+      "sha256": "e5948c55a443ca5bb396ed5deb7fa12987f898417c7454addc89b2f9ae9ad9ea"
     },
     {
       "path": "tests/ml/init_setup/test_providers.py",
@@ -4533,6 +4553,16 @@
       "sha256": "e5319ce01a25a712e3590bb8bcd977e5f90898d9411913b66c1b4c4e78327c7c"
     },
     {
+      "path": "tests/ml/integration/test_multi_source_lifecycle.py",
+      "bytes": 51323,
+      "sha256": "14417ccb3f71431b20dac462116b39dca146271149363a9678a34ea37fe1cc40"
+    },
+    {
+      "path": "tests/ml/integration/test_multi_source_operations.py",
+      "bytes": 9469,
+      "sha256": "ba7ff4a3109b4624cbc13f04eefb562462b58db9b394b761a4fd5d31f116c45c"
+    },
+    {
       "path": "tests/ml/integration/test_receiver.py",
       "bytes": 27939,
       "sha256": "7530ba1ac3f21cdf608d57b26e852949f22406695c0aaf897bb26f79e6351a59"
@@ -4551,6 +4581,11 @@
       "path": "tests/ml/k8s/test_foundation.py",
       "bytes": 15119,
       "sha256": "d9338e1193a986889d774169a7c27b550b91d5ebc1b8617ab59f775b8854f332"
+    },
+    {
+      "path": "tests/ml/k8s/test_provider_runtime_qualification.py",
+      "bytes": 4066,
+      "sha256": "7cf971c97511ed71bdbbe98b74088f0f5a57dcb2f549ad2268127bdcc4797cb5"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
