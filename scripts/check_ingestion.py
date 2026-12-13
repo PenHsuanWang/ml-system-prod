@@ -21,6 +21,7 @@ PRODUCTION = [
     "src/infrastructure/databricks",
     "src/api/ingestion",
     "bootstrap/ingestion_wiring.py",
+    "bootstrap/ingestion_enrollment.py",
     "bootstrap/ingestion_cli.py",
     "bootstrap/ml_api.py",
     "migrations/env.py",

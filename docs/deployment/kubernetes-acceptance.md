@@ -51,6 +51,23 @@ model-environment value remain in use. Reviewer approvals target that isolated
 test namespace's environment and never authorize a real production installation.
 No shared base, workload, loss, seed, feature, schema or approval rule is changed.
 
+## Standard hosted runner storage
+
+The governed acceptance workflow checks filesystem bytes, inodes and Docker
+usage before building. GitHub-hosted jobs can reclaim Docker build cache. If
+that leaves less than 16 GiB or fewer than 150,000 free inodes, the job checks
+only its explicit Android and Haskell toolchain paths for measurable reclaim
+on the Docker filesystem. The workflow records the free bytes and inodes
+recovered by each cleanup. Self-hosted runners run the capacity checks with
+their existing storage.
+
+Before pulling missing infrastructure images, the workflow reserves room for
+each host pull and the cluster import. It recalculates the import budget from
+actual image sizes after pulls. Per-pull and per-import measurements show how
+the estimate compares with runtime consumption. These are capacity checks for
+the current runner. Reliability on the previously observed smaller
+filesystem requires a completed run on comparable capacity.
+
 ## Operations and faults under test
 
 The tools operator has no API token, retains non-root/read-only runtime security,

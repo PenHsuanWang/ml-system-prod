@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import stat
 import subprocess
 from types import SimpleNamespace
@@ -31,10 +32,13 @@ def load_prepare_runtime():
 
 
 def test_projected_symlink_becomes_private_regular_owned_file(tmp_path):
-    value = tmp_path / "projected-value"
+    generation = tmp_path / "..2026_12_13_06_00_00.123"
+    generation.mkdir()
+    value = generation / "projected"
     value.write_text('{"private":"value"}')
+    (tmp_path / "..data").symlink_to(generation.name)
     source = tmp_path / "projected"
-    source.symlink_to(value)
+    source.symlink_to("..data/projected")
     destination = tmp_path / "private/runtime.json"
     load_prepare_runtime().copy_private(source, destination)
     assert not destination.is_symlink()
@@ -279,3 +283,55 @@ def test_pod_training_profile_preserves_scoped_identity_and_manual_ack(tmp_path,
         assert {"ML_TRAINING_POD_UID", "ML_TRAINING_POD_NAME", "ML_TRAINING_CONTAINER"} <= names
     supervisor = patches[0]["spec"]["template"]["spec"]["containers"][0]
     assert supervisor["args"][supervisor["args"].index("--ack-type") + 1] == "manual"
+
+
+@pytest.mark.parametrize("unsafe", ["escape-generation", "linked-generation", "linked-entry"])
+def test_native_projection_rejects_unsafe_kube_links(tmp_path, unsafe):
+    projected = tmp_path / "projected/site-oracle-discovery"
+    generation = projected / "..2026_12_13_06_00_00.123"
+    generation.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "connections.json").write_text("{}")
+    (generation / "policy.json").write_text("{}")
+    if unsafe == "escape-generation":
+        (projected / "..data").symlink_to(outside, target_is_directory=True)
+    elif unsafe == "linked-generation":
+        generation.rename(projected / "saved")
+        generation.symlink_to(outside, target_is_directory=True)
+        (projected / "..data").symlink_to(generation.name)
+    else:
+        (projected / "..data").symlink_to(generation.name)
+        (generation / "connections.json").symlink_to(outside / "connections.json")
+    with pytest.raises((ValueError, OSError)):
+        load_prepare_runtime().copy_site_configuration(projected.parent, tmp_path / "private")
+    assert not (tmp_path / "private/providers/oracle/discovery/config/connections.json").exists()
+
+
+def test_native_kubernetes_projection_is_private_and_scoped(tmp_path):
+    projected = tmp_path / "projected"
+    filename = "secret-0-password-file"
+    for scope in ("acquisition", "discovery"):
+        directory = projected / ("site-oracle-" + scope)
+        generation = directory / "..2026_12_13_06_00_00.123"
+        generation.mkdir(parents=True)
+        name = "connections.json" if scope == "discovery" else "enrollment.json"
+        names = [name, "policy.json"]
+        if scope == "discovery":
+            names.append(filename)
+        (directory / "..data").symlink_to(generation.name)
+        for name in names:
+            file = generation / name
+            file.write_text("synthetic only")
+            file.chmod(0o440)
+            (directory / name).symlink_to("..data/" + name)
+    private = tmp_path / "private"
+    module = load_prepare_runtime()
+    for _ in range(2):
+        module.copy_site_configuration(projected, private)
+    assert not (private / "providers/oracle/acquisition/secrets").exists()
+    secret = private / "providers/oracle/discovery/secrets/0-password-file"
+    assert not secret.is_symlink()
+    assert stat.S_IMODE(secret.stat().st_mode) == 0o400
+    assert stat.S_IMODE(secret.parent.stat().st_mode) == 0o700
+    assert secret.stat().st_uid == os.geteuid()

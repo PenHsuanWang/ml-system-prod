@@ -85,6 +85,19 @@ def compile_locks(upgrade: bool) -> None:
         + "\n"
     )
 
+    subprocess.run(
+        [
+            *base,
+            "--output-file=requirements-providers.lock",
+            "--constraint=requirements.lock",
+            "requirements-providers.in",
+        ],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+        timeout=1800,
+    )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

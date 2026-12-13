@@ -57,6 +57,7 @@ from bootstrap.init_files import (
     read_regular,
     referenced_keys,
 )
+from bootstrap.init_providers import load_providers
 from src.domain.ingestion.models import identifier
 from src.domain.ml import MLError
 from src.infrastructure.ingestion.adapters.databricks_contract import (
@@ -657,7 +658,16 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             spec.changed_private.update((username_key, password_key))
 
 
-def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> SetupPlan:
+def configure(
+    project: Path,
+    private: Path,
+    profile: str,
+    prompt: Prompt,
+    *,
+    provider_config: Path | None = None,
+    without_databricks: bool = False,
+    databricks_discovery: bool = False,
+) -> SetupPlan:
     if os.geteuid() == 0:
         raise SetupError("Run setup as a non-root runtime user.")
     no_links(private)
@@ -694,6 +704,8 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         "ML_UID",
         "ML_GID",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "ML_CATALOG_CONFIG_DIR",
+        "ML_DISCOVERY_CLIENT_SECRET_FILE",
     }
     primary_env_path = (
         project
@@ -728,7 +740,9 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
         ingestion = _saved_environment(
             files, project / ".env.ml.ingestion", INGESTION_ENV_KEYS | set(runtime_keys)
         )
-        if prompt.yes(
+        if ingestion.get("ML_INGESTION_INPUT_DIR") == str(private / "providers/unused-input"):
+            ingestion.pop("ML_INGESTION_INPUT_DIR")
+        if not without_databricks and prompt.yes(
             "Configure Databricks ingestion?",
             default=bool(
                 ingestion.get("ML_DATABRICKS_CONFIG_DIR")
@@ -765,9 +779,19 @@ def configure(project: Path, private: Path, profile: str, prompt: Prompt) -> Set
             )
         spec.environment = {**defaults, **{k: v for k, v in saved.items() if k in external_keys}}
         _external(spec, files, prompt, saved)
-        _databricks(spec, files, prompt, saved)
-        if profile == "hybrid":
-            _discovery(spec, files, prompt, saved)
+        if not without_databricks and (
+            saved.get("ML_DATABRICKS_ENABLED") != "false"
+            or prompt.yes("Enable Databricks acquisition?", default=False)
+        ):
+            _databricks(spec, files, prompt, saved)
+    if databricks_discovery or profile == "hybrid" or saved.get("ML_CATALOG_CONFIG_DIR"):
+        _discovery(spec, files, prompt, saved)
+    spec.manage_provider_selection = (
+        provider_config is not None or (private / "providers/selection.json").exists()
+    )
+    if spec.manage_provider_selection:
+        spec.providers = load_providers(private, files, provider_config)
+        print("Approved provider capabilities:", ", ".join(sorted(spec.providers)) or "none")
     plan = build_plan(spec, files)
     plan.upgrade_assessment = upgrade_assessment
     print("\nPlanned private outputs (contents hidden):")
@@ -903,6 +927,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = SetupArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("compose", "external", "hybrid"))
     parser.add_argument("--project-dir", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--provider-config", type=Path, help="Import an approved private provider selection JSON"
+    )
+    parser.add_argument(
+        "--without-databricks", action="store_true", help="Disable Databricks acquisition"
+    )
+    parser.add_argument(
+        "--databricks-discovery",
+        action="store_true",
+        help="Configure independent Databricks OAuth discovery",
+    )
     parser.add_argument("--private-dir", type=Path, help="Default: PROJECT/.local/ml-system")
     args = parser.parse_args(argv)
     try:
@@ -917,7 +952,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         default_private = ".local/ml-system/hybrid" if profile == "hybrid" else ".local/ml-system"
         private = absolute_path(args.private_dir or project / default_private)
-        configure(project, private, profile, prompt)
+        configure(
+            project,
+            private,
+            profile,
+            prompt,
+            provider_config=args.provider_config,
+            without_databricks=args.without_databricks,
+            databricks_discovery=args.databricks_discovery,
+        )
         return 0
     except (Cancelled, EOFError, KeyboardInterrupt):
         print("Setup cancelled.")

@@ -24,7 +24,15 @@ COPY --chmod=0644 scripts/export_openapi.py scripts/export_prefixed_compose_cont
 USER mlapp
 CMD ["python", "-m", "scripts.export_prefixed_compose_contracts"]
 
-FROM api AS ingestion
+FROM api AS provider-runtime
+USER root
+COPY --chmod=0644 requirements-providers.lock ./
+RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
+    sh /tmp/build-python-with-ca.sh pip install --no-cache-dir --require-hashes -r requirements-providers.lock
+
+USER mlapp
+
+FROM provider-runtime AS ingestion
 USER root
 RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
     sh /tmp/build-python-with-ca.sh pip install --no-cache-dir '.[databricks]'
@@ -51,6 +59,10 @@ CMD ["taskiq", "worker", "bootstrap.ml_worker:broker", "--workers", "1", "--max-
 
 FROM training AS acceptance
 USER root
+COPY --chmod=0644 requirements-providers.lock ./
+RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
+    sh /tmp/build-python-with-ca.sh pip install --no-cache-dir --require-hashes -r requirements-providers.lock
+
 RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
     sh /tmp/build-python-with-ca.sh apt-get update && sh /tmp/build-python-with-ca.sh apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 COPY tests ./tests
@@ -74,6 +86,10 @@ CMD ["python", "-m", "bootstrap.ebm_cli", "smoke", "--output", "/app/var/ebm-smo
 
 FROM ebm AS production
 USER root
+COPY --chmod=0644 requirements-providers.lock ./
+RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
+    sh /tmp/build-python-with-ca.sh pip install --no-cache-dir --require-hashes -r requirements-providers.lock
+
 RUN --mount=type=secret,id=ml_build_ca --mount=type=bind,source=scripts/build_python_with_ca.sh,target=/tmp/build-python-with-ca.sh \
     sh /tmp/build-python-with-ca.sh pip install --no-cache-dir '.[databricks]'
 ARG ML_RELEASE_CODE_REVISION

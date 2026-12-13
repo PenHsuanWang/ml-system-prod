@@ -3,7 +3,13 @@
 import subprocess
 import sys
 
-PRODUCTION = ["bootstrap/init_cli.py", "bootstrap/init_config.py", "bootstrap/init_files.py"]
+PRODUCTION = [
+    "bootstrap/init_cli.py",
+    "bootstrap/init_config.py",
+    "bootstrap/init_files.py",
+    "bootstrap/init_providers.py",
+    "bootstrap/provider_configuration.py",
+]
 
 
 def main() -> int:

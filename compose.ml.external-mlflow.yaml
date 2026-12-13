@@ -61,7 +61,7 @@ x-runtime: &runtime
 
 x-ingestion-environment: &ingestion-environment
   ML_INGESTION_ENABLED: "true"
-  ML_DATABRICKS_ENABLED: "true"
+  ML_DATABRICKS_ENABLED: ${ML_DATABRICKS_ENABLED:-true}
   ML_DATABRICKS_POLICY_FILE: ${ML_DATABRICKS_POLICY_FILE:-}
   ML_RAW_SNAPSHOT_ROOT: /app/var/raw-snapshots
   ML_INGESTION_FILE_ROOTS_JSON: '{}'

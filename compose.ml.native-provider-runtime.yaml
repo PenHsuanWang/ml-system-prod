@@ -1,0 +1,5 @@
+# Reference builds need SDKs. Hybrid and External keep the prebuilt production image.
+services:
+  management:
+    build:
+      target: ingestion

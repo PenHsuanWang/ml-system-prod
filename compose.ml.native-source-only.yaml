@@ -1,0 +1,8 @@
+# Reuse the worker envelope without authorizing File Batch when only native sources are enrolled.
+services:
+  management:
+    environment:
+      ML_INGESTION_FILE_ROOTS_JSON: '{}'
+  ingestion-worker:
+    environment:
+      ML_INGESTION_FILE_ROOTS_JSON: '{}'

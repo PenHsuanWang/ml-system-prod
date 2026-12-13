@@ -1411,3 +1411,57 @@ def test_private_contract_reader_rejects_drift(site_inputs, monkeypatch, drift):
     with pytest.raises(OSError if drift == "symlink" else production.PreflightError):
         production.prepare(inputs, final, backend_plan=backend, contracts=contracts)
     assert not final.exists()
+
+
+def test_native_production_roles_project_only_owned_credentials_and_approved_egress(site_inputs):
+    from bootstrap.provider_configuration import CAPABILITIES
+    from tests.ml.ingestion.multi_source_fixture import deployment_enrollment
+
+    site, inputs, output, _ = site_inputs
+    selection = deployment_enrollment(inputs)
+    site["enrollment"] = {
+        cap: {"approval": "synthetic-review", **{key: Path(value).name for key, value in paths.items()}}
+        for cap, paths in selection.items()
+    }
+    for index, cap in enumerate(CAPABILITIES, start=101):
+        site["egress"][cap] = {"cidrs": [f"192.0.2.{index}/32"], "ports": [2484 if cap.startswith("oracle") else 443]}
+    (inputs / "site.json").write_text(json.dumps(site))
+    production.prepare(inputs, output)
+    common = list(yaml.safe_load_all((output / "common.yaml").read_text()))
+    workloads = list(yaml.safe_load_all((output / "workloads.yaml").read_text()))
+    secrets = {doc["metadata"]["name"]: doc for doc in common if doc["kind"] == "Secret"}
+    policies = {doc["metadata"]["name"]: doc for doc in common if doc["kind"] == "NetworkPolicy"}
+    for workload in workloads:
+        name = workload["metadata"]["name"]
+        pod = workload["spec"]["template"]["spec"]
+        mounts = {mount["name"] for mount in pod["containers"][0].get("volumeMounts", [])}
+        volumes = {item["name"]: item for item in pod["volumes"]}
+        for index, cap in enumerate(CAPABILITIES, start=101):
+            key = "site-" + cap
+            expected = name == "ml-management" or (
+                name == "ml-ingestion-worker" and cap.endswith("-acquisition")
+            )
+            assert key not in mounts
+            assert (key in volumes) == expected
+            if expected:
+                secret = secrets[volumes[key]["secret"]["secretName"]]
+                assert secret["immutable"]
+                assert any(field.startswith("secret-") for field in secret["data"]) == (
+                    name == "ml-ingestion-worker" or cap.endswith("-discovery")
+                )
+                init_mounts = pod["initContainers"][0]["volumeMounts"]
+                assert {"name": key, "mountPath": "/projected/" + key, "readOnly": True} in init_mounts
+            policy = policies["production-" + name.removeprefix("ml-")]
+            rendered_peers = [
+                peer.get("ipBlock", {}).get("cidr")
+                for rule in policy["spec"]["egress"] for peer in rule.get("to", [])
+            ]
+            assert (f"192.0.2.{index}/32" in rendered_peers) == (
+                (name, cap.split("-")[1]) in {
+                    ("ml-management", "discovery"), ("ml-ingestion-worker", "acquisition")
+                }
+            )
+    site["egress"]["oracle-acquisition"]["ports"] = [443]
+    (inputs / "site.json").write_text(json.dumps(site))
+    with pytest.raises(production.PreflightError, match="enrolled TCP ports"):
+        production.prepare(inputs, output.with_name("bad-ports"))

@@ -47,7 +47,8 @@ jobs:
           ml-system init --help
           python -m bootstrap.init_cli --help
       - run: python scripts/check_init.py
-      - run: python -m pytest tests/ml/init_setup -q --junitxml=init-results.xml
+      - name: Run initializer regressions and provider Compose model qualification
+        run: python -m pytest tests/ml/init_setup -q --junitxml=init-results.xml
       - name: Render generated profiles using real Compose without starting services
         run: python -m scripts.verify_init_compose
       - name: Identify failed test cases without copying diagnostic bodies
@@ -112,7 +113,9 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip}
       - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install --require-hashes -r requirements-providers.lock
       - run: python -m pip install -e '.[dev,mongo,training,ebm,observability,databricks]' pyflakes
+      - run: python -m pip check
       - run: python scripts/check_boundaries.py
       - run: python -m pyflakes bootstrap src tests/ml scripts/export_openapi.py
       - run: python -m mypy --follow-imports=skip src/domain/ml.py src/domain/training src/domain/deployments src/domain/model_registry src/domain/prediction src/domain/datasets src/application/training src/application/deployments src/application/model_registry src/application/prediction src/application/datasets src/application/ml_services.py
@@ -408,11 +411,26 @@ jobs:
           PY
       - name: Start real dependencies and verify Backend readiness
         run: python scripts/prepare_backend_acceptance.py --project "ml-acceptance-${GITHUB_RUN_ID}"
-      - name: Verify non-root Acceptance fixture access
+      - name: Verify non-root fixture access and installed provider SDK versions
         run: |
           docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
             -p "ml-acceptance-${GITHUB_RUN_ID}" run --rm --no-deps -T acceptance \
-            python -c 'import os; from pathlib import Path; print(f"Acceptance uid: {os.geteuid()}"); assert os.geteuid() != 0; Path("/app/.github/workflows/k8s-acceptance.yml").read_bytes()'
+            python - <<'PY'
+          import os
+          import re
+          from importlib.metadata import version
+          from pathlib import Path
+
+          print(f"Acceptance uid: {os.geteuid()}")
+          assert os.geteuid() != 0
+          Path("/app/.github/workflows/k8s-acceptance.yml").read_bytes()
+          pins = dict(re.findall(r"^([a-z0-9-]+)==([^\s;\\]+)", Path("/app/requirements-providers.lock").read_text(), re.M))
+          assert {"oracledb": "3.4.2", "boto3": "1.42.42", "botocore": "1.42.42"}.items() <= pins.items()
+          for package, expected in sorted(pins.items()):
+              installed = version(package)
+              print(f"{package}=={installed}")
+              assert installed == expected, f"Unexpected installed provider dependency version for {package}"
+          PY
       - name: Execute the in-image workflow confidentiality regression
         run: |
           docker compose --env-file .env.ml -f compose.ml.yaml -f compose.ml.acceptance.yaml \
@@ -453,7 +471,7 @@ jobs:
         if: always()
         run: |
           if test -f "$ML_RUNTIME_ROOT/acceptance/result.json"; then
-            jq '{status,local_checks_passed,functional_backend_accepted,production_accepted,python,torch,pytest,checks:[.checks[]|{name,exit_code,elapsed_seconds}]}' \
+            jq '{status,local_checks_passed,functional_backend_accepted,production_accepted,python,torch,pytest,skipped_cases,external_provider_qualifications,checks:[.checks[]|{name,exit_code,elapsed_seconds}]}' \
               "$ML_RUNTIME_ROOT/acceptance/result.json"
             jq -r '"::notice title=Backend acceptance test counts::" + (.pytest | tojson)' \
               "$ML_RUNTIME_ROOT/acceptance/result.json"

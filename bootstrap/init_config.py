@@ -31,6 +31,7 @@ from bootstrap.init_files import (
     read_regular,
 )
 from bootstrap.ml_config import MLSettings
+from bootstrap.provider_configuration import CAPABILITIES, ProviderConfiguration, configuration_name
 from src.config.identity import identity_database_url
 from src.domain.ml import Actor
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
@@ -91,6 +92,7 @@ DISCOVERY_SECRET_PATH = "/run/secrets/discovery_client_secret"
 OAUTH_CONTAINER_PATH = "/run/secrets/databricks_client_secret"
 DATABRICKS_ENV_KEYS = frozenset(
     {
+        "ML_DATABRICKS_ENABLED",
         "ML_DATABRICKS_CONFIG_DIR",
         "ML_DATABRICKS_CONNECTIONS_CONFIG",
         "ML_DATABRICKS_SOURCES_CONFIG",
@@ -206,6 +208,8 @@ class SetupSpec:
     discovery_connections: dict[str, Any] | None = field(default=None, repr=False)
     discovery_policy: dict[str, Any] = field(default_factory=dict, repr=False)
     discovery_secret: str | None = field(default=None, repr=False)
+    providers: dict[str, ProviderConfiguration] = field(default_factory=dict, repr=False)
+    manage_provider_selection: bool = False
 
 
 @dataclass(frozen=True)
@@ -495,7 +499,7 @@ def hybrid_contract_root(value: str, runtime: Path) -> Path:
     return contracts
 
 
-def _hybrid_discovery(
+def _configure_discovery(
     spec: SetupSpec, environment: dict[str, str], outputs: dict[Path, bytes]
 ) -> None:
     discovery = parse_connections(spec.discovery_connections or {})
@@ -616,11 +620,27 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
                 )
             directories.append(input_path)
             env_paths.append(".env.ml.ingestion")
+    if spec.discovery_connections is not None:
+        _configure_discovery(spec, environment, outputs)
+        compose.append("compose.ml.catalog.yaml")
+        if spec.profile == "external":
+            compose.append("compose.ml.prebuilt-management.yaml")
     if spec.profile != "compose":
         if not spec.connections:
-            raise SetupError(
-                "The existing external-service profile requires Databricks configuration."
+            # The legacy external topology always binds these two targets.
+            # Disabled acquisition mounts only an empty directory and /dev/null.
+            inactive = spec.private / "databricks/disabled-config"
+            check_config_directory(inactive, frozenset())
+            directories.append(inactive)
+            environment.update(
+                ML_DATABRICKS_ENABLED="false",
+                ML_DATABRICKS_CONFIG_DIR=str(inactive),
+                ML_DATABRICKS_CLIENT_SECRET_FILE="/dev/null",
+                ML_DATABRICKS_POLICY_FILE="",
             )
+            environment.pop("DATABRICKS_TOKEN", None)
+        else:
+            environment["ML_DATABRICKS_ENABLED"] = "true"
         if hybrid:
             project_name(environment["ML_HYBRID_PROJECT"])
             validate_production_network(
@@ -648,10 +668,7 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
             environment["ML_RUNTIME_ROOT"] = str(runtime)
             environment["ML_FRONTEND_CONTRACTS_ROOT"] = str(contracts)
             directories.extend((*roots, contracts))
-            if spec.discovery_connections is not None:
-                _hybrid_discovery(spec, environment, outputs)
-                compose.append("compose.ml.catalog.yaml")
-            else:
+            if spec.discovery_connections is None:
                 for key in (
                     "ML_CATALOG_CONFIG_DIR",
                     "ML_CATALOG_CONNECTIONS_CONFIG",
@@ -678,6 +695,43 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
         for role, configuration in role_configurations(spec).items():
             outputs[spec.private / "roles" / (role + ".json")] = json_bytes(configuration)
         environment["ML_DEPLOYMENT_CONFIG_DIR"] = str(spec.private / "roles")
+    provider_env = {}
+    provider_keys = {f"ML_{cap.upper().replace('-', '_')}_DIR" for cap in CAPABILITIES}
+    if spec.manage_provider_selection:
+        root = spec.private / "providers"
+        outputs[root / "selection.json"] = json_bytes(dict.fromkeys(spec.providers, True))
+        if spec.profile == "compose" and spec.providers:
+            if any(cap.endswith("-acquisition") for cap in spec.providers):
+                if "compose.ml.ingestion.yaml" not in compose:
+                    # Use the existing worker envelope, with zero approved File Batch roots.
+                    compose.append("compose.ml.ingestion.yaml")
+                    env_paths.append(".env.ml.ingestion")
+                    empty_input = spec.private / "providers/unused-input"
+                    directories.append(empty_input)
+                    environment["ML_INGESTION_INPUT_DIR"] = str(empty_input)
+                    compose.append("compose.ml.native-source-only.yaml")
+            compose.append("compose.ml.native-provider-runtime.yaml")
+        for cap in CAPABILITIES:
+            if cap not in spec.providers:
+                continue
+            value = spec.providers[cap]
+            provider, scope = cap.split("-")
+            directory = root / provider / scope
+            name = configuration_name(cap)
+            check_config_directory(directory / "config", frozenset({name, "policy.json"}))
+            check_config_directory(directory / "secrets", frozenset(value.secrets))
+            outputs[directory / "config" / name] = json_bytes(value.metadata)
+            outputs[directory / "config/policy.json"] = json_bytes(value.policy)
+            for filename, data in value.secrets.items():
+                outputs[directory / "secrets" / filename] = data
+            compose.append(f"compose.ml.{cap}.yaml")
+            provider_env[f"ML_{cap.upper().replace('-', '_')}_DIR"] = str(directory)
+        outputs = {
+            path: data
+            for path, data in outputs.items()
+            if not path.is_relative_to(root) or files.read(path) != data
+        }
+        environment.update(provider_env)
     for key in (
         "ML_DATABRICKS_CONNECTIONS_CONFIG",
         "ML_DATABRICKS_SOURCES_CONFIG",
@@ -692,7 +746,10 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
         }
         if "OTEL_EXPORTER_OTLP_ENDPOINT" in environment:
             local["OTEL_EXPORTER_OTLP_ENDPOINT"] = environment["OTEL_EXPORTER_OTLP_ENDPOINT"]
-        values = {".env.ml": local}
+        if spec.discovery_connections is not None:
+            for key in ("ML_CATALOG_CONFIG_DIR", "ML_DISCOVERY_CLIENT_SECRET_FILE"):
+                local[key] = environment[key]
+        values = {".env.ml": {**local, **provider_env}}
         if "ML_INGESTION_INPUT_DIR" in environment:
             values[".env.ml.ingestion"] = {
                 k: v for k, v in environment.items() if k in INGESTION_ENV_KEYS
@@ -700,16 +757,18 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
     else:
         values = {env_paths[0]: environment}
     managed = {
+        ".env.ml": provider_keys | {"ML_CATALOG_CONFIG_DIR", "ML_DISCOVERY_CLIENT_SECRET_FILE"},
         ".env.ml.ingestion": INGESTION_ENV_KEYS,
-        ".env.ml.production": DATABRICKS_ENV_KEYS,
+        ".env.ml.production": DATABRICKS_ENV_KEYS | provider_keys,
         ".env.ml.hybrid": DATABRICKS_ENV_KEYS
         | HYBRID_KEYS
+        | provider_keys
         | {"MLFLOW_DB_PASSWORD", "ML_S3_PASSWORD"},
     }
     for name, updates in values.items():
         path = spec.project / name
         original = files.read(path)
-        obsolete = managed.get(name, frozenset()).difference(updates)
+        obsolete = managed.get(name, frozenset()) - updates.keys()
         merged = merge_env(original.decode() if original else "", updates, remove=obsolete)
         if name in {".env.ml.production", ".env.ml.hybrid"}:
             validate_production_env(env_values(merged))

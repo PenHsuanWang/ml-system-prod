@@ -16,7 +16,7 @@ fixed-version prediction. Developers start here, then use the
 | Control | [`bootstrap.ml_cli control`](../bootstrap/ml_cli.py) | Expires queued work, reconciles stale training, reconciles deployments and synchronizes pending MLflow run termination. Independent managed Training, Deployment, Tracking (when MLflow is enabled) and Deadlines lanes share SQL authority, not execution scheduling. |
 | Prediction Gateway | [`bootstrap.ml_gateway:create_app`](../bootstrap/ml_gateway.py) | Authenticated endpoint discovery and prediction ingress. Reads the SQL route and verifies Serving identity before forwarding and returning results. |
 | Serving | [`bootstrap.ml_serving:create_app`](../bootstrap/ml_serving.py) | Authenticated, bounded inference against one verified deployment and bundle. Model materialization and loading take place at startup. |
-| Ingestion Worker | [`bootstrap.ingestion_cli work`](../bootstrap/ingestion_cli.py) | Resolves pinned source definitions and writes verified raw snapshots. Databricks acquisition uses the configured worker identity. |
+| Ingestion Worker | [`bootstrap.ingestion_cli work`](../bootstrap/ingestion_cli.py) | Resolves pinned source definitions and writes verified raw snapshots. External acquisition uses the configured worker identity. |
 | Dataset Build Worker | [`bootstrap.dataset_build_worker`](../bootstrap/dataset_build_worker.py) | Optional SQL-claimed work from explicit build requests. Reads approved snapshots, runs an approved builder and publishes immutable data and provenance under a live claim. |
 
 ## Lifecycle and data ownership
@@ -51,7 +51,9 @@ injected ports, network links between processes and data movement have their
 own views in the [diagram index](#diagram-index).
 
 Tenant, owner and permission checks govern admission and visibility.
-Databricks, Oracle and S3 Catalog discovery have separate policies and
+The [provider deployment diagram](deployment/multi-source-provider-enrollment.md#prepare-kubernetes-production-manifests)
+shows the role-specific file and credential mounts. Databricks, Oracle and S3
+Catalog discovery have separate policies and
 credentials from ingestion when both are configured. Oracle and S3 use
 provider-specific read-only metadata paths. Source Manager resolves enrolled
 exact templates through ingestion approval before SQL registration. Model qualification binds source/image identity, manifest,

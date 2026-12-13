@@ -57,20 +57,72 @@ jobs:
             exit 1
           fi
           echo "$RUNNER_TEMP/k8s-bin" >> "$GITHUB_PATH"
-      - name: Reclaim unused build cache on the disposable runner before building
+      - name: Inspect host storage and reclaimable build cache before building
+        run: |
+          set -euo pipefail
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          mkdir -p var/k8s-acceptance-evidence
+          {
+            timeout 15s df -h . "$docker_root" "$RUNNER_TEMP"
+            timeout 15s df -Pi . "$docker_root" "$RUNNER_TEMP"
+            timeout 25s du -xhd1 /usr/share /opt /usr/local 2>/dev/null | sort -hr | head -30 || true
+            timeout 30s docker system df -v || true
+          } | tee var/k8s-acceptance-evidence/storage-before.log
+      - name: Reclaim disposable build cache before building
         if: ${{ runner.environment == 'github-hosted' }}
-        run: timeout 120s docker builder prune --all --force
+        run: |
+          set -euo pipefail
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          read -r before_bytes before_inodes < <(
+            timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+          )
+          timeout 120s docker builder prune --all --force
+          read -r after_bytes after_inodes < <(
+            timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+          )
+          echo "::notice title=Pre-build cache reclaim::bytes=$((after_bytes - before_bytes)) inodes=$((after_inodes - before_inodes)) available_bytes=$after_bytes available_inodes=$after_inodes"
+      - name: Reclaim unused preinstalled Android and Haskell toolchains when needed
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          docker_device=$(stat -Lc %d -- "$docker_root")
+          minimum=$((16 * 1024 ** 3))
+          # All qualification tools are installed explicitly. Nothing uses the
+          # Android SDK or GHC. Preserve the Actions runtime and Python/Go toolchains.
+          for candidate in /usr/local/lib/android/sdk /opt/ghc /usr/local/.ghcup; do
+            read -r before_bytes before_inodes < <(
+              timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+            )
+            if (( before_bytes >= minimum && before_inodes >= 150000 )); then break; fi
+            if [[ ! -d "$candidate" || "$(realpath -e -- "$candidate")" != "$candidate" ]]; then continue; fi
+            if [[ "$(stat -Lc %d -- "$candidate")" != "$docker_device" ]]; then continue; fi
+            mounts=$(timeout 15s findmnt -rn -o TARGET) || continue
+            if awk -v path="$candidate" '
+              $0 == path || index($0, path "/") == 1 { found = 1 }
+              END { exit !found }
+            ' <<< "$mounts"; then continue; fi
+            bytes=$(timeout 45s sudo -n du -sxB1 -- "$candidate" | awk 'NR == 1 {print $1}') || continue
+            if [[ ! "$bytes" =~ ^[0-9]+$ ]] || (( bytes < 1024 ** 3 )); then continue; fi
+            timeout 120s sudo -n rm -rf --one-file-system -- "$candidate"
+            read -r after_bytes after_inodes < <(
+              timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+            )
+            echo "::notice title=Hosted toolchain reclaim::$candidate measured_bytes=$bytes bytes=$((after_bytes - before_bytes)) inodes=$((after_inodes - before_inodes)) available_bytes=$after_bytes available_inodes=$after_inodes"
+          done
       - name: Preflight host storage for the acceptance image builds
         run: |
           set -euo pipefail
           docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
           timeout 15s df -h . "$docker_root" "$RUNNER_TEMP"
+          timeout 15s df -Pi . "$docker_root" "$RUNNER_TEMP"
+          free_inodes=$(timeout 15s df -Pi "$docker_root" | awk 'NR == 2 {print $4}')
           timeout 30s docker system df || true
           free_bytes=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
-          # A floor for multi-stage build layers. The load phase also checks the actual image sizes.
-          minimum=$((12 * 1024 ** 3))
-          if (( free_bytes < minimum )); then
-            echo "::error title=Insufficient Docker build space::Need at least $minimum bytes before building; $free_bytes available at $docker_root. Inspect runner-owned build cache and filesystem usage."
+          # Provisional build floor. The import gate also accounts for the measured host images.
+          minimum=$((16 * 1024 ** 3))
+          if (( free_bytes < minimum || free_inodes < 150000 )); then
+            echo "::error title=Insufficient Docker build space::Need at least $minimum bytes before building; $free_bytes available at $docker_root with $free_inodes free inodes (150000 required). Inspect runner-owned build cache and filesystem usage."
             exit 1
           fi
       - name: Build actual runtime, bounded operator and source-pinned infrastructure
@@ -88,20 +140,63 @@ jobs:
         run: |
           set -euo pipefail
           docker_root=$(docker info --format '{{.DockerRootDir}}')
-          free_before=$(df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
-          df -h . "$docker_root"
+          read -r before_bytes before_inodes < <(
+            timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+          )
           timeout 30s docker system df
           timeout 120s docker builder prune --all --force
-          free_after=$(df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
-          df -h . "$docker_root"
+          read -r after_bytes after_inodes < <(
+            timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+          )
           timeout 30s docker system df
-          echo "::notice title=Docker filesystem available bytes::Before: $free_before. After: $free_after."
+          echo "::notice title=Post-build cache reclaim::bytes=$((after_bytes - before_bytes)) inodes=$((after_inodes - before_inodes)) available_bytes=$after_bytes available_inodes=$after_inodes"
+      - name: Budget and measure missing infrastructure image pulls
+        run: |
+          set -euo pipefail
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
+          missing=()
+          total=0
+          largest=0
+          # Existing host payload sizes are conservatively counted unshared.
+          # Reserve 1 GiB per missing infrastructure image for host extraction
+          # and budget another copy for Minikube. Recheck with actual sizes below.
+          reserve=$((1024 ** 3))
+          for image in $K8S_APPLICATION_IMAGES $K8S_DEPENDENCY_IMAGES; do
+            if bytes=$(timeout 15s docker image inspect --format '{{.Size}}' "$image" 2>/dev/null); then
+              :
+            elif [[ " $K8S_DEPENDENCY_IMAGES " == *" $image "* ]]; then
+              missing+=("$image")
+              bytes=$reserve
+            else
+              echo "::error title=Missing built acceptance image::$image"
+              exit 1
+            fi
+            total=$((total + bytes))
+            if (( bytes > largest )); then largest=$bytes; fi
+          done
+          import_budget=$((total + largest + 4 * 1024 ** 3))
+          floor=$((16 * 1024 ** 3))
+          if (( import_budget < floor )); then import_budget=$floor; fi
+          remaining=${#missing[@]}
+          for image in "${missing[@]}"; do
+            read -r before_bytes before_inodes < <(
+              timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+            )
+            required=$((import_budget + remaining * reserve))
+            if (( before_bytes < required || before_inodes < 150000 )); then
+              echo "::error title=Insufficient storage before infrastructure pull::$image requires $required available bytes including cluster reserve, and 150000 inodes. Found $before_bytes bytes and $before_inodes inodes at $docker_root."
+              exit 1
+            fi
+            timeout 5m docker pull "$image"
+            read -r after_bytes after_inodes < <(
+              timeout 15s df -B1 --output=avail,iavail "$docker_root" | awk 'NR == 2 {print $1, $2}'
+            )
+            echo "::notice title=Infrastructure image pull::$image bytes=$((before_bytes - after_bytes)) inodes=$((before_inodes - after_inodes)) available_bytes=$after_bytes available_inodes=$after_inodes"
+            remaining=$((remaining - 1))
+          done
       - name: Preflight image import capacity using built and pulled sizes
         run: |
           set -euo pipefail
-          for image in $K8S_DEPENDENCY_IMAGES; do
-            docker image inspect "$image" >/dev/null 2>&1 || timeout 5m docker pull "$image"
-          done
           docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
           free_bytes=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
           total=0
@@ -112,13 +207,17 @@ jobs:
             total=$((total + bytes))
             if (( bytes > largest )); then largest=$bytes; fi
           done
-          # Allow one unshared node-side image set, one temporary transfer and
-          # reserve for the Minikube node, Kubernetes services and runtime data.
+          # PR #91's successful standard-runner import lost about 13 GiB of free
+          # host space. Retain a 16 GiB import floor plus a size-based cross-check.
           required=$((total + largest + 4 * 1024 ** 3))
+          floor=$((16 * 1024 ** 3))
+          if (( required < floor )); then required=$floor; fi
+          free_inodes=$(timeout 15s df -Pi "$docker_root" | awk 'NR == 2 {print $4}')
+          timeout 15s df -Pi "$docker_root" "$RUNNER_TEMP"
           timeout 15s df -h "$docker_root" "$RUNNER_TEMP"
           echo "::notice title=Governed acceptance image capacity::Host image bytes total=$total largest=$largest. Minikube import budget=$required. Docker free=$free_bytes."
-          if (( free_bytes < required )); then
-            echo "::error title=Insufficient Minikube import space::Need $required bytes after retaining the host images; $free_bytes available at $docker_root. Inspect image sizes and runner-owned build cache."
+          if (( free_bytes < required || free_inodes < 150000 )); then
+            echo "::error title=Insufficient Minikube import space::Need $required bytes after retaining the host images; $free_bytes available at $docker_root with $free_inodes free inodes (150000 required). Inspect image sizes and runner-owned build cache."
             exit 1
           fi
       - name: Start a disposable single-node cluster and load exact images
@@ -128,13 +227,17 @@ jobs:
           timeout 10m minikube -p minikube start --driver=docker --container-runtime=containerd --kubernetes-version="$KUBERNETES_VERSION" --cpus=2 --memory=6144
           timeout 15s kubectl --context=minikube version || true
           timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
+          docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
           for image in $K8S_APPLICATION_IMAGES $K8S_DEPENDENCY_IMAGES; do
+            before=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
             echo "Loading $image"
             if ! timeout 5m minikube -p minikube image load "$image"; then
               echo "::error title=Minikube image load failed::$image"
               exit 1
             fi
-            echo "Loaded $image"
+            after=$(timeout 15s df -PB1 "$docker_root" | awk 'NR == 2 {print $4}')
+            echo "Loaded $image. Available bytes before=$before after=$after delta=$((after - before))."
+            timeout 15s df -Pi "$docker_root"
             timeout 15s minikube -p minikube ssh -- df -h /var/lib/containerd || true
           done
       - name: Prepare private namespace and immutable manifest locks
@@ -181,6 +284,7 @@ jobs:
             var/k8s-acceptance-evidence/training.json
             var/k8s-acceptance-evidence/pods.txt
             var/k8s-acceptance-evidence/bootstrap.txt
+            var/k8s-acceptance-evidence/storage-before.log
             var/k8s-acceptance/smoke.json
             var/k8s-acceptance-images.json
             var/k8s-acceptance-tools.txt

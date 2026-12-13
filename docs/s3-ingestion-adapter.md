@@ -6,7 +6,8 @@ registry, SQL admission, supervisor, snapshot publisher and manifest verifier
 retain their existing responsibilities. Explicit manual S3 enrollment adds
 this adapter and an exact template approval policy to the shared Management,
 CLI and Worker composition. See
-[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment).
+[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment). See the
+[Compose and Kubernetes enrollment guide](deployment/multi-source-provider-enrollment.md).
 
 ## Operator enrollment
 

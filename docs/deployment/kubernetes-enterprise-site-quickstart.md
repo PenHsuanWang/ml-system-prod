@@ -1,5 +1,9 @@
 # Governed Kubernetes enterprise site quick start
 
+For Oracle or S3, include the [provider site enrollment and egress settings](multi-source-provider-enrollment.md#prepare-kubernetes-production-manifests)
+before preparing the plan. Acquisition and discovery are independently enrolled.
+
+
 Use this procedure with an approved release and a dedicated namespace. The site owns the
 cluster, ingress controller, TLS, identity enrollment, storage and external dependencies.
 Production Preparation owns the immutable application plan. Migration, Pod Training, the

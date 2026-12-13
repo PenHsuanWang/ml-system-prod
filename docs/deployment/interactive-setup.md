@@ -35,6 +35,13 @@ Git repository，仍須通過 untracked／ignored 檢查。
 arguments。`--help` 可在非互動環境執行。選單不分大小寫，Enter 採用顯示的預設值；
 隱藏欄位只提示可保留已存／新產生值，不顯示內容。
 
+## 匯入 Oracle 與 S3 核准設定
+
+使用 `--provider-config /absolute/private/providers.json` 分別啟用 Oracle、S3 的擷取
+或目錄探索。初始化會驗證現有的 enrollment、policy 與憑證，再輸出唯讀掛載所需的
+設定與啟動指令。重新執行時可沿用上次的選擇。選擇、檔案權限及輪替程序見
+[多資料來源部署指南](multi-source-provider-enrollment.md)。
+
 ## Profile 與產物
 
 | 選擇 | 詢問／產生內容 | 後續 Compose files |

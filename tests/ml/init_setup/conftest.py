@@ -10,6 +10,7 @@ import pytest
 
 from bootstrap.init_config import ROLE_SQL_INPUTS, SetupSpec, example_environment, local_defaults
 from bootstrap.init_files import PrivateFiles
+from tests.ml.ingestion.multi_source_fixture import deployment_enrollment
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -86,3 +87,23 @@ def external(project):
 @pytest.fixture
 def files(project):
     return PrivateFiles(project)
+
+
+@pytest.fixture
+def approved(tmp_path):
+    directory = tmp_path / "inputs"
+    directory.mkdir(mode=0o700)
+    return deployment_enrollment(directory), directory / "selection.json"
+
+
+@pytest.fixture
+def publish():
+    def write(spec, files, plan):
+        files.write(
+            plan.outputs,
+            dict.fromkeys(plan.outputs, "overwrite"),
+            plan.directories,
+            backup_directory=spec.private / "backups",
+        )
+
+    return write

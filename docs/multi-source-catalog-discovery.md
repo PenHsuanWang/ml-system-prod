@@ -46,6 +46,10 @@ is unavailable. The adapter never requests an object body.
 
 ## Manual enrollment
 
+The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)
+uses these contracts for independently enabled native discovery in Compose and
+Kubernetes. The manual settings below remain available for isolated qualification.
+
 Use private bounded approved JSON files with no symlink components. The files
 are read as the runtime user and must have owner-only mode and one link.
 Flags are `ML_CATALOG_ORACLE_ENABLED` and `ML_CATALOG_S3_ENABLED`. For
