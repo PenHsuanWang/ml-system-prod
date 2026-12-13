@@ -48,6 +48,7 @@ from bootstrap.init_providers import load_providers
 from bootstrap.provider_configuration import CAPABILITIES, provider_environment
 from scripts.create_ml_env import operator_identity_url
 from scripts.qualification_provenance import (
+    classify_provenance_status,
     execution_environment_info,
     git_candidate_identity,
     inspect_docker_image_provenance,
@@ -1230,6 +1231,7 @@ def qualify(
     postgres_image: str = "postgres:17-alpine",
     expected_candidate: str | None = None,
     require_immutable_image: bool = False,
+    strict_provenance: bool = False,
     with_disposable_minio: bool = False,
 ) -> dict[str, Any]:
     """Execute fail-closed provider-enabled Compose runtime qualification.
@@ -1239,6 +1241,8 @@ def qualify(
     :param postgres_image: PostgreSQL image tag.
     :param expected_candidate: Optional 40-hex Git candidate SHA.
     :param require_immutable_image: Reject mutable image tags if ``True``.
+    :param strict_provenance: Fail closed if expected candidate, observed source
+        revision, or observed image identity is missing.
     :param with_disposable_minio: Start a disposable TLS-verified MinIO container
         on the Compose network to qualify live S3 publication end-to-end.
     :return: Structured candidate-bound qualification report.
@@ -1250,6 +1254,7 @@ def qualify(
     project_name = f"die-pr06-compose-{secrets.token_hex(4)}"
     minio_container = f"{project_name}-minio" if with_disposable_minio else None
     port = _free_loopback_port()
+    effective_strict = strict_provenance or (expected_candidate is not None)
 
     report: dict[str, Any] = {
         "schema": "die-pr06-provider-compose-qualification-v2",
@@ -1264,6 +1269,7 @@ def qualify(
         "with_disposable_minio": with_disposable_minio,
         "test_scope": "provider-enabled-compose-runtime",
         "command": " ".join(sys.argv),
+        "is_protected_release_receipt": False,
         "cleanup_status": "PENDING",
         "status": "FAILED",
     }
@@ -1396,22 +1402,36 @@ def qualify(
             pg_docker = _inspect_docker_container(compose_cmd, "postgres")
 
             # Candidate & image provenance check.
-            violations.extend(
-                validate_candidate_and_image_identity(
-                    expected_candidate=expected_candidate,
-                    observed_candidate=git_id["candidate_sha"],
-                    observed_source_revision=mgmt_in.get("source_revision")
-                    or image_prov.get("observed_source_revision"),
-                    expected_image=image,
-                    observed_image_id=mgmt_docker.get("image_id"),
-                    observed_image_ref=image,
-                    require_immutable_image=require_immutable_image,
-                )
+            observed_rev = mgmt_in.get("source_revision") or image_prov.get(
+                "observed_source_revision"
             )
+            prov_violations = validate_candidate_and_image_identity(
+                expected_candidate=expected_candidate,
+                observed_candidate=git_id["candidate_sha"],
+                observed_source_revision=observed_rev,
+                expected_image=image,
+                observed_image_id=mgmt_docker.get("image_id"),
+                observed_image_ref=image,
+                observed_manifest_digest=image_prov.get("registry_manifest_digest"),
+                require_immutable_image=require_immutable_image,
+                strict=effective_strict,
+            )
+            violations.extend(prov_violations)
             if mgmt_docker.get("image_id") != image_prov["observed_docker_image_id"]:
                 violations.append("PROVENANCE:MANAGEMENT_IMAGE_ID_DRIFT")
             if worker_docker.get("image_id") != image_prov["observed_docker_image_id"]:
                 violations.append("PROVENANCE:WORKER_IMAGE_ID_DRIFT")
+
+            prov_classification = classify_provenance_status(
+                violations=[v for v in violations if v.startswith("PROVENANCE:")],
+                expected_candidate=expected_candidate,
+                observed_candidate=git_id["candidate_sha"],
+                observed_source_revision=observed_rev,
+                observed_image_id=mgmt_docker.get("image_id"),
+                registry_manifest_digest=image_prov.get("registry_manifest_digest"),
+                strict=effective_strict,
+            )
+            report.update(prov_classification)
 
             # Fail-closed isolation validation (Docker mounts + unrelated postgres).
             violations.extend(
@@ -1537,6 +1557,11 @@ def main() -> int:
         help="Reject mutable local tags without a registry @sha256:... manifest digest",
     )
     parser.add_argument(
+        "--strict-provenance",
+        action="store_true",
+        help="Fail closed when expected candidate, source revision, or image ID is missing",
+    )
+    parser.add_argument(
         "--with-disposable-minio",
         action="store_true",
         help="Attach a disposable TLS-verified MinIO container to qualify live S3 publication",
@@ -1554,6 +1579,7 @@ def main() -> int:
         postgres_image=args.postgres_image,
         expected_candidate=args.expected_candidate,
         require_immutable_image=args.require_immutable_image,
+        strict_provenance=args.strict_provenance,
         with_disposable_minio=args.with_disposable_minio,
     )
     print(f"PROVIDER_COMPOSE_RUNTIME: {report['status']} -> {args.output}")

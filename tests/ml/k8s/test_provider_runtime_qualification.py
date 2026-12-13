@@ -15,11 +15,18 @@ from typing import Any
 
 import pytest
 
-from scripts.qualification_provenance import evidence_sha256, git_candidate_identity
+from scripts.qualification_provenance import (
+    PROVENANCE_COMPLETE,
+    PROVENANCE_INCOMPLETE_LOCAL,
+    evidence_sha256,
+    git_candidate_identity,
+)
 from scripts.verify_k8s_provider_runtime import (
     DEFAULT_UNRELATED_WORKLOADS,
+    DYNAMIC_SERVING_POD_SELECTOR,
     EXPECTED_SDKS,
     ROOT,
+    validate_network_policies,
     validate_pod_isolation,
     verify_namespace,
 )
@@ -276,8 +283,17 @@ def test_verify_namespace_passes_only_with_complete_multi_replica_and_unrelated_
     assert len(report["management_replicas"]) == 2
     assert set(report["unrelated_replicas"]) == set(DEFAULT_UNRELATED_WORKLOADS)
     assert report["network_policy_manifests_verified"] is True
+    assert report["network_policy_required_rules_verified"] is True
+    assert report["network_policy_no_broader_egress_proven"] is False
     # Manifest verification never claims CNI enforcement without an active probe.
     assert report["network_policy_cni_enforcement_status"] == "NOT_VERIFIED_UNAVAILABLE"
+    assert report["provenance_status"] == PROVENANCE_COMPLETE
+    assert report["evidence_class"] == "CANDIDATE_BOUND_RUNTIME_QUALIFICATION"
+    assert report["is_protected_release_receipt"] is False
+    scope = report["workload_observation_scope"]
+    assert scope["enrolled_unrelated_workloads"] == list(DEFAULT_UNRELATED_WORKLOADS)
+    assert scope["dynamic_serving_scope"] == "NONE_ACTIVE_AT_INSPECTION_TIME"
+    assert scope["complete_unrelated_inventory_verified"] is True
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     assert evidence_sha256(report) == report["evidence_sha256"]
 
@@ -437,3 +453,186 @@ def test_validate_pod_isolation_fails_closed_when_unrelated_observations_are_omi
     partial_unrelated = copy.deepcopy({"ml-gateway": _compliant_inspect_payload("ml-gateway", sha)})
     violations_partial = validate_pod_isolation(mgmt, worker, ALL_CAPS, unrelated=partial_unrelated)
     assert "ml-supervisor:MISSING_UNRELATED_OBSERVATION" in violations_partial
+
+    # FIX2-12: deliberately empty required unrelated inventory fails closed.
+    violations_empty = validate_pod_isolation(
+        mgmt, worker, ALL_CAPS, unrelated={}, required_unrelated_roles=()
+    )
+    assert "UNRELATED_WORKLOADS:EMPTY_REQUIRED_INVENTORY" in violations_empty
+
+
+def test_validate_network_policies_rejects_swapped_cidr_port_pairs():
+    """Verify FIX2-11: egress CIDRs and ports are verified per-rule, never independently unioned."""
+    # Swap the ports between the Oracle CIDR (192.0.2.10/32) and S3 CIDR (192.0.2.20/32).
+    # An independent-union check would falsely pass because both CIDRs and both ports appear.
+    swapped_policies = [
+        {
+            "metadata": {"name": "production-management"},
+            "spec": {
+                "podSelector": {"matchLabels": {"app": "ml-management"}},
+                "policyTypes": ["Egress"],
+                "egress": [
+                    {
+                        "to": [{"ipBlock": {"cidr": "192.0.2.10/32"}}],
+                        "ports": [{"protocol": "TCP", "port": 443}],
+                    },
+                    {
+                        "to": [{"ipBlock": {"cidr": "192.0.2.20/32"}}],
+                        "ports": [{"protocol": "TCP", "port": 2484}],
+                    },
+                ],
+            },
+        }
+    ]
+    expected = {
+        "oracle-discovery": {"cidrs": ["192.0.2.10/32"], "ports": [2484]},
+        "s3-discovery": {"cidrs": ["192.0.2.20/32"], "ports": [443]},
+    }
+    violations = validate_network_policies(
+        swapped_policies, {"oracle-discovery", "s3-discovery"}, expected_egress=expected
+    )
+    assert "NETWORK_POLICY:oracle-discovery:MISSING_APPROVED_EGRESS_RULE_PAIR" in violations
+    assert "NETWORK_POLICY:s3-discovery:MISSING_APPROVED_EGRESS_RULE_PAIR" in violations
+
+
+def test_verify_namespace_inspects_dynamic_serving_pods_and_rejects_empty_inventory(tmp_path):
+    """Verify FIX2-12: active dynamic serving pods are inspected and empty inventory fails."""
+    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    state = _compliant_cluster_state(sha)
+
+    serving_pod = {
+        "metadata": {"name": "ml-serve-v1-pod"},
+        "spec": {"volumes": [], "containers": [{"name": "serving", "volumeMounts": []}]},
+        "status": {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [
+                {
+                    "name": "serving",
+                    "ready": True,
+                    "image": IMMUTABLE_IMAGE,
+                    "imageID": IMMUTABLE_IMAGE_ID,
+                }
+            ],
+        },
+    }
+    state["pods_by_selector"][DYNAMIC_SERVING_POD_SELECTOR] = [serving_pod]
+    state["exec_by_pod"]["ml-serve-v1-pod"] = _compliant_inspect_payload("ml-serving", sha)
+
+    clean_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "clean-serving.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        kubectl_runner=_mock_kubectl(state),
+    )
+    assert clean_report["status"] == "PASSED", clean_report["violations"]
+    assert (
+        clean_report["workload_observation_scope"]["dynamic_serving_scope"]
+        == "INSPECTED_ACTIVE_SERVING_PODS"
+    )
+    assert clean_report["workload_observation_scope"]["observed_dynamic_serving_pods"] == [
+        "ml-serve-v1-pod"
+    ]
+
+    # Now leak an acquisition secret into the dynamic serving pod -> must fail closed.
+    leaked_state = copy.deepcopy(state)
+    leaked_state["exec_by_pod"]["ml-serve-v1-pod"]["mounts"]["oracle/acquisition/secrets"] = _mount(
+        ["0-password-file"]
+    )
+    leaked_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "leaked-serving.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        kubectl_runner=_mock_kubectl(leaked_state),
+    )
+    assert leaked_report["status"] == "FAILED"
+    assert any(
+        "ml-serving-dynamic/ml-serve-v1-pod:oracle/acquisition/secrets:UNRELATED_PROVIDER_MOUNT"
+        in v
+        for v in leaked_report["violations"]
+    ), leaked_report["violations"]
+
+    # Deliberately passing empty unrelated_workloads must fail closed.
+    empty_inv_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "empty-inventory.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        unrelated_workloads=(),
+        kubectl_runner=_mock_kubectl(state),
+    )
+    assert empty_inv_report["status"] == "FAILED"
+    assert "UNRELATED_WORKLOADS:EMPTY_REQUIRED_INVENTORY" in empty_inv_report["violations"]
+
+
+def test_verify_namespace_fails_closed_on_missing_image_id_and_missing_source_revision(tmp_path):
+    """Verify FIX2-09/10: missing imageID or source revision fails; local smoke is incomplete."""
+    sha = git_candidate_identity(ROOT)["candidate_sha"]
+
+    # Case 1: requested image matches immutable digest, but actual container imageID is empty.
+    missing_id_state = _compliant_cluster_state(sha)
+    missing_id_state["pods_by_selector"]["app=ml-management"][0]["status"]["containerStatuses"][0][
+        "imageID"
+    ] = ""
+    rep_id = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "missing-image-id.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        kubectl_runner=_mock_kubectl(missing_id_state),
+    )
+    assert rep_id["status"] == "FAILED"
+    assert any("PROVENANCE:MISSING_OBSERVED_IMAGE_ID" in v for v in rep_id["violations"]), rep_id[
+        "violations"
+    ]
+
+    # Case 2: missing source_revision in strict mode fails closed.
+    missing_rev_state = _compliant_cluster_state(sha)
+    missing_rev_state["exec_by_pod"]["ml-management-pod-0"]["source_revision"] = None
+    rep_rev = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "missing-source-rev.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        kubectl_runner=_mock_kubectl(missing_rev_state),
+    )
+    assert rep_rev["status"] == "FAILED"
+    assert any("PROVENANCE:MISSING_OBSERVED_SOURCE_REVISION" in v for v in rep_rev["violations"]), (
+        rep_rev["violations"]
+    )
+
+    # Case 3: non-strict local smoke with mutable image records INCOMPLETE_LOCAL_DIAGNOSTIC.
+    local_state = _compliant_cluster_state(sha)
+    for pods in local_state["pods_by_selector"].values():
+        for pod in pods:
+            pod["status"]["containerStatuses"][0]["image"] = "local/ml:dev"
+            pod["status"]["containerStatuses"][0]["imageID"] = "sha256:" + "9" * 64
+    for payload in local_state["exec_by_pod"].values():
+        payload["source_revision"] = None
+    rep_local = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "local-smoke.json",
+        expected_candidate=None,
+        expected_image="local/ml:dev",
+        require_immutable_image=False,
+        strict_provenance=False,
+        kubectl_runner=_mock_kubectl(local_state),
+    )
+    assert rep_local["status"] == "PASSED", rep_local["violations"]
+    assert rep_local["provenance_status"] == PROVENANCE_INCOMPLETE_LOCAL
+    assert rep_local["evidence_class"] == "LOCAL_ENGINEERING_SMOKE"
+    assert rep_local["is_protected_release_receipt"] is False

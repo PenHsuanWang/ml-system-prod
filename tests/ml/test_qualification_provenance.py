@@ -6,6 +6,10 @@ import json
 import stat
 
 from scripts.qualification_provenance import (
+    PROVENANCE_COMPLETE,
+    PROVENANCE_FAILED,
+    PROVENANCE_INCOMPLETE_LOCAL,
+    classify_provenance_status,
     evidence_sha256,
     parse_registry_manifest_digest,
     validate_candidate_and_image_identity,
@@ -80,3 +84,82 @@ def test_write_private_report_sets_0600_mode_and_verifiable_sha256(tmp_path):
     loaded = json.loads(report_path.read_text(encoding="utf-8"))
     assert loaded["evidence_sha256"] == digest
     assert evidence_sha256(loaded) == digest
+
+
+def test_requested_image_ref_never_satisfies_missing_observed_image_id():
+    """Verify FIX2-10: missing container imageID fails closed even if requested image matches."""
+    violations = validate_candidate_and_image_identity(
+        expected_candidate=SHA_A,
+        observed_candidate=SHA_A,
+        observed_source_revision=SHA_A,
+        expected_image=f"registry.example/ml@{DIGEST_1}",
+        observed_image_id="",
+        observed_image_ref=f"registry.example/ml@{DIGEST_1}",
+        require_immutable_image=True,
+        strict=True,
+    )
+    assert "PROVENANCE:MISSING_OBSERVED_IMAGE_ID" in violations
+    assert "PROVENANCE:MUTABLE_IMAGE_REFERENCE_REJECTED" in violations
+    assert "PROVENANCE:IMAGE_MANIFEST_DIGEST_MISMATCH" in violations
+
+
+def test_strict_mode_rejects_missing_candidate_and_source_revision():
+    """Verify FIX2-09: strict provenance rejects missing expected candidate or source revision."""
+    violations = validate_candidate_and_image_identity(
+        expected_candidate=None,
+        observed_candidate=SHA_A,
+        observed_source_revision=None,
+        expected_image=None,
+        observed_image_id=DIGEST_1,
+        observed_image_ref="local/ml:dev",
+        require_immutable_image=False,
+        strict=True,
+    )
+    assert "PROVENANCE:MISSING_EXPECTED_CANDIDATE" in violations
+    assert "PROVENANCE:MISSING_OBSERVED_SOURCE_REVISION" in violations
+
+
+def test_classify_provenance_status_separates_complete_local_smoke_and_failed():
+    """Verify FIX2-09/10: incomplete local smoke never reports complete or protected receipt."""
+    complete = classify_provenance_status(
+        violations=[],
+        expected_candidate=SHA_A,
+        observed_candidate=SHA_A,
+        observed_source_revision=SHA_A,
+        observed_image_id=f"docker-pullable://registry.example/ml@{DIGEST_1}",
+        registry_manifest_digest=DIGEST_1,
+        strict=True,
+    )
+    assert complete["provenance_status"] == PROVENANCE_COMPLETE
+    assert complete["evidence_class"] == "CANDIDATE_BOUND_RUNTIME_QUALIFICATION"
+    assert complete["missing_provenance_fields"] == []
+    assert complete["is_protected_release_receipt"] is False
+
+    local_smoke = classify_provenance_status(
+        violations=[],
+        expected_candidate=None,
+        observed_candidate=SHA_A,
+        observed_source_revision=None,
+        observed_image_id=DIGEST_1,
+        registry_manifest_digest=None,
+        strict=False,
+    )
+    assert local_smoke["provenance_status"] == PROVENANCE_INCOMPLETE_LOCAL
+    assert local_smoke["evidence_class"] == "LOCAL_ENGINEERING_SMOKE"
+    assert "expected_candidate" in local_smoke["missing_provenance_fields"]
+    assert "observed_source_revision" in local_smoke["missing_provenance_fields"]
+    assert "registry_manifest_digest" in local_smoke["missing_provenance_fields"]
+    assert local_smoke["is_protected_release_receipt"] is False
+
+    failed = classify_provenance_status(
+        violations=["PROVENANCE:MISSING_OBSERVED_IMAGE_ID"],
+        expected_candidate=SHA_A,
+        observed_candidate=SHA_A,
+        observed_source_revision=SHA_A,
+        observed_image_id="",
+        registry_manifest_digest=None,
+        strict=True,
+    )
+    assert failed["provenance_status"] == PROVENANCE_FAILED
+    assert failed["evidence_class"] == "INVALID_PROVENANCE"
+    assert failed["is_protected_release_receipt"] is False

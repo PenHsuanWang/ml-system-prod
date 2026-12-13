@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.qualification_provenance import (
+    classify_provenance_status,
     execution_environment_info,
     git_candidate_identity,
     parse_registry_manifest_digest,
@@ -51,6 +52,8 @@ DEFAULT_UNRELATED_WORKLOADS = (
     "ml-dataset-build-worker",
     "ml-relay",
 )
+
+DYNAMIC_SERVING_POD_SELECTOR = "ml-system/stage=serving"
 
 CREDENTIAL_PATH_KEYS = (
     "password_file",
@@ -431,6 +434,9 @@ def validate_pod_isolation(
             )
         )
 
+    if not required_unrelated_roles:
+        violations.append("UNRELATED_WORKLOADS:EMPTY_REQUIRED_INVENTORY")
+
     if unrelated is None:
         if required_unrelated_roles:
             violations.append("UNRELATED_WORKLOADS:MISSING_OBSERVATIONS")
@@ -478,13 +484,17 @@ def validate_network_policies(
     *,
     expected_egress: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Verify NetworkPolicy workload selectors and provider-specific egress rules.
+    """Verify NetworkPolicy workload selectors and complete per-rule egress combinations.
 
-    Validates manifest scope only; does NOT claim CNI runtime enforcement.
+    Evaluates each Kubernetes ``egress`` rule individually as ``(cidr, port)``
+    combinations rather than taking an independent union across unrelated rules.
+    Validates required-rule presence only; does NOT prove absence of broader
+    egress or live CNI runtime enforcement.
 
     :param policies: List of Kubernetes ``NetworkPolicy`` objects.
     :param enabled_capabilities: Set of enabled native provider capabilities.
-    :param expected_egress: Optional mapping ``capability -> {"cidrs": [...], "ports": [...]}``.
+    :param expected_egress: Optional mapping ``capability -> {"cidrs": [...], "ports": [...]}``
+        or ``capability -> {"rules": [{"cidrs": [...], "ports": [...]}, ...]}``.
     :return: List of policy violation codes.
     """
     violations: list[str] = []
@@ -502,19 +512,41 @@ def validate_network_policies(
             or labels.get("role") == short
         )
 
-    def _egress_cidrs_and_ports(policy: dict[str, Any]) -> tuple[set[str], set[int]]:
-        cidrs: set[str] = set()
-        ports: set[int] = set()
+    def _egress_rule_pairs(policy: dict[str, Any]) -> set[tuple[str, int]]:
+        pairs: set[tuple[str, int]] = set()
         for rule in (policy.get("spec") or {}).get("egress") or []:
+            rule_cidrs: set[str] = set()
+            rule_ports: set[int] = set()
             for peer in rule.get("to") or []:
                 cidr = (peer.get("ipBlock") or {}).get("cidr")
                 if isinstance(cidr, str):
-                    cidrs.add(cidr)
+                    rule_cidrs.add(cidr)
             for port_entry in rule.get("ports") or []:
                 port_val = port_entry.get("port")
                 if isinstance(port_val, int):
-                    ports.add(port_val)
-        return cidrs, ports
+                    rule_ports.add(port_val)
+            for cidr in rule_cidrs:
+                for port_val in rule_ports:
+                    pairs.add((cidr, port_val))
+        return pairs
+
+    def _required_pairs(spec: dict[str, Any]) -> set[tuple[str, int]]:
+        pairs: set[tuple[str, int]] = set()
+        rules = spec.get("rules")
+        if isinstance(rules, list):
+            for entry in rules:
+                if not isinstance(entry, dict):
+                    continue
+                for cidr in entry.get("cidrs") or []:
+                    for port_val in entry.get("ports") or []:
+                        if isinstance(cidr, str) and isinstance(port_val, int):
+                            pairs.add((cidr, port_val))
+        else:
+            for cidr in spec.get("cidrs") or []:
+                for port_val in spec.get("ports") or []:
+                    if isinstance(cidr, str) and isinstance(port_val, int):
+                        pairs.add((cidr, port_val))
+        return pairs
 
     role_expectations: list[tuple[str, str]] = []
     for cap in sorted(enabled_capabilities):
@@ -531,23 +563,98 @@ def validate_network_policies(
         if not matching:
             violations.append(f"NETWORK_POLICY:{cap}:MISSING_EGRESS_POLICY_FOR_{target_role}")
             continue
-        observed_cidrs: set[str] = set()
-        observed_ports: set[int] = set()
+        observed_pairs: set[tuple[str, int]] = set()
         for pol in matching:
-            c, pt = _egress_cidrs_and_ports(pol)
-            observed_cidrs |= c
-            observed_ports |= pt
-        if not observed_cidrs or not observed_ports:
+            observed_pairs |= _egress_rule_pairs(pol)
+        if not observed_pairs:
             violations.append(f"NETWORK_POLICY:{cap}:EMPTY_EGRESS_RULES_FOR_{target_role}")
         if expected_egress and cap in expected_egress:
-            req_cidrs = set(expected_egress[cap].get("cidrs") or [])
-            req_ports = set(expected_egress[cap].get("ports") or [])
-            if not req_cidrs <= observed_cidrs:
-                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_CIDRS")
-            if not req_ports <= observed_ports:
-                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_PORTS")
+            req_pairs = _required_pairs(expected_egress[cap])
+            missing_pairs = sorted(req_pairs - observed_pairs)
+            if missing_pairs:
+                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_EGRESS_RULE_PAIR")
 
     return violations
+
+
+def _inspect_pods(
+    *,
+    kubectl: KubectlRunner,
+    context: str,
+    namespace: str,
+    workload: str,
+    pods: list[dict[str, Any]],
+    expected_candidate: str | None,
+    observed_candidate: str | None,
+    expected_image: str | None,
+    require_immutable_image: bool,
+    strict_provenance: bool,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Inspect a list of Pods for readiness, PVC isolation, exec files, and provenance.
+
+    :param kubectl: Subprocess runner (or controlled mock in unit tests).
+    :param context: Approved Kubernetes context.
+    :param namespace: Approved namespace.
+    :param workload: Workload label used in diagnostics.
+    :param pods: List of Kubernetes Pod manifest dictionaries.
+    :param expected_candidate: Optional enrolled 40-hex Git candidate SHA.
+    :param observed_candidate: Local checkout Git SHA.
+    :param expected_image: Optional enrolled immutable image reference.
+    :param require_immutable_image: Require ``@sha256:...`` registry digest on ``imageID``.
+    :param strict_provenance: Require exact candidate SHA, source revision, and ``imageID``.
+    :return: Tuple of ``(per_pod_payloads, violations)``.
+    """
+    violations: list[str] = []
+    payloads: list[dict[str, Any]] = []
+
+    for pod in pods:
+        pod_name = str((pod.get("metadata") or {}).get("name", "unknown"))
+        ready, reasons = _is_pod_ready(pod)
+        if not ready:
+            for reason in reasons:
+                violations.append(f"{workload}/{pod_name}:{reason}")
+            continue
+
+        violations.extend(_check_shared_pvc_provider_isolation(pod, f"{workload}/{pod_name}"))
+
+        container_statuses = (pod.get("status") or {}).get("containerStatuses") or []
+        primary = container_statuses[0]
+        container_name = str(primary.get("name", ""))
+        image_ref = str(primary.get("image", ""))
+        image_id = str(primary.get("imageID", ""))
+
+        exec_args = ["exec", f"pod/{pod_name}"]
+        if container_name:
+            exec_args.extend(["-c", container_name])
+        exec_args.extend(["--", "python", "-c", INSPECT_SCRIPT])
+        try:
+            inspected = json.loads(kubectl(context, namespace, *exec_args))
+        except (RuntimeError, ValueError):
+            violations.append(f"{workload}/{pod_name}:EXEC_INSPECTION_FAILED")
+            continue
+
+        inspected["pod_name"] = pod_name
+        inspected["container_name"] = container_name
+        inspected["image"] = image_ref
+        inspected["image_id"] = image_id
+        # Derive manifest digest strictly from observed container imageID, never image ref.
+        inspected["registry_manifest_digest"] = parse_registry_manifest_digest(image_id)
+        payloads.append(inspected)
+
+        prov_violations = validate_candidate_and_image_identity(
+            expected_candidate=expected_candidate,
+            observed_candidate=observed_candidate,
+            observed_source_revision=inspected.get("source_revision"),
+            expected_image=expected_image,
+            observed_image_id=image_id,
+            observed_image_ref=image_ref,
+            require_immutable_image=require_immutable_image,
+            strict=strict_provenance,
+        )
+        for pv in prov_violations:
+            violations.append(f"{workload}/{pod_name}:{pv}")
+
+    return payloads, violations
 
 
 def _inspect_workload(
@@ -560,6 +667,7 @@ def _inspect_workload(
     observed_candidate: str | None,
     expected_image: str | None,
     require_immutable_image: bool,
+    strict_provenance: bool,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Verify Deployment rollout, Pod readiness, provenance, and exec inspection for all replicas.
 
@@ -571,10 +679,10 @@ def _inspect_workload(
     :param observed_candidate: Local checkout Git SHA.
     :param expected_image: Optional enrolled immutable image reference.
     :param require_immutable_image: Require ``@sha256:...`` registry digest.
+    :param strict_provenance: Require exact candidate SHA, source revision, and ``imageID``.
     :return: Tuple of ``(per_pod_payloads, violations)``.
     """
     violations: list[str] = []
-    payloads: list[dict[str, Any]] = []
 
     try:
         dep = json.loads(kubectl(context, namespace, "get", "deployment", workload, "-o", "json"))
@@ -611,53 +719,19 @@ def _inspect_workload(
     if len(pods) < desired:
         violations.append(f"{workload}:INSUFFICIENT_RUNNING_PODS")
 
-    for pod in pods:
-        pod_name = str((pod.get("metadata") or {}).get("name", "unknown"))
-        ready, reasons = _is_pod_ready(pod)
-        if not ready:
-            for reason in reasons:
-                violations.append(f"{workload}/{pod_name}:{reason}")
-            continue
-
-        violations.extend(_check_shared_pvc_provider_isolation(pod, f"{workload}/{pod_name}"))
-
-        container_statuses = (pod.get("status") or {}).get("containerStatuses") or []
-        primary = container_statuses[0]
-        container_name = str(primary.get("name", ""))
-        image_ref = str(primary.get("image", ""))
-        image_id = str(primary.get("imageID", ""))
-
-        exec_args = ["exec", f"pod/{pod_name}"]
-        if container_name:
-            exec_args.extend(["-c", container_name])
-        exec_args.extend(["--", "python", "-c", INSPECT_SCRIPT])
-        try:
-            inspected = json.loads(kubectl(context, namespace, *exec_args))
-        except (RuntimeError, ValueError):
-            violations.append(f"{workload}/{pod_name}:EXEC_INSPECTION_FAILED")
-            continue
-
-        inspected["pod_name"] = pod_name
-        inspected["container_name"] = container_name
-        inspected["image"] = image_ref
-        inspected["image_id"] = image_id
-        inspected["registry_manifest_digest"] = parse_registry_manifest_digest(
-            image_id
-        ) or parse_registry_manifest_digest(image_ref)
-        payloads.append(inspected)
-
-        prov_violations = validate_candidate_and_image_identity(
-            expected_candidate=expected_candidate,
-            observed_candidate=observed_candidate,
-            observed_source_revision=inspected.get("source_revision"),
-            expected_image=expected_image,
-            observed_image_id=image_id,
-            observed_image_ref=image_ref,
-            require_immutable_image=require_immutable_image,
-        )
-        for pv in prov_violations:
-            violations.append(f"{workload}/{pod_name}:{pv}")
-
+    payloads, pod_violations = _inspect_pods(
+        kubectl=kubectl,
+        context=context,
+        namespace=namespace,
+        workload=workload,
+        pods=pods,
+        expected_candidate=expected_candidate,
+        observed_candidate=observed_candidate,
+        expected_image=expected_image,
+        require_immutable_image=require_immutable_image,
+        strict_provenance=strict_provenance,
+    )
+    violations.extend(pod_violations)
     return payloads, violations
 
 
@@ -670,6 +744,7 @@ def verify_namespace(
     expected_candidate: str | None = None,
     expected_image: str | None = None,
     require_immutable_image: bool = True,
+    strict_provenance: bool | None = None,
     unrelated_workloads: tuple[str, ...] = DEFAULT_UNRELATED_WORKLOADS,
     expected_egress: dict[str, dict[str, Any]] | None = None,
     kubectl_runner: KubectlRunner = _default_kubectl,
@@ -682,14 +757,19 @@ def verify_namespace(
     :param output: Destination JSON report path (written atomically mode ``0600``).
     :param expected_candidate: Optional 40-hex Git SHA expected in images/checkout.
     :param expected_image: Optional immutable image reference expected on pods.
-    :param require_immutable_image: Require registry ``@sha256:...`` digest on pods.
-    :param unrelated_workloads: Tuple of unrelated Deployment names to inspect.
-    :param expected_egress: Optional approved CIDR/port map per capability.
+    :param require_immutable_image: Require registry ``@sha256:...`` digest on pod ``imageID``.
+    :param strict_provenance: Enforce strict candidate/revision/imageID checks; defaults to
+        ``True`` when ``expected_candidate`` is provided.
+    :param unrelated_workloads: Tuple of unrelated Deployment names required to be verified.
+    :param expected_egress: Optional approved per-capability egress CIDR/port combinations.
     :param kubectl_runner: Subprocess runner (injectable for offline negative tests).
     :return: Structured candidate-bound verification report.
     """
     started = time.monotonic()
     git_id = git_candidate_identity(ROOT)
+    effective_strict = (
+        strict_provenance if strict_provenance is not None else (expected_candidate is not None)
+    )
     report: dict[str, Any] = {
         "schema": "die-pr06-k8s-provider-runtime-v2",
         "started_at": datetime.now(UTC).isoformat(),
@@ -703,7 +783,14 @@ def verify_namespace(
         "capabilities": sorted(capabilities),
         "test_scope": "live-kubernetes-provider-runtime",
         "command": " ".join(sys.argv),
+        "is_protected_release_receipt": False,
         "network_policy_manifests_verified": False,
+        "network_policy_required_rules_verified": False,
+        "network_policy_no_broader_egress_proven": False,
+        "network_policy_scope_limitation": (
+            "VERIFIES_REQUIRED_PROVIDER_EGRESS_COMBINATIONS_ONLY_"
+            "NOT_PROOF_OF_ABSENCE_OF_BROADER_EGRESS"
+        ),
         "network_policy_cni_enforcement_status": "NOT_VERIFIED_UNAVAILABLE",
         "cleanup_status": "NOT_APPLICABLE_READ_ONLY_VERIFIER",
         "status": "FAILED",
@@ -732,6 +819,7 @@ def verify_namespace(
             observed_candidate=git_id["candidate_sha"],
             expected_image=expected_image,
             require_immutable_image=require_immutable_image,
+            strict_provenance=effective_strict,
         )
         violations.extend(mgmt_v)
 
@@ -744,10 +832,11 @@ def verify_namespace(
             observed_candidate=git_id["candidate_sha"],
             expected_image=expected_image,
             require_immutable_image=require_immutable_image,
+            strict_provenance=effective_strict,
         )
         violations.extend(worker_v)
 
-        # 3. Inspect every required unrelated workload.
+        # 3. Inspect every required unrelated workload + any active dynamic serving pods.
         unrelated_observations: dict[str, list[dict[str, Any]]] = {}
         for role in unrelated_workloads:
             pods, role_v = _inspect_workload(
@@ -759,9 +848,43 @@ def verify_namespace(
                 observed_candidate=git_id["candidate_sha"],
                 expected_image=expected_image,
                 require_immutable_image=require_immutable_image,
+                strict_provenance=effective_strict,
             )
             unrelated_observations[role] = pods
             violations.extend(role_v)
+
+        dynamic_serving_pods: list[dict[str, Any]] = []
+        try:
+            serving_list = json.loads(
+                kubectl_runner(
+                    context,
+                    namespace,
+                    "get",
+                    "pods",
+                    "-l",
+                    DYNAMIC_SERVING_POD_SELECTOR,
+                    "-o",
+                    "json",
+                )
+            )
+            raw_serving = serving_list.get("items") or []
+            if raw_serving:
+                dynamic_serving_pods, serving_v = _inspect_pods(
+                    kubectl=kubectl_runner,
+                    context=context,
+                    namespace=namespace,
+                    workload="ml-serving-dynamic",
+                    pods=raw_serving,
+                    expected_candidate=expected_candidate,
+                    observed_candidate=git_id["candidate_sha"],
+                    expected_image=expected_image,
+                    require_immutable_image=require_immutable_image,
+                    strict_provenance=effective_strict,
+                )
+                unrelated_observations["ml-serving-dynamic"] = dynamic_serving_pods
+                violations.extend(serving_v)
+        except (RuntimeError, ValueError):
+            violations.append("ml-serving-dynamic:POD_LIST_FAILED")
 
         # 4. Run fail-closed isolation validation with ALL observations.
         violations.extend(
@@ -774,7 +897,7 @@ def verify_namespace(
             )
         )
 
-        # 5. Inspect NetworkPolicy specs (manifest scope only; CNI enforcement reported separately).
+        # 5. Inspect NetworkPolicy specs (per-rule combinations only; CNI reported separately).
         try:
             netpol_list = json.loads(
                 kubectl_runner(context, namespace, "get", "networkpolicy", "-o", "json")
@@ -789,14 +912,52 @@ def verify_namespace(
             violations.extend(np_violations)
             report["network_policies"] = policy_names
             report["network_policy_manifests_verified"] = len(np_violations) == 0
+            report["network_policy_required_rules_verified"] = (
+                len(np_violations) == 0 and expected_egress is not None
+            )
         except (RuntimeError, ValueError):
             violations.append("NETWORK_POLICY:LIST_FAILED")
 
+        # 6. Classify aggregate provenance status across all observed pods.
+        all_inspected = [*mgmt_pods, *worker_pods]
+        for role_pods in unrelated_observations.values():
+            all_inspected.extend(role_pods)
+        revs = {p.get("source_revision") for p in all_inspected}
+        img_ids = {p.get("image_id") for p in all_inspected}
+        manifests = {p.get("registry_manifest_digest") for p in all_inspected}
+        agg_rev = next(iter(revs)) if len(revs) == 1 else None
+        agg_img_id = next(iter(img_ids)) if len(img_ids) == 1 else None
+        agg_manifest = next(iter(manifests)) if len(manifests) == 1 else None
+        prov_classification = classify_provenance_status(
+            violations=[v for v in violations if "PROVENANCE:" in v],
+            expected_candidate=expected_candidate,
+            observed_candidate=git_id["candidate_sha"],
+            observed_source_revision=agg_rev if isinstance(agg_rev, str) else None,
+            observed_image_id=agg_img_id if isinstance(agg_img_id, str) else None,
+            registry_manifest_digest=agg_manifest if isinstance(agg_manifest, str) else None,
+            strict=effective_strict,
+        )
+        report.update(prov_classification)
+
+        dynamic_names = [str(p.get("pod_name", "")) for p in dynamic_serving_pods]
         report.update(
             {
                 "management_replicas": mgmt_pods,
                 "ingestion_worker_replicas": worker_pods,
                 "unrelated_replicas": unrelated_observations,
+                "workload_observation_scope": {
+                    "enrolled_provider_workloads": ["ml-management", "ml-ingestion-worker"],
+                    "enrolled_unrelated_workloads": list(unrelated_workloads),
+                    "dynamic_serving_selector": DYNAMIC_SERVING_POD_SELECTOR,
+                    "observed_dynamic_serving_pods": dynamic_names,
+                    "dynamic_serving_scope": (
+                        "INSPECTED_ACTIVE_SERVING_PODS"
+                        if dynamic_names
+                        else "NONE_ACTIVE_AT_INSPECTION_TIME"
+                    ),
+                    "complete_unrelated_inventory_verified": bool(unrelated_workloads)
+                    and all(bool(unrelated_observations.get(role)) for role in unrelated_workloads),
+                },
                 "violations": sorted(set(violations)),
                 "status": "PASSED" if not violations else "FAILED",
                 "exit_code": 0 if not violations else 1,
@@ -840,6 +1001,11 @@ def main() -> int:
         help="Enrolled immutable image reference (registry/repo@sha256:...)",
     )
     parser.add_argument(
+        "--strict-provenance",
+        action="store_true",
+        help="Fail closed when expected candidate, observed source revision, or imageID is missing",
+    )
+    parser.add_argument(
         "--unrelated-workloads",
         nargs="*",
         default=list(DEFAULT_UNRELATED_WORKLOADS),
@@ -868,6 +1034,7 @@ def main() -> int:
         output=args.output,
         expected_candidate=args.expected_candidate,
         expected_image=args.expected_image,
+        strict_provenance=args.strict_provenance or (args.expected_candidate is not None),
         unrelated_workloads=tuple(args.unrelated_workloads),
         expected_egress=expected_egress,
     )

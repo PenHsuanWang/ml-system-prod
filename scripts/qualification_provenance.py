@@ -22,6 +22,10 @@ SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MANIFEST_REF_RE = re.compile(r"^[^\s@]+@(sha256:[0-9a-f]{64})$")
 
+PROVENANCE_COMPLETE = "COMPLETE_CANDIDATE_BOUND"
+PROVENANCE_INCOMPLETE_LOCAL = "INCOMPLETE_LOCAL_DIAGNOSTIC"
+PROVENANCE_FAILED = "FAILED_MISMATCH"
+
 
 class ProvenanceError(ValueError):
     """Raised when observed candidate or image provenance violates expectations."""
@@ -184,9 +188,15 @@ def validate_candidate_and_image_identity(
     expected_image: str | None = None,
     observed_image_id: str | None = None,
     observed_image_ref: str | None = None,
+    observed_manifest_digest: str | None = None,
     require_immutable_image: bool = False,
+    strict: bool = False,
 ) -> list[str]:
     """Validate candidate revision and runtime image identity, failing closed on mismatch.
+
+    Never treats a requested container image reference (``observed_image_ref``)
+    as sufficient proof of an observed container ``imageID`` or registry manifest
+    digest.
 
     :param expected_candidate: Enrolled 40-hex Git candidate SHA (if specified).
     :param observed_candidate: Observed checkout/report 40-hex Git SHA.
@@ -194,26 +204,55 @@ def validate_candidate_and_image_identity(
     :param expected_image: Expected image reference or ``sha256:...`` digest.
     :param observed_image_id: Observed Docker config ID or Kubernetes ``imageID``.
     :param observed_image_ref: Observed container image reference string.
+    :param observed_manifest_digest: Optional registry ``sha256:...`` manifest digest
+        obtained independently from image metadata (e.g. Docker ``RepoDigests``).
     :param require_immutable_image: Require a registry ``@sha256:...`` manifest digest.
+    :param strict: Fail closed when expected candidate, observed source revision,
+        or observed image identity is absent.
     :return: List of violation codes (empty when provenance is valid).
     """
     violations: list[str] = []
+    if strict and expected_candidate is None:
+        violations.append("PROVENANCE:MISSING_EXPECTED_CANDIDATE")
+
     if expected_candidate is not None:
         if not SHA40_RE.fullmatch(expected_candidate):
             violations.append("PROVENANCE:INVALID_EXPECTED_CANDIDATE")
         elif observed_candidate != expected_candidate:
             violations.append("PROVENANCE:CANDIDATE_SHA_MISMATCH")
-        if observed_source_revision is None:
+        if not isinstance(observed_source_revision, str) or not observed_source_revision.strip():
             violations.append("PROVENANCE:MISSING_OBSERVED_SOURCE_REVISION")
-        elif observed_source_revision != expected_candidate:
+        elif observed_source_revision.strip() != expected_candidate:
             violations.append("PROVENANCE:SOURCE_REVISION_MISMATCH")
-    elif observed_candidate is not None and observed_source_revision is not None:
-        if observed_source_revision != observed_candidate:
-            violations.append("PROVENANCE:SOURCE_REVISION_MISMATCH")
+    else:
+        if strict and (
+            not isinstance(observed_source_revision, str) or not observed_source_revision.strip()
+        ):
+            violations.append("PROVENANCE:MISSING_OBSERVED_SOURCE_REVISION")
+        elif observed_candidate is not None and observed_source_revision is not None:
+            if observed_source_revision.strip() != observed_candidate:
+                violations.append("PROVENANCE:SOURCE_REVISION_MISMATCH")
 
-    observed_manifest = parse_registry_manifest_digest(
-        observed_image_id
-    ) or parse_registry_manifest_digest(observed_image_ref)
+    clean_image_id = observed_image_id.strip() if isinstance(observed_image_id, str) else ""
+    if (
+        strict
+        or expected_candidate is not None
+        or expected_image is not None
+        or require_immutable_image
+    ) and not clean_image_id:
+        violations.append("PROVENANCE:MISSING_OBSERVED_IMAGE_ID")
+
+    # Derive registry manifest digest strictly from observed imageID (or explicit
+    # RepoDigests metadata) — never fall back to the requested image reference.
+    id_manifest = parse_registry_manifest_digest(clean_image_id)
+    explicit_manifest = (
+        observed_manifest_digest.strip()
+        if isinstance(observed_manifest_digest, str)
+        and SHA256_DIGEST_RE.fullmatch(observed_manifest_digest.strip())
+        else None
+    )
+    observed_manifest = id_manifest or explicit_manifest
+
     if require_immutable_image and observed_manifest is None:
         violations.append("PROVENANCE:MUTABLE_IMAGE_REFERENCE_REJECTED")
 
@@ -223,9 +262,73 @@ def validate_candidate_and_image_identity(
             if observed_manifest != expected_manifest:
                 violations.append("PROVENANCE:IMAGE_MANIFEST_DIGEST_MISMATCH")
         elif SHA256_DIGEST_RE.fullmatch(expected_image):
-            if observed_image_id != expected_image:
+            if clean_image_id != expected_image:
                 violations.append("PROVENANCE:IMAGE_CONFIG_ID_MISMATCH")
-        elif observed_image_ref != expected_image and observed_image_id != expected_image:
+        elif observed_image_ref != expected_image and clean_image_id != expected_image:
             violations.append("PROVENANCE:IMAGE_REFERENCE_MISMATCH")
 
     return violations
+
+
+def classify_provenance_status(
+    *,
+    violations: list[str],
+    expected_candidate: str | None,
+    observed_candidate: str | None,
+    observed_source_revision: str | None,
+    observed_image_id: str | None,
+    registry_manifest_digest: str | None,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Classify qualification evidence as candidate-bound, local smoke, or failed.
+
+    Local diagnostic and standalone verifier outputs are always marked
+    ``is_protected_release_receipt = False`` so they cannot be mistaken for
+    protected hosted release receipts.
+
+    :param violations: Provenance violation codes collected during verification.
+    :param expected_candidate: Enrolled 40-hex Git candidate SHA (if specified).
+    :param observed_candidate: Local checkout 40-hex Git SHA.
+    :param observed_source_revision: Runtime container/image source revision SHA.
+    :param observed_image_id: Observed Docker config ID or Kubernetes ``imageID``.
+    :param registry_manifest_digest: Observed registry ``sha256:...`` manifest digest.
+    :param strict: Whether strict candidate-bound qualification mode was requested.
+    :return: Explicit provenance classification dictionary.
+    """
+    missing: list[str] = []
+    if not isinstance(expected_candidate, str) or not SHA40_RE.fullmatch(expected_candidate):
+        missing.append("expected_candidate")
+    if not isinstance(observed_candidate, str) or not SHA40_RE.fullmatch(observed_candidate):
+        missing.append("observed_candidate")
+    if not isinstance(observed_source_revision, str) or not SHA40_RE.fullmatch(
+        observed_source_revision
+    ):
+        missing.append("observed_source_revision")
+    if not isinstance(observed_image_id, str) or not observed_image_id.strip():
+        missing.append("observed_image_id")
+    if not isinstance(registry_manifest_digest, str) or not SHA256_DIGEST_RE.fullmatch(
+        registry_manifest_digest
+    ):
+        missing.append("registry_manifest_digest")
+
+    if violations:
+        status = PROVENANCE_FAILED
+        evidence_class = "INVALID_PROVENANCE"
+    elif (
+        not missing
+        and observed_candidate == expected_candidate
+        and observed_source_revision == expected_candidate
+    ):
+        status = PROVENANCE_COMPLETE
+        evidence_class = "CANDIDATE_BOUND_RUNTIME_QUALIFICATION"
+    else:
+        status = PROVENANCE_INCOMPLETE_LOCAL
+        evidence_class = "LOCAL_ENGINEERING_SMOKE"
+
+    return {
+        "provenance_status": status,
+        "evidence_class": evidence_class,
+        "strict_mode": strict,
+        "missing_provenance_fields": missing,
+        "is_protected_release_receipt": False,
+    }
