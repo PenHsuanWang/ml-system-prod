@@ -1,0 +1,4 @@
+# Restore the external image after the Databricks discovery overlay adds its Reference build.
+services:
+  management:
+    build: !reset null

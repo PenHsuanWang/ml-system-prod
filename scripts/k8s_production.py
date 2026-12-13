@@ -31,7 +31,14 @@ from bootstrap.deployment_entrypoint import (
     _pairs,
     load_runtime_environment,
 )
+from bootstrap.init_files import SetupError
 from bootstrap.ml_config import MLSettings
+from bootstrap.provider_configuration import (
+    CAPABILITIES,
+    configuration_name,
+    prepare_providers,
+    provider_environment,
+)
 from scripts.export_openapi import BUNDLE_FILES, DEFAULT_MAX_BYTES, ExportError, verify_bundle
 from scripts.k8s_foundation import NAMESPACES, ROOT, private_write
 from scripts.k8s_serving_admission import serving_admission
@@ -424,10 +431,12 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
         if not source_scopes
         else {"discovery" if scope == "catalog" else scope for scope in source_scopes}
     )
+    native_keys = set(enrollment) & set(CAPABILITIES)
     require(
         isinstance(egress, dict)
-        and SCOPE <= egress.keys() <= SCOPE | optional_egress
-        and (not source_scopes or optional_egress <= egress.keys()),
+        and SCOPE <= egress.keys() <= SCOPE | optional_egress | native_keys
+        and (not source_scopes or optional_egress <= egress.keys())
+        and native_keys <= egress.keys(),
         "Invalid network egress fields",
     )
     if source_scopes:
@@ -437,6 +446,13 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
                 for key in optional_egress
             ),
             "Databricks enrollment requires explicit HTTPS-only egress",
+        )
+    for key in native_keys:
+        rule = object_keys(egress[key], {"cidrs", "ports"}, "native provider egress")
+        required_ports = sorted(enrollment[key]["provider"].ports)
+        require(
+            rule["ports"] == required_ports,
+            "Native provider egress requires exactly the enrolled TCP ports in ascending order",
         )
     rules = {}
     for name, value in egress.items():
@@ -485,16 +501,24 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
     for role, dependencies in ROLE_DEPENDENCIES.items():
         names = set(dependencies)
         if "source" in rules and (
-            role == "ingestion-worker" or (role == "management" and not source_scopes)
+            (role == "ingestion-worker" and ("source" in source_scopes or not native_keys))
+            or (role == "management" and not source_scopes and not native_keys)
         ):
             names.add("source")
         if role == "management" and "discovery" in rules:
             names.add("discovery")
-        if source_scopes and names & optional_egress:
-            https_peers = [
+        if role in {"management", "ingestion-worker"}:
+            scope = "discovery" if role == "management" else "acquisition"
+            names.update(key for key in native_keys if key.endswith("-" + scope))
+        restricted_ports = {
+            rule["port"] for key in names & (native_keys | (optional_egress if source_scopes else set()))
+            for rule in rules[key]["ports"]
+        }
+        for port in restricted_ports:
+            cidrs = [
                 ipaddress.ip_network(peer["ipBlock"]["cidr"])
                 for key in names
-                if {"protocol": "TCP", "port": 443} in rules[key]["ports"]
+                if {"protocol": "TCP", "port": port} in rules[key]["ports"]
                 for peer in rules[key]["to"]
                 if "ipBlock" in peer
             ]
@@ -503,10 +527,11 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
                     network.prefixlen > 0
                     for version in (4, 6)
                     for network in ipaddress.collapse_addresses(
-                        peer for peer in https_peers if peer.version == version
+                        peer for peer in cidrs if peer.version == version
                     )
                 ),
-                "Additive source or discovery rules allow unrestricted HTTPS egress",
+                "Additive source or discovery rules allow unrestricted HTTPS egress"
+                if port == 443 else "Additive source or discovery rules allow unrestricted network egress",
             )
         out = [dns, *(rules[key] for key in sorted(names - {"kubernetes_api"}))]
         incoming = []
@@ -960,7 +985,7 @@ def plan_digest(files):
 
 def site_enrollment(directory, raw):
     require(
-        isinstance(raw, dict) and raw.keys() <= {"source", "catalog", "ebm", "frontend"},
+        isinstance(raw, dict) and raw.keys() <= {"source", "catalog", "ebm", "frontend", *CAPABILITIES},
         "Invalid site enrollment fields",
     )
     used_files = {"site.json", "mlflow-ca.crt", "frontend-release.json", "qualification.json"}
@@ -1063,6 +1088,32 @@ def site_enrollment(directory, raw):
             ),
             "Extraction and discovery require distinct approved connections and credentials",
         )
+    native = {}
+    for capability in CAPABILITIES:
+        if capability not in raw:
+            continue
+        section = object_keys(raw[capability], {"configuration", "policy", "approval"}, capability)
+        native[capability] = (
+            read_json(section["configuration"], 1024 * 1024),
+            read_json(section["policy"], 1024 * 1024),
+        )
+
+    def read_credential(_capability, path, maximum):
+        require(path.parent == directory, "Provider credentials must be directly in the site input directory")
+        return read_site_file(path, maximum)
+
+    try:
+        providers = prepare_providers(native, read_credential)
+    except SetupError:
+        raise PreflightError("Invalid approved native provider configuration") from None
+    for capability, provider in providers.items():
+        approval = raw[capability]["approval"]
+        approval_reference(approval)
+        result[capability] = {
+            "approval": approval,
+            "provider": provider,
+        }
+
     if "ebm" in raw:
         section = object_keys(raw["ebm"], {"policy", "approval"}, "EBM enrollment")
         approval_reference(section["approval"])
@@ -1112,12 +1163,11 @@ def project_enrollment(stages, enrollment, namespace):
             {"name": key, "value": value} for key, value in values.items()
         )
 
-    def project(scope, role, extract):
-        selected = enrollment[scope]
-        values = dict(selected["files"])
-        token = selected["connection"].access_token_env if extract else None
-        if extract:
-            values["access-token" if token else "oauth-secret"] = selected["credential"]
+    def mount_projection(scope, role, values):
+        require(
+            sum(len(value) for value in values.values()) <= 1024 * 1024,
+            "Provider projection exceeds the Kubernetes Secret size limit",
+        )
         data = {key: base64.b64encode(value).decode() for key, value in values.items()}
         digest = sha256(json.dumps(data, sort_keys=True).encode())[7:31]
         name = f"ml-site-{scope}-{role}-{digest}"
@@ -1132,9 +1182,10 @@ def project_enrollment(stages, enrollment, namespace):
             }
         )
         pod = workloads["ml-" + role]
+        mount = "site-" + scope
         pod["volumes"].append(
             {
-                "name": "site-" + scope,
+                "name": mount,
                 "secret": {
                     "secretName": name,
                     "defaultMode": 0o440,
@@ -1142,12 +1193,20 @@ def project_enrollment(stages, enrollment, namespace):
                 },
             }
         )
-        init = pod["initContainers"][0]
-        init["volumeMounts"].append(
-            {"name": "site-" + scope, "mountPath": "/projected/site-" + scope, "readOnly": True}
+        pod["initContainers"][0]["volumeMounts"].append(
+            {"name": mount, "mountPath": "/projected/" + mount, "readOnly": True}
         )
+        return name
+
+    def project(scope, role, extract):
+        selected = enrollment[scope]
+        values = dict(selected["files"])
+        token = selected["connection"].access_token_env if extract else None
+        if extract:
+            values["access-token" if token else "oauth-secret"] = selected["credential"]
+        name = mount_projection(scope, role, values)
         if token:
-            pod["containers"][0]["env"].append(
+            workloads["ml-" + role]["containers"][0]["env"].append(
                 {
                     "name": token,
                     "valueFrom": {"secretKeyRef": {"name": name, "key": "access-token"}},
@@ -1174,6 +1233,30 @@ def project_enrollment(stages, enrollment, namespace):
         project("source", "ingestion-worker", True)
     if "catalog" in enrollment:
         project("catalog", "management", True)
+    for capability in CAPABILITIES:
+        if capability not in enrollment:
+            continue
+        provider = enrollment[capability]["provider"]
+        metadata = {
+            configuration_name(capability): json.dumps(provider.metadata).encode(),
+            "policy.json": json.dumps(provider.policy).encode(),
+        }
+        credentials = {"secret-" + key: value for key, value in provider.secrets.items()}
+        discovery = capability.endswith("-discovery")
+        mount_projection(capability, "management", {**metadata, **(credentials if discovery else {})})
+        environment("management", provider_environment(capability))
+        if not discovery:
+            mount_projection(capability, "ingestion-worker", {**metadata, **credentials})
+            environment("ingestion-worker", provider_environment(capability))
+    # Reserve room for the existing role files and each admitted native Secret.
+    for role in ("management", "ingestion-worker"):
+        pod = workloads["ml-" + role]
+        native_count = sum(
+            volume["name"].removeprefix("site-") in CAPABILITIES for volume in pod["volumes"]
+        )
+        if native_count:
+            private = next(volume for volume in pod["volumes"] if volume["name"] == role + "-private")
+            private["emptyDir"]["sizeLimit"] = f"{2 + native_count}Mi"
     if "ebm" in enrollment:
         environment(
             "management",
@@ -1520,9 +1603,19 @@ def prepare(
             stages["migration" if kind == "Job" else "workloads"].append(doc)
         else:
             stages["common"].append(doc)
-    require(
-        not PLACEHOLDER.search(yaml.safe_dump(stages)), "Unresolved rendered production settings"
-    )
+    # The pinned init program is executable Python, which can contain the same
+    # operators and words as the placeholder syntax used for deployment values.
+    program = (ROOT / "deploy/k8s/base/files/prepare_runtime.py").read_text()
+    for documents in stages.values():
+        for doc in documents:
+            data = doc.get("data", {})
+            if doc["kind"] == "ConfigMap" and data.get("prepare_runtime.py") == program:
+                checked = {**doc, "data": {**data, "prepare_runtime.py": ""}}
+            else:
+                checked = doc
+            require(
+                not PLACEHOLDER.search(yaml.safe_dump(checked)), "Unresolved rendered production settings"
+            )
     stages["common"].extend(
         role_secret(role, values, namespace) for role, values in private.items()
     )

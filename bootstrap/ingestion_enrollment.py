@@ -47,9 +47,8 @@ def private_mapping(path: Path) -> dict[str, Any]:
 
 
 def _enrollment(
-    path: Path, contract: str
+    value: dict[str, Any], contract: str
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    value = private_mapping(path)
     if set(value) != {"contract", "connections", "templates"} or value["contract"] != contract:
         raise ValueError
     connections, templates = value["connections"], value["templates"]
@@ -82,8 +81,14 @@ def _paths(values: dict[str, Any], *names: str) -> dict[str, Any]:
 def oracle_enrollment(
     path: Path,
 ) -> tuple[dict[str, oracle.ConnectionConfig], dict[str, oracle.Template]]:
+    return parse_oracle_enrollment(private_mapping(path))
+
+
+def parse_oracle_enrollment(
+    raw: dict[str, Any],
+) -> tuple[dict[str, oracle.ConnectionConfig], dict[str, oracle.Template]]:
     try:
-        connections, templates = _enrollment(path, "oracle-ingestion-enrollment-v1")
+        connections, templates = _enrollment(raw, "oracle-ingestion-enrollment-v1")
         approved_connections = {
             key: oracle.ConnectionConfig(reference=key, **_paths(value, "password_file", "ca_file"))
             for key, value in connections.items()
@@ -121,8 +126,14 @@ def oracle_enrollment(
 
 
 def s3_enrollment(path: Path) -> tuple[dict[str, s3.ConnectionConfig], dict[str, s3.Template]]:
+    return parse_s3_enrollment(private_mapping(path))
+
+
+def parse_s3_enrollment(
+    raw: dict[str, Any],
+) -> tuple[dict[str, s3.ConnectionConfig], dict[str, s3.Template]]:
     try:
-        connections, templates = _enrollment(path, "s3-ingestion-enrollment-v1")
+        connections, templates = _enrollment(raw, "s3-ingestion-enrollment-v1")
         approved_connections = {
             key: s3.ConnectionConfig(
                 reference=key,

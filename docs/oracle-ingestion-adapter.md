@@ -6,7 +6,8 @@ Registry, IngestionService, IngestionSupervisor and LocalRawSnapshotStore
 supply admission, ownership, staging and publication. Explicit manual Oracle
 enrollment adds this adapter and an exact template approval policy to the
 shared Management, CLI and Worker composition. See
-[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment). [Ingestion architecture](data-ingress-implementation.md#2-程式位置與-port-ownership)
+[runtime source management](runtime-source-management.md#manual-oracle-and-s3-enrollment). See the
+[Compose and Kubernetes enrollment guide](deployment/multi-source-provider-enrollment.md). [Ingestion architecture](data-ingress-implementation.md#2-程式位置與-port-ownership)
 
 ## Operator-approved inputs
 

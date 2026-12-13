@@ -1,0 +1,30 @@
+# Apply after the deployment profile and its existing ingestion/catalog overlays.
+services:
+  management:
+    user: ${ML_UID:?}:${ML_GID:?}
+    environment:
+      ML_S3_ENABLED: "true"
+      ML_S3_ENROLLMENT_FILE: "/run/private/config/providers/s3/acquisition/config/enrollment.json"
+      ML_S3_POLICY_FILE: "/run/private/config/providers/s3/acquisition/config/policy.json"
+    volumes:
+      - type: bind
+        source: ${ML_S3_ACQUISITION_DIR:?set an approved s3-acquisition directory}/config
+        target: /run/private/config/providers/s3/acquisition/config
+        read_only: true
+        bind: {create_host_path: false}
+  ingestion-worker:
+    environment:
+      ML_S3_ENABLED: "true"
+      ML_S3_ENROLLMENT_FILE: "/run/private/config/providers/s3/acquisition/config/enrollment.json"
+      ML_S3_POLICY_FILE: "/run/private/config/providers/s3/acquisition/config/policy.json"
+    volumes:
+      - type: bind
+        source: ${ML_S3_ACQUISITION_DIR:?set an approved s3-acquisition directory}/config
+        target: /run/private/config/providers/s3/acquisition/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ML_S3_ACQUISITION_DIR:?set an approved s3-acquisition directory}/secrets
+        target: /run/private/config/providers/s3/acquisition/secrets
+        read_only: true
+        bind: {create_host_path: false}

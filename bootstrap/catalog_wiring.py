@@ -17,6 +17,10 @@ from src.infrastructure.catalog.native_policy import FileDiscoveryPolicy, object
 from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.ingestion.adapters.databricks_contract import parse_connections
+from src.infrastructure.ingestion.adapters.oracle.contract import (
+    ConnectionConfig as OracleConnection,
+)
+from src.infrastructure.ingestion.adapters.s3.contract import ConnectionConfig as S3Connection
 
 
 def build_catalog() -> CatalogService | None:
@@ -37,7 +41,12 @@ def build_catalog() -> CatalogService | None:
         paths.append(path)
     connections = parse_connections(_approved_mapping(paths[0]))
     ingestion = os.environ.get("ML_DATABRICKS_CONNECTIONS_FILE")
-    worker_connections = parse_connections(_approved_mapping(Path(ingestion))) if ingestion else {}
+    worker_enabled = os.environ.get("ML_DATABRICKS_ENABLED", "true").lower() in {"true", "1"}
+    worker_connections = (
+        parse_connections(_approved_mapping(Path(ingestion)))
+        if worker_enabled and ingestion
+        else {}
+    )
     for connection in connections.values():
         if connection.access_token_env not in {None, "ML_DISCOVERY_DATABRICKS_TOKEN"}:
             raise ValueError("Discovery requires its reserved dedicated token reference")
@@ -72,8 +81,7 @@ def _native_files(provider: str) -> tuple[Path, Path] | None:
     return paths
 
 
-def _native_connections(path: Path, provider: str) -> dict[str, dict[str, Any]]:
-    raw = private_mapping(path)
+def parse_native_connections(raw: dict[str, Any], provider: str) -> dict[str, dict[str, Any]]:
     connections = raw.get("connections")
     if (
         set(raw) != {"contract", "connections"}
@@ -86,6 +94,41 @@ def _native_connections(path: Path, provider: str) -> dict[str, dict[str, Any]]:
     return connections
 
 
+def validate_oracle_identity(
+    connections: dict[str, OracleConnection], workers: dict[str, OracleConnection]
+) -> None:
+    if any(
+        discovery.password_file == worker.password_file
+        or (discovery.host.lower(), discovery.port, discovery.service.lower(), discovery.username)
+        == (worker.host.lower(), worker.port, worker.service.lower(), worker.username)
+        for discovery in connections.values()
+        for worker in workers.values()
+    ):
+        raise ValueError("Oracle discovery requires dedicated identity and credential references")
+
+
+def validate_s3_identity(
+    connections: dict[str, S3Connection], workers: dict[str, S3Connection]
+) -> None:
+    def secret_paths(config: S3Connection) -> set[Path]:
+        return {
+            path
+            for path in (
+                config.access_key_id_file,
+                config.secret_access_key_file,
+                config.session_token_file,
+            )
+            if path is not None
+        }
+
+    if any(
+        discovery.principal == worker.principal or secret_paths(discovery) & secret_paths(worker)
+        for discovery in connections.values()
+        for worker in workers.values()
+    ):
+        raise ValueError("S3 discovery requires dedicated identity and credential references")
+
+
 def _oracle_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> OracleDiscovery:
     from src.infrastructure.catalog.oracle_metadata import OracleMetadataProvider
     from src.infrastructure.ingestion.adapters.oracle.contract import ConnectionConfig
@@ -94,26 +137,12 @@ def _oracle_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> Oracl
         raise ValueError("Enabled Oracle discovery requires the optional oracledb SDK")
     connections = {
         key: ConnectionConfig(reference=key, **_paths(value, "password_file", "ca_file"))
-        for key, value in _native_connections(paths[0], "oracle").items()
+        for key, value in parse_native_connections(private_mapping(paths[0]), "oracle").items()
     }
     acquisition = os.environ.get("ML_ORACLE_ENROLLMENT_FILE")
     if acquisition:
         workers, _ = oracle_enrollment(Path(acquisition))
-        if any(
-            discovery.password_file == worker.password_file
-            or (
-                discovery.host.lower(),
-                discovery.port,
-                discovery.service.lower(),
-                discovery.username,
-            )
-            == (worker.host.lower(), worker.port, worker.service.lower(), worker.username)
-            for discovery in connections.values()
-            for worker in workers.values()
-        ):
-            raise ValueError(
-                "Oracle discovery requires dedicated identity and credential references"
-            )
+        validate_oracle_identity(connections, workers)
     policy = FileDiscoveryPolicy(
         "oracle-discovery-v1",
         connections,
@@ -132,30 +161,12 @@ def _s3_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> S3Discove
     secret_fields = ("access_key_id_file", "secret_access_key_file", "session_token_file")
     connections = {
         key: ConnectionConfig(reference=key, **_paths(value, *secret_fields, "ca_file"))
-        for key, value in _native_connections(paths[0], "s3").items()
+        for key, value in parse_native_connections(private_mapping(paths[0]), "s3").items()
     }
     acquisition = os.environ.get("ML_S3_ENROLLMENT_FILE")
     if acquisition:
         workers, _ = s3_enrollment(Path(acquisition))
-
-        def secret_paths(config: ConnectionConfig) -> set[Path]:
-            return {
-                path
-                for path in (
-                    config.access_key_id_file,
-                    config.secret_access_key_file,
-                    config.session_token_file,
-                )
-                if path is not None
-            }
-
-        if any(
-            discovery.principal == worker.principal
-            or secret_paths(discovery) & secret_paths(worker)
-            for discovery in connections.values()
-            for worker in workers.values()
-        ):
-            raise ValueError("S3 discovery requires dedicated identity and credential references")
+        validate_s3_identity(connections, workers)
     policy = FileDiscoveryPolicy(
         "s3-discovery-v1",
         connections,

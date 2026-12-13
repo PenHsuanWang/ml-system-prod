@@ -1,5 +1,10 @@
 # Hybrid Enterprise Compose Quick Start
 
+Use the [provider enrollment guide](multi-source-provider-enrollment.md#initialize-and-start-compose)
+when enabling Oracle or S3. The optional provider overlays preserve the pinned
+Hybrid image and external MLflow topology.
+
+
 Hybrid is the Release 1 single-host Compose profile for staging and internal use. It runs the
 governed ML application, local application PostgreSQL, RabbitMQ and Redis. Tracking,
 Registry and artifact transport use approved external MLflow over verified HTTPS. Extraction uses

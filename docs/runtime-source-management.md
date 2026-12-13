@@ -121,7 +121,9 @@ unloaded.
 | Oracle | `ML_ORACLE_ENABLED=true` | `ML_ORACLE_ENROLLMENT_FILE` | `ML_ORACLE_POLICY_FILE` | `oracledb==3.4.2` |
 | S3 | `ML_S3_ENABLED=true` | `ML_S3_ENROLLMENT_FILE` | `ML_S3_POLICY_FILE` | `boto3==1.42.42` and `botocore==1.42.42` |
 
-These are isolated test enrollments. Use absolute paths to operator-approved
+The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)
+describes how to import these same envelopes via the initializer or Kubernetes
+site preparation. For a manual local composition test, use absolute paths to operator-approved
 regular files owned by the runtime account with mode `0600` or `0400`.
 The files must have one link and no symlink path components. Each file is
 bounded to 1 MiB. Run the documented SDK installation in a disposable Python

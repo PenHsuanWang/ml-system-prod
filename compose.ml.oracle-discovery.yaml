@@ -1,0 +1,19 @@
+# Apply after the deployment profile and its existing ingestion/catalog overlays.
+services:
+  management:
+    user: ${ML_UID:?}:${ML_GID:?}
+    environment:
+      ML_CATALOG_ORACLE_ENABLED: "true"
+      ML_CATALOG_ORACLE_CONNECTIONS_FILE: "/run/private/config/providers/oracle/discovery/config/connections.json"
+      ML_CATALOG_ORACLE_POLICY_FILE: "/run/private/config/providers/oracle/discovery/config/policy.json"
+    volumes:
+      - type: bind
+        source: ${ML_ORACLE_DISCOVERY_DIR:?set an approved oracle-discovery directory}/config
+        target: /run/private/config/providers/oracle/discovery/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ML_ORACLE_DISCOVERY_DIR:?set an approved oracle-discovery directory}/secrets
+        target: /run/private/config/providers/oracle/discovery/secrets
+        read_only: true
+        bind: {create_host_path: false}

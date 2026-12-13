@@ -26,6 +26,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 ## 部署、回歸與維運
 
+- [Multi-source provider enrollment](deployment/multi-source-provider-enrollment.md) covers initializer imports, role isolation, Kubernetes egress, rotation and separate live qualification.
 - [Dynamic MLflow credential provider](deployment/dynamic-mlflow-authentication.md) covers the standalone acquisition contract and runtime integration handoff.
 - [Compose configuration and mounts](deployment/compose-configuration-mounts.md) covers configuration directories, shared runtime, migration and policy reload.
 - [Enterprise build portability](deployment/enterprise-build-portability.md) covers default and restricted-network builds, approved mirrors and prebuilt releases.

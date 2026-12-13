@@ -1,0 +1,30 @@
+# Apply after the deployment profile and its existing ingestion/catalog overlays.
+services:
+  management:
+    user: ${ML_UID:?}:${ML_GID:?}
+    environment:
+      ML_ORACLE_ENABLED: "true"
+      ML_ORACLE_ENROLLMENT_FILE: "/run/private/config/providers/oracle/acquisition/config/enrollment.json"
+      ML_ORACLE_POLICY_FILE: "/run/private/config/providers/oracle/acquisition/config/policy.json"
+    volumes:
+      - type: bind
+        source: ${ML_ORACLE_ACQUISITION_DIR:?set an approved oracle-acquisition directory}/config
+        target: /run/private/config/providers/oracle/acquisition/config
+        read_only: true
+        bind: {create_host_path: false}
+  ingestion-worker:
+    environment:
+      ML_ORACLE_ENABLED: "true"
+      ML_ORACLE_ENROLLMENT_FILE: "/run/private/config/providers/oracle/acquisition/config/enrollment.json"
+      ML_ORACLE_POLICY_FILE: "/run/private/config/providers/oracle/acquisition/config/policy.json"
+    volumes:
+      - type: bind
+        source: ${ML_ORACLE_ACQUISITION_DIR:?set an approved oracle-acquisition directory}/config
+        target: /run/private/config/providers/oracle/acquisition/config
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${ML_ORACLE_ACQUISITION_DIR:?set an approved oracle-acquisition directory}/secrets
+        target: /run/private/config/providers/oracle/acquisition/secrets
+        read_only: true
+        bind: {create_host_path: false}
