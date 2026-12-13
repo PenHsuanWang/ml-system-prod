@@ -37,7 +37,7 @@ flowchart LR
   O["Oracle SQL (oracle-sql)"] --> RS["Authoritative Raw Snapshots (JSONL + Manifest Digest)"]
   S["S3-compatible (s3-object)"] --> RS
   F["File Batch / Databricks"] --> RS
-  RS --> DB["EBM Dataset Build (ebm-dataset-builder v1.0.0 / v1.1.0)"]
+  RS --> DB["EBM Dataset Build (ebm-dataset-builder v1.0.0 / v2.0.0)"]
   DB --> DV["Immutable DatasetVersion + Content Digest"]
   DV --> TR["Real CPU EBM Training + MLflow Tracking"]
   TR --> EV["Independent Evaluation + Reviewer Approval"]
@@ -145,7 +145,11 @@ service isolation (`postgres`), distinct positive/unauthorized/cross-tenant
 Management HTTP API authorization, source registration & immutable readback,
 authoritative S3 publication against disposable TLS MinIO (when enabled),
 explicit `NOT_VERIFIED` status for synthetic Oracle endpoints, candidate/image
-provenance (`evidence_sha256`), and zero-leftover Compose cleanup.
+provenance (`provenance_status`, `evidence_class`, `is_protected_release_receipt: false`,
+`evidence_sha256`), and zero-leftover Compose cleanup. Pass `--strict-provenance`
+(or `--expected-candidate <sha>`) to fail closed when expected candidate,
+observed source revision, or observed container image ID is missing; mutable
+local smoke runs explicitly emit `provenance_status = "INCOMPLETE_LOCAL_DIAGNOSTIC"`.
 
 ### 4. Kubernetes governed and provider-enabled runtime (`Q3`)
 
@@ -174,6 +178,7 @@ python -m scripts.verify_k8s_provider_runtime \
   --namespace "$APPROVED_NAMESPACE" \
   --expected-candidate "$CANDIDATE_SHA" \
   --expected-image "$IMMUTABLE_IMAGE_REF" \
+  --strict-provenance \
   --capability oracle-acquisition \
   --capability oracle-discovery \
   --capability s3-acquisition \
@@ -181,9 +186,22 @@ python -m scripts.verify_k8s_provider_runtime \
   --output var/acceptance/k8s-provider-runtime.json
 ```
 
-`network_policy_manifests_verified` verifies selector and egress manifest scope
-only; `network_policy_cni_enforcement_status` explicitly remains
-`NOT_VERIFIED_UNAVAILABLE` unless runtime CNI connectivity probes execute.
+Verification scope guarantees:
+
+- `validate_network_policies()` verifies complete per-rule `(cidr, port)` egress
+  combinations (never independently unioning CIDRs and ports across unrelated rules).
+- `network_policy_required_rules_verified` is explicitly separated from
+  `network_policy_no_broader_egress_proven` (`false` unless a full baseline diff is
+  verified) and `network_policy_cni_enforcement_status` (`NOT_VERIFIED_UNAVAILABLE`
+  unless active runtime CNI connectivity probes execute).
+- `workload_observation_scope` records all enrolled provider workloads, all required
+  unrelated Deployments (failing closed on an empty inventory), and any active
+  dynamic serving pods matched by `ml-system/stage=serving`.
+- Container provenance derives registry manifest digests strictly from observed
+  `containerStatuses[].imageID` (never accepting a requested `image` string as proof
+  of a missing `imageID`), classifies `provenance_status` as
+  `COMPLETE_CANDIDATE_BOUND`, `INCOMPLETE_LOCAL_DIAGNOSTIC`, or `FAILED_MISMATCH`,
+  and always sets `is_protected_release_receipt = false`.
 
 ### 5. Controlled component integration vs. distributed native-provider E2E (`Q1` / `Q2`)
 
@@ -207,16 +225,52 @@ Gateway routing.
 with real MLflow Server, Ingestion Worker, Dataset Build Worker `v2.0.0`,
 Training Supervisor, Deployment Controller, and Gateway):
 
+Create a private (`0600`) synthetic native-provider configuration pointing to
+approved read-only Oracle and S3 acquisition directories (`config/enrollment.json`,
+`config/policy.json` with `contract: "exact-source-access-v1"`, and `secrets/*`).
+The runner materializes disposable private copies under its temporary run
+workspace, verifies that every requested `(adapter_type, connection_ref,
+template_ref)` is pre-approved in the operator's original policy without ever
+mutating the operator's files, starts the Compose stack with empty disposable
+grants, provisions real tenant/manager/producer identities via the Identity API,
+and atomically binds exact single-tenant grants before calling
+`/api/v1/ingestion/templates` and `/api/v1/ingestion/sources`:
+
+```json
+{
+  "oracle_acquisition_dir": "/approved/private/oracle-acquisition",
+  "s3_acquisition_dir": "/approved/private/s3-acquisition",
+  "sources": [
+    {
+      "role": "fdc",
+      "adapter_type": "oracle-sql",
+      "connection_ref": "oracle-fdc",
+      "template_ref": "fdc-trace-v1",
+      "template_digest": "<64-hex-approved-oracle-template-digest>",
+      "source_id": "oracle-fdc-src"
+    },
+    {
+      "role": "wafer",
+      "adapter_type": "s3-object",
+      "connection_ref": "s3-wafer",
+      "template_ref": "wafer-records-v1",
+      "template_digest": "<64-hex-approved-s3-template-digest>",
+      "source_id": "s3-wafer-src"
+    }
+  ]
+}
+```
+
 ```sh
-# Render check only (no container startup):
-python -m scripts.run_ebm_public_api_e2e \
+# Render and preapproval check only (no container startup; operator files untouched):
+PYTHONPATH=. python scripts/run_ebm_public_api_e2e.py \
   --check-config \
   --provider-mode native-cross-provider \
   --native-provider-config /private/path/native-c2-config.json \
   --report /tmp/c2-native-check.json
 
-# Full distributed Compose execution (requires >=16 GiB free Docker storage):
-python -m scripts.run_ebm_public_api_e2e \
+# Full distributed Compose execution (requires >=16 GiB free Docker storage and live/controlled fixtures):
+PYTHONPATH=. python scripts/run_ebm_public_api_e2e.py \
   --provider-mode native-cross-provider \
   --native-provider-config /private/path/native-c2-config.json \
   --report /tmp/c2-native-report.json
@@ -224,7 +278,9 @@ python -m scripts.run_ebm_public_api_e2e \
 
 The default `--provider-mode file` preserves the existing File Batch reference
 E2E scenario unchanged. Both modes validate candidate identity (`source_revision`,
-`git_tree_id`), complete `distributed_lineage`, and `evidence_sha256`.
+`git_tree_id`), record the actual builder identity (`v1.0.0` for File Batch,
+`v2.0.0` for Native Cross-provider), assemble `distributed_lineage` from the
+authoritative `report["dataset"]["id"]` contract, and write `evidence_sha256`.
 
 ### 6. Browser and OpenAPI contract verification (`Q2`)
 

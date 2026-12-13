@@ -78,6 +78,11 @@
       "sha256": "f538b2539282276438cf530f311451bfc412a51cd10267bcac0a1650ff1ac63b"
     },
     {
+      "path": "DIE_PR06_FIX02_FINAL_HARNESS_REPORT.md",
+      "bytes": 20158,
+      "sha256": "85b008340a24c8fc8d889d04cc21590caff141e4f6e2d19d6442db4b7ea330dc"
+    },
+    {
       "path": "DIE_PR06_FIX_QUALIFICATION_CORRECTNESS_REPORT.md",
       "bytes": 19135,
       "sha256": "26f37f0d15de5381361dd6c6f29f056c5b832edcb8c280746f8c7965ddcf9678"
@@ -879,8 +884,8 @@
     },
     {
       "path": "docs/deployment/multi-source-integrated-qualification.md",
-      "bytes": 14448,
-      "sha256": "f207fc37176a38a305bcc1a4a9d31cd152d6a01a3c9c5783e64d997a40a524d7"
+      "bytes": 17359,
+      "sha256": "51626f62f31608ff3561c030ad077b339f40db8f7b7c1eb1cffc626622436f6c"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
@@ -2399,8 +2404,8 @@
     },
     {
       "path": "scripts/fixtures/ebm_public_api.py",
-      "bytes": 49902,
-      "sha256": "a9ed6f0e0d692278f4abed471000060b5b73af3142974b8e483e9236ee666e01"
+      "bytes": 50349,
+      "sha256": "accb76beaad4af844179016a9eff3c389c0d46bdf9ceaf862be1c2ea28e84605"
     },
     {
       "path": "scripts/fixtures/ml-acceptance/host_selector_plugin.py",
@@ -2474,8 +2479,8 @@
     },
     {
       "path": "scripts/qualification_provenance.py",
-      "bytes": 9851,
-      "sha256": "aaf1c99979031540239c7d77d9b5d041cceba845e90e74e8abfc6863824a65d4"
+      "bytes": 14312,
+      "sha256": "6ed74813ab6748b4b7c1e36ed14808aec8bd319c0b5a2b8b2f1b119860ab3c8d"
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
@@ -2494,8 +2499,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 59705,
-      "sha256": "7fef3ffb5ab204356adf6960029b19fd955c6deb1531246ac518d5ed6d96354f"
+      "bytes": 60996,
+      "sha256": "3a8b99e3f141066ce63f15ba469449eab2260c26b18dc08dc4b61ee5a54e1c11"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2509,8 +2514,8 @@
     },
     {
       "path": "scripts/run_ebm_public_api_e2e.py",
-      "bytes": 30808,
-      "sha256": "57919014b3cb35ef6ff97de14bf9b7a2780f61c0b570411c89883648d962c3a0"
+      "bytes": 40766,
+      "sha256": "eba3d8477da6ee5ef0c96ee7e708a051f011bdbc75220fd58d42932b110c45da"
     },
     {
       "path": "scripts/run_frontend_compose_e2e.py",
@@ -2574,8 +2579,8 @@
     },
     {
       "path": "scripts/verify_k8s_provider_runtime.py",
-      "bytes": 34799,
-      "sha256": "aac59bfcca171236bc15b82f3ae09491de6de9277f910cbffaac29153f9b5a4e"
+      "bytes": 42682,
+      "sha256": "ef3e69a78f5b1ebbb760ca46768c3b431fbda9d9312b7f87d34f6bbc8a488115"
     },
     {
       "path": "scripts/verify_k8s_serving.py",
@@ -4324,8 +4329,8 @@
     },
     {
       "path": "tests/ml/ebm/test_public_api_runner.py",
-      "bytes": 23646,
-      "sha256": "676e70b20cc487efc7c7bd0af1ba60707b54c73c1b268abd5c2d5fea537151c8"
+      "bytes": 38802,
+      "sha256": "418c33a4da8bf5e1339977c9fe8649d603ade8057fcd10faa63a3c1bcbb9865b"
     },
     {
       "path": "tests/ml/ebm/test_realdata_e2e.py",
@@ -4624,8 +4629,8 @@
     },
     {
       "path": "tests/ml/k8s/test_provider_runtime_qualification.py",
-      "bytes": 17868,
-      "sha256": "998fbc9a80bb0f5d8351bae6807fdd1f62aac1a5bc7efaf073ec5ec62ba3ad5f"
+      "bytes": 26318,
+      "sha256": "6c731a98c9194320eb749c6aef4fb24f66422917ae592cc2a70d87b15d99d34a"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
@@ -4774,8 +4779,8 @@
     },
     {
       "path": "tests/ml/test_qualification_provenance.py",
-      "bytes": 3420,
-      "sha256": "cd4a95cacbd8d2b3c94aeb21841b66213de762d503e9db6f700216421dda28d9"
+      "bytes": 6911,
+      "sha256": "8bc3d4d1fac80a70c21444970d9208887bcd4449b15a9380186752957965a213"
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",
