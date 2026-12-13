@@ -34,6 +34,13 @@ SEPARATE_QUALIFICATIONS = {
         "Contracts jobs qualify Identity SQL on SQLite and disposable PostgreSQL with psql",
 }
 
+EXTERNAL_PROVIDER_CASES = {
+    "tests/ml/ingestion/oracle/test_oracle_live.py::test_live_oracle_enrolled_read_only_fixture": "Oracle acquisition",
+    "tests/ml/ingestion/s3/test_s3_live.py::test_enrolled_live_object": "S3 acquisition",
+    "tests/ml/catalog/test_native_discovery_sdk.py::test_opt_in_live_native_discovery[oracle]": "Oracle discovery",
+    "tests/ml/catalog/test_native_discovery_sdk.py::test_opt_in_live_native_discovery[s3]": "S3 discovery",
+}
+
 EBM_LIVE_CASE = (
     "tests/ml/ebm/test_realdata_e2e.py::"
     "test_raw_snapshots_to_real_worker_mlflow_controller_and_http_gateway"
@@ -96,7 +103,8 @@ def pytest_command(output: Path, *, require_stack: bool) -> list[str]:
         command.extend("--ignore="+path for path in SEPARATE_QUALIFICATIONS)
         # The CPU profile has two physical Serving slots. Run EBM after the
         # MLP rollout/rollback suite has retired its superseded generations.
-        command.extend(["--deselect", EBM_LIVE_CASE])
+        for node in (EBM_LIVE_CASE, *EXTERNAL_PROVIDER_CASES):
+            command.extend(["--deselect", node])
     return command
 
 
@@ -181,10 +189,19 @@ def main() -> int:
     result_files = [output/"junit.xml"]
     if args.require_stack:
         result_files.append(output/"ebm-junit.xml")
+    skipped_cases: list[str] = []
     for result_file in result_files:
         if not result_file.exists():
             continue
         root = ET.parse(result_file).getroot()
+        for case in root.iter("testcase"):
+            if case.find("skipped") is None or len(skipped_cases) >= 100:
+                continue
+            # Strip parameter values and omit messages, which can contain fixture data.
+            name = case.get("name", "").split("[", 1)[0]
+            module = case.get("classname", "")
+            if re.fullmatch(r"[A-Za-z0-9_.]{1,200}", module) and re.fullmatch(r"test_[A-Za-z0-9_]{1,160}", name):
+                skipped_cases.append(f"{module}::{name}")
         suites = [root] if root.tag == "testsuite" else list(root)
         counts = {name: counts[name] + sum(int(suite.get(name, "0")) for suite in suites)
                   for name in counts}
@@ -214,8 +231,13 @@ def main() -> int:
               "status": "FUNCTIONAL_BACKEND_ACCEPTED" if accepted else "FULL_BACKEND_NOT_ACCEPTED",
               "local_checks_passed": checks_passed, "functional_backend_accepted": accepted,
               "production_accepted": False, "python": sys.version.split()[0], "torch": torch,
-              "pytest": counts, "checks": checks, "acceptance_blockers": blockers,
+              "pytest": counts, "skipped_cases": skipped_cases, "checks": checks, "acceptance_blockers": blockers,
               "separate_qualifications": SEPARATE_QUALIFICATIONS if args.require_stack else {},
+              "external_provider_qualifications": {
+                  node: {"capability": capability, "status": "NOT_RUN",
+                         "reason": "Requires an independently approved external fixture"}
+                  for node, capability in EXTERNAL_PROVIDER_CASES.items()
+              } if args.require_stack else {},
               "production_gates": ["Qualified immutable images/dependency locks and security evidence",
                                    "Approved capacity/SLO/retention/restore objectives and executed qualification"]}
     if not (output/"junit.xml").exists():

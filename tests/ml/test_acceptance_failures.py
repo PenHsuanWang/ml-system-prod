@@ -308,6 +308,11 @@ def test_acceptance_collection_keeps_backend_services_and_separates_other_gates(
     assert ("test_live_warehouse_postgres_and_independent_worker" in collected) is not require_stack
     assert ("test_worker_and_management_share_raw_storage_with_least_privilege_mounts" in collected) is not require_stack
     assert ("test_identity_sql.py" in collected) is not require_stack
+    for node in runner.EXTERNAL_PROVIDER_CASES:
+        test_name = node.split("::", 1)[1]
+        assert (f"<Function {test_name}>" in collected) is not require_stack
+    assert "test_oracle_sdk_rejects_untrusted_tls" in collected
+    assert "test_s3_sdk_tls_listing_and_signed_scope" in collected
 
 
 def test_stack_acceptance_rejects_skipped_required_case_and_compiles_readonly_source(tmp_path, monkeypatch):
@@ -332,7 +337,7 @@ def test_stack_acceptance_rejects_skipped_required_case_and_compiles_readonly_so
         if command[1:3] == ["-m", "pytest"]:
             (output / "junit.xml").write_text(
                 '<testsuite tests="1" failures="0" errors="0" skipped="1">'
-                '<testcase name="required_backend"><skipped message="service unavailable"/>'
+                '<testcase classname="tests.ml.test_backend" name="test_required_backend[private]"><skipped message="private fixture"/>'
                 '</testcase></testsuite>'
             )
         return SimpleNamespace(returncode=0)
@@ -343,6 +348,8 @@ def test_stack_acceptance_rejects_skipped_required_case_and_compiles_readonly_so
     assert report["functional_backend_accepted"] is False
     assert "Required suite contains skipped cases" in report["acceptance_blockers"]
     assert report["separate_qualifications"]
+    assert report["skipped_cases"] == ["tests.ml.test_backend::test_required_backend"]
+    assert {item["status"] for item in report["external_provider_qualifications"].values()} == {"NOT_RUN"}
 
     source = tmp_path / "readonly-source"
     source.mkdir()

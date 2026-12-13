@@ -1,0 +1,4 @@
+# Match the optional provider extras in pyproject.toml.
+oracledb==3.4.2
+boto3==1.42.42
+botocore==1.42.42

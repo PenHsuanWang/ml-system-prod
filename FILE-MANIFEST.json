@@ -54,8 +54,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 30445,
-      "sha256": "3bc6a5a1996e7bc9e93d2fb958898e7e3251ea50fb600dc10d3a46a8f6b367fe"
+      "bytes": 30608,
+      "sha256": "1f56703e4246fc7c42b78b45d8f5a53f9086b24bd00fd579714ab2701e08f64a"
     },
     {
       "path": ".github/workflows/mvp-qualification.yml",
@@ -89,8 +89,8 @@
     },
     {
       "path": "Dockerfile.ml",
-      "bytes": 7166,
-      "sha256": "6185fe87b1e6605e7a32023c9968e8a0c573c3bc0d7b821b824661ff8ced7a39"
+      "bytes": 8115,
+      "sha256": "704bd3869e3cadd7517a6af7cc221d3541a955b631a31c261001016d2f29263c"
     },
     {
       "path": "Dockerfile.mlflow",
@@ -2164,8 +2164,8 @@
     },
     {
       "path": "pyproject.toml",
-      "bytes": 2238,
-      "sha256": "0f1bc29c2bd91392aabc001da9749a7646527aa56acf25861d82e96196c976e9"
+      "bytes": 2312,
+      "sha256": "8001a95e6689195eace7acad146fcb0a870730cf6fd82a42f28a1617b66031ec"
     },
     {
       "path": "requirements-build.in",
@@ -2186,6 +2186,16 @@
       "path": "requirements-installer.in",
       "bytes": 76,
       "sha256": "094aeeab6753d53f1a0c846cf408660ff4dec0f98f5f53ae13143e5730044aaf"
+    },
+    {
+      "path": "requirements-providers.in",
+      "bytes": 105,
+      "sha256": "ccd0ce25de579c11294ef0cc78f62d5d249416c936b2f80fb55098825dd3c504"
+    },
+    {
+      "path": "requirements-providers.lock",
+      "bytes": 18529,
+      "sha256": "90746f03d7a7fa278fa7efa3b6032fe165704a76c02473a3f406da2daaafc881"
     },
     {
       "path": "requirements-runtime.lock",
@@ -2419,8 +2429,8 @@
     },
     {
       "path": "scripts/update_locks.py",
-      "bytes": 4661,
-      "sha256": "bcabf18e8bc71e816145678f6937f71f249abecc707b6de7700ded4383493b1a"
+      "bytes": 4957,
+      "sha256": "7a31bb5af60ada33f9b1c4ebdfd23ac56bed958dbdb42dfec06a58cac3b03e26"
     },
     {
       "path": "scripts/update_manifest.py",
@@ -2484,8 +2494,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 12589,
-      "sha256": "d2c46f7dfcc36355f4a8f056d92b96f6136d71a390e63976a1ec3ce429e6906e"
+      "bytes": 14019,
+      "sha256": "ec28f85e4391cf9d0346f5189dd931fb7cae3daec6fcbcd0e02aa51eb4440782"
     },
     {
       "path": "scripts/verify_package.py",
@@ -4499,8 +4509,8 @@
     },
     {
       "path": "tests/ml/test_acceptance_failures.py",
-      "bytes": 30242,
-      "sha256": "3a6cc2e76971d8207b56f4207e3efcc10bf1fdafa15e662666d7764773fcf776"
+      "bytes": 30779,
+      "sha256": "676c5c27909de2fcc3666eeba1d4c61c8690a5e6ec8788e9cf77cda30d8c5680"
     },
     {
       "path": "tests/ml/test_api.py",
