@@ -1,15 +1,19 @@
-"""Verify a deployed provider-enabled Kubernetes namespace for DIE-PR06 M3.
+"""Fail-closed Kubernetes provider runtime qualification verifier (DIE-PR06-FIX F01).
 
 Operates strictly against an explicitly approved ``--context`` and
 ``--namespace`` (never infers the active kubeconfig context). Verifies:
 
-- Management and Ingestion Worker pod readiness and non-root execution.
-- Private tmpfs projection of regular, owner-only ``0400`` files (no symlinks).
-- Role-specific credential isolation across Management, Ingestion Worker, and
-  unrelated workloads.
-- Absence of provider secret material on shared dataset / Raw Snapshot PVCs.
-- Presence of provider-specific NetworkPolicies (explicitly distinguishing
-  manifest presence from CNI runtime enforcement).
+- Namespace existence and UID identity.
+- Deployment rollout completion and Ready status for every applicable Pod
+  across Management, Ingestion Worker, and unrelated workloads.
+- Candidate source revision and immutable container ``imageID`` provenance.
+- Non-root runtime UID/GID, pinned SDK versions, symlink-free restricted
+  private directories, exact config + derived credential inventories, regular
+  files owned by the runtime UID with mode ``0400``, and actual readability.
+- Role-specific credential isolation across Management, Ingestion Worker,
+  unrelated workloads, and shared dataset / Raw Snapshot PVCs.
+- NetworkPolicy workload selectors and egress rules, explicitly separating
+  manifest verification from CNI runtime enforcement.
 """
 
 from __future__ import annotations
@@ -17,10 +21,22 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from scripts.qualification_provenance import (
+    execution_environment_info,
+    git_candidate_identity,
+    parse_registry_manifest_digest,
+    validate_candidate_and_image_identity,
+    write_private_report,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_SDKS = {
     "oracledb": "3.4.2",
@@ -28,31 +44,107 @@ EXPECTED_SDKS = {
     "botocore": "1.42.42",
 }
 
+DEFAULT_UNRELATED_WORKLOADS = (
+    "ml-gateway",
+    "ml-supervisor",
+    "ml-control",
+    "ml-dataset-build-worker",
+    "ml-relay",
+)
+
+CREDENTIAL_PATH_KEYS = (
+    "password_file",
+    "access_key_id_file",
+    "secret_access_key_file",
+    "session_token_file",
+    "ca_file",
+)
+
+SHARED_STORAGE_MARKERS = ("raw-snapshots", "datasets", "raw_snapshots", "shared-data")
+
 INSPECT_SCRIPT = r"""
 import importlib.metadata, json, os, stat
 from pathlib import Path
+
+CRED_KEYS = (
+    "password_file",
+    "access_key_id_file",
+    "secret_access_key_file",
+    "session_token_file",
+    "ca_file",
+)
+
+def has_symlink_component(path: Path) -> bool:
+    current = Path("/")
+    for part in path.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+def derive_expected_credentials(config_path: Path) -> list[str]:
+    if not config_path.is_file() or config_path.is_symlink():
+        return []
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    expected = set()
+    conns = data.get("connections") if isinstance(data, dict) else None
+    if isinstance(conns, dict):
+        for conn in conns.values():
+            if not isinstance(conn, dict):
+                continue
+            for key in CRED_KEYS:
+                val = conn.get(key)
+                if isinstance(val, str) and val:
+                    expected.add(Path(val).name)
+    return sorted(expected)
 
 root = Path("/run/private/config/providers")
 mounts = {}
 for provider in ("oracle", "s3"):
     for role in ("acquisition", "discovery"):
+        config_name = "enrollment.json" if role == "acquisition" else "connections.json"
+        cfg_path = root / provider / role / "config" / config_name
+        expected_creds = derive_expected_credentials(cfg_path)
         for kind in ("config", "secrets"):
             target = root / provider / role / kind
             key = f"{provider}/{role}/{kind}"
             if not target.exists():
                 mounts[key] = {"exists": False}
                 continue
+            dir_st = target.lstat()
             files = []
             for item in sorted(target.iterdir()):
                 st = item.lstat()
+                readable = False
+                if stat.S_ISREG(st.st_mode) and not item.is_symlink():
+                    try:
+                        with item.open("rb") as fh:
+                            fh.read(1)
+                        readable = True
+                    except OSError:
+                        readable = False
                 files.append({
                     "name": item.name,
                     "is_regular": stat.S_ISREG(st.st_mode),
                     "is_symlink": item.is_symlink(),
                     "mode": oct(stat.S_IMODE(st.st_mode)),
                     "uid": st.st_uid,
+                    "gid": st.st_gid,
+                    "readable": readable,
                 })
-            mounts[key] = {"exists": True, "files": files}
+            entry = {
+                "exists": True,
+                "dir_mode": oct(stat.S_IMODE(dir_st.st_mode)),
+                "dir_uid": dir_st.st_uid,
+                "path_has_symlink": has_symlink_component(target),
+                "files": files,
+            }
+            if kind == "secrets":
+                entry["derived_required_files"] = expected_creds
+            mounts[key] = entry
 
 sdks = {}
 for pkg in ("oracledb", "boto3", "botocore"):
@@ -61,89 +153,512 @@ for pkg in ("oracledb", "boto3", "botocore"):
     except importlib.metadata.PackageNotFoundError:
         sdks[pkg] = None
 
-print(json.dumps({"uid": os.getuid(), "gid": os.getgid(), "sdks": sdks, "mounts": mounts}))
+rev_path = Path("/etc/ml-system-source-revision")
+source_revision = None
+if rev_path.is_file() and not rev_path.is_symlink():
+    try:
+        source_revision = rev_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        source_revision = None
+
+print(json.dumps({
+    "uid": os.getuid(),
+    "gid": os.getgid(),
+    "sdks": sdks,
+    "source_revision": source_revision,
+    "mounts": mounts,
+}))
 """
 
+KubectlRunner = Callable[..., str]
 
-def _kubectl(context: str, namespace: str, *args: str, timeout: int = 30) -> str:
-    """Execute a scoped read-only or exec ``kubectl`` command.
+
+def _default_kubectl(context: str, namespace: str, *args: str, timeout: int = 30) -> str:
+    """Execute a scoped ``kubectl`` command against an explicit context/namespace.
 
     :param context: Explicitly approved Kubernetes context name.
-    :param namespace: Target namespace.
+    :param namespace: Target namespace (empty string for cluster-scoped calls).
     :param args: Additional ``kubectl`` arguments.
     :param timeout: Subprocess timeout in seconds.
     :return: Captured stdout text.
     :raises RuntimeError: If ``kubectl`` exits non-zero.
     """
-    cmd = ["kubectl", "--context", context, "--namespace", namespace, *args]
+    cmd = ["kubectl", "--context", context]
+    if namespace:
+        cmd.extend(["--namespace", namespace])
+    cmd.extend(args)
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"kubectl failed (exit {result.returncode}): {result.stderr[-300:]}")
     return result.stdout
 
 
-def validate_pod_isolation(
-    management: dict[str, Any],
-    worker: dict[str, Any],
-    enabled_capabilities: set[str],
-    *,
-    unrelated: dict[str, dict[str, Any]] | None = None,
-) -> list[str]:
-    """Validate role-specific provider projection and isolation inside live pods.
+def _parse_mode(value: object) -> int | None:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 8) if value.startswith("0o") else int(value, 0)
+        except ValueError:
+            return None
+    return None
 
-    :param management: Inspection payload from ``ml-management``.
-    :param worker: Inspection payload from ``ml-ingestion-worker``.
-    :param enabled_capabilities: Set of enabled native provider capabilities.
-    :param unrelated: Optional inspection payloads from unrelated workloads.
-    :return: List of violation codes (empty when all checks pass).
+
+def _is_pod_ready(pod: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Verify Pod Running phase, Ready condition, and container readiness.
+
+    :param pod: Kubernetes Pod object dictionary.
+    :return: Tuple of ``(is_ready, reasons)``.
+    """
+    reasons: list[str] = []
+    status = pod.get("status") or {}
+    if status.get("phase") != "Running":
+        reasons.append(f"PHASE_{status.get('phase', 'UNKNOWN')}")
+    conditions = status.get("conditions") or []
+    ready_cond = next((c for c in conditions if c.get("type") == "Ready"), None)
+    if not ready_cond or ready_cond.get("status") != "True":
+        reasons.append("POD_NOT_READY")
+    container_statuses = status.get("containerStatuses") or []
+    if not container_statuses:
+        reasons.append("NO_CONTAINER_STATUSES")
+    for cs in container_statuses:
+        if not cs.get("ready"):
+            reasons.append(f"CONTAINER_NOT_READY:{cs.get('name', 'unknown')}")
+    return (not reasons), reasons
+
+
+def _check_shared_pvc_provider_isolation(pod: dict[str, Any], role_name: str) -> list[str]:
+    """Ensure provider secrets are never mounted into shared dataset/raw-snapshot PVCs.
+
+    :param pod: Kubernetes Pod manifest dictionary.
+    :param role_name: Workload name for diagnostic labeling.
+    :return: List of violation codes.
     """
     violations: list[str] = []
-    for role_name, payload in (("ml-management", management), ("ml-ingestion-worker", worker)):
-        if not isinstance(payload.get("uid"), int) or payload["uid"] <= 0:
-            violations.append(f"{role_name}:ROOT_OR_INVALID_UID")
-        if payload.get("sdks") != EXPECTED_SDKS:
-            violations.append(f"{role_name}:SDK_PIN_MISMATCH")
+    spec = pod.get("spec") or {}
+    pvc_volumes = {
+        v["name"]
+        for v in (spec.get("volumes") or [])
+        if isinstance(v, dict) and v.get("persistentVolumeClaim")
+    }
+    secret_volumes = {
+        v["name"]
+        for v in (spec.get("volumes") or [])
+        if isinstance(v, dict) and (v.get("secret") or "provider" in str(v.get("name", "")).lower())
+    }
+    for container in spec.get("containers") or []:
+        for mount in container.get("volumeMounts") or []:
+            vol_name = str(mount.get("name", ""))
+            mount_path = str(mount.get("mountPath", ""))
+            if vol_name in secret_volumes and any(
+                marker in mount_path.lower() for marker in SHARED_STORAGE_MARKERS
+            ):
+                violations.append(f"{role_name}:{vol_name}:PROVIDER_SECRET_ON_SHARED_PVC")
+            if vol_name in pvc_volumes and "/providers/" in mount_path:
+                violations.append(f"{role_name}:{vol_name}:PROVIDER_PATH_ON_PVC")
+    return violations
 
-    m_mounts = management.get("mounts", {})
-    w_mounts = worker.get("mounts", {})
+
+def _validate_single_pod_files(
+    *,
+    role_name: str,
+    pod_name: str,
+    payload: dict[str, Any],
+    enabled_capabilities: set[str],
+    is_provider_role: bool,
+) -> list[str]:
+    """Validate UID/GID, SDKs, directory safety, file inventory, owner, and modes on one pod.
+
+    :param role_name: Workload role name (e.g. ``ml-management``).
+    :param pod_name: Concrete Pod name.
+    :param payload: Parsed output from ``INSPECT_SCRIPT``.
+    :param enabled_capabilities: Set of enabled native provider capabilities.
+    :param is_provider_role: ``True`` for Management / Ingestion Worker; ``False`` for unrelated.
+    :return: List of violation codes.
+    """
+    label = f"{role_name}/{pod_name}"
+    violations: list[str] = []
+    uid = payload.get("uid")
+    gid = payload.get("gid")
+    if type(uid) is not int or uid <= 0:
+        violations.append(f"{label}:ROOT_OR_INVALID_UID")
+    if type(gid) is not int or gid <= 0:
+        violations.append(f"{label}:ROOT_OR_INVALID_GID")
+
+    mounts = payload.get("mounts")
+    if not isinstance(mounts, dict):
+        return [*violations, f"{label}:MISSING_MOUNT_OBSERVATION"]
+
+    if not is_provider_role:
+        for mount_key, info in mounts.items():
+            if isinstance(info, dict) and info.get("exists"):
+                violations.append(f"{label}:{mount_key}:UNRELATED_PROVIDER_MOUNT")
+        return violations
+
+    if payload.get("sdks") != EXPECTED_SDKS:
+        violations.append(f"{label}:SDK_PIN_MISMATCH")
+
     for provider in ("oracle", "s3"):
         acq_on = f"{provider}-acquisition" in enabled_capabilities
         disc_on = f"{provider}-discovery" in enabled_capabilities
 
-        if bool(m_mounts.get(f"{provider}/acquisition/config", {}).get("exists")) != acq_on:
-            violations.append(f"ml-management:{provider}-acq-config-mismatch")
-        if m_mounts.get(f"{provider}/acquisition/secrets", {}).get("exists"):
-            violations.append(f"ml-management:{provider}-acq-secret-leaked")
-        if bool(m_mounts.get(f"{provider}/discovery/config", {}).get("exists")) != disc_on:
-            violations.append(f"ml-management:{provider}-disc-config-mismatch")
-        if bool(m_mounts.get(f"{provider}/discovery/secrets", {}).get("exists")) != disc_on:
-            violations.append(f"ml-management:{provider}-disc-secret-mismatch")
+        if role_name == "ml-management":
+            expectations = {
+                f"{provider}/acquisition/config": (acq_on, {"enrollment.json", "policy.json"}),
+                f"{provider}/acquisition/secrets": (False, set()),
+                f"{provider}/discovery/config": (disc_on, {"connections.json", "policy.json"}),
+                f"{provider}/discovery/secrets": (disc_on, set()),
+            }
+        else:
+            expectations = {
+                f"{provider}/acquisition/config": (acq_on, {"enrollment.json", "policy.json"}),
+                f"{provider}/acquisition/secrets": (acq_on, set()),
+                f"{provider}/discovery/config": (False, set()),
+                f"{provider}/discovery/secrets": (False, set()),
+            }
 
-        if bool(w_mounts.get(f"{provider}/acquisition/config", {}).get("exists")) != acq_on:
-            violations.append(f"ml-ingestion-worker:{provider}-acq-config-mismatch")
-        if bool(w_mounts.get(f"{provider}/acquisition/secrets", {}).get("exists")) != acq_on:
-            violations.append(f"ml-ingestion-worker:{provider}-acq-secret-mismatch")
-        if w_mounts.get(f"{provider}/discovery/config", {}).get("exists"):
-            violations.append(f"ml-ingestion-worker:{provider}-disc-config-leaked")
-        if w_mounts.get(f"{provider}/discovery/secrets", {}).get("exists"):
-            violations.append(f"ml-ingestion-worker:{provider}-disc-secret-leaked")
-
-    for role_name, payload in (("ml-management", management), ("ml-ingestion-worker", worker)):
-        for mount_key, info in payload.get("mounts", {}).items():
-            if not info.get("exists"):
+        for mount_key, (should_exist, required_files) in expectations.items():
+            info = mounts.get(mount_key)
+            exists = isinstance(info, dict) and bool(info.get("exists"))
+            if exists != should_exist:
+                if exists and not should_exist:
+                    suffix = (
+                        "acq-secret-leaked"
+                        if mount_key.endswith("acquisition/secrets")
+                        else "disc-leaked"
+                    )
+                    violations.append(f"{label}:{provider}-{suffix}")
+                else:
+                    violations.append(f"{label}:{mount_key}:MISSING_REQUIRED_MOUNT")
                 continue
-            for entry in info.get("files", []):
-                if not entry.get("is_regular") or entry.get("is_symlink"):
-                    violations.append(f"{role_name}:{mount_key}/{entry.get('name')}:UNSAFE_FILE")
-                if entry.get("mode") != "0o400":
-                    violations.append(f"{role_name}:{mount_key}/{entry.get('name')}:BAD_MODE")
+            if not should_exist or not isinstance(info, dict):
+                continue
 
-    for role_name, payload in (unrelated or {}).items():
-        for mount_key, info in payload.get("mounts", {}).items():
-            if info.get("exists"):
-                violations.append(f"{role_name}:{mount_key}:UNRELATED_PROVIDER_MOUNT")
+            if info.get("path_has_symlink"):
+                violations.append(f"{label}:{mount_key}:SYMLINK_IN_DIRECTORY_PATH")
+            dir_mode = _parse_mode(info.get("dir_mode"))
+            if dir_mode is None or (dir_mode & 0o077) != 0:
+                violations.append(f"{label}:{mount_key}:UNSAFE_DIR_MODE")
+            if info.get("dir_uid") is not None and info.get("dir_uid") != uid:
+                violations.append(f"{label}:{mount_key}:WRONG_DIR_OWNER")
+
+            entries = info.get("files") or []
+            present_names = {entry.get("name") for entry in entries if isinstance(entry, dict)}
+
+            # Check required configuration files.
+            missing_cfg = sorted(required_files - present_names)
+            for name in missing_cfg:
+                violations.append(f"{label}:{mount_key}/{name}:MISSING_REQUIRED_FILE")
+
+            # Check required credential files: directory must never be empty and must
+            # include every credential path derived from approved config.
+            if mount_key.endswith("/secrets"):
+                if not entries:
+                    violations.append(f"{label}:{mount_key}:EMPTY_REQUIRED_SECRET_DIR")
+                derived = set(info.get("derived_required_files") or [])
+                for name in sorted(derived - present_names):
+                    violations.append(f"{label}:{mount_key}/{name}:MISSING_DERIVED_CREDENTIAL")
+
+            for entry in entries:
+                fname = entry.get("name", "unknown")
+                if not entry.get("is_regular") or entry.get("is_symlink"):
+                    violations.append(f"{label}:{mount_key}/{fname}:UNSAFE_FILE")
+                if entry.get("mode") != "0o400":
+                    violations.append(f"{label}:{mount_key}/{fname}:BAD_MODE")
+                if entry.get("uid") != uid:
+                    violations.append(f"{label}:{mount_key}/{fname}:WRONG_FILE_OWNER")
+                if entry.get("readable") is not True:
+                    violations.append(f"{label}:{mount_key}/{fname}:UNREADABLE_FILE")
 
     return violations
+
+
+def validate_pod_isolation(
+    management: dict[str, Any] | list[dict[str, Any]] | None,
+    worker: dict[str, Any] | list[dict[str, Any]] | None,
+    enabled_capabilities: set[str],
+    *,
+    unrelated: dict[str, dict[str, Any] | list[dict[str, Any]]] | None = None,
+    required_unrelated_roles: tuple[str, ...] = DEFAULT_UNRELATED_WORKLOADS,
+) -> list[str]:
+    """Validate role-specific provider isolation across Management, Worker, and unrelated roles.
+
+    Fails closed when required Management, Worker, or unrelated workload
+    observations are missing or empty.
+
+    :param management: Inspection payload (or list of per-replica payloads) for Management.
+    :param worker: Inspection payload (or list of per-replica payloads) for Ingestion Worker.
+    :param enabled_capabilities: Set of enabled native provider capabilities.
+    :param unrelated: Mapping of unrelated workload name to inspection payload(s).
+    :param required_unrelated_roles: Unrelated workloads required to be inspected.
+    :return: List of violation codes (empty when all checks pass).
+    """
+    violations: list[str] = []
+
+    def _as_list(item: dict[str, Any] | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        if item is None:
+            return []
+        return item if isinstance(item, list) else [item]
+
+    mgmt_pods = _as_list(management)
+    worker_pods = _as_list(worker)
+    if not mgmt_pods:
+        violations.append("ml-management:MISSING_WORKLOAD_OBSERVATION")
+    if not worker_pods:
+        violations.append("ml-ingestion-worker:MISSING_WORKLOAD_OBSERVATION")
+
+    for idx, payload in enumerate(mgmt_pods):
+        pod_name = str(payload.get("pod_name", f"replica-{idx}"))
+        violations.extend(
+            _validate_single_pod_files(
+                role_name="ml-management",
+                pod_name=pod_name,
+                payload=payload,
+                enabled_capabilities=enabled_capabilities,
+                is_provider_role=True,
+            )
+        )
+
+    for idx, payload in enumerate(worker_pods):
+        pod_name = str(payload.get("pod_name", f"replica-{idx}"))
+        violations.extend(
+            _validate_single_pod_files(
+                role_name="ml-ingestion-worker",
+                pod_name=pod_name,
+                payload=payload,
+                enabled_capabilities=enabled_capabilities,
+                is_provider_role=True,
+            )
+        )
+
+    if unrelated is None:
+        if required_unrelated_roles:
+            violations.append("UNRELATED_WORKLOADS:MISSING_OBSERVATIONS")
+        return violations
+
+    for role_name in required_unrelated_roles:
+        pods = _as_list(unrelated.get(role_name))
+        if not pods:
+            violations.append(f"{role_name}:MISSING_UNRELATED_OBSERVATION")
+            continue
+        for idx, payload in enumerate(pods):
+            pod_name = str(payload.get("pod_name", f"replica-{idx}"))
+            violations.extend(
+                _validate_single_pod_files(
+                    role_name=role_name,
+                    pod_name=pod_name,
+                    payload=payload,
+                    enabled_capabilities=enabled_capabilities,
+                    is_provider_role=False,
+                )
+            )
+
+    # Also validate any additional unrelated workloads observed (e.g. serving pods).
+    for role_name, raw_pods in unrelated.items():
+        if role_name in required_unrelated_roles:
+            continue
+        for idx, payload in enumerate(_as_list(raw_pods)):
+            pod_name = str(payload.get("pod_name", f"replica-{idx}"))
+            violations.extend(
+                _validate_single_pod_files(
+                    role_name=role_name,
+                    pod_name=pod_name,
+                    payload=payload,
+                    enabled_capabilities=enabled_capabilities,
+                    is_provider_role=False,
+                )
+            )
+
+    return violations
+
+
+def validate_network_policies(
+    policies: list[dict[str, Any]],
+    enabled_capabilities: set[str],
+    *,
+    expected_egress: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Verify NetworkPolicy workload selectors and provider-specific egress rules.
+
+    Validates manifest scope only; does NOT claim CNI runtime enforcement.
+
+    :param policies: List of Kubernetes ``NetworkPolicy`` objects.
+    :param enabled_capabilities: Set of enabled native provider capabilities.
+    :param expected_egress: Optional mapping ``capability -> {"cidrs": [...], "ports": [...]}``.
+    :return: List of policy violation codes.
+    """
+    violations: list[str] = []
+    if not enabled_capabilities:
+        return violations
+
+    def _matches_role(policy: dict[str, Any], role: str) -> bool:
+        spec = policy.get("spec") or {}
+        labels = (spec.get("podSelector") or {}).get("matchLabels") or {}
+        short = role.removeprefix("ml-")
+        return (
+            labels.get("app") == role
+            or labels.get("app.kubernetes.io/name") == role
+            or labels.get("app.kubernetes.io/component") == short
+            or labels.get("role") == short
+        )
+
+    def _egress_cidrs_and_ports(policy: dict[str, Any]) -> tuple[set[str], set[int]]:
+        cidrs: set[str] = set()
+        ports: set[int] = set()
+        for rule in (policy.get("spec") or {}).get("egress") or []:
+            for peer in rule.get("to") or []:
+                cidr = (peer.get("ipBlock") or {}).get("cidr")
+                if isinstance(cidr, str):
+                    cidrs.add(cidr)
+            for port_entry in rule.get("ports") or []:
+                port_val = port_entry.get("port")
+                if isinstance(port_val, int):
+                    ports.add(port_val)
+        return cidrs, ports
+
+    role_expectations: list[tuple[str, str]] = []
+    for cap in sorted(enabled_capabilities):
+        target_role = "ml-ingestion-worker" if cap.endswith("-acquisition") else "ml-management"
+        role_expectations.append((cap, target_role))
+
+    for cap, target_role in role_expectations:
+        matching = [
+            p
+            for p in policies
+            if _matches_role(p, target_role)
+            and "Egress" in ((p.get("spec") or {}).get("policyTypes") or [])
+        ]
+        if not matching:
+            violations.append(f"NETWORK_POLICY:{cap}:MISSING_EGRESS_POLICY_FOR_{target_role}")
+            continue
+        observed_cidrs: set[str] = set()
+        observed_ports: set[int] = set()
+        for pol in matching:
+            c, pt = _egress_cidrs_and_ports(pol)
+            observed_cidrs |= c
+            observed_ports |= pt
+        if not observed_cidrs or not observed_ports:
+            violations.append(f"NETWORK_POLICY:{cap}:EMPTY_EGRESS_RULES_FOR_{target_role}")
+        if expected_egress and cap in expected_egress:
+            req_cidrs = set(expected_egress[cap].get("cidrs") or [])
+            req_ports = set(expected_egress[cap].get("ports") or [])
+            if not req_cidrs <= observed_cidrs:
+                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_CIDRS")
+            if not req_ports <= observed_ports:
+                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_PORTS")
+
+    return violations
+
+
+def _inspect_workload(
+    *,
+    kubectl: KubectlRunner,
+    context: str,
+    namespace: str,
+    workload: str,
+    expected_candidate: str | None,
+    observed_candidate: str | None,
+    expected_image: str | None,
+    require_immutable_image: bool,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Verify Deployment rollout, Pod readiness, provenance, and exec inspection for all replicas.
+
+    :param kubectl: Subprocess runner (or controlled mock in unit tests).
+    :param context: Approved Kubernetes context.
+    :param namespace: Approved namespace.
+    :param workload: Deployment name.
+    :param expected_candidate: Optional enrolled 40-hex Git candidate SHA.
+    :param observed_candidate: Local checkout Git SHA.
+    :param expected_image: Optional enrolled immutable image reference.
+    :param require_immutable_image: Require ``@sha256:...`` registry digest.
+    :return: Tuple of ``(per_pod_payloads, violations)``.
+    """
+    violations: list[str] = []
+    payloads: list[dict[str, Any]] = []
+
+    try:
+        dep = json.loads(kubectl(context, namespace, "get", "deployment", workload, "-o", "json"))
+    except (RuntimeError, ValueError):
+        return [], [f"{workload}:DEPLOYMENT_UNAVAILABLE"]
+
+    meta = dep.get("metadata") or {}
+    spec = dep.get("spec") or {}
+    status = dep.get("status") or {}
+    desired = spec.get("replicas", 1)
+    if (
+        not isinstance(desired, int)
+        or desired < 1
+        or status.get("observedGeneration") != meta.get("generation")
+        or status.get("readyReplicas") != desired
+        or status.get("updatedReplicas") != desired
+        or status.get("availableReplicas") != desired
+    ):
+        violations.append(f"{workload}:ROLLOUT_INCOMPLETE")
+
+    selector_labels = (spec.get("selector") or {}).get("matchLabels") or {}
+    if not selector_labels:
+        return [], [*violations, f"{workload}:MISSING_POD_SELECTOR"]
+    selector = ",".join(f"{k}={v}" for k, v in sorted(selector_labels.items()))
+
+    try:
+        pod_list = json.loads(
+            kubectl(context, namespace, "get", "pods", "-l", selector, "-o", "json")
+        )
+    except (RuntimeError, ValueError):
+        return [], [*violations, f"{workload}:POD_LIST_FAILED"]
+
+    pods = pod_list.get("items") or []
+    if len(pods) < desired:
+        violations.append(f"{workload}:INSUFFICIENT_RUNNING_PODS")
+
+    for pod in pods:
+        pod_name = str((pod.get("metadata") or {}).get("name", "unknown"))
+        ready, reasons = _is_pod_ready(pod)
+        if not ready:
+            for reason in reasons:
+                violations.append(f"{workload}/{pod_name}:{reason}")
+            continue
+
+        violations.extend(_check_shared_pvc_provider_isolation(pod, f"{workload}/{pod_name}"))
+
+        container_statuses = (pod.get("status") or {}).get("containerStatuses") or []
+        primary = container_statuses[0]
+        container_name = str(primary.get("name", ""))
+        image_ref = str(primary.get("image", ""))
+        image_id = str(primary.get("imageID", ""))
+
+        exec_args = ["exec", f"pod/{pod_name}"]
+        if container_name:
+            exec_args.extend(["-c", container_name])
+        exec_args.extend(["--", "python", "-c", INSPECT_SCRIPT])
+        try:
+            inspected = json.loads(kubectl(context, namespace, *exec_args))
+        except (RuntimeError, ValueError):
+            violations.append(f"{workload}/{pod_name}:EXEC_INSPECTION_FAILED")
+            continue
+
+        inspected["pod_name"] = pod_name
+        inspected["container_name"] = container_name
+        inspected["image"] = image_ref
+        inspected["image_id"] = image_id
+        inspected["registry_manifest_digest"] = parse_registry_manifest_digest(
+            image_id
+        ) or parse_registry_manifest_digest(image_ref)
+        payloads.append(inspected)
+
+        prov_violations = validate_candidate_and_image_identity(
+            expected_candidate=expected_candidate,
+            observed_candidate=observed_candidate,
+            observed_source_revision=inspected.get("source_revision"),
+            expected_image=expected_image,
+            observed_image_id=image_id,
+            observed_image_ref=image_ref,
+            require_immutable_image=require_immutable_image,
+        )
+        for pv in prov_violations:
+            violations.append(f"{workload}/{pod_name}:{pv}")
+
+    return payloads, violations
 
 
 def verify_namespace(
@@ -152,72 +667,150 @@ def verify_namespace(
     namespace: str,
     capabilities: set[str],
     output: Path,
+    expected_candidate: str | None = None,
+    expected_image: str | None = None,
+    require_immutable_image: bool = True,
+    unrelated_workloads: tuple[str, ...] = DEFAULT_UNRELATED_WORKLOADS,
+    expected_egress: dict[str, dict[str, Any]] | None = None,
+    kubectl_runner: KubectlRunner = _default_kubectl,
 ) -> dict[str, Any]:
-    """Verify a live provider-enabled Kubernetes namespace and emit a JSON report.
+    """Verify a live provider-enabled Kubernetes namespace and emit a private JSON report.
 
-    :param context: Approved Kubernetes context.
-    :param namespace: Approved namespace.
+    :param context: Explicitly approved Kubernetes context.
+    :param namespace: Explicitly approved target namespace.
     :param capabilities: Enabled native provider capabilities.
-    :param output: Destination JSON report path.
-    :return: Structured verification report.
+    :param output: Destination JSON report path (written atomically mode ``0600``).
+    :param expected_candidate: Optional 40-hex Git SHA expected in images/checkout.
+    :param expected_image: Optional immutable image reference expected on pods.
+    :param require_immutable_image: Require registry ``@sha256:...`` digest on pods.
+    :param unrelated_workloads: Tuple of unrelated Deployment names to inspect.
+    :param expected_egress: Optional approved CIDR/port map per capability.
+    :param kubectl_runner: Subprocess runner (injectable for offline negative tests).
+    :return: Structured candidate-bound verification report.
     """
     started = time.monotonic()
+    git_id = git_candidate_identity(ROOT)
     report: dict[str, Any] = {
-        "schema": "die-pr06-k8s-provider-runtime-v1",
+        "schema": "die-pr06-k8s-provider-runtime-v2",
         "started_at": datetime.now(UTC).isoformat(),
+        "candidate_sha": git_id["candidate_sha"],
+        "git_tree_id": git_id["git_tree_id"],
+        "expected_candidate": expected_candidate,
+        "requested_image": expected_image,
+        "execution_environment": execution_environment_info(),
         "context": context,
         "namespace": namespace,
         "capabilities": sorted(capabilities),
-        "network_policy_enforcement_verified": False,
+        "test_scope": "live-kubernetes-provider-runtime",
+        "command": " ".join(sys.argv),
+        "network_policy_manifests_verified": False,
+        "network_policy_cni_enforcement_status": "NOT_VERIFIED_UNAVAILABLE",
+        "cleanup_status": "NOT_APPLICABLE_READ_ONLY_VERIFIER",
         "status": "FAILED",
     }
+    violations: list[str] = []
     try:
-        mgmt = json.loads(
-            _kubectl(
-                context,
-                namespace,
-                "exec",
-                "deploy/ml-management",
-                "--",
-                "python",
-                "-c",
-                INSPECT_SCRIPT,
+        # 1. Verify namespace exists and capture immutable namespace UID.
+        try:
+            ns_obj = json.loads(
+                kubectl_runner(context, "", "get", "namespace", namespace, "-o", "json")
+            )
+            ns_meta = ns_obj.get("metadata") or {}
+            report["namespace_uid"] = ns_meta.get("uid")
+            if ns_meta.get("name") != namespace or not ns_meta.get("uid"):
+                violations.append("NAMESPACE:IDENTITY_MISMATCH")
+        except (RuntimeError, ValueError):
+            violations.append("NAMESPACE:UNAVAILABLE")
+
+        # 2. Inspect Management and Ingestion Worker across all replicas.
+        mgmt_pods, mgmt_v = _inspect_workload(
+            kubectl=kubectl_runner,
+            context=context,
+            namespace=namespace,
+            workload="ml-management",
+            expected_candidate=expected_candidate,
+            observed_candidate=git_id["candidate_sha"],
+            expected_image=expected_image,
+            require_immutable_image=require_immutable_image,
+        )
+        violations.extend(mgmt_v)
+
+        worker_pods, worker_v = _inspect_workload(
+            kubectl=kubectl_runner,
+            context=context,
+            namespace=namespace,
+            workload="ml-ingestion-worker",
+            expected_candidate=expected_candidate,
+            observed_candidate=git_id["candidate_sha"],
+            expected_image=expected_image,
+            require_immutable_image=require_immutable_image,
+        )
+        violations.extend(worker_v)
+
+        # 3. Inspect every required unrelated workload.
+        unrelated_observations: dict[str, list[dict[str, Any]]] = {}
+        for role in unrelated_workloads:
+            pods, role_v = _inspect_workload(
+                kubectl=kubectl_runner,
+                context=context,
+                namespace=namespace,
+                workload=role,
+                expected_candidate=expected_candidate,
+                observed_candidate=git_id["candidate_sha"],
+                expected_image=expected_image,
+                require_immutable_image=require_immutable_image,
+            )
+            unrelated_observations[role] = pods
+            violations.extend(role_v)
+
+        # 4. Run fail-closed isolation validation with ALL observations.
+        violations.extend(
+            validate_pod_isolation(
+                mgmt_pods,
+                worker_pods,
+                capabilities,
+                unrelated=unrelated_observations,
+                required_unrelated_roles=unrelated_workloads,
             )
         )
-        worker = json.loads(
-            _kubectl(
-                context,
-                namespace,
-                "exec",
-                "deploy/ml-ingestion-worker",
-                "--",
-                "python",
-                "-c",
-                INSPECT_SCRIPT,
+
+        # 5. Inspect NetworkPolicy specs (manifest scope only; CNI enforcement reported separately).
+        try:
+            netpol_list = json.loads(
+                kubectl_runner(context, namespace, "get", "networkpolicy", "-o", "json")
             )
-        )
-        policies = json.loads(_kubectl(context, namespace, "get", "networkpolicy", "-o", "json"))
-        policy_names = sorted(item["metadata"]["name"] for item in policies.get("items", []))
-        violations = validate_pod_isolation(mgmt, worker, capabilities)
+            policy_items = netpol_list.get("items") or []
+            policy_names = sorted(
+                str((item.get("metadata") or {}).get("name", "")) for item in policy_items
+            )
+            np_violations = validate_network_policies(
+                policy_items, capabilities, expected_egress=expected_egress
+            )
+            violations.extend(np_violations)
+            report["network_policies"] = policy_names
+            report["network_policy_manifests_verified"] = len(np_violations) == 0
+        except (RuntimeError, ValueError):
+            violations.append("NETWORK_POLICY:LIST_FAILED")
+
         report.update(
             {
-                "management": mgmt,
-                "ingestion_worker": worker,
-                "network_policies": policy_names,
-                "violations": violations,
+                "management_replicas": mgmt_pods,
+                "ingestion_worker_replicas": worker_pods,
+                "unrelated_replicas": unrelated_observations,
+                "violations": sorted(set(violations)),
                 "status": "PASSED" if not violations else "FAILED",
+                "exit_code": 0 if not violations else 1,
             }
         )
     finally:
         report["finished_at"] = datetime.now(UTC).isoformat()
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        write_private_report(output, report)
     return report
 
 
 def main() -> int:
-    """CLI entry point for provider-enabled Kubernetes runtime verification.
+    """CLI entry point for fail-closed Kubernetes provider runtime verification.
 
     :return: Process exit code (0 on pass, 1 on failure).
     """
@@ -237,17 +830,46 @@ def main() -> int:
         help="Enabled native provider capability (repeatable)",
     )
     parser.add_argument(
+        "--expected-candidate",
+        default=None,
+        help="Enrolled 40-hex Git candidate SHA verified against container source revisions",
+    )
+    parser.add_argument(
+        "--expected-image",
+        default=None,
+        help="Enrolled immutable image reference (registry/repo@sha256:...)",
+    )
+    parser.add_argument(
+        "--unrelated-workloads",
+        nargs="*",
+        default=list(DEFAULT_UNRELATED_WORKLOADS),
+        help="Unrelated workload Deployment names required to be verified isolated",
+    )
+    parser.add_argument(
+        "--expected-egress-json",
+        type=Path,
+        default=None,
+        help="Optional JSON file mapping capability -> {cidrs: [...], ports: [...]}",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         required=True,
-        help="Destination path for JSON qualification report",
+        help="Destination path for private JSON qualification report",
     )
     args = parser.parse_args()
+    expected_egress = None
+    if args.expected_egress_json is not None:
+        expected_egress = json.loads(args.expected_egress_json.read_text(encoding="utf-8"))
     report = verify_namespace(
         context=args.context,
         namespace=args.namespace,
         capabilities=set(args.capability),
         output=args.output,
+        expected_candidate=args.expected_candidate,
+        expected_image=args.expected_image,
+        unrelated_workloads=tuple(args.unrelated_workloads),
+        expected_egress=expected_egress,
     )
     print(f"K8S_PROVIDER_RUNTIME: {report['status']} -> {args.output}")
     return 0 if report["status"] == "PASSED" else 1
