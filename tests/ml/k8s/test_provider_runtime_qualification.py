@@ -26,6 +26,7 @@ from scripts.verify_k8s_provider_runtime import (
     DYNAMIC_SERVING_POD_SELECTOR,
     EXPECTED_SDKS,
     ROOT,
+    evaluate_network_policies,
     validate_network_policies,
     validate_pod_isolation,
     verify_namespace,
@@ -636,3 +637,215 @@ def test_verify_namespace_fails_closed_on_missing_image_id_and_missing_source_re
     assert rep_local["provenance_status"] == PROVENANCE_INCOMPLETE_LOCAL
     assert rep_local["evidence_class"] == "LOCAL_ENGINEERING_SMOKE"
     assert rep_local["is_protected_release_receipt"] is False
+
+
+def test_r01_accepts_independent_serving_image_without_source_revision_file_and_rejects_mismatches(
+    tmp_path,
+):
+    """Verify R01: Backend and Serving roles use independent images and provenance contracts."""
+    backend_sha = git_candidate_identity(ROOT)["candidate_sha"]
+    serving_sha = "c" * 40
+    serving_digest = "sha256:" + "b" * 64
+    serving_image = f"registry.example/ml-serving@{serving_digest}"
+    serving_image_id = f"docker-pullable://{serving_image}"
+    spec_digest = "d" * 64
+
+    state = _compliant_cluster_state(backend_sha)
+    serving_pod = {
+        "metadata": {
+            "name": "ml-serve-independent-0",
+            "annotations": {"ml-system/spec-digest": spec_digest},
+        },
+        "spec": {
+            "volumes": [],
+            "containers": [
+                {
+                    "name": "serving",
+                    "env": [
+                        {"name": "ML_RUNTIME_ROLE", "value": "serving"},
+                        {"name": "ML_IMAGE_DIGEST", "value": serving_digest},
+                        {"name": "ML_CODE_REVISION", "value": serving_sha},
+                        {"name": "ML_DEPLOYMENT_SPEC_DIGEST", "value": spec_digest},
+                        {"name": "ML_DEPLOYMENT_SPEC_PATH", "value": "/run/model/spec.json"},
+                    ],
+                    "volumeMounts": [],
+                }
+            ],
+        },
+        "status": {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [
+                {
+                    "name": "serving",
+                    "ready": True,
+                    "image": serving_image,
+                    "imageID": serving_image_id,
+                }
+            ],
+        },
+    }
+    state["pods_by_selector"][DYNAMIC_SERVING_POD_SELECTOR] = [serving_pod]
+    serving_inspect = _compliant_inspect_payload("ml-serving", backend_sha)
+    # Independent Dockerfile.ml serving target does NOT ship /etc/ml-system-source-revision.
+    serving_inspect["source_revision"] = None
+    serving_inspect["serving_provenance"] = {
+        "runtime_role": "serving",
+        "env_image_digest": serving_digest,
+        "env_code_revision": serving_sha,
+        "env_spec_digest": spec_digest,
+        "spec_file_sha256": spec_digest,
+        "spec_runtime_image_digest": serving_digest,
+        "spec_runtime_code_revision": serving_sha,
+        "deployment_id": "dep-001",
+        "generation": 1,
+    }
+    state["exec_by_pod"]["ml-serve-independent-0"] = serving_inspect
+
+    # Positive: different legitimate Backend and Serving image digests pass cleanly.
+    ok_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "r01-ok.json",
+        expected_candidate=backend_sha,
+        expected_image=IMMUTABLE_IMAGE,
+        expected_serving_image=serving_image,
+        expected_serving_candidate=serving_sha,
+        kubectl_runner=_mock_kubectl(state),
+    )
+    assert ok_report["status"] == "PASSED", ok_report["violations"]
+    assert ok_report["provenance_status"] == PROVENANCE_COMPLETE
+    assert ok_report["role_provenance"]["backend"]["observed_manifest_digests"] == [
+        IMMUTABLE_DIGEST
+    ]
+    assert ok_report["role_provenance"]["serving"]["observed_manifest_digests"] == [serving_digest]
+    assert ok_report["role_provenance"]["serving"]["source_revision_origins"] == [
+        "deployment-spec:runtime_code_revision"
+    ]
+
+    # Negative 1: wrong observed Serving imageID fails closed.
+    bad_img_state = copy.deepcopy(state)
+    wrong_digest = "sha256:" + "e" * 64
+    bad_img_state["pods_by_selector"][DYNAMIC_SERVING_POD_SELECTOR][0]["status"][
+        "containerStatuses"
+    ][0]["imageID"] = f"docker-pullable://registry.example/ml-serving@{wrong_digest}"
+    bad_img_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "r01-bad-img.json",
+        expected_candidate=backend_sha,
+        expected_image=IMMUTABLE_IMAGE,
+        expected_serving_image=serving_image,
+        expected_serving_candidate=serving_sha,
+        kubectl_runner=_mock_kubectl(bad_img_state),
+    )
+    assert bad_img_report["status"] == "FAILED"
+    assert any(
+        "ml-serving-dynamic/ml-serve-independent-0:PROVENANCE:IMAGE_MANIFEST_DIGEST_MISMATCH" in v
+        for v in bad_img_report["violations"]
+    ), bad_img_report["violations"]
+
+    # Negative 2: tampered /run/model/spec.json digest fails closed.
+    bad_spec_state = copy.deepcopy(state)
+    bad_spec_state["exec_by_pod"]["ml-serve-independent-0"]["serving_provenance"][
+        "spec_file_sha256"
+    ] = "f" * 64
+    bad_spec_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "r01-bad-spec.json",
+        expected_candidate=backend_sha,
+        expected_image=IMMUTABLE_IMAGE,
+        expected_serving_image=serving_image,
+        expected_serving_candidate=serving_sha,
+        kubectl_runner=_mock_kubectl(bad_spec_state),
+    )
+    assert bad_spec_report["status"] == "FAILED"
+    assert any(
+        "SERVING_PROVENANCE:DEPLOYMENT_SPEC_DIGEST_MISMATCH" in v
+        for v in bad_spec_report["violations"]
+    ), bad_spec_report["violations"]
+
+    # Negative 3: wrong expected_serving_candidate fails closed.
+    bad_rev_report = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "r01-bad-rev.json",
+        expected_candidate=backend_sha,
+        expected_image=IMMUTABLE_IMAGE,
+        expected_serving_image=serving_image,
+        expected_serving_candidate="0" * 40,
+        kubectl_runner=_mock_kubectl(state),
+    )
+    assert bad_rev_report["status"] == "FAILED"
+    assert any(
+        "ml-serving-dynamic/ml-serve-independent-0:PROVENANCE:SOURCE_REVISION_MISMATCH" in v
+        for v in bad_rev_report["violations"]
+    ), bad_rev_report["violations"]
+
+
+def test_r03_network_policy_requires_complete_nonempty_protocol_checked_expected_rules(tmp_path):
+    """Verify R03: empty/partial expected egress or wrong protocol never marks rules verified."""
+    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    state = _compliant_cluster_state(sha)
+
+    # 1. Protocol mismatch (UDP in manifest vs required TCP) must fail closed.
+    udp_policies = copy.deepcopy(state["policies"])
+    udp_policies[0]["spec"]["egress"][0]["ports"][0]["protocol"] = "UDP"
+    expected_full = {
+        "oracle-discovery": {"cidrs": ["192.0.2.10/32"], "ports": [2484], "protocol": "TCP"},
+        "s3-discovery": {"cidrs": ["192.0.2.20/32"], "ports": [443], "protocol": "TCP"},
+        "oracle-acquisition": {"cidrs": ["192.0.2.11/32"], "ports": [2484], "protocol": "TCP"},
+        "s3-acquisition": {"cidrs": ["192.0.2.21/32"], "ports": [443], "protocol": "TCP"},
+    }
+    udp_violations, udp_summary = evaluate_network_policies(
+        udp_policies, ALL_CAPS, expected_egress=expected_full
+    )
+    assert "NETWORK_POLICY:oracle-discovery:MISSING_APPROVED_EGRESS_RULE_PAIR" in udp_violations
+    assert udp_summary["required_rules_verified"] is False
+    assert udp_summary["no_broader_egress_proven"] is False
+    assert udp_summary["cni_enforcement_status"] == "NOT_VERIFIED_UNAVAILABLE"
+
+    # 2. Empty expected_egress mapping must fail closed and never declare rules verified.
+    empty_v, empty_s = evaluate_network_policies(state["policies"], ALL_CAPS, expected_egress={})
+    assert len(empty_v) == 4
+    assert all("MISSING_EXPECTED_EGRESS_SPEC" in v for v in empty_v)
+    assert empty_s["required_rules_verified"] is False
+
+    # 3. Partial expected_egress covering only one capability must fail closed.
+    partial_v, partial_s = evaluate_network_policies(
+        state["policies"],
+        ALL_CAPS,
+        expected_egress={"oracle-discovery": expected_full["oracle-discovery"]},
+    )
+    assert len(partial_v) == 3
+    assert all("MISSING_EXPECTED_EGRESS_SPEC" in v for v in partial_v)
+    assert partial_s["required_rules_verified"] is False
+
+    # 4. Capability with empty cidrs/ports or invalid CIDR/protocol must fail closed.
+    bad_spec = dict(expected_full)
+    bad_spec["s3-acquisition"] = {"cidrs": [], "ports": [443]}
+    bad_v, bad_s = evaluate_network_policies(state["policies"], ALL_CAPS, expected_egress=bad_spec)
+    assert "NETWORK_POLICY:s3-acquisition:EMPTY_OR_INVALID_EXPECTED_EGRESS_SPEC" in bad_v
+    assert bad_s["required_rules_verified"] is False
+
+    # 5. Omitting expected_egress keeps required_rules_verified=False while checking manifests.
+    none_rep = verify_namespace(
+        context="approved-ctx",
+        namespace="ml-prod-test",
+        capabilities=ALL_CAPS,
+        output=tmp_path / "r03-no-expected.json",
+        expected_candidate=sha,
+        expected_image=IMMUTABLE_IMAGE,
+        expected_egress=None,
+        kubectl_runner=_mock_kubectl(state),
+    )
+    assert none_rep["status"] == "PASSED", none_rep["violations"]
+    assert none_rep["network_policy_manifests_verified"] is True
+    assert none_rep["network_policy_required_rules_verified"] is False
+    assert none_rep["network_policy_no_broader_egress_proven"] is False
+    assert none_rep["network_policy_cni_enforcement_status"] == "NOT_VERIFIED_UNAVAILABLE"

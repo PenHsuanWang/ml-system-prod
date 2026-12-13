@@ -19,7 +19,12 @@ from typing import Any
 import httpx
 import yaml  # type: ignore[import-untyped]
 
-from bootstrap.init_files import env_values
+from bootstrap.ingestion_enrollment import (
+    _unique_keys,
+    parse_oracle_enrollment,
+    parse_s3_enrollment,
+)
+from bootstrap.init_files import SetupError, env_values, no_links, read_regular
 from scripts.create_ml_env import operator_identity_url, publisher_identity_environment
 from scripts.fixtures.ebm_public_api import (
     GRANTS,
@@ -51,6 +56,7 @@ from scripts.fixtures.ebm_public_api import (
 )
 from scripts.prepare_backend_acceptance import SERVICES, ready, service_states
 from scripts.qualification_provenance import evidence_sha256, git_candidate_identity
+from src.domain.ingestion.models import ExtractionLimits
 from src.domain.ml import digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,14 +126,28 @@ def check_ports(ports: list[int]) -> None:
                 raise Failure(f"LOOPBACK_PORT_UNAVAILABLE_{port}") from None
 
 
-def _write_private_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically write a mode ``0600`` JSON document without modifying external files."""
+GRANT_REQUIRED_KEYS = frozenset(
+    {
+        "tenant_id",
+        "manager_ids",
+        "actor_ids",
+        "adapter_type",
+        "adapter_version",
+        "connection_ref",
+        "template_ref",
+        "template_digest",
+        "limits",
+    }
+)
+
+
+def _write_private_bytes_atomic(path: Path, data: bytes) -> None:
+    """Atomically publish private mode ``0600`` file bytes without mutating external files."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2, sort_keys=True)
-            stream.write("\n")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
@@ -135,22 +155,75 @@ def _write_private_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def _copy_private_regular_files(source_dir: Path, dest_dir: Path) -> None:
-    """Copy regular non-symlink files into a private ``0700`` directory with mode ``0600``."""
-    require(source_dir.is_dir() and not source_dir.is_symlink(), "NATIVE_PROVIDER_DIR_INVALID")
+def _write_private_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write a mode ``0600`` JSON document without modifying external files."""
+    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _write_private_bytes_atomic(path, raw)
+
+
+def _read_private_bytes(path: Path) -> bytes:
+    """Read a bounded, owner-validated, symlink-free private file (``0400``/``0600``, nlink=1)."""
+    try:
+        data = read_regular(path, private=True)
+    except (SetupError, OSError):
+        raise Failure("NATIVE_PRIVATE_FILE_INVALID") from None
+    require(len(data) > 0, "NATIVE_PRIVATE_FILE_EMPTY")
+    return data
+
+
+def _read_private_json(path: Path) -> dict[str, Any]:
+    """Read a bounded private JSON object, rejecting duplicate JSON keys and unsafe files."""
+    raw = _read_private_bytes(path)
+    try:
+        decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise Failure("NATIVE_PRIVATE_JSON_INVALID") from None
+    require(isinstance(decoded, dict), "NATIVE_PRIVATE_JSON_INVALID")
+    return decoded
+
+
+def _required_credential_names(provider: str, connection: Any) -> list[str]:
+    """Extract only the credential filenames referenced by the approved connection DTO."""
+    attrs = (
+        ("password_file", "ca_file")
+        if provider == "oracle"
+        else ("access_key_id_file", "secret_access_key_file", "session_token_file", "ca_file")
+    )
+    names: list[str] = []
+    for attr in attrs:
+        value = getattr(connection, attr, None)
+        if value is None:
+            continue
+        path = Path(value)
+        require(".." not in path.parts and bool(path.name), "NATIVE_CREDENTIAL_PATH_INVALID")
+        if path.name not in names:
+            names.append(path.name)
+    require(bool(names), "NATIVE_CREDENTIALS_REQUIRED")
+    return names
+
+
+def _copy_required_private_credentials(
+    source_dir: Path, dest_dir: Path, required_names: list[str]
+) -> list[str]:
+    """Copy ONLY required private credential files using bounded owner/link/mode validation."""
+    try:
+        no_links(source_dir)
+    except SetupError:
+        raise Failure("NATIVE_PROVIDER_DIR_INVALID") from None
+    require(source_dir.is_dir(), "NATIVE_PROVIDER_DIR_INVALID")
     dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(dest_dir, 0o700)
-    for item in sorted(source_dir.iterdir()):
-        require(item.is_file() and not item.is_symlink(), "NATIVE_PROVIDER_FILE_UNSAFE")
-        target = dest_dir / item.name
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(item.read_bytes())
-            os.chmod(target, 0o600)
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
+    copied: list[str] = []
+    for name in sorted(required_names):
+        require(
+            name not in {".", ".."} and "/" not in name and "\\" not in name,
+            "NATIVE_CREDENTIAL_PATH_INVALID",
+        )
+        src_file = source_dir / name
+        data = _read_private_bytes(src_file)
+        _write_private_bytes_atomic(dest_dir / name, data)
+        copied.append(name)
+    return copied
 
 
 def prepare_disposable_native_providers(
@@ -161,10 +234,11 @@ def prepare_disposable_native_providers(
 ) -> dict[str, Any]:
     """Create disposable copies of approved Oracle & S3 enrollment without mutating operator files.
 
-    Validates that every requested source template is already approved in the
-    operator's original ``exact-source-access-v1`` policy, preserves its exact
-    ``template_digest`` and ``limits``, and initializes disposable ``policy.json``
-    files with empty grants until real test identities are provisioned.
+    Reuses bounded, owner-validated, symlink-safe private file readers and
+    duplicate-key-rejecting JSON parsing. Copies ONLY the credential files
+    referenced by the approved connection, validates the requested template
+    digest against both enrollment and policy, rejects ambiguous policy grants,
+    and requires explicit ``allow_disposable_identity_binding: true`` opt-in.
 
     :param work: Disposable run workspace directory.
     :param native_provider_config: Approved private native provider configuration.
@@ -183,8 +257,21 @@ def prepare_disposable_native_providers(
         require(roles == {"fdc", "wafer"}, "NATIVE_PROVIDER_ROLES_REQUIRED")
         require(adapters == {"oracle-sql", "s3-object"}, "FILE_BATCH_SUBSTITUTION_FORBIDDEN")
 
+    if sources:
+        require(
+            native_provider_config.get("allow_disposable_identity_binding") is True,
+            "NATIVE_DISPOSABLE_BINDING_NOT_AUTHORIZED",
+        )
+
+    source_tenant_id = native_provider_config.get("source_tenant_id")
+    if source_tenant_id is not None:
+        require(
+            isinstance(source_tenant_id, str) and bool(source_tenant_id), "NATIVE_TENANT_INVALID"
+        )
+
     provider_dirs: dict[str, Path] = {}
     approved_grants: dict[str, list[dict[str, Any]]] = {"oracle": [], "s3": []}
+    copied_credentials: dict[str, list[str]] = {"oracle": [], "s3": []}
     source_map = {("oracle-sql" if p == "oracle" else "s3-object"): p for p in ("oracle", "s3")}
 
     for provider, cfg_key in (
@@ -194,7 +281,11 @@ def prepare_disposable_native_providers(
         raw_dir = native_provider_config.get(cfg_key)
         require(isinstance(raw_dir, str) and bool(raw_dir), f"MISSING_{cfg_key.upper()}")
         src_root = Path(raw_dir)
-        require(src_root.is_dir() and not src_root.is_symlink(), "NATIVE_PROVIDER_DIR_INVALID")
+        try:
+            no_links(src_root)
+        except SetupError:
+            raise Failure("NATIVE_PROVIDER_DIR_INVALID") from None
+        require(src_root.is_dir(), "NATIVE_PROVIDER_DIR_INVALID")
 
         disposable_root = work / "native-providers" / provider
         disposable_config = disposable_root / "config"
@@ -213,24 +304,18 @@ def prepare_disposable_native_providers(
         src_secrets = src_root / "secrets"
         enr_src = src_config / "enrollment.json"
         pol_src = src_config / "policy.json"
-        require(enr_src.is_file() and not enr_src.is_symlink(), "NATIVE_ENROLLMENT_MISSING")
-        require(pol_src.is_file() and not pol_src.is_symlink(), "NATIVE_POLICY_MISSING")
 
-        # Copy enrollment.json and secrets/* into disposable private dirs (operator untouched).
-        _copy_private_regular_files(src_secrets, disposable_secrets)
-        enr_dst = disposable_config / "enrollment.json"
-        fd = os.open(enr_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(enr_src.read_bytes())
-        os.chmod(enr_dst, 0o600)
-
-        # Read operator's approved policy read-only and extract preapproved grant templates.
-        orig_policy = object_json(json.loads(pol_src.read_text(encoding="utf-8")))
+        # Read and validate operator enrollment + policy (bounded, owner-only, unique keys).
+        enr_raw = _read_private_bytes(enr_src)
+        orig_enrollment = _read_private_json(enr_src)
+        orig_policy = _read_private_json(pol_src)
         require(
-            orig_policy.get("contract") == "exact-source-access-v1"
+            set(orig_policy) == {"contract", "grants"}
+            and orig_policy.get("contract") == "exact-source-access-v1"
             and isinstance(orig_policy.get("grants"), list),
             "NATIVE_POLICY_CONTRACT_INVALID",
         )
+
         adapter_type = "oracle-sql" if provider == "oracle" else "s3-object"
         requested = [
             item
@@ -238,8 +323,31 @@ def prepare_disposable_native_providers(
             if isinstance(item, dict) and item.get("adapter_type") == adapter_type
         ]
         require(len(requested) == 1, "NATIVE_PROVIDER_PAIR_REQUIRED")
-        req_conn = safe(str(requested[0].get("connection_ref", "")))
-        req_tpl = safe(str(requested[0].get("template_ref", "")))
+        req_item = requested[0]
+        req_conn = safe(str(req_item.get("connection_ref", "")))
+        req_tpl = safe(str(req_item.get("template_ref", "")))
+        req_digest_raw = req_item.get("template_digest") or req_item.get("expected_template_digest")
+        req_digest = safe(str(req_digest_raw), SHA) if req_digest_raw is not None else None
+
+        # Parse enrollment DTOs and derive authoritative digest + required credentials only.
+        try:
+            if provider == "oracle":
+                conns, tpls = parse_oracle_enrollment(orig_enrollment)
+            else:
+                conns, tpls = parse_s3_enrollment(orig_enrollment)
+        except ValueError:
+            raise Failure("NATIVE_ENROLLMENT_CONTRACT_INVALID") from None
+
+        require(req_conn in conns, "NATIVE_CONNECTION_NOT_ENROLLED")
+        require(
+            req_tpl in tpls and tpls[req_tpl].connection_ref == req_conn,
+            "NATIVE_TEMPLATE_NOT_ENROLLED",
+        )
+        enrolled_digest = tpls[req_tpl].digest(conns[req_conn])
+        if req_digest is not None:
+            require(req_digest == enrolled_digest, "NATIVE_TEMPLATE_DIGEST_MISMATCH")
+
+        # Match exact unambiguous grant from operator policy (never pick arbitrarily).
         matching_grants = [
             g
             for g in orig_policy["grants"]
@@ -247,19 +355,49 @@ def prepare_disposable_native_providers(
             and g.get("adapter_type") == adapter_type
             and g.get("connection_ref") == req_conn
             and g.get("template_ref") == req_tpl
+            and (source_tenant_id is None or g.get("tenant_id") == source_tenant_id)
         ]
         require(len(matching_grants) >= 1, "NATIVE_TEMPLATE_NOT_PREAPPROVED")
+        if req_digest is not None:
+            digest_matched = [g for g in matching_grants if g.get("template_digest") == req_digest]
+            require(len(digest_matched) >= 1, "NATIVE_TEMPLATE_DIGEST_MISMATCH")
+            matching_grants = digest_matched
+        require(len(matching_grants) == 1, "NATIVE_TEMPLATE_APPROVAL_AMBIGUOUS")
+
         base_grant = matching_grants[0]
+        require(set(base_grant) == GRANT_REQUIRED_KEYS, "NATIVE_GRANT_CONTRACT_INVALID")
+        require(base_grant.get("adapter_version") == "1", "NATIVE_GRANT_CONTRACT_INVALID")
+        grant_digest = safe(str(base_grant.get("template_digest", "")), SHA)
+        require(grant_digest == enrolled_digest, "NATIVE_TEMPLATE_DIGEST_MISMATCH")
+        require(
+            isinstance(base_grant.get("tenant_id"), str)
+            and bool(base_grant["tenant_id"])
+            and isinstance(base_grant.get("manager_ids"), list)
+            and bool(base_grant["manager_ids"])
+            and isinstance(base_grant.get("actor_ids"), list)
+            and bool(base_grant["actor_ids"]),
+            "NATIVE_GRANT_CONTRACT_INVALID",
+        )
+        try:
+            ExtractionLimits.parse(base_grant["limits"])
+        except Exception:
+            raise Failure("NATIVE_GRANT_CONTRACT_INVALID") from None
+
+        # Copy ONLY required credentials for req_conn and publish enrollment.json atomically.
+        req_cred_names = _required_credential_names(provider, conns[req_conn])
+        copied_credentials[provider] = _copy_required_private_credentials(
+            src_secrets, disposable_secrets, req_cred_names
+        )
+        _write_private_bytes_atomic(disposable_config / "enrollment.json", enr_raw)
+
         approved_grants[provider].append(
             {
                 "adapter_type": adapter_type,
-                "adapter_version": str(base_grant.get("adapter_version", "1")),
+                "adapter_version": "1",
                 "connection_ref": req_conn,
                 "template_ref": req_tpl,
-                "template_digest": safe(str(base_grant.get("template_digest", "")), SHA),
-                "limits": dict(base_grant["limits"])
-                if isinstance(base_grant.get("limits"), dict)
-                else {},
+                "template_digest": grant_digest,
+                "limits": dict(base_grant["limits"]),
             }
         )
 
@@ -274,6 +412,7 @@ def prepare_disposable_native_providers(
         "oracle_dir": provider_dirs["oracle"],
         "s3_dir": provider_dirs["s3"],
         "approved_grants": approved_grants,
+        "copied_credentials": copied_credentials,
         "adapter_to_provider": source_map,
     }
 
@@ -950,9 +1089,12 @@ def main() -> int:
         parser.error("--report must be outside the checkout")
     native_cfg: dict[str, Any] | None = None
     if args.provider_mode == "native-cross-provider":
-        if args.native_provider_config is None or not args.native_provider_config.is_file():
+        if args.native_provider_config is None:
             parser.error("--native-provider-config is required for native-cross-provider mode")
-        native_cfg = json.loads(args.native_provider_config.read_text(encoding="utf-8"))
+        try:
+            native_cfg = _read_private_json(args.native_provider_config)
+        except Failure as err:
+            parser.error(f"Invalid private --native-provider-config: {err.code}")
     os.umask(0o077)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, interrupted)

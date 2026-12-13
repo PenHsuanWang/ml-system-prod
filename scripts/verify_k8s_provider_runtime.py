@@ -19,6 +19,7 @@ Operates strictly against an explicitly approved ``--context`` and
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import subprocess
 import sys
@@ -29,6 +30,11 @@ from pathlib import Path
 from typing import Any
 
 from scripts.qualification_provenance import (
+    PROVENANCE_COMPLETE,
+    PROVENANCE_FAILED,
+    PROVENANCE_INCOMPLETE_LOCAL,
+    SHA40_RE,
+    SHA256_DIGEST_RE,
     classify_provenance_status,
     execution_environment_info,
     git_candidate_identity,
@@ -164,11 +170,51 @@ if rev_path.is_file() and not rev_path.is_symlink():
     except OSError:
         source_revision = None
 
+serving_provenance = None
+runtime_role = os.environ.get("ML_RUNTIME_ROLE")
+env_img_digest = os.environ.get("ML_IMAGE_DIGEST")
+env_code_rev = os.environ.get("ML_CODE_REVISION")
+env_spec_digest = os.environ.get("ML_DEPLOYMENT_SPEC_DIGEST")
+spec_path_raw = os.environ.get("ML_DEPLOYMENT_SPEC_PATH")
+if runtime_role == "serving" or env_img_digest or spec_path_raw:
+    import hashlib
+    serving_provenance = {
+        "runtime_role": runtime_role,
+        "env_image_digest": env_img_digest,
+        "env_code_revision": env_code_rev,
+        "env_spec_digest": env_spec_digest,
+        "spec_file_sha256": None,
+        "spec_runtime_image_digest": None,
+        "spec_runtime_code_revision": None,
+        "deployment_id": None,
+        "generation": None,
+    }
+    if spec_path_raw:
+        sp = Path(spec_path_raw)
+        if sp.is_file() and not sp.is_symlink() and not has_symlink_component(sp):
+            try:
+                raw_spec = sp.read_bytes()
+                if len(raw_spec) <= 1024 * 1024:
+                    serving_provenance["spec_file_sha256"] = hashlib.sha256(raw_spec).hexdigest()
+                    parsed = json.loads(raw_spec.decode("utf-8"))
+                    if isinstance(parsed, dict):
+                        serving_provenance["spec_runtime_image_digest"] = parsed.get(
+                            "runtime_image_digest"
+                        )
+                        serving_provenance["spec_runtime_code_revision"] = parsed.get(
+                            "runtime_code_revision"
+                        )
+                        serving_provenance["deployment_id"] = parsed.get("deployment_id")
+                        serving_provenance["generation"] = parsed.get("generation")
+            except (OSError, ValueError):
+                pass
+
 print(json.dumps({
     "uid": os.getuid(),
     "gid": os.getgid(),
     "sdks": sdks,
     "source_revision": source_revision,
+    "serving_provenance": serving_provenance,
     "mounts": mounts,
 }))
 """
@@ -478,28 +524,47 @@ def validate_pod_isolation(
     return violations
 
 
-def validate_network_policies(
+VALID_PROTOCOLS = frozenset({"TCP", "UDP", "SCTP"})
+
+
+def evaluate_network_policies(
     policies: list[dict[str, Any]],
     enabled_capabilities: set[str],
     *,
     expected_egress: dict[str, dict[str, Any]] | None = None,
-) -> list[str]:
-    """Verify NetworkPolicy workload selectors and complete per-rule egress combinations.
+) -> tuple[list[str], dict[str, Any]]:
+    """Evaluate NetworkPolicy selectors and complete per-rule destination/port/protocol triples.
 
-    Evaluates each Kubernetes ``egress`` rule individually as ``(cidr, port)``
-    combinations rather than taking an independent union across unrelated rules.
-    Validates required-rule presence only; does NOT prove absence of broader
-    egress or live CNI runtime enforcement.
+    Evaluates each Kubernetes ``egress`` rule individually as ``(cidr, port, protocol)``
+    combinations rather than independently unioning CIDRs, ports, or protocols across
+    unrelated rules. Requires nonempty valid expected rules for every enabled capability
+    before declaring ``required_rules_verified = True``. Explicitly distinguishes
+    required-rule presence from proof of absence of broader unauthorized egress and
+    never claims live CNI enforcement without active connectivity probes.
 
     :param policies: List of Kubernetes ``NetworkPolicy`` objects.
     :param enabled_capabilities: Set of enabled native provider capabilities.
-    :param expected_egress: Optional mapping ``capability -> {"cidrs": [...], "ports": [...]}``
-        or ``capability -> {"rules": [{"cidrs": [...], "ports": [...]}, ...]}``.
-    :return: List of policy violation codes.
+    :param expected_egress: Optional mapping ``capability -> {"cidrs": [...], "ports": [...],
+        "protocol": "TCP"}`` or ``capability -> {"rules": [{"cidrs": [...], "ports": [...],
+        "protocol": "TCP"}, ...]}``.
+    :return: Tuple of ``(violations, evaluation_summary)``.
     """
     violations: list[str] = []
+    summary: dict[str, Any] = {
+        "manifests_verified": False,
+        "required_rules_verified": False,
+        "no_broader_egress_proven": False,
+        "expected_egress_complete": False,
+        "verified_capabilities": [],
+        "scope_limitation": (
+            "VERIFIES_REQUIRED_PROVIDER_EGRESS_COMBINATIONS_ONLY_"
+            "NOT_PROOF_OF_ABSENCE_OF_BROADER_EGRESS"
+        ),
+        "cni_enforcement_status": "NOT_VERIFIED_UNAVAILABLE",
+    }
     if not enabled_capabilities:
-        return violations
+        summary["manifests_verified"] = True
+        return violations, summary
 
     def _matches_role(policy: dict[str, Any], role: str) -> bool:
         spec = policy.get("spec") or {}
@@ -512,46 +577,94 @@ def validate_network_policies(
             or labels.get("role") == short
         )
 
-    def _egress_rule_pairs(policy: dict[str, Any]) -> set[tuple[str, int]]:
-        pairs: set[tuple[str, int]] = set()
+    def _normalize_cidr(raw: object) -> str | None:
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            return str(ipaddress.ip_network(raw.strip(), strict=False))
+        except ValueError:
+            return None
+
+    def _normalize_port(raw: object) -> int | None:
+        if type(raw) is int and 1 <= raw <= 65535:
+            return raw
+        return None
+
+    def _normalize_protocol(raw: object) -> str | None:
+        if raw is None:
+            return "TCP"
+        if isinstance(raw, str) and raw.upper() in VALID_PROTOCOLS:
+            return raw.upper()
+        return None
+
+    def _egress_rule_triples(policy: dict[str, Any]) -> set[tuple[str, int, str]]:
+        triples: set[tuple[str, int, str]] = set()
         for rule in (policy.get("spec") or {}).get("egress") or []:
             rule_cidrs: set[str] = set()
-            rule_ports: set[int] = set()
+            rule_port_protos: set[tuple[int, str]] = set()
             for peer in rule.get("to") or []:
-                cidr = (peer.get("ipBlock") or {}).get("cidr")
-                if isinstance(cidr, str):
+                cidr = _normalize_cidr((peer.get("ipBlock") or {}).get("cidr"))
+                if cidr is not None:
                     rule_cidrs.add(cidr)
             for port_entry in rule.get("ports") or []:
-                port_val = port_entry.get("port")
-                if isinstance(port_val, int):
-                    rule_ports.add(port_val)
+                port_val = _normalize_port(port_entry.get("port"))
+                proto = _normalize_protocol(port_entry.get("protocol"))
+                if port_val is not None and proto is not None:
+                    rule_port_protos.add((port_val, proto))
             for cidr in rule_cidrs:
-                for port_val in rule_ports:
-                    pairs.add((cidr, port_val))
-        return pairs
+                for port_val, proto in rule_port_protos:
+                    triples.add((cidr, port_val, proto))
+        return triples
 
-    def _required_pairs(spec: dict[str, Any]) -> set[tuple[str, int]]:
-        pairs: set[tuple[str, int]] = set()
-        rules = spec.get("rules")
-        if isinstance(rules, list):
-            for entry in rules:
-                if not isinstance(entry, dict):
-                    continue
-                for cidr in entry.get("cidrs") or []:
-                    for port_val in entry.get("ports") or []:
-                        if isinstance(cidr, str) and isinstance(port_val, int):
-                            pairs.add((cidr, port_val))
-        else:
-            for cidr in spec.get("cidrs") or []:
-                for port_val in spec.get("ports") or []:
-                    if isinstance(cidr, str) and isinstance(port_val, int):
-                        pairs.add((cidr, port_val))
-        return pairs
+    def _parse_required_triples(spec: object) -> tuple[set[tuple[str, int, str]], bool]:
+        if not isinstance(spec, dict):
+            return set(), False
+        triples: set[tuple[str, int, str]] = set()
+        entries = spec.get("rules") if "rules" in spec else [spec]
+        if not isinstance(entries, list) or not entries:
+            return set(), False
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return set(), False
+            raw_cidrs = entry.get("cidrs")
+            raw_ports = entry.get("ports")
+            raw_protos = (
+                entry.get("protocols") if "protocols" in entry else [entry.get("protocol", "TCP")]
+            )
+            if (
+                not isinstance(raw_cidrs, list)
+                or not raw_cidrs
+                or not isinstance(raw_ports, list)
+                or not raw_ports
+                or not isinstance(raw_protos, list)
+                or not raw_protos
+            ):
+                return set(), False
+            for raw_cidr in raw_cidrs:
+                cidr = _normalize_cidr(raw_cidr)
+                if cidr is None:
+                    return set(), False
+                for raw_port in raw_ports:
+                    port_val = _normalize_port(raw_port)
+                    if port_val is None:
+                        return set(), False
+                    for raw_proto in raw_protos:
+                        proto = _normalize_protocol(raw_proto)
+                        if proto is None:
+                            return set(), False
+                        triples.add((cidr, port_val, proto))
+        return triples, bool(triples)
 
     role_expectations: list[tuple[str, str]] = []
     for cap in sorted(enabled_capabilities):
         target_role = "ml-ingestion-worker" if cap.endswith("-acquisition") else "ml-management"
         role_expectations.append((cap, target_role))
+
+    if expected_egress is not None and not isinstance(expected_egress, dict):
+        violations.append("NETWORK_POLICY:INVALID_EXPECTED_EGRESS_MAPPING")
+
+    complete_expected_count = 0
+    verified_caps: list[str] = []
 
     for cap, target_role in role_expectations:
         matching = [
@@ -563,17 +676,237 @@ def validate_network_policies(
         if not matching:
             violations.append(f"NETWORK_POLICY:{cap}:MISSING_EGRESS_POLICY_FOR_{target_role}")
             continue
-        observed_pairs: set[tuple[str, int]] = set()
+        observed_triples: set[tuple[str, int, str]] = set()
         for pol in matching:
-            observed_pairs |= _egress_rule_pairs(pol)
-        if not observed_pairs:
+            observed_triples |= _egress_rule_triples(pol)
+        if not observed_triples:
             violations.append(f"NETWORK_POLICY:{cap}:EMPTY_EGRESS_RULES_FOR_{target_role}")
-        if expected_egress and cap in expected_egress:
-            req_pairs = _required_pairs(expected_egress[cap])
-            missing_pairs = sorted(req_pairs - observed_pairs)
-            if missing_pairs:
-                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_EGRESS_RULE_PAIR")
 
+        if isinstance(expected_egress, dict):
+            if cap not in expected_egress:
+                violations.append(f"NETWORK_POLICY:{cap}:MISSING_EXPECTED_EGRESS_SPEC")
+                continue
+            req_triples, valid_spec = _parse_required_triples(expected_egress[cap])
+            if not valid_spec or not req_triples:
+                violations.append(f"NETWORK_POLICY:{cap}:EMPTY_OR_INVALID_EXPECTED_EGRESS_SPEC")
+                continue
+            complete_expected_count += 1
+            missing_triples = sorted(req_triples - observed_triples)
+            if missing_triples:
+                violations.append(f"NETWORK_POLICY:{cap}:MISSING_APPROVED_EGRESS_RULE_PAIR")
+            else:
+                verified_caps.append(cap)
+
+    all_expected_complete = (
+        isinstance(expected_egress, dict)
+        and len(role_expectations) > 0
+        and complete_expected_count == len(role_expectations)
+    )
+    summary["manifests_verified"] = len(violations) == 0
+    summary["expected_egress_complete"] = all_expected_complete
+    summary["required_rules_verified"] = len(violations) == 0 and all_expected_complete
+    summary["verified_capabilities"] = verified_caps
+    if expected_egress is None:
+        summary["required_rules_limitation"] = "EXPECTED_EGRESS_SPEC_NOT_SUPPLIED"
+    return violations, summary
+
+
+def validate_network_policies(
+    policies: list[dict[str, Any]],
+    enabled_capabilities: set[str],
+    *,
+    expected_egress: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """Verify NetworkPolicy workload selectors and complete per-rule egress combinations.
+
+    :param policies: List of Kubernetes ``NetworkPolicy`` objects.
+    :param enabled_capabilities: Set of enabled native provider capabilities.
+    :param expected_egress: Optional mapping of capability -> approved egress rules.
+    :return: List of policy violation codes.
+    """
+    violations, _ = evaluate_network_policies(
+        policies, enabled_capabilities, expected_egress=expected_egress
+    )
+    return violations
+
+
+def _container_env_map(pod: dict[str, Any], container_name: str) -> dict[str, str]:
+    """Extract literal env key/value bindings from a Pod's container spec."""
+    containers = (pod.get("spec") or {}).get("containers") or []
+    target = next((c for c in containers if c.get("name") == container_name), None)
+    if target is None and containers:
+        target = containers[0]
+    if not isinstance(target, dict):
+        return {}
+    result: dict[str, str] = {}
+    for entry in target.get("env") or []:
+        if (
+            isinstance(entry, dict)
+            and isinstance(entry.get("name"), str)
+            and isinstance(entry.get("value"), str)
+        ):
+            result[entry["name"]] = entry["value"]
+    return result
+
+
+def _validate_serving_pod_provenance(
+    *,
+    pod: dict[str, Any],
+    pod_name: str,
+    container_name: str,
+    image_ref: str,
+    image_id: str,
+    inspected: dict[str, Any],
+    expected_serving_image: str | None,
+    expected_serving_candidate: str | None,
+    observed_candidate: str | None,
+    require_immutable_image: bool,
+    strict_provenance: bool,
+) -> list[str]:
+    """Validate dynamic Serving Pod provenance using the Serving Deployment Spec contract.
+
+    Does NOT apply the Backend image digest to Serving Pods and does NOT require
+    ``/etc/ml-system-source-revision`` when the independent ``serving`` image target
+    is used; validates observed ``imageID`` and ``runtime_code_revision`` against the
+    approved Deployment Spec (``ML_IMAGE_DIGEST``, ``ML_CODE_REVISION``,
+    ``ML_DEPLOYMENT_SPEC_DIGEST``, ``ml-system/spec-digest``, ``/run/model/spec.json``)
+    and any explicitly supplied ``expected_serving_image``.
+    """
+    violations: list[str] = []
+    env_map = _container_env_map(pod, container_name)
+    annotations = (pod.get("metadata") or {}).get("annotations") or {}
+    pod_spec_digest = annotations.get("ml-system/spec-digest")
+    serving_prov = (
+        inspected.get("serving_provenance")
+        if isinstance(inspected.get("serving_provenance"), dict)
+        else {}
+    )
+
+    env_img_digest = serving_prov.get("env_image_digest") or env_map.get("ML_IMAGE_DIGEST")
+    spec_img_digest = serving_prov.get("spec_runtime_image_digest")
+    env_code_rev = serving_prov.get("env_code_revision") or env_map.get("ML_CODE_REVISION")
+    spec_code_rev = serving_prov.get("spec_runtime_code_revision")
+    env_spec_digest = serving_prov.get("env_spec_digest") or env_map.get(
+        "ML_DEPLOYMENT_SPEC_DIGEST"
+    )
+    spec_file_sha = serving_prov.get("spec_file_sha256")
+
+    if (
+        isinstance(env_img_digest, str)
+        and isinstance(spec_img_digest, str)
+        and env_img_digest != spec_img_digest
+    ):
+        violations.append(f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:IMAGE_DIGEST_CONFLICT")
+    if (
+        isinstance(env_code_rev, str)
+        and isinstance(spec_code_rev, str)
+        and env_code_rev != spec_code_rev
+    ):
+        violations.append(
+            f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:CODE_REVISION_CONFLICT"
+        )
+    if (
+        isinstance(pod_spec_digest, str)
+        and isinstance(env_spec_digest, str)
+        and pod_spec_digest != env_spec_digest
+    ):
+        violations.append(
+            f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:DEPLOYMENT_SPEC_DIGEST_MISMATCH"
+        )
+    if isinstance(spec_file_sha, str):
+        for ref_digest in (env_spec_digest, pod_spec_digest):
+            if isinstance(ref_digest, str) and spec_file_sha != ref_digest:
+                violations.append(
+                    f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:DEPLOYMENT_SPEC_DIGEST_MISMATCH"
+                )
+                break
+
+    approved_spec_digest = spec_img_digest or env_img_digest
+    approved_spec_rev = spec_code_rev or env_code_rev
+    file_rev = inspected.get("source_revision")
+
+    if (
+        isinstance(file_rev, str)
+        and isinstance(approved_spec_rev, str)
+        and file_rev.strip() != approved_spec_rev.strip()
+    ):
+        violations.append(
+            f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:SOURCE_REVISION_CONFLICT"
+        )
+
+    effective_rev = (
+        file_rev.strip()
+        if isinstance(file_rev, str) and file_rev.strip()
+        else (
+            approved_spec_rev.strip()
+            if isinstance(approved_spec_rev, str) and approved_spec_rev.strip()
+            else None
+        )
+    )
+    inspected["effective_source_revision"] = effective_rev
+    inspected["source_revision_origin"] = (
+        "/etc/ml-system-source-revision"
+        if isinstance(file_rev, str) and file_rev.strip()
+        else (
+            "deployment-spec:runtime_code_revision"
+            if isinstance(approved_spec_rev, str) and approved_spec_rev.strip()
+            else None
+        )
+    )
+    inspected["provenance_role"] = "serving"
+
+    # Determine role-specific expected image for this Serving Pod.
+    role_expected_image = expected_serving_image
+    if role_expected_image is None and isinstance(approved_spec_digest, str):
+        if SHA256_DIGEST_RE.fullmatch(approved_spec_digest):
+            role_expected_image = f"serving-spec@{approved_spec_digest}"
+        else:
+            violations.append(
+                f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:INVALID_SPEC_IMAGE_DIGEST"
+            )
+    elif (
+        role_expected_image is not None
+        and isinstance(approved_spec_digest, str)
+        and SHA256_DIGEST_RE.fullmatch(approved_spec_digest)
+    ):
+        exp_manifest = parse_registry_manifest_digest(role_expected_image)
+        if exp_manifest is not None and exp_manifest != approved_spec_digest:
+            violations.append(
+                f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:SPEC_IMAGE_EXPECTED_MISMATCH"
+            )
+
+    if (
+        strict_provenance
+        and role_expected_image is None
+        and require_immutable_image
+        and parse_registry_manifest_digest(image_id) is None
+    ):
+        violations.append(
+            f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:MISSING_APPROVED_IMAGE_DIGEST"
+        )
+
+    # Validate actual observed container imageID & revision against role-specific expectations.
+    target_candidate = expected_serving_candidate
+    if target_candidate is None and isinstance(approved_spec_rev, str):
+        if SHA40_RE.fullmatch(approved_spec_rev):
+            target_candidate = approved_spec_rev
+        else:
+            violations.append(
+                f"ml-serving-dynamic/{pod_name}:SERVING_PROVENANCE:INVALID_SPEC_CODE_REVISION"
+            )
+
+    prov_violations = validate_candidate_and_image_identity(
+        expected_candidate=target_candidate,
+        observed_candidate=target_candidate or observed_candidate,
+        observed_source_revision=effective_rev,
+        expected_image=role_expected_image,
+        observed_image_id=image_id,
+        observed_image_ref=image_ref,
+        require_immutable_image=require_immutable_image,
+        strict=strict_provenance and (target_candidate is not None),
+    )
+    for pv in prov_violations:
+        violations.append(f"ml-serving-dynamic/{pod_name}:{pv}")
     return violations
 
 
@@ -589,19 +922,25 @@ def _inspect_pods(
     expected_image: str | None,
     require_immutable_image: bool,
     strict_provenance: bool,
+    is_serving_workload: bool = False,
+    expected_serving_image: str | None = None,
+    expected_serving_candidate: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Inspect a list of Pods for readiness, PVC isolation, exec files, and provenance.
+    """Inspect Pods for readiness, PVC isolation, exec files, and role-specific provenance.
 
     :param kubectl: Subprocess runner (or controlled mock in unit tests).
     :param context: Approved Kubernetes context.
     :param namespace: Approved namespace.
     :param workload: Workload label used in diagnostics.
     :param pods: List of Kubernetes Pod manifest dictionaries.
-    :param expected_candidate: Optional enrolled 40-hex Git candidate SHA.
+    :param expected_candidate: Optional enrolled 40-hex Git candidate SHA for Backend roles.
     :param observed_candidate: Local checkout Git SHA.
-    :param expected_image: Optional enrolled immutable image reference.
+    :param expected_image: Optional enrolled immutable Backend image reference.
     :param require_immutable_image: Require ``@sha256:...`` registry digest on ``imageID``.
     :param strict_provenance: Require exact candidate SHA, source revision, and ``imageID``.
+    :param is_serving_workload: Apply Serving Deployment Spec provenance instead of Backend image.
+    :param expected_serving_image: Optional role-specific expected Serving image reference.
+    :param expected_serving_candidate: Optional role-specific expected Serving code revision SHA.
     :return: Tuple of ``(per_pod_payloads, violations)``.
     """
     violations: list[str] = []
@@ -639,20 +978,43 @@ def _inspect_pods(
         inspected["image_id"] = image_id
         # Derive manifest digest strictly from observed container imageID, never image ref.
         inspected["registry_manifest_digest"] = parse_registry_manifest_digest(image_id)
-        payloads.append(inspected)
 
-        prov_violations = validate_candidate_and_image_identity(
-            expected_candidate=expected_candidate,
-            observed_candidate=observed_candidate,
-            observed_source_revision=inspected.get("source_revision"),
-            expected_image=expected_image,
-            observed_image_id=image_id,
-            observed_image_ref=image_ref,
-            require_immutable_image=require_immutable_image,
-            strict=strict_provenance,
-        )
-        for pv in prov_violations:
-            violations.append(f"{workload}/{pod_name}:{pv}")
+        if is_serving_workload:
+            violations.extend(
+                _validate_serving_pod_provenance(
+                    pod=pod,
+                    pod_name=pod_name,
+                    container_name=container_name,
+                    image_ref=image_ref,
+                    image_id=image_id,
+                    inspected=inspected,
+                    expected_serving_image=expected_serving_image,
+                    expected_serving_candidate=expected_serving_candidate,
+                    observed_candidate=observed_candidate,
+                    require_immutable_image=require_immutable_image,
+                    strict_provenance=strict_provenance,
+                )
+            )
+        else:
+            inspected["effective_source_revision"] = inspected.get("source_revision")
+            inspected["source_revision_origin"] = (
+                "/etc/ml-system-source-revision" if inspected.get("source_revision") else None
+            )
+            inspected["provenance_role"] = "backend"
+            prov_violations = validate_candidate_and_image_identity(
+                expected_candidate=expected_candidate,
+                observed_candidate=observed_candidate,
+                observed_source_revision=inspected.get("source_revision"),
+                expected_image=expected_image,
+                observed_image_id=image_id,
+                observed_image_ref=image_ref,
+                require_immutable_image=require_immutable_image,
+                strict=strict_provenance,
+            )
+            for pv in prov_violations:
+                violations.append(f"{workload}/{pod_name}:{pv}")
+
+        payloads.append(inspected)
 
     return payloads, violations
 
@@ -743,6 +1105,9 @@ def verify_namespace(
     output: Path,
     expected_candidate: str | None = None,
     expected_image: str | None = None,
+    expected_serving_image: str | None = None,
+    expected_serving_candidate: str | None = None,
+    expected_role_images: dict[str, str] | None = None,
     require_immutable_image: bool = True,
     strict_provenance: bool | None = None,
     unrelated_workloads: tuple[str, ...] = DEFAULT_UNRELATED_WORKLOADS,
@@ -755,18 +1120,23 @@ def verify_namespace(
     :param namespace: Explicitly approved target namespace.
     :param capabilities: Enabled native provider capabilities.
     :param output: Destination JSON report path (written atomically mode ``0600``).
-    :param expected_candidate: Optional 40-hex Git SHA expected in images/checkout.
-    :param expected_image: Optional immutable image reference expected on pods.
+    :param expected_candidate: Optional 40-hex Git SHA expected on Backend pods.
+    :param expected_image: Optional immutable Backend image reference.
+    :param expected_serving_image: Optional role-specific immutable Serving image reference.
+    :param expected_serving_candidate: Optional 40-hex Git SHA expected on Serving pods.
+    :param expected_role_images: Optional mapping of workload name -> expected image reference.
     :param require_immutable_image: Require registry ``@sha256:...`` digest on pod ``imageID``.
     :param strict_provenance: Enforce strict candidate/revision/imageID checks; defaults to
         ``True`` when ``expected_candidate`` is provided.
     :param unrelated_workloads: Tuple of unrelated Deployment names required to be verified.
-    :param expected_egress: Optional approved per-capability egress CIDR/port combinations.
+    :param expected_egress: Optional approved per-capability egress CIDR/port/protocol rules.
     :param kubectl_runner: Subprocess runner (injectable for offline negative tests).
     :return: Structured candidate-bound verification report.
     """
     started = time.monotonic()
     git_id = git_candidate_identity(ROOT)
+    role_images = dict(expected_role_images or {})
+    effective_serving_image = expected_serving_image or role_images.get("ml-serving-dynamic")
     effective_strict = (
         strict_provenance if strict_provenance is not None else (expected_candidate is not None)
     )
@@ -777,6 +1147,7 @@ def verify_namespace(
         "git_tree_id": git_id["git_tree_id"],
         "expected_candidate": expected_candidate,
         "requested_image": expected_image,
+        "requested_serving_image": effective_serving_image,
         "execution_environment": execution_environment_info(),
         "context": context,
         "namespace": namespace,
@@ -817,7 +1188,7 @@ def verify_namespace(
             workload="ml-management",
             expected_candidate=expected_candidate,
             observed_candidate=git_id["candidate_sha"],
-            expected_image=expected_image,
+            expected_image=role_images.get("ml-management", expected_image),
             require_immutable_image=require_immutable_image,
             strict_provenance=effective_strict,
         )
@@ -830,7 +1201,7 @@ def verify_namespace(
             workload="ml-ingestion-worker",
             expected_candidate=expected_candidate,
             observed_candidate=git_id["candidate_sha"],
-            expected_image=expected_image,
+            expected_image=role_images.get("ml-ingestion-worker", expected_image),
             require_immutable_image=require_immutable_image,
             strict_provenance=effective_strict,
         )
@@ -846,7 +1217,7 @@ def verify_namespace(
                 workload=role,
                 expected_candidate=expected_candidate,
                 observed_candidate=git_id["candidate_sha"],
-                expected_image=expected_image,
+                expected_image=role_images.get(role, expected_image),
                 require_immutable_image=require_immutable_image,
                 strict_provenance=effective_strict,
             )
@@ -877,9 +1248,12 @@ def verify_namespace(
                     pods=raw_serving,
                     expected_candidate=expected_candidate,
                     observed_candidate=git_id["candidate_sha"],
-                    expected_image=expected_image,
+                    expected_image=None,
                     require_immutable_image=require_immutable_image,
                     strict_provenance=effective_strict,
+                    is_serving_workload=True,
+                    expected_serving_image=effective_serving_image,
+                    expected_serving_candidate=expected_serving_candidate,
                 )
                 unrelated_observations["ml-serving-dynamic"] = dynamic_serving_pods
                 violations.extend(serving_v)
@@ -897,7 +1271,7 @@ def verify_namespace(
             )
         )
 
-        # 5. Inspect NetworkPolicy specs (per-rule combinations only; CNI reported separately).
+        # 5. Inspect NetworkPolicy specs (per-rule destination/port/protocol combinations).
         try:
             netpol_list = json.loads(
                 kubectl_runner(context, namespace, "get", "networkpolicy", "-o", "json")
@@ -906,38 +1280,123 @@ def verify_namespace(
             policy_names = sorted(
                 str((item.get("metadata") or {}).get("name", "")) for item in policy_items
             )
-            np_violations = validate_network_policies(
+            np_violations, np_summary = evaluate_network_policies(
                 policy_items, capabilities, expected_egress=expected_egress
             )
             violations.extend(np_violations)
             report["network_policies"] = policy_names
-            report["network_policy_manifests_verified"] = len(np_violations) == 0
-            report["network_policy_required_rules_verified"] = (
-                len(np_violations) == 0 and expected_egress is not None
-            )
+            report["network_policy_manifests_verified"] = np_summary["manifests_verified"]
+            report["network_policy_required_rules_verified"] = np_summary["required_rules_verified"]
+            report["network_policy_no_broader_egress_proven"] = np_summary[
+                "no_broader_egress_proven"
+            ]
+            report["network_policy_evaluation"] = np_summary
         except (RuntimeError, ValueError):
             violations.append("NETWORK_POLICY:LIST_FAILED")
 
-        # 6. Classify aggregate provenance status across all observed pods.
-        all_inspected = [*mgmt_pods, *worker_pods]
-        for role_pods in unrelated_observations.values():
-            all_inspected.extend(role_pods)
-        revs = {p.get("source_revision") for p in all_inspected}
-        img_ids = {p.get("image_id") for p in all_inspected}
-        manifests = {p.get("registry_manifest_digest") for p in all_inspected}
-        agg_rev = next(iter(revs)) if len(revs) == 1 else None
-        agg_img_id = next(iter(img_ids)) if len(img_ids) == 1 else None
-        agg_manifest = next(iter(manifests)) if len(manifests) == 1 else None
-        prov_classification = classify_provenance_status(
-            violations=[v for v in violations if "PROVENANCE:" in v],
-            expected_candidate=expected_candidate,
-            observed_candidate=git_id["candidate_sha"],
-            observed_source_revision=agg_rev if isinstance(agg_rev, str) else None,
-            observed_image_id=agg_img_id if isinstance(agg_img_id, str) else None,
-            registry_manifest_digest=agg_manifest if isinstance(agg_manifest, str) else None,
-            strict=effective_strict,
+        # 6. Classify role-specific provenance status across Backend and active Serving pods.
+        backend_pods = [*mgmt_pods, *worker_pods]
+        for role_name, role_pods in unrelated_observations.items():
+            if role_name != "ml-serving-dynamic":
+                backend_pods.extend(role_pods)
+
+        def _classify_role_group(
+            group_pods: list[dict[str, Any]],
+            *,
+            group_expected_candidate: str | None,
+            group_violations: list[str],
+        ) -> dict[str, Any]:
+            revs = {p.get("effective_source_revision") for p in group_pods}
+            img_ids = {p.get("image_id") for p in group_pods}
+            manifests = {p.get("registry_manifest_digest") for p in group_pods}
+            origins = sorted(
+                {
+                    str(p.get("source_revision_origin"))
+                    for p in group_pods
+                    if p.get("source_revision_origin")
+                }
+            )
+            agg_rev = next(iter(revs)) if len(revs) == 1 else None
+            agg_img_id = next(iter(img_ids)) if len(img_ids) == 1 else None
+            agg_manifest = next(iter(manifests)) if len(manifests) == 1 else None
+            classification = classify_provenance_status(
+                violations=group_violations,
+                expected_candidate=group_expected_candidate,
+                observed_candidate=group_expected_candidate or git_id["candidate_sha"],
+                observed_source_revision=agg_rev if isinstance(agg_rev, str) else None,
+                observed_image_id=agg_img_id if isinstance(agg_img_id, str) else None,
+                registry_manifest_digest=agg_manifest if isinstance(agg_manifest, str) else None,
+                strict=effective_strict,
+            )
+            classification["observed_image_ids"] = sorted(
+                str(i) for i in img_ids if isinstance(i, str) and i
+            )
+            classification["observed_manifest_digests"] = sorted(
+                str(m) for m in manifests if isinstance(m, str) and m
+            )
+            classification["source_revision_origins"] = origins
+            return classification
+
+        backend_prov_violations = [
+            v for v in violations if "PROVENANCE:" in v and not v.startswith("ml-serving-dynamic/")
+        ]
+        serving_prov_violations = [
+            v for v in violations if "PROVENANCE:" in v and v.startswith("ml-serving-dynamic/")
+        ]
+        role_provenance: dict[str, Any] = {
+            "backend": _classify_role_group(
+                backend_pods,
+                group_expected_candidate=expected_candidate,
+                group_violations=backend_prov_violations,
+            )
+        }
+        if dynamic_serving_pods:
+            serving_target_cand = expected_serving_candidate
+            if serving_target_cand is None:
+                serving_revs = {
+                    p.get("effective_source_revision")
+                    for p in dynamic_serving_pods
+                    if isinstance(p.get("effective_source_revision"), str)
+                    and SHA40_RE.fullmatch(str(p.get("effective_source_revision")))
+                }
+                if len(serving_revs) == 1:
+                    serving_target_cand = next(iter(serving_revs))
+            role_provenance["serving"] = _classify_role_group(
+                dynamic_serving_pods,
+                group_expected_candidate=serving_target_cand,
+                group_violations=serving_prov_violations,
+            )
+
+        all_prov_violations = [*backend_prov_violations, *serving_prov_violations]
+        if all_prov_violations:
+            agg_status = PROVENANCE_FAILED
+            agg_class = "INVALID_PROVENANCE"
+        elif all(
+            entry["provenance_status"] == PROVENANCE_COMPLETE for entry in role_provenance.values()
+        ):
+            agg_status = PROVENANCE_COMPLETE
+            agg_class = "CANDIDATE_BOUND_RUNTIME_QUALIFICATION"
+        else:
+            agg_status = PROVENANCE_INCOMPLETE_LOCAL
+            agg_class = "LOCAL_ENGINEERING_SMOKE"
+
+        missing_fields = sorted(
+            {
+                field
+                for entry in role_provenance.values()
+                for field in entry.get("missing_provenance_fields", [])
+            }
         )
-        report.update(prov_classification)
+        report.update(
+            {
+                "provenance_status": agg_status,
+                "evidence_class": agg_class,
+                "strict_mode": effective_strict,
+                "missing_provenance_fields": missing_fields,
+                "role_provenance": role_provenance,
+                "is_protected_release_receipt": False,
+            }
+        )
 
         dynamic_names = [str(p.get("pod_name", "")) for p in dynamic_serving_pods]
         report.update(
@@ -998,7 +1457,17 @@ def main() -> int:
     parser.add_argument(
         "--expected-image",
         default=None,
-        help="Enrolled immutable image reference (registry/repo@sha256:...)",
+        help="Enrolled immutable Backend image reference (registry/repo@sha256:...)",
+    )
+    parser.add_argument(
+        "--expected-serving-image",
+        default=None,
+        help="Optional enrolled immutable Serving image reference (independent of Backend)",
+    )
+    parser.add_argument(
+        "--expected-serving-candidate",
+        default=None,
+        help="Optional 40-hex Git revision expected on Serving Deployment Specs",
     )
     parser.add_argument(
         "--strict-provenance",
@@ -1015,7 +1484,7 @@ def main() -> int:
         "--expected-egress-json",
         type=Path,
         default=None,
-        help="Optional JSON file mapping capability -> {cidrs: [...], ports: [...]}",
+        help="Optional JSON file mapping every enabled capability -> approved egress rules",
     )
     parser.add_argument(
         "--output",
@@ -1034,6 +1503,8 @@ def main() -> int:
         output=args.output,
         expected_candidate=args.expected_candidate,
         expected_image=args.expected_image,
+        expected_serving_image=args.expected_serving_image,
+        expected_serving_candidate=args.expected_serving_candidate,
         strict_provenance=args.strict_provenance or (args.expected_candidate is not None),
         unrelated_workloads=tuple(args.unrelated_workloads),
         expected_egress=expected_egress,

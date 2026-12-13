@@ -177,7 +177,8 @@ python -m scripts.verify_k8s_provider_runtime \
   --context "$APPROVED_CONTEXT" \
   --namespace "$APPROVED_NAMESPACE" \
   --expected-candidate "$CANDIDATE_SHA" \
-  --expected-image "$IMMUTABLE_IMAGE_REF" \
+  --expected-image "$IMMUTABLE_BACKEND_IMAGE_REF" \
+  --expected-serving-image "$IMMUTABLE_SERVING_IMAGE_REF" \
   --strict-provenance \
   --capability oracle-acquisition \
   --capability oracle-discovery \
@@ -188,8 +189,10 @@ python -m scripts.verify_k8s_provider_runtime \
 
 Verification scope guarantees:
 
-- `validate_network_policies()` verifies complete per-rule `(cidr, port)` egress
-  combinations (never independently unioning CIDRs and ports across unrelated rules).
+- `evaluate_network_policies()` verifies complete per-rule `(cidr, port, protocol)`
+  egress combinations (never independently unioning CIDRs, ports, or protocols across
+  unrelated rules) and requires nonempty valid expected rules for **every** enabled
+  capability before declaring `network_policy_required_rules_verified = true`.
 - `network_policy_required_rules_verified` is explicitly separated from
   `network_policy_no_broader_egress_proven` (`false` unless a full baseline diff is
   verified) and `network_policy_cni_enforcement_status` (`NOT_VERIFIED_UNAVAILABLE`
@@ -197,11 +200,15 @@ Verification scope guarantees:
 - `workload_observation_scope` records all enrolled provider workloads, all required
   unrelated Deployments (failing closed on an empty inventory), and any active
   dynamic serving pods matched by `ml-system/stage=serving`.
-- Container provenance derives registry manifest digests strictly from observed
-  `containerStatuses[].imageID` (never accepting a requested `image` string as proof
-  of a missing `imageID`), classifies `provenance_status` as
-  `COMPLETE_CANDIDATE_BOUND`, `INCOMPLETE_LOCAL_DIAGNOSTIC`, or `FAILED_MISMATCH`,
-  and always sets `is_protected_release_receipt = false`.
+- Container provenance is validated per role (`role_provenance`): Backend workloads
+  validate against the Backend `production` image and `/etc/ml-system-source-revision`,
+  while dynamic Serving pods validate against their independent Serving image target
+  and Deployment Spec contract (`ML_IMAGE_DIGEST`, `ML_CODE_REVISION`,
+  `ML_DEPLOYMENT_SPEC_DIGEST`, `ml-system/spec-digest`, `/run/model/spec.json`)
+  without requiring `/etc/ml-system-source-revision`. Registry manifest digests are
+  derived strictly from observed `containerStatuses[].imageID`, `provenance_status`
+  classifies `COMPLETE_CANDIDATE_BOUND` / `INCOMPLETE_LOCAL_DIAGNOSTIC` /
+  `FAILED_MISMATCH`, and `is_protected_release_receipt` is always `false`.
 
 ### 5. Controlled component integration vs. distributed native-provider E2E (`Q1` / `Q2`)
 
@@ -238,6 +245,7 @@ and atomically binds exact single-tenant grants before calling
 
 ```json
 {
+  "allow_disposable_identity_binding": true,
   "oracle_acquisition_dir": "/approved/private/oracle-acquisition",
   "s3_acquisition_dir": "/approved/private/s3-acquisition",
   "sources": [

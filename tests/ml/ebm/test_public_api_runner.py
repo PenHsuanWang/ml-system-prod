@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -816,14 +817,17 @@ def test_native_provider_identity_handshake_enforces_exact_grants_without_mutati
         d.mkdir(mode=0o700, parents=True)
 
     ora_pw = ora_dir / "secrets" / "pw"
-    ora_pw.touch(mode=0o600)
     ora_pw.write_bytes(b"op-oracle-pw")
+    os.chmod(ora_pw, 0o600)
+    unrelated_secret = ora_dir / "secrets" / "unrelated-other-conn.pw"
+    unrelated_secret.write_bytes(b"do-not-copy")
+    os.chmod(unrelated_secret, 0o600)
     s3_ak = s3_dir / "secrets" / "ak"
-    s3_ak.touch(mode=0o600)
     s3_ak.write_bytes(b"op-s3-ak")
+    os.chmod(s3_ak, 0o600)
     s3_sk = s3_dir / "secrets" / "sk"
-    s3_sk.touch(mode=0o600)
     s3_sk.write_bytes(b"op-s3-sk")
+    os.chmod(s3_sk, 0o600)
 
     ora_conn = oracle_contract.ConnectionConfig(
         "ora-conn", "oracle.example.test", 2484, "APP", "READER", ora_pw
@@ -864,6 +868,7 @@ def test_native_provider_identity_handshake_enforces_exact_grants_without_mutati
     orig_s3_bytes = (s3_dir / "config" / "policy.json").read_bytes()
 
     native_cfg = {
+        "allow_disposable_identity_binding": True,
         "oracle_acquisition_dir": str(ora_dir),
         "s3_acquisition_dir": str(s3_dir),
         "sources": [
@@ -872,26 +877,33 @@ def test_native_provider_identity_handshake_enforces_exact_grants_without_mutati
                 "adapter_type": "oracle-sql",
                 "connection_ref": "ora-conn",
                 "template_ref": "fdc-rows",
+                "template_digest": ora_grant["template_digest"],
             },
             {
                 "role": "wafer",
                 "adapter_type": "s3-object",
                 "connection_ref": "s3-conn",
                 "template_ref": "wafer-rows",
+                "template_digest": s3_grant["template_digest"],
                 "expected_sha256": "a" * 64,
             },
         ],
     }
 
-    # Unapproved template not in operator policy must fail closed.
+    # Unapproved template not enrolled in operator enrollment must fail closed.
     unapproved_cfg = json.loads(json.dumps(native_cfg))
     unapproved_cfg["sources"][0]["template_ref"] = "unapproved-template"
-    with pytest.raises(Failure, match="NATIVE_TEMPLATE_NOT_PREAPPROVED"):
+    with pytest.raises(Failure, match="NATIVE_TEMPLATE_NOT_ENROLLED"):
         prepare_disposable_native_providers(tmp_path / "bad-work", unapproved_cfg)
 
     work = tmp_path / "run-work"
     work.mkdir(mode=0o700)
     materialized = prepare_disposable_native_providers(work, native_cfg)
+
+    # R02: only required credentials are copied; unrelated secrets are never copied.
+    assert sorted(p.name for p in (materialized["oracle_dir"] / "secrets").iterdir()) == ["pw"]
+    assert not (materialized["oracle_dir"] / "secrets" / "unrelated-other-conn.pw").exists()
+    assert sorted(p.name for p in (materialized["s3_dir"] / "secrets").iterdir()) == ["ak", "sk"]
 
     # Before identity binding, disposable policy has zero grants.
     pre_pol = json.loads((materialized["oracle_dir"] / "config" / "policy.json").read_text())
@@ -1000,3 +1012,141 @@ def test_stack_preserves_file_default_and_attaches_native_overlays_in_cross_prov
         assert any(arg.endswith(overlay) for arg in native_stack.compose)
     assert native_stack.env["ML_ORACLE_ACQUISITION_DIR"].endswith("native-providers/oracle")
     assert native_stack.env["ML_S3_ACQUISITION_DIR"].endswith("native-providers/s3")
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_code"),
+    [
+        ("binding_not_authorized", "NATIVE_DISPOSABLE_BINDING_NOT_AUTHORIZED"),
+        ("digest_mismatch", "NATIVE_TEMPLATE_DIGEST_MISMATCH"),
+        ("ambiguous_grants", "NATIVE_TEMPLATE_APPROVAL_AMBIGUOUS"),
+        ("invalid_limits", "NATIVE_GRANT_CONTRACT_INVALID"),
+        ("duplicate_json_key", "NATIVE_PRIVATE_JSON_INVALID"),
+        ("unsafe_mode", "NATIVE_PRIVATE_FILE_INVALID"),
+        ("hardlink_secret", "NATIVE_PRIVATE_FILE_INVALID"),
+        ("symlink_secret", "NATIVE_PRIVATE_FILE_INVALID"),
+        ("oversized_secret", "NATIVE_PRIVATE_FILE_INVALID"),
+    ],
+)
+def test_r02_private_materialization_rejects_unsafe_files_duplicates_and_ambiguous_grants(
+    tmp_path, fault, expected_code
+):
+    """Verify R02: bounded private reading, duplicate keys, digest match, and unambiguous grants."""
+    from scripts.run_ebm_public_api_e2e import prepare_disposable_native_providers
+    from src.infrastructure.ingestion.adapters.oracle import contract as oracle_contract
+    from src.infrastructure.ingestion.adapters.s3 import contract as s3_contract
+    from tests.ml.ingestion.multi_source_fixture import exact_enrollment
+
+    op_root = tmp_path / "operator"
+    ora_dir = op_root / "oracle"
+    s3_dir = op_root / "s3"
+    for d in (ora_dir / "config", ora_dir / "secrets", s3_dir / "config", s3_dir / "secrets"):
+        d.mkdir(mode=0o700, parents=True)
+
+    ora_pw = ora_dir / "secrets" / "pw"
+    ora_pw.write_bytes(b"op-oracle-pw")
+    os.chmod(ora_pw, 0o600)
+    s3_ak = s3_dir / "secrets" / "ak"
+    s3_ak.write_bytes(b"op-s3-ak")
+    os.chmod(s3_ak, 0o600)
+    s3_sk = s3_dir / "secrets" / "sk"
+    s3_sk.write_bytes(b"op-s3-sk")
+    os.chmod(s3_sk, 0o600)
+
+    ora_conn = oracle_contract.ConnectionConfig(
+        "ora-conn", "oracle.example.test", 2484, "APP", "READER", ora_pw
+    )
+    ora_tpl = oracle_contract.Template(
+        "fdc-rows",
+        "ora-conn",
+        "APP",
+        "FDC",
+        (oracle_contract.Column("ID", "id", "integer"),),
+        ("ID",),
+        10,
+    )
+    s3_conn = s3_contract.ConnectionConfig(
+        "s3-conn", "https://s3.example.test", "us-east-1", "path", "reader", s3_ak, s3_sk
+    )
+    s3_tpl = s3_contract.Template(
+        "wafer-rows",
+        "s3-conn",
+        "bucket",
+        "wafer.jsonl",
+        "content",
+        expected_sha256="a" * 64,
+    )
+    ora_cfg, ora_grant = exact_enrollment(
+        ora_dir / "config", "oracle-sql", ora_conn, ora_tpl, "orig-tenant", "orig-mgr", "orig-act"
+    )
+    ora_cfg.enrollment_file.rename(ora_dir / "config" / "enrollment.json")
+    ora_cfg.policy_file.rename(ora_dir / "config" / "policy.json")
+    s3_cfg, s3_grant = exact_enrollment(
+        s3_dir / "config", "s3-object", s3_conn, s3_tpl, "orig-tenant", "orig-mgr", "orig-act"
+    )
+    s3_cfg.enrollment_file.rename(s3_dir / "config" / "enrollment.json")
+    s3_cfg.policy_file.rename(s3_dir / "config" / "policy.json")
+
+    native_cfg: dict[str, object] = {
+        "allow_disposable_identity_binding": True,
+        "oracle_acquisition_dir": str(ora_dir),
+        "s3_acquisition_dir": str(s3_dir),
+        "sources": [
+            {
+                "role": "fdc",
+                "adapter_type": "oracle-sql",
+                "connection_ref": "ora-conn",
+                "template_ref": "fdc-rows",
+                "template_digest": ora_grant["template_digest"],
+            },
+            {
+                "role": "wafer",
+                "adapter_type": "s3-object",
+                "connection_ref": "s3-conn",
+                "template_ref": "wafer-rows",
+                "template_digest": s3_grant["template_digest"],
+            },
+        ],
+    }
+
+    ora_pol = ora_dir / "config" / "policy.json"
+    if fault == "binding_not_authorized":
+        native_cfg["allow_disposable_identity_binding"] = False
+    elif fault == "digest_mismatch":
+        native_cfg["sources"][0]["template_digest"] = "0" * 64  # type: ignore[index]
+    elif fault == "ambiguous_grants":
+        pol = json.loads(ora_pol.read_text(encoding="utf-8"))
+        second = dict(pol["grants"][0], tenant_id="second-tenant")
+        pol["grants"].append(second)
+        ora_pol.write_text(json.dumps(pol), encoding="utf-8")
+        os.chmod(ora_pol, 0o600)
+    elif fault == "invalid_limits":
+        pol = json.loads(ora_pol.read_text(encoding="utf-8"))
+        pol["grants"][0]["limits"] = {"max_bytes": -1}
+        ora_pol.write_text(json.dumps(pol), encoding="utf-8")
+        os.chmod(ora_pol, 0o600)
+    elif fault == "duplicate_json_key":
+        ora_pol.write_text(
+            '{"contract": "exact-source-access-v1", "contract": "exact-source-access-v1", '
+            '"grants": []}',
+            encoding="utf-8",
+        )
+        os.chmod(ora_pol, 0o600)
+    elif fault == "unsafe_mode":
+        os.chmod(ora_pw, 0o644)
+    elif fault == "hardlink_secret":
+        os.link(ora_pw, tmp_path / "hardlink-pw")
+    elif fault == "symlink_secret":
+        target = tmp_path / "real-pw"
+        target.write_bytes(b"real")
+        os.chmod(target, 0o600)
+        ora_pw.unlink()
+        ora_pw.symlink_to(target)
+    elif fault == "oversized_secret":
+        ora_pw.write_bytes(b"x" * (1024 * 1024 + 10))
+        os.chmod(ora_pw, 0o600)
+
+    work = tmp_path / "work"
+    work.mkdir(mode=0o700)
+    with pytest.raises(Failure, match=expected_code):
+        prepare_disposable_native_providers(work, native_cfg)
