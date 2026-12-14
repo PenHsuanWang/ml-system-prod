@@ -52,6 +52,10 @@ BROWSE = {
         {"bucket": "fixture-bucket", "prefix": "approved/"},
     ),
 }
+DATABRICKS_TABLE_OPERATIONS = {
+    "table": {"catalog": "fixture", "schema": "sensor", "table": "events"},
+    "tables/search": {"catalog": "fixture", "schema": "sensor", "prefix": "ev"},
+}
 READER = {"Authorization": "Bearer reader"}
 
 
@@ -186,8 +190,10 @@ def catalog_factory(monkeypatch, tmp_path, components):
             path, envelope = policies[provider]
             write_private_json(path, {**envelope, "grants": []})
 
-    def databricks(*args):
+    def databricks(_self, connection_ref, query, scopes):
         record("databricks")
+        if query.kind in {"table_lookup", "table_search"}:
+            return (MetadataItem("events", table_type="MANAGED", data_format="DELTA"),)
         return (MetadataItem("VISIBLE"), MetadataItem("PRIVATE_COLUMN"))
 
     def oracle(*args):
@@ -278,6 +284,21 @@ def test_production_discovery_profiles_are_independent(catalog_factory, componen
                 assert ("approved/readable" if provider == "s3" else "VISIBLE") in response.text
                 assert "PRIVATE_" not in response.text
             assert catalog_factory.calls == list(enabled)
+            for operation, params in DATABRICKS_TABLE_OPERATIONS.items():
+                path = f"{ROOT}/shared/{operation}"
+                template_path = f"{ROOT}/{{connection_ref}}/{operation}"
+                assert (template_path in paths) is ("databricks" in enabled)
+                response = client.get(path, params=params, headers=READER)
+                assert response.status_code == (200 if "databricks" in enabled else 404)
+                if "databricks" in enabled:
+                    payload = response.json()
+                    if operation == "table":
+                        assert payload["status"] == "found" and payload["item"]["name"] == "events"
+                    else:
+                        assert [item["name"] for item in payload["items"]] == ["events"]
+            assert catalog_factory.calls == list(enabled) + (
+                ["databricks", "databricks"] if "databricks" in enabled else []
+            )
     finally:
         event.remove(components.database.engine, "before_cursor_execute", record_sql)
     assert sql == []

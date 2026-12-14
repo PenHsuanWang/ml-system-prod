@@ -44,6 +44,46 @@ handles invalidates continuation. Restart from the first page after a
 cursor rejection. ETags are opaque provider validators. Version discovery
 is unavailable. The adapter never requests an object body.
 
+## Databricks exact lookup and prefix search
+
+Both operations use the existing Databricks Catalog route group and require
+`ml:catalog:read` and a matching `databricks-discovery-v1` grant. They work
+with acquisition disabled.
+
+| Operation | Required query values | Response |
+|---|---|---|
+| `GET /api/v1/catalog/{connection_ref}/table` | `catalog`, `schema`, `table` | Exact requested identity, status, optional metadata item and version-discovery state |
+| `GET /api/v1/catalog/{connection_ref}/tables/search` | `catalog`, `schema`, `prefix` | Metadata page with `limit`, `next_offset` and `has_more` |
+
+Lookup authorizes the entire path before querying the warehouse. A sibling
+table grant does not cover the requested table. `found` means a single exact
+authorized result. `not_visible` means the query completed without a visible
+match for the enrolled discovery identity. `inconclusive` means the returned
+evidence did not establish a single exact match. Only `found` includes an
+item. Malformed warehouse rows can produce the sanitized Catalog error.
+
+Search is limited to one catalog and schema. Catalog and schema grants cover
+their matching descendants. A table grant covers only that exact table. A
+prefix uses the existing ASCII identifier character set and preserves case.
+The SQL `startswith` predicate takes a bound literal, so `event_` matches
+`event_trace` and leaves out `eventX` and `EVENT_trace`. The service checks
+case-sensitive scope and prefix again after the query. Both operations reread
+the relevant policy grants before returning evidence.
+
+Search defaults to `limit=50` and `offset=0`, with limits of 1–100 and
+offsets of 0–1,000,000. A page can be empty after filtering while still
+returning a continuation. `has_more=true` with `next_offset=null` means
+the bounded search reached the offset ceiling with additional raw evidence.
+A narrower authorized prefix can be used to investigate further.
+
+These are metadata reads against `system.information_schema.tables`.
+`version_discovery` is always `unavailable`. Table visibility carries no
+source registration or ingestion authority. The existing browser hierarchy
+continues using its browse routes.
+
+[Databricks SQL startswith reference](https://docs.databricks.com/aws/en/sql/language-manual/functions/startswith) ·
+[API examples and qualification](../IDE_PR02_DATABRICKS_DISCOVERY_DELIVERY_REPORT.md)
+
 ## Manual enrollment
 
 The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)

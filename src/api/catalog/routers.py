@@ -1,7 +1,7 @@
 """Authenticated read-only discovery. Blocking operations run in the HTTP threadpool."""
 
 from dataclasses import asdict
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Query, Request
 
@@ -12,7 +12,11 @@ from src.api.catalog.schemas import (
     MetadataPageResponse,
     PageQuery,
     SchemaQuery,
+    TableLookupQuery,
+    TableLookupResponse,
     TableQuery,
+    TableSearchQuery,
+    TableSearchResponse,
 )
 from src.api.ml_error_schemas import management_responses
 from src.api.ml_http import ActorDependency
@@ -55,10 +59,12 @@ def get_catalog(request: Request) -> CatalogService:
 CatalogDependency = Annotated[CatalogService, Depends(get_catalog)]
 
 
+def _page_data(page: MetadataPage) -> dict[str, Any]:
+    return asdict(page) | {"items": [asdict(i) for i in page.items]}
+
+
 def response(page: MetadataPage) -> MetadataPageResponse:
-    return MetadataPageResponse.model_validate(
-        asdict(page) | {"items": [asdict(i) for i in page.items]}
-    )
+    return MetadataPageResponse.model_validate(_page_data(page))
 
 
 @router.get(
@@ -223,3 +229,60 @@ def columns(
             ),
         )
     )
+
+
+@router.get(
+    "/{connection_ref}/table",
+    operation_id="verify_catalog_table",
+    response_model=TableLookupResponse,
+    summary="Verify an exact authorized Databricks table",
+    description=(
+        "Requires `ml:catalog:read` and an exact authorized (catalog, schema, table) path. "
+        "Reads bounded metadata only and checks the discovery grants before and after the query. "
+        "A completed lookup reports found, not_visible, or inconclusive. "
+        "not_visible describes visibility to the configured discovery identity. "
+        "Delta version discovery is unavailable."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+def table_lookup(
+    connection_ref: ConnectionReference,
+    actor: ActorDependency,
+    service: CatalogDependency,
+    query: Annotated[TableLookupQuery, Query()],
+) -> TableLookupResponse:
+    result = service.verify_table(
+        actor, connection_ref, (query.catalog, query.schema_name, query.table)
+    )
+    return TableLookupResponse.model_validate(asdict(result))
+
+
+@router.get(
+    "/{connection_ref}/tables/search",
+    operation_id="search_catalog_tables",
+    response_model=TableSearchResponse,
+    summary="Search authorized Databricks tables by literal prefix",
+    description=(
+        "Requires `ml:catalog:read` and an authorized catalog and schema. Table-level grants "
+        "limit visibility to their exact tables. The prefix is case-sensitive and treats "
+        "underscores literally. Empty filtered pages may have a continuation. "
+        "At the offset ceiling, has_more=true with next_offset=null indicates incomplete search. "
+        "Reads metadata only, with pre/post policy revalidation and no Delta version discovery."
+    ),
+    responses=_CATALOG_BROWSE_RESPONSES,
+)
+def table_search(
+    connection_ref: ConnectionReference,
+    actor: ActorDependency,
+    service: CatalogDependency,
+    query: Annotated[TableSearchQuery, Query()],
+) -> TableSearchResponse:
+    page = service.search_tables(
+        actor,
+        connection_ref,
+        (query.catalog, query.schema_name),
+        query.prefix,
+        limit=query.limit,
+        offset=query.offset,
+    )
+    return TableSearchResponse.model_validate(_page_data(page))

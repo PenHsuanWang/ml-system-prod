@@ -106,6 +106,22 @@ Rendered Compose models and offline Kustomize do not establish live isolation.
 A synthetic SDK fixture establishes its controlled protocol and application
 assertions. Disposable TLS MinIO evidence is separate from enterprise S3.
 
+## Qualify Databricks exact lookup and search
+
+Use a Catalog-only reader and a discovery-only Databricks identity.
+Use the [Databricks API contract](../multi-source-catalog-discovery.md#databricks-exact-lookup-and-prefix-search)
+to verify an enrolled exact target and a literal prefix in one authorized
+schema. Include an unauthorized sibling target and a prefix containing an
+underscore. Use the controlled HTTP regression for the offset ceiling.
+Capture status, bounded timings and the candidate revision in private evidence. Run actual warehouse checks only against the approved
+site fixture.
+
+NativeRuntime's recovery test uses a short budget for timeout injection
+and a separate bounded budget for the successful probe on the same
+runtime. Host repetitions qualify the test correction locally. The existing
+[Backend Stack](../../.github/workflows/ml-ci.yml) gate remains required to
+close the PR #94 CI exception.
+
 ## Recover native discovery capacity
 
 Oracle and S3 share two worker slots per Management process by default. After

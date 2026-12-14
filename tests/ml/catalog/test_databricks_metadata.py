@@ -602,3 +602,98 @@ def test_post_acquisition_init_failures_close_resources_and_recover_capacity(
     assert provider.fetch("warehouse", MetadataQuery("catalogs"), SCOPES) == (
         MetadataItem("trace"),
     )
+
+
+@pytest.mark.parametrize("kind", ["table_lookup", "table_search"])
+def test_table_verification_sql_binds_values_and_limits(discovery, kind):
+    exact = kind == "table_lookup"
+    path = ("synthetic", "fdc", "event_trace") if exact else ("synthetic", "fdc")
+    query = MetadataQuery(kind, path, 1, prefix=None if exact else "event_")
+    connection = Connection([("event_trace", "MANAGED", "DELTA", "synthetic", "fdc")])
+    scopes = (DiscoveryScope(("synthetic", "fdc", "event_trace"), ("temperature",)),)
+    values = fetch_sql_metadata(discovery[-1], query, scopes, connect=lambda *a: connection)
+    assert values == (MetadataItem("event_trace", table_type="MANAGED", data_format="DELTA"),)
+    cursor = connection.value
+    assert cursor.sql.startswith(
+        "SELECT DISTINCT table_name,table_type,data_source_format,table_catalog,table_schema "
+        "FROM system.information_schema.tables WHERE table_catalog = :path_0 "
+        "AND table_schema = :path_1 AND "
+    )
+    assert ("table_name = :path_2" if exact else "startswith(table_name, :prefix)") in cursor.sql
+    assert (
+        "(table_catalog = :scope_0_0 AND table_schema = :scope_0_1 "
+        "AND table_name = :scope_0_2)" in cursor.sql
+    )
+    order = "table_name" if exact else "table_name,table_type,data_source_format"
+    assert cursor.sql.endswith(f"ORDER BY {order} LIMIT :page_size OFFSET :page_offset")
+    assert not any(value in cursor.sql for value in ("event_", "synthetic", "fdc", "temperature"))
+    assert cursor.parameters == {
+        "page_size": 2,
+        "page_offset": 0,
+        "path_0": "synthetic",
+        "path_1": "fdc",
+        **({"path_2": "event_trace"} if exact else {"prefix": "event_"}),
+        "scope_0_0": "synthetic",
+        "scope_0_1": "fdc",
+        "scope_0_2": "event_trace",
+    }
+    assert cursor.size == 2 and connection.budgets["row_limit"] == 2
+    assert cursor.cancelled and cursor.closed and connection.closed
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ("event_trace", "MANAGED", "DELTA"),
+        ("event_trace", "MANAGED", "DELTA", "other", "fdc"),
+        ("event_trace", "MANAGED", "DELTA", "synthetic", "FDC"),
+        ("event_trace", 7, "DELTA", "synthetic", "fdc"),
+    ],
+)
+def test_exact_sql_rejects_malformed_or_different_scope_and_closes(discovery, row):
+    connection = Connection([row])
+    with pytest.raises(ValueError):
+        fetch_sql_metadata(
+            discovery[-1],
+            MetadataQuery("table_lookup", ("synthetic", "fdc", "event_trace"), limit=1),
+            SCOPES,
+            connect=lambda *a: connection,
+        )
+    assert connection.value.closed and connection.closed
+
+
+def test_search_query_intersects_prefix_and_grants_before_limit():
+    import sqlite3
+    from contextlib import closing
+
+    scopes = (
+        DiscoveryScope(("synthetic", "fdc", "event_trace"), ("temperature",)),
+        DiscoveryScope(("synthetic", "fdc", "eventX"), ("temperature",)),
+        DiscoveryScope(("synthetic", "fdc", "EVENT_trace"), ("temperature",)),
+    )
+    statement, parameters = build_metadata_query(
+        MetadataQuery("table_search", ("synthetic", "fdc"), limit=1, prefix="event_"), scopes
+    )
+    # Execute the emitted predicate and bindings against controlled metadata.
+    # SQLite supplies a test implementation of the warehouse's startswith function.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.create_function("startswith", 2, lambda name, prefix: name.startswith(prefix))
+        db.execute(
+            "CREATE TABLE demo_tables(table_name, table_type, data_source_format, "
+            "table_catalog, table_schema)"
+        )
+        db.executemany(
+            "INSERT INTO demo_tables VALUES (?, 'MANAGED', 'DELTA', ?, ?)",
+            [
+                ("event_trace", "synthetic", "fdc"),
+                ("event_private", "synthetic", "fdc"),
+                ("eventX", "synthetic", "fdc"),
+                ("EVENT_trace", "synthetic", "fdc"),
+                ("event_trace", "synthetic", "other"),
+                ("event_trace", "other", "fdc"),
+            ],
+        )
+        actual = db.execute(
+            statement.replace("system.information_schema.tables", "demo_tables"), parameters
+        ).fetchall()
+    assert actual == [("event_trace", "MANAGED", "DELTA", "synthetic", "fdc")]

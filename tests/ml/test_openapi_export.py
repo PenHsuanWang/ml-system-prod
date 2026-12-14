@@ -1197,6 +1197,36 @@ if __name__ == "__main__":
             assert path in mgmt_spec["paths"], f"Missing required Management path: {path}"
             assert mgmt_spec["paths"][path][method]["operationId"] == op_id
 
+        for suffix, op_id, dto, required in (
+            (
+                "table",
+                "verify_catalog_table",
+                "TableLookupResponse",
+                {"catalog", "schema", "table"},
+            ),
+            (
+                "tables/search",
+                "search_catalog_tables",
+                "TableSearchResponse",
+                {"catalog", "schema", "prefix"},
+            ),
+        ):
+            path = f"/api/v1/catalog/{{connection_ref}}/{suffix}"
+            operation = mgmt_spec["paths"][path]["get"]
+            assert operation["operationId"] == op_id
+            assert {
+                p["name"] for p in operation["parameters"] if p["in"] == "query" and p["required"]
+            } == required
+            responses = operation["responses"]
+            assert responses["200"]["content"]["application/json"]["schema"]["$ref"] == (
+                f"#/components/schemas/{dto}"
+            )
+            assert responses["422"]["content"]["application/json"]["schema"]["$ref"] == (
+                "#/components/schemas/CollectionError"
+            )
+            assert {"401", "403", "429", "503", "504"} <= responses.keys()
+            assert path not in pred_spec["paths"]
+
         expected_gateway_ops = {
             ("get", "/api/v1/platform/info"): "get_platform_info",
             ("get", "/api/v1/platform/capabilities"): "list_platform_capabilities",
