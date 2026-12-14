@@ -77,8 +77,11 @@ Oracle and S3 share two process slots per Management process by default, a
 30-second deadline and a 256 KiB response bound. Native HTTP disconnect
 signals the worker waiter to stop and reap its local child. An operation on
 one provider can temporarily consume shared capacity that the other needs.
-Capacity is reused after physical cleanup is confirmed. Local child
-termination does not attest to remote-side query termination. S3 cursor state
+Capacity is reused after physical cleanup is confirmed. Cleanup makes at most
+two forced-stop attempts. If exit remains unconfirmed, Management logs the
+failure and withholds that slot until the affected Management workload is
+safely replaced. Local child termination does not attest to remote-side query
+termination. S3 cursor state
 is bounded and local to each Management process, so a reader resumes from the
 approved prefix after expiry or instance replacement.
 

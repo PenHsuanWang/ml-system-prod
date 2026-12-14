@@ -123,6 +123,11 @@
       "sha256": "9bfb80ddfa6e18152a1de0ec3d3af736f4bf3715ae7d697c7ab03a4c3fc4e52c"
     },
     {
+      "path": "IDE_PR01_FOUNDATION_QUALIFICATION_DELIVERY_REPORT.md",
+      "bytes": 35726,
+      "sha256": "6348c1f35e3456304082c3110852cdb94e552bb2565262511e0f07141ae25f90"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -754,8 +759,8 @@
     },
     {
       "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
-      "bytes": 5775,
-      "sha256": "1ddbd19e969eb7b8b06fd79f2c6fd7e6a693bed0f86094b281eee901c1122b6a"
+      "bytes": 5963,
+      "sha256": "b725101178f7490c61b7dfff52d60948e3225d7ad5046f2716e44e5e59e0c7d1"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -829,8 +834,8 @@
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 6065,
-      "sha256": "0320ba7524e0912c6802beb0b332b3cf551f17e7dbf5c4d7f1b8c0ed4970000c"
+      "bytes": 9570,
+      "sha256": "e96d6ec266622ab0173145d1098fe47f056d4e0f04b7495b659c0c3051f9f967"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",

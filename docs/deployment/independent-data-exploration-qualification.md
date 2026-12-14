@@ -76,6 +76,28 @@ export PLAYWRIGHT_BASE_URL="http://127.0.0.1:$OWNED_PORT"
 PLAYWRIGHT_E2E_PROFILE=native-discovery npm --prefix frontend run test:e2e
 ```
 
+Run Browser-Q01 and Browser-Q02 on separate fixtures and unused loopback
+ports. With the pinned native SDKs installed, start the following fixture with
+`PROVIDER=oracle` or `PROVIDER=s3` in a fresh private directory.
+
+```sh
+python -m tests.ml.catalog.native_browser_fixture \
+  --work "$PRIVATE_FIXTURE" --assets frontend/dist --port "$OWNED_PORT" \
+  --discovery-only "$PROVIDER"
+# In a separate shell, use the same provider and port:
+PLAYWRIGHT_BASE_URL="http://127.0.0.1:$OWNED_PORT" \
+  PLAYWRIGHT_E2E_PROFILE=native-discovery \
+  DIE_BROWSER_DISCOVERY_ONLY="$PROVIDER" \
+  npm --prefix frontend run test:e2e -- --grep "actual discovery-only fixture: $PROVIDER"
+```
+
+These profiles use Management's actual provider flags and private synthetic
+connection and policy files. The browser signs in as a Catalog-only reader.
+The fixtures control remote metadata reads, and the production factory
+mounts no acquisition routes. The browser asserts the disabled selections
+send no metadata GETs and the enabled hierarchy sends only its four expected
+GETs. The default fixture still exercises Source Manager and ingestion.
+
 Stop the owned fixture on completion. Use the existing
 `scripts.qualify_catalog_runtime` runner for real proxy and bounded process
 qualifications. Review the [integrated qualification guide](multi-source-integrated-qualification.md)
@@ -83,6 +105,29 @@ for Compose and Kubernetes runner prerequisites and exact-case provenance.
 Rendered Compose models and offline Kustomize do not establish live isolation.
 A synthetic SDK fixture establishes its controlled protocol and application
 assertions. Disposable TLS MinIO evidence is separate from enterprise S3.
+
+## Recover native discovery capacity
+
+Oracle and S3 share two worker slots per Management process by default. After
+normal completion, timeout or cancellation, the waiter checks physical exit
+before returning the slot. Cleanup allows an initial 50 ms join and up to
+two forced-stop attempts with joins bounded to 500 ms each. If exit remains
+unconfirmed, Management logs `catalog.native.cleanup_incomplete` without
+SDK details and retains the slot for the lifetime of that process. Each
+unconfirmed cleanup reduces the shared capacity by one. When both slots
+are held, new native discovery reads return the existing capacity error.
+
+First allow ordinary in-flight reads to finish and check the Management
+logs for the retained-capacity event. If the event persists and the slot
+cannot be restored, use the deployment's approved Management replacement
+procedure. Drain traffic from the affected instance where supported.
+Confirm the old container or Pod and its child processes have terminated
+before putting replacement capacity into service. Verify readiness, the
+advertised provider flags, and one authorized metadata read for each
+configured native provider. S3 readers restart from an authorized prefix
+after replacement because pagination cursors are process-local. If the
+runtime cannot establish physical stop, keep the affected workload out of
+service and escalate to the runtime operator.
 
 ## Site and rollback
 
@@ -101,5 +146,15 @@ changes, use the documented atomic replacement in Compose or the verified
 immutable Secret rollout in Kubernetes. Keep the existing acquisition
 approval and downstream ML contracts intact throughout. Resume from an
 authorized S3 prefix when a cursor expires or the Management process changes.
+
+### IDE-PR06 qualification to carry forward
+
+| Obligation | Foundation closure evidence | IDE-PR06 action |
+|---|---|---|
+| Databricks-only browser | Mounted UI and controlled backend coverage | Execute a genuine Databricks-only, acquisition-off browser fixture |
+| Nginx proxy harness | Blocked in the managed Docker network at the bridge gateway bind with `EADDRNOTAVAIL` | Rerun the existing harness where the host can bind its Docker bridge gateway |
+| Provider-enabled Compose and disposable TLS MinIO | Blocked by available host storage | Qualify newly built candidate images with isolated projects and sufficient storage |
+| Live Kubernetes | No approved context or namespace enrolled | Run the existing governed qualification and verify private projections and actual lifecycle isolation |
+| Enterprise Databricks, Oracle and S3/MinIO | No private site fixture enrolled | Run approved provider-specific live cases and confirm discovery and acquisition identities independently |
 
 [IDE architecture and later work](../architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md)
