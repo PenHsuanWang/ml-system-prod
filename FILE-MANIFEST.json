@@ -1294,8 +1294,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 20971,
-      "sha256": "668e41d8b2fd6c0e49bde9a1bb5e02719804b8bc9c81eda4381982651a0b4f95"
+      "bytes": 24697,
+      "sha256": "614c70be84f7b8d5b6bde52900d0f2a614889ff1443ed9720190cb977becb106"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -4209,8 +4209,8 @@
     },
     {
       "path": "tests/ml/catalog/native_browser_fixture.py",
-      "bytes": 12445,
-      "sha256": "4f524fbff21ab22c84811fa8e9f341b9f1cf29bdf08cb2b7bf403057c2c0c631"
+      "bytes": 16549,
+      "sha256": "3c8dbd2f957a8f81b187f9b24baffb64e64381e312e5d0b6ced4389ec0a91da0"
     },
     {
       "path": "tests/ml/catalog/test_available_sources.py",
