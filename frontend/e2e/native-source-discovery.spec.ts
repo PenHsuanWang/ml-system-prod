@@ -313,3 +313,114 @@ for (const [provider, enrollment] of [["oracle-sql", "oracle"], ["s3-object", "s
     expect(writes.map(body => body.expected_template_digest)).toEqual([original.template_digest, replacement.template_digest]);
   });
 }
+
+for (const provider of ["oracle", "s3"] as const) {
+  test(`Catalog-only login can browse a ${provider}-only profile without doing acquisition`, async ({ page }) => {
+    // Use the real native HTTP reads. Control only the advertised provider combination.
+    await page.route("**/catalog/native/providers", route => route.fulfill({
+      json: { databricks: false, oracle: provider === "oracle", s3: provider === "s3" },
+    }));
+    const writes: string[] = [];
+    const disabledReads: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/mgmt/api/v1/") && !path.includes("/identity/") &&
+          !["GET", "HEAD"].includes(request.method())) writes.push(path);
+      if (path.endsWith(`/catalog/native/${provider === "oracle" ? "s3" : "oracle"}/connections`)) {
+        disabledReads.push(path);
+      }
+    });
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page).toHaveURL(/\/studio\/catalog$/);
+    await expect(page.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
+    await page.getByLabel("Discovery provider").selectOption(provider === "oracle" ? "s3" : "oracle");
+    await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
+    expect(disabledReads).toEqual([]);
+
+    await page.getByLabel("Discovery provider").selectOption(provider);
+    await page.getByRole("button", { name: "shared", exact: true }).click();
+    if (provider === "oracle") {
+      await page.getByRole("button", { name: "APP", exact: true }).click();
+      await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
+      await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toBeVisible();
+    } else {
+      await page.getByRole("button", { name: "sample-data", exact: true }).click();
+      await page.getByRole("button", { name: "equipment/", exact: true }).click();
+      await expect(page.getByRole("table", { name: "Authorized object metadata" })).toBeVisible();
+    }
+    expect(writes).toEqual([]);
+  });
+}
+
+const discoveryOnly = process.env["DIE_BROWSER_DISCOVERY_ONLY"];
+if (discoveryOnly !== undefined) {
+  if (discoveryOnly !== "oracle" && discoveryOnly !== "s3") {
+    throw new Error("DIE_BROWSER_DISCOVERY_ONLY must be oracle or s3");
+  }
+
+  test(`actual discovery-only fixture: ${discoveryOnly}`, async ({ page }, info) => {
+    const provider = discoveryOnly;
+    const disabled = provider === "oracle" ? "s3" : "oracle";
+    const catalog = "/mgmt/api/v1/catalog";
+    const calls: Array<{ method: string; path: string }> = [];
+    page.on("request", request => calls.push({
+      method: request.method(), path: new URL(request.url()).pathname,
+    }));
+    const availability = page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${catalog}/native/providers`);
+
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page).toHaveURL(/\/studio\/catalog$/);
+    const picker = page.getByLabel("Discovery provider");
+    await picker.selectOption(disabled);
+    const advertised = await availability;
+    expect(advertised.status()).toBe(200);
+    expect(await advertised.json()).toEqual({
+      databricks: false, oracle: provider === "oracle", s3: provider === "s3",
+    });
+
+    await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
+    await picker.selectOption("databricks");
+    await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
+    await picker.selectOption(provider);
+    await page.getByRole("button", { name: "shared", exact: true }).click();
+    if (provider === "oracle") {
+      await page.getByRole("button", { name: "APP", exact: true }).click();
+      await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
+      await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toBeVisible();
+      await expect(page.getByRole("cell", { name: "NUMBER", exact: true })).toBeVisible();
+    } else {
+      await page.getByRole("button", { name: "sample-data", exact: true }).click();
+      await page.getByRole("button", { name: "equipment/", exact: true }).click();
+      await expect(page.getByRole("rowheader", { name: "equipment/data # é%?.jsonl" })).toBeVisible();
+    }
+
+    const prefix = `${catalog}/native/${provider}`;
+    const reads = calls.filter(call => call.path.startsWith(prefix + "/"));
+    expect(reads).toEqual([
+      { method: "GET", path: prefix + "/connections" },
+      ...(provider === "oracle" ? ["owners", "tables", "columns"] : ["buckets", "prefixes", "objects"])
+        .map(level => ({ method: "GET", path: `${prefix}/shared/${level}` })),
+    ]);
+    expect(calls.filter(call =>
+      call.path === catalog + "/connections" || call.path.startsWith(`${catalog}/native/${disabled}/`)
+    )).toEqual([]);
+    expect(calls.filter(call => call.path.startsWith("/mgmt/api/v1/ingestion"))).toEqual([]);
+    expect(calls.filter(call =>
+      /^\/(mgmt|gateway)\/api\/v1\//.test(call.path) && !call.path.includes("/identity/") &&
+      !["GET", "HEAD"].includes(call.method)
+    )).toEqual([]);
+    await expect(page.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
+
+    const authorization = await advertised.request().headerValue("authorization");
+    expect(authorization).toBeTruthy();
+    for (const resource of ["sources", "jobs"]) {
+      const response = await page.request.get(`/mgmt/api/v1/ingestion/${resource}`, {
+        headers: { Authorization: authorization! },
+      });
+      expect(response.status()).toBe(404);
+    }
+    await info.attach("native-metadata-reads", { body: JSON.stringify(reads), contentType: "application/json" });
+    await page.screenshot({ path: info.outputPath(`${provider}-discovery-only.png`) });
+  });
+}

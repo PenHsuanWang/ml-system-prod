@@ -1,0 +1,160 @@
+# Qualify independent data exploration
+
+Use the existing Management and Identity setup. Keep required SQL and platform
+dependencies, disable acquisition with `ML_INGESTION_ENABLED=false`, and
+enable the approved discovery capabilities independently. The generated
+configuration and policies belong to the deployment operator.
+
+| Capability | Flag | Enrollment inputs |
+|---|---|---|
+| Databricks | `ML_CATALOG_ENABLED` | `ML_CATALOG_CONNECTIONS_FILE`, `ML_CATALOG_POLICY_FILE` and the reserved discovery OAuth or PAT reference |
+| Oracle | `ML_CATALOG_ORACLE_ENABLED` | `ML_CATALOG_ORACLE_CONNECTIONS_FILE`, `ML_CATALOG_ORACLE_POLICY_FILE` and the dedicated TCPS identity |
+| S3 compatible | `ML_CATALOG_S3_ENABLED` | `ML_CATALOG_S3_CONNECTIONS_FILE`, `ML_CATALOG_S3_POLICY_FILE` and dedicated HTTPS access-key, secret-key and optional session-token files |
+
+Use the [existing enrollment procedure](multi-source-provider-enrollment.md)
+and [native policy examples](../multi-source-catalog-discovery.md#manual-enrollment).
+Compose binds only the necessary provider directories. Kubernetes uses the
+existing role-specific immutable Secret projection and private runtime copy.
+If the configuration still contains acquisition enrollment, the existing
+wiring can compare configured discovery and acquisition identities.
+
+## Verify a Catalog-only session
+
+Grant `ml.catalog.read` through the existing Identity procedure. Add explicit
+tenant, actor, connection and resource grants to the provider policy. Compare
+the requested paths against a second tenant, another actor and principals
+with only source, ingest, train or predict authority.
+
+1. Sign in at `/studio/catalog`. Use an account that has only Catalog read
+   authority. Browse a known authorized area without entering Source Manager.
+2. Read `GET /api/v1/platform/capabilities` as that account. Databricks uses
+   `/api/v1/catalog/connections` as the Catalog capability entry point.
+   Native-only uses `/api/v1/catalog/native/providers`. All-off omits both
+   Catalog route groups and the capability.
+3. Where mounted, `GET /api/v1/catalog/native/providers` reports configured
+   providers. Check each active provider's scoped connection list, then execute
+   an authorized metadata read. An enabled provider with no matching grants
+   has no visible connections. It cannot disclose resource metadata.
+4. Check that no registration or ingestion route is mounted when acquisition
+   is off. Verify no business writes or queue commands and no artifacts,
+   snapshots, datasets, training jobs or deployments are created by browsing.
+5. Try out-of-scope identifiers and invalid bounds before any provider calls.
+   Revoke a grant during a controlled delayed request and verify the response
+   discloses no metadata. Inspect private evidence for sanitized error codes
+   and unexpected writable paths.
+6. Switch providers, change sessions and log out. Discard obsolete metadata.
+   Check distinct disabled, empty, denied, unavailable and timeout states.
+   A canceled browser request is evidence of UI cancellation only.
+
+## Run qualification
+
+Use the project's Python version, pinned provider locks and generated frontend
+contracts. Test addresses, accounts and metadata must be disposable. Do not
+stop another user's services to clear a port.
+
+```sh
+python -m pytest tests/ml/catalog tests/test_boundaries.py -q -rs
+python -m pytest tests/ml/ingestion/test_multi_source_approval.py \
+  tests/ml/ingestion/test_source_management.py \
+  tests/ml/integration/test_multi_source_operations.py \
+  tests/ml/integration/test_multi_source_lifecycle.py -q
+npm --prefix frontend run verify:codegen
+npm --prefix frontend run typecheck
+REQUIRE_BROWSER_COMPUTED_STYLE_CHECK=1 npm --prefix frontend test
+npm --prefix frontend run build
+```
+
+Start the existing synthetic fixture in a disposable directory and pass its
+generated reader ID to the existing Playwright profile.
+
+```sh
+python -m tests.ml.catalog.native_browser_fixture \
+  --work "$PRIVATE_FIXTURE" --assets frontend/dist --port "$OWNED_PORT"
+# In a separate shell with the same fixture settings:
+export DIE_BROWSER_READER_ID="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["reader_id"])' "$PRIVATE_FIXTURE/actors.json")"
+export PLAYWRIGHT_BASE_URL="http://127.0.0.1:$OWNED_PORT"
+PLAYWRIGHT_E2E_PROFILE=native-discovery npm --prefix frontend run test:e2e
+```
+
+Run Browser-Q01 and Browser-Q02 on separate fixtures and unused loopback
+ports. With the pinned native SDKs installed, start the following fixture with
+`PROVIDER=oracle` or `PROVIDER=s3` in a fresh private directory.
+
+```sh
+python -m tests.ml.catalog.native_browser_fixture \
+  --work "$PRIVATE_FIXTURE" --assets frontend/dist --port "$OWNED_PORT" \
+  --discovery-only "$PROVIDER"
+# In a separate shell, use the same provider and port:
+PLAYWRIGHT_BASE_URL="http://127.0.0.1:$OWNED_PORT" \
+  PLAYWRIGHT_E2E_PROFILE=native-discovery \
+  DIE_BROWSER_DISCOVERY_ONLY="$PROVIDER" \
+  npm --prefix frontend run test:e2e -- --grep "actual discovery-only fixture: $PROVIDER"
+```
+
+These profiles use Management's actual provider flags and private synthetic
+connection and policy files. The browser signs in as a Catalog-only reader.
+The fixtures control remote metadata reads, and the production factory
+mounts no acquisition routes. The browser asserts the disabled selections
+send no metadata GETs and the enabled hierarchy sends only its four expected
+GETs. The default fixture still exercises Source Manager and ingestion.
+
+Stop the owned fixture on completion. Use the existing
+`scripts.qualify_catalog_runtime` runner for real proxy and bounded process
+qualifications. Review the [integrated qualification guide](multi-source-integrated-qualification.md)
+for Compose and Kubernetes runner prerequisites and exact-case provenance.
+Rendered Compose models and offline Kustomize do not establish live isolation.
+A synthetic SDK fixture establishes its controlled protocol and application
+assertions. Disposable TLS MinIO evidence is separate from enterprise S3.
+
+## Recover native discovery capacity
+
+Oracle and S3 share two worker slots per Management process by default. After
+normal completion, timeout or cancellation, the waiter checks physical exit
+before returning the slot. Cleanup allows an initial 50 ms join and up to
+two forced-stop attempts with joins bounded to 500 ms each. If exit remains
+unconfirmed, Management logs `catalog.native.cleanup_incomplete` without
+SDK details and retains the slot for the lifetime of that process. Each
+unconfirmed cleanup reduces the shared capacity by one. When both slots
+are held, new native discovery reads return the existing capacity error.
+
+First allow ordinary in-flight reads to finish and check the Management
+logs for the retained-capacity event. If the event persists and the slot
+cannot be restored, use the deployment's approved Management replacement
+procedure. Drain traffic from the affected instance where supported.
+Confirm the old container or Pod and its child processes have terminated
+before putting replacement capacity into service. Verify readiness, the
+advertised provider flags, and one authorized metadata read for each
+configured native provider. S3 readers restart from an authorized prefix
+after replacement because pagination cursors are process-local. If the
+runtime cannot establish physical stop, keep the affected workload out of
+service and escalate to the runtime operator.
+
+## Site and rollback
+
+Run live Databricks qualification from the existing approved Warehouse
+procedure. Only when the site has enrolled private fixtures, run the existing
+`DIE_LIVE_ORACLE_DISCOVERY` and `DIE_LIVE_S3_DISCOVERY` cases from
+`tests/ml/catalog/test_native_discovery_sdk.py`. Compare credential identities
+through approved database/IAM audit, TLS trust and workload placement. Retain
+candidate, image, policy revision, bounded timings, failures and cleanup
+evidence without private credentials or remote records. An approved Kubernetes
+context, namespace and explicit site authorization are required before deploying.
+
+Disable the affected discovery capability and recreate its Management
+workload to remove the route or provider availability. For policy-only
+changes, use the documented atomic replacement in Compose or the verified
+immutable Secret rollout in Kubernetes. Keep the existing acquisition
+approval and downstream ML contracts intact throughout. Resume from an
+authorized S3 prefix when a cursor expires or the Management process changes.
+
+### IDE-PR06 qualification to carry forward
+
+| Obligation | Foundation closure evidence | IDE-PR06 action |
+|---|---|---|
+| Databricks-only browser | Mounted UI and controlled backend coverage | Execute a genuine Databricks-only, acquisition-off browser fixture |
+| Nginx proxy harness | Blocked in the managed Docker network at the bridge gateway bind with `EADDRNOTAVAIL` | Rerun the existing harness where the host can bind its Docker bridge gateway |
+| Provider-enabled Compose and disposable TLS MinIO | Blocked by available host storage | Qualify newly built candidate images with isolated projects and sufficient storage |
+| Live Kubernetes | No approved context or namespace enrolled | Run the existing governed qualification and verify private projections and actual lifecycle isolation |
+| Enterprise Databricks, Oracle and S3/MinIO | No private site fixture enrolled | Run approved provider-specific live cases and confirm discovery and acquisition identities independently |
+
+[IDE architecture and later work](../architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md)

@@ -360,7 +360,10 @@ function AuthenticatedShellView(props: {
       case "studio-overview":
         return <LifecycleOverviewPage runtime={runtime} session={session} />;
       case "studio-catalog":
-        return <CatalogExplorerPage runtime={runtime} session={session} />;
+        return <CatalogExplorerPage runtime={runtime} session={session}
+          nativeOnly={capabilities.management.status === "available" &&
+            capabilities.management.items.some(item => item.id === "catalog" &&
+              item.method === "GET" && item.url.endsWith("/api/v1/catalog/native/providers"))} />;
       case "studio-source-manager":
         return <SourceManagerPage runtime={runtime} session={session} />;
       case "studio-sources":

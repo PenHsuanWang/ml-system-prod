@@ -123,6 +123,11 @@
       "sha256": "9bfb80ddfa6e18152a1de0ec3d3af736f4bf3715ae7d697c7ab03a4c3fc4e52c"
     },
     {
+      "path": "IDE_PR01_FOUNDATION_QUALIFICATION_DELIVERY_REPORT.md",
+      "bytes": 35726,
+      "sha256": "6348c1f35e3456304082c3110852cdb94e552bb2565262511e0f07141ae25f90"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -679,8 +684,8 @@
     },
     {
       "path": "docs/README.md",
-      "bytes": 8007,
-      "sha256": "b256a123be03b8afabd6c4faf2d781b60a8ec30e61de91afaf9e3a70a2621463"
+      "bytes": 8191,
+      "sha256": "eaab1f203a2683889f17bc179422dd4666c0f0b133b809aeb2aa7cbf3b4559d5"
     },
     {
       "path": "docs/adr/014-implementation-baseline.md",
@@ -724,8 +729,8 @@
     },
     {
       "path": "docs/adr/023-governed-metadata-discovery.md",
-      "bytes": 2165,
-      "sha256": "84febc56f9f406f6941ced2c54544041957bc34bb25e915e23acdf5496b4f8e4"
+      "bytes": 2568,
+      "sha256": "f9f843c4de0633d44249a53325930be2397bda1ebae6bc40e2c4019b802cda69"
     },
     {
       "path": "docs/adr/024-dataset-discovery-lineage.md",
@@ -751,6 +756,11 @@
       "path": "docs/architecture.md",
       "bytes": 11742,
       "sha256": "02201cad95ba551002bf495c38fc1404e53847b89825d744ba5ed84f9923b6fb"
+    },
+    {
+      "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
+      "bytes": 5963,
+      "sha256": "b725101178f7490c61b7dfff52d60948e3225d7ad5046f2716e44e5e59e0c7d1"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -821,6 +831,11 @@
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 31101,
       "sha256": "39acd7b151cece9f8a6fba816e4d1d1cd746aa9b4ffc01f2eea930d1f6fbc962"
+    },
+    {
+      "path": "docs/deployment/independent-data-exploration-qualification.md",
+      "bytes": 9570,
+      "sha256": "e96d6ec266622ab0173145d1098fe47f056d4e0f04b7495b659c0c3051f9f967"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -1284,8 +1299,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 18884,
-      "sha256": "cc5340e55b2a36133bcb3c0c94999a6c38d5234fa04724f3267ecbe6474e8656"
+      "bytes": 24710,
+      "sha256": "b960ef952fc4f7360026b7b749ca1781fee9dc9ac18c01f83346ca48524d9447"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -1389,8 +1404,8 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 39552,
-      "sha256": "a92f1c76c1da0b2897c2b4f2a71aae14849a0f710113b23a322e6aaff3be9fa5"
+      "bytes": 39799,
+      "sha256": "062481d82243746898b040c44936f20b56e45f6e24d83b4112df9918ed9d42dc"
     },
     {
       "path": "frontend/src/app/CapabilitiesContext.tsx",
@@ -1429,8 +1444,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 9252,
-      "sha256": "eb1b1a403fb9606153d9a3eaecf92662936bf426e5f020b56fcd7292f2bd1ed6"
+      "bytes": 9588,
+      "sha256": "2ee35f743b524f79f77b9f55900567cb0aaf5877e51009783d2e0a7ec5c63af5"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogHierarchy.tsx",
@@ -3464,8 +3479,8 @@
     },
     {
       "path": "src/infrastructure/catalog/native_runtime.py",
-      "bytes": 5593,
-      "sha256": "ffc3230837615995c05a830bbf422fe4e2138dbdbe52af615a617ddd7d3eeaa9"
+      "bytes": 6416,
+      "sha256": "30f4598e657668e4112953949a031fd81ca84fd7239c35e37228f24636d3f022"
     },
     {
       "path": "src/infrastructure/catalog/oracle_metadata.py",
@@ -4199,8 +4214,8 @@
     },
     {
       "path": "tests/ml/catalog/native_browser_fixture.py",
-      "bytes": 12310,
-      "sha256": "d066dd84617f3af932bbd0b0661b3ce4aa7482b4a8ca9b4d23623b13fb727481"
+      "bytes": 16549,
+      "sha256": "3c8dbd2f957a8f81b187f9b24baffb64e64381e312e5d0b6ced4389ec0a91da0"
     },
     {
       "path": "tests/ml/catalog/test_available_sources.py",
@@ -4228,6 +4243,11 @@
       "sha256": "e5585e01639be1d176af08f63e37b34facc81195e8bea2824614293f3bd12519"
     },
     {
+      "path": "tests/ml/catalog/test_discovery_foundation.py",
+      "bytes": 15315,
+      "sha256": "a5136bafa110012267e8353df2f7e1c0f59b183f3fcac2eb0d50e30a937b2126"
+    },
+    {
       "path": "tests/ml/catalog/test_native_discovery.py",
       "bytes": 16061,
       "sha256": "aa3321ba09b953323e40a06be07d53fbe0292165ad05515fa53b8ccef0489dc7"
@@ -4236,6 +4256,11 @@
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
       "bytes": 10064,
       "sha256": "ab8efe51cbf8c82988b6e7fbb6f1974177a14939591b45903de352a4ad2de11e"
+    },
+    {
+      "path": "tests/ml/catalog/test_native_runtime_isolation.py",
+      "bytes": 6628,
+      "sha256": "161c2b4118991c5ec77c43861069f09430b65dbe36b311443a311d6b133ec80b"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",

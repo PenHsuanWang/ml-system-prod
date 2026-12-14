@@ -31,3 +31,9 @@ configuration digests, legacy contracts and downstream lifecycle remain unchange
 See [operator workflow](../runtime-source-management.md#governed-runtime-metadata-discovery)
 and [governed metadata discovery](../runtime-source-management.md#governed-runtime-metadata-discovery). External Databricks and
 site-specific Kubernetes discovery remain separate qualification requirements.
+
+The Oracle and S3 extensions keep native resource and policy contracts in the
+same bounded context. They share a native worker pool and signal local child
+cleanup on an HTTP disconnect. The Databricks request retains its own bounded
+execution contract. The [IDE v2.0 blueprint](../architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md)
+describes configured availability, credential boundaries and later work.

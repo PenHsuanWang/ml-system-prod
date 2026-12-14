@@ -1,11 +1,12 @@
-"""Disposable same-origin browser fixture with the real SQL ingestion lifecycle."""
+"""Disposable same-origin browser fixture for native Catalog and SQL ingestion."""
 
 import argparse
 import asyncio
 import hashlib
 import json
+import os
 import threading
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,8 @@ from src.config.settings import Settings
 from src.domain.ingestion.models import ExtractionLimits
 from src.domain.ml import Actor
 from src.infrastructure.catalog.native_policy import FileDiscoveryPolicy, object_scope, oracle_scope
+from src.infrastructure.catalog.oracle_metadata import OracleMetadataProvider
+from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
 from src.infrastructure.ingestion.adapters.oracle import contract as oracle
 from src.infrastructure.ingestion.adapters.s3 import contract as s3
 from src.infrastructure.ingestion.adapters.s3 import worker
@@ -44,7 +47,7 @@ from tests.ml.catalog.test_native_discovery import (
     FakeS3,
     grants,
 )
-from tests.ml.ingestion.multi_source_fixture import exact_enrollment
+from tests.ml.ingestion.multi_source_fixture import exact_enrollment, write_private_json
 from tests.ml.ingestion.test_service import count_rows
 from tests.test_identity import PASSWORD, SECRET, FakePasswords, FakeRepository
 
@@ -59,34 +62,7 @@ class ObjectAcquisition:
         yield BYTES
 
 
-async def build(root: Path, assets: Path) -> FastAPI:
-    identity_repo = FakeRepository()
-    identity = IdentityService(
-        identity_repo,
-        FakePasswords(),
-        JwtTokenCodec(SECRET, "backend", "backend-api"),
-        access_token_seconds=900,
-        dummy_password_hash="dummy",
-    )
-    manager = await identity.bootstrap_admin(TENANT, "manager", PASSWORD)
-    reader = await identity.bootstrap_admin(TENANT, "reader", PASSWORD)
-    for user, scopes in (
-        (manager, {"ml.catalog.read", "ml.source.manage"}),
-        (reader, {"ml.ingest", "ml.ingestion.read"}),
-    ):
-        await identity_repo.update_user(
-            TENANT, user.user_id, active=True, permissions=frozenset(scopes)
-        )
-    (root / "actors.json").write_text(json.dumps({"reader_id": reader.user_id}))
-
-    settings = MLSettings(
-        database_url=f"sqlite:///{root / 'jobs.db'}",
-        dataset_root=root / "datasets",
-        artifact_root=root / "artifacts",
-        execution_root=root / "executions",
-    )
-    components = build_components(settings)
-    metadata.create_all(components.database.engine)
+def build_acquisition(root, database, database_url, manager_id, reader_id):
     oracle_connection = oracle.ConnectionConfig(
         "shared",
         "synthetic-oracle.example.org",
@@ -127,8 +103,8 @@ async def build(root: Path, assets: Path) -> FastAPI:
         oracle_connection,
         oracle_template,
         TENANT,
-        manager.user_id,
-        reader.user_id,
+        manager_id,
+        reader_id,
     )
     s3_inputs, _ = exact_enrollment(
         root,
@@ -136,8 +112,8 @@ async def build(root: Path, assets: Path) -> FastAPI:
         s3_connection,
         s3_template,
         TENANT,
-        manager.user_id,
-        reader.user_id,
+        manager_id,
+        reader_id,
     )
     databricks_connections = root / "databricks-connections.json"
     databricks_connections.write_text(
@@ -159,8 +135,8 @@ async def build(root: Path, assets: Path) -> FastAPI:
                 "grants": [
                     {
                         "tenant_id": TENANT,
-                        "manager_ids": [manager.user_id],
-                        "actor_ids": [reader.user_id],
+                        "manager_ids": [manager_id],
+                        "actor_ids": [reader_id],
                         "template": {
                             "connection_ref": "shared",
                             "table": ["synthetic", "fdc", "trace"],
@@ -176,7 +152,7 @@ async def build(root: Path, assets: Path) -> FastAPI:
         )
     )
     ingress_settings = IngestionSettings(
-        database_url=settings.database_url,
+        database_url=database_url,
         raw_root=root / "raw",
         databricks_enabled=True,
         databricks_require_runtime_contract=True,
@@ -186,17 +162,119 @@ async def build(root: Path, assets: Path) -> FastAPI:
         s3=s3_inputs,
     )
     with patch.object(worker, "S3ObjectClient", ObjectAcquisition):
-        ingress = build_ingestion(ingress_settings, database=components.database)
+        ingress = build_ingestion(ingress_settings, database=database)
 
-    def policy(kind, scope, parser):
-        value = grants(kind, scope)
-        value["grants"][0]["actor_ids"] = [manager.user_id]
-        return FileDiscoveryPolicy(kind + "-discovery-v1", {"shared": None}, lambda: value, parser)
+    def replace_template(provider: Literal["oracle", "s3"]):
+        # Simulate operator replacement and reload the Management approval
+        # composition against the same database while the browser stays open.
+        if provider == "oracle":
+            connection = oracle_connection
+            template = replace(oracle_template, scn=12346)
+        else:
+            connection = s3_connection
+            template = replace(s3_template, expected_sha256="b" * 64)
+        _, grant = exact_enrollment(
+            root,
+            "oracle-sql" if provider == "oracle" else "s3-object",
+            connection,
+            template,
+            TENANT,
+            manager_id,
+            reader_id,
+        )
+        reloaded = build_ingestion(ingress_settings, database=database)
+        return reloaded.source_management, grant["template_digest"]
 
-    native = NativeCatalog(
-        OracleDiscovery(policy("oracle", ORACLE_SCOPE, oracle_scope), FakeOracle()),
-        S3Discovery(policy("s3", S3_SCOPE, object_scope), FakeS3()),
+    return ingress, replace_template
+
+
+@contextmanager
+def discovery_only_environment(root: Path, provider: Literal["oracle", "s3"], actor_id: str):
+    prefix = f"ML_CATALOG_{provider.upper()}"
+    connections = root / f"{provider}-discovery-connections.json"
+    policy = root / f"{provider}-discovery-policy.json"
+    if provider == "oracle":
+        connection = {
+            "host": "oracle.example.test",
+            "port": 2484,
+            "service": "APP",
+            "username": "METADATA",
+            "password_file": str(root / "unused-password"),
+        }
+        scope = ORACLE_SCOPE
+    else:
+        connection = {
+            "endpoint_url": "https://objects.example.test",
+            "region": "us-east-1",
+            "addressing_style": "path",
+            "principal": "metadata-reader",
+            "access_key_id_file": str(root / "unused-access-key"),
+            "secret_access_key_file": str(root / "unused-secret-key"),
+        }
+        scope = S3_SCOPE
+    write_private_json(
+        connections,
+        {
+            "contract": f"{provider}-discovery-connections-v1",
+            "connections": {"shared": connection},
+        },
     )
+    approved = grants(provider, scope)
+    approved["grants"][0]["actor_ids"] = [actor_id]
+    write_private_json(policy, approved)
+    with patch.dict(
+        os.environ,
+        {
+            "ML_INGESTION_ENABLED": "false",
+            "ML_ORACLE_ENROLLMENT_FILE": "",
+            "ML_S3_ENROLLMENT_FILE": "",
+            "ML_CATALOG_ENABLED": "false",
+            "ML_CATALOG_ORACLE_ENABLED": str(provider == "oracle").lower(),
+            "ML_CATALOG_S3_ENABLED": str(provider == "s3").lower(),
+            f"{prefix}_CONNECTIONS_FILE": str(connections),
+            f"{prefix}_POLICY_FILE": str(policy),
+        },
+    ):
+        yield
+
+
+async def build(
+    root: Path, assets: Path, discovery_only: Literal["oracle", "s3"] | None = None
+) -> FastAPI:
+    identity_repo = FakeRepository()
+    identity = IdentityService(
+        identity_repo,
+        FakePasswords(),
+        JwtTokenCodec(SECRET, "backend", "backend-api"),
+        access_token_seconds=900,
+        dummy_password_hash="dummy",
+    )
+    manager = await identity.bootstrap_admin(TENANT, "manager", PASSWORD)
+    reader = await identity.bootstrap_admin(TENANT, "reader", PASSWORD)
+    explorer = await identity.bootstrap_admin(TENANT, "explorer", PASSWORD)
+    for user, scopes in (
+        (manager, {"ml.catalog.read", "ml.source.manage"}),
+        (explorer, {"ml.catalog.read"}),
+        (reader, {"ml.ingest", "ml.ingestion.read"}),
+    ):
+        await identity_repo.update_user(
+            TENANT, user.user_id, active=True, permissions=frozenset(scopes)
+        )
+    (root / "actors.json").write_text(json.dumps({"reader_id": reader.user_id}))
+
+    settings = MLSettings(
+        database_url=f"sqlite:///{root / 'jobs.db'}",
+        dataset_root=root / "datasets",
+        artifact_root=root / "artifacts",
+        execution_root=root / "executions",
+    )
+    components = build_components(settings)
+    metadata.create_all(components.database.engine)
+    ingress = reload_template = None
+    if discovery_only is None:
+        ingress, reload_template = build_acquisition(
+            root, components.database, settings.database_url, manager.user_id, reader.user_id
+        )
 
     @asynccontextmanager
     async def identity_lifespan(_ctx):
@@ -226,18 +304,52 @@ async def build(root: Path, assets: Path) -> FastAPI:
     async def open_without_external_dependencies(stack, _config):
         return await real_open(stack, synthetic_config)
 
-    with (
-        patch("bootstrap.config.load_settings", return_value=config),
-        patch("bootstrap.wiring.build_modules", return_value=[identity_module]),
-        patch("bootstrap.ml_api.build_components", return_value=components),
-        patch("bootstrap.ml_api.MLSettings.from_env", return_value=settings),
-        patch("bootstrap.ingestion_wiring.ingress_enabled", return_value=True),
-        patch("bootstrap.ingestion_wiring.build_ingestion", return_value=ingress),
-        patch("bootstrap.catalog_wiring.build_catalog", return_value=None),
-        patch("bootstrap.catalog_wiring.build_native_catalog", return_value=native),
-        patch("server.open_resources", side_effect=open_without_external_dependencies),
-    ):
+    with ExitStack() as stack:
+        for target, value in (
+            ("bootstrap.config.load_settings", config),
+            ("bootstrap.wiring.build_modules", [identity_module]),
+            ("bootstrap.ml_api.build_components", components),
+            ("bootstrap.ml_api.MLSettings.from_env", settings),
+        ):
+            stack.enter_context(patch(target, return_value=value))
+        stack.enter_context(
+            patch("server.open_resources", side_effect=open_without_external_dependencies)
+        )
+        if discovery_only is None:
+
+            def policy(kind, scope, parser):
+                value = grants(kind, scope)
+                value["grants"][0]["actor_ids"] = [manager.user_id, explorer.user_id]
+                return FileDiscoveryPolicy(
+                    kind + "-discovery-v1", {"shared": None}, lambda: value, parser
+                )
+
+            native = NativeCatalog(
+                OracleDiscovery(policy("oracle", ORACLE_SCOPE, oracle_scope), FakeOracle()),
+                S3Discovery(policy("s3", S3_SCOPE, object_scope), FakeS3()),
+            )
+
+            for target, value in (
+                ("bootstrap.ingestion_wiring.ingress_enabled", True),
+                ("bootstrap.ingestion_wiring.build_ingestion", ingress),
+                ("bootstrap.catalog_wiring.build_catalog", None),
+                ("bootstrap.catalog_wiring.build_native_catalog", native),
+            ):
+                stack.enter_context(patch(target, return_value=value))
+        else:
+            stack.enter_context(discovery_only_environment(root, discovery_only, explorer.user_id))
+            stack.enter_context(
+                patch(
+                    "bootstrap.ingestion_wiring.build_ingestion",
+                    side_effect=AssertionError("Discovery-only fixture attempted acquisition"),
+                )
+            )
         management = create_management()
+
+    if discovery_only is not None:
+        paths = management.openapi()["paths"]
+        assert "/api/v1/catalog/native/providers" in paths
+        assert not any(path.startswith("/api/v1/ingestion") for path in paths)
 
     async def gateway_identity(token):
         principal = await identity.authenticate(token)
@@ -251,6 +363,7 @@ async def build(root: Path, assets: Path) -> FastAPI:
     stop = threading.Event()
 
     def run_ingestion():
+        assert ingress is not None
         while not stop.wait(0.1):
             job = ingress.supervisor().run_once()
             if job is not None and job.state == "PUBLISHED":
@@ -274,45 +387,41 @@ async def build(root: Path, assets: Path) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        async with (
-            management.router.lifespan_context(management),
-            gateway.router.lifespan_context(gateway),
-        ):
-            thread = threading.Thread(target=run_ingestion, daemon=True)
-            thread.start()
-            try:
-                yield
-            finally:
-                stop.set()
-                thread.join(timeout=5)
+        with ExitStack() as edges:
+            if discovery_only == "oracle":
+                edges.enter_context(
+                    patch.object(OracleMetadataProvider, "fetch", new=FakeOracle().fetch)
+                )
+            elif discovery_only == "s3":
+                edges.enter_context(patch.object(S3MetadataProvider, "fetch", new=FakeS3().fetch))
+
+            async with (
+                management.router.lifespan_context(management),
+                gateway.router.lifespan_context(gateway),
+            ):
+                if ingress is None:
+                    yield
+                    return
+                thread = threading.Thread(target=run_ingestion, daemon=True)
+                thread.start()
+                try:
+                    yield
+                finally:
+                    stop.set()
+                    thread.join(timeout=5)
 
     site = FastAPI(lifespan=lifespan)
     site.mount("/mgmt", management)
     site.mount("/gateway", gateway)
     site.mount("/assets", StaticFiles(directory=assets / "assets"), name="assets")
 
-    @site.post("/_fixture/replace-template/{provider}")
-    def replace_template(provider: Literal["oracle", "s3"]) -> dict[str, str]:
-        # Simulate operator replacement and reload the Management approval
-        # composition against the same database while the browser stays open.
-        if provider == "oracle":
-            connection = oracle_connection
-            template = replace(oracle_template, scn=12346)
-        else:
-            connection = s3_connection
-            template = replace(s3_template, expected_sha256="b" * 64)
-        _, grant = exact_enrollment(
-            root,
-            "oracle-sql" if provider == "oracle" else "s3-object",
-            connection,
-            template,
-            TENANT,
-            manager.user_id,
-            reader.user_id,
-        )
-        reloaded = build_ingestion(ingress_settings, database=components.database)
-        management.state.source_management = reloaded.source_management
-        return {"template_digest": grant["template_digest"]}
+    if reload_template is not None:
+
+        @site.post("/_fixture/replace-template/{provider}")
+        def replace_template(provider: Literal["oracle", "s3"]) -> dict[str, str]:
+            source_management, digest = reload_template(provider)
+            management.state.source_management = source_management
+            return {"template_digest": digest}
 
     @site.get("/{route:path}")
     async def spa(route: str):
@@ -326,8 +435,13 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--discovery-only", choices=("oracle", "s3"))
     args = parser.parse_args()
-    uvicorn.run(asyncio.run(build(args.work, args.assets)), host="127.0.0.1", port=args.port)
+    uvicorn.run(
+        asyncio.run(build(args.work, args.assets, args.discovery_only)),
+        host="127.0.0.1",
+        port=args.port,
+    )
 
 
 if __name__ == "__main__":
