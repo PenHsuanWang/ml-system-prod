@@ -96,13 +96,20 @@ def build_metadata_query(
             "table_catalog,table_schema,table_name",
         ),
     }
-    relation, fields, path_fields = relations[query.kind]
+    table_verification = query.kind in {"table_lookup", "table_search"}
+    relation, fields, path_fields = relations["tables" if table_verification else query.kind]
+    order = fields if query.kind == "table_search" else fields.split(",")[0]
+    if table_verification:
+        fields += ",table_catalog,table_schema"
     names = path_fields.split(",")
     parameters: dict[str, object] = {"page_size": query.limit + 1, "page_offset": query.offset}
     where = []
     for i, part in enumerate(query.path):
         where.append(f"{names[i]} = :path_{i}")
         parameters[f"path_{i}"] = part
+    if query.prefix is not None:
+        where.append("startswith(table_name, :prefix)")
+        parameters["prefix"] = query.prefix
     allowed = []
     for i, scope in enumerate(scopes):
         terms = []
@@ -124,17 +131,21 @@ def build_metadata_query(
     sql = (
         f"SELECT DISTINCT {fields} FROM system.information_schema.{relation} WHERE "
         + " AND ".join(where)
-        + f" ORDER BY {fields.split(',')[0]} LIMIT :page_size OFFSET :page_offset"
+        + f" ORDER BY {order} LIMIT :page_size OFFSET :page_offset"
     )
     return sql, parameters
 
 
 def _item(query: MetadataQuery, row: Any) -> MetadataItem:
     expected = 1 if query.kind in {"catalogs", "schemas"} else 3
+    if query.kind in {"table_lookup", "table_search"}:
+        expected = 5
     if not isinstance(row, (tuple, list)) or len(row) != expected:
         raise ValueError("Invalid metadata shape")
+    if expected == 5 and tuple(row[3:]) != query.path[:2]:
+        raise ValueError("Invalid table scope")
     name = metadata_name(row[0])
-    if query.kind == "tables":
+    if query.kind in {"tables", "table_lookup", "table_search"}:
         if not isinstance(row[1], str) or len(row[1]) > 128:
             raise ValueError("Invalid table metadata")
         if row[2] is not None and (not isinstance(row[2], str) or len(row[2]) > 128):

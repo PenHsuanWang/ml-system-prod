@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.domain.catalog.models import TableLookupStatus
+
 ConnectionReference = Annotated[
     str,
     Field(
@@ -59,6 +61,22 @@ class ColumnQuery(TableQuery):
         pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
         description="Exact authorized table identifier.",
     )
+
+
+MetadataIdentifier = Annotated[
+    str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+]
+
+
+class TableLookupQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    catalog: MetadataIdentifier
+    schema_name: MetadataIdentifier = Field(alias="schema")
+    table: MetadataIdentifier
+
+
+class TableSearchQuery(TableQuery):
+    prefix: MetadataIdentifier = Field(description="Case-sensitive literal table name prefix.")
 
 
 class MetadataResponse(BaseModel):
@@ -121,6 +139,30 @@ class MetadataPageResponse(BaseModel):
             "Always 'unavailable'. Delta table version discovery is not provided; select an "
             "approved fixed delta_version through established governance procedures."
         ),
+    )
+
+
+class TableLookupResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: TableLookupStatus = Field(
+        description=(
+            "found: exact authorized match; not_visible: completed lookup without a visible "
+            "match; inconclusive: provider evidence cannot verify an exact match."
+        )
+    )
+    catalog: str
+    schema_name: str = Field(alias="schema")
+    table: str
+    item: MetadataResponse | None
+    version_discovery: Literal["unavailable"] = "unavailable"
+
+
+class TableSearchResponse(MetadataPageResponse):
+    next_offset: int | None = Field(
+        description=(
+            "Next accepted offset, or null on the final page or at the offset ceiling. "
+            "When has_more is true and next_offset is null, the bounded search is incomplete."
+        )
     )
 
 

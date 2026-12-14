@@ -2679,13 +2679,13 @@
     },
     {
       "path": "src/api/catalog/routers.py",
-      "bytes": 9206,
-      "sha256": "e284bd65163b517d03578378efbb5b7e1dbd37493087fec18b81a169a85b32b3"
+      "bytes": 11598,
+      "sha256": "9422d0abe042a3a4c5c10335b9c9332d8985f947753eafc731f16e51abfe1878"
     },
     {
       "path": "src/api/catalog/schemas.py",
-      "bytes": 4511,
-      "sha256": "70ae639d749b788ac241741f60c7f03aa218b11bf25d2cac0d294f72c21cd077"
+      "bytes": 5861,
+      "sha256": "10df0436ed2d6f96c867f0578c02aa151ce83781fdc5dc27eb3ad131c9846500"
     },
     {
       "path": "src/api/collection_schemas.py",
@@ -2944,8 +2944,8 @@
     },
     {
       "path": "src/application/catalog/service.py",
-      "bytes": 1906,
-      "sha256": "28520afe50cd4a260b87cb46eef2551405f2d6869b2c8a716f3e44e9db7cfe41"
+      "bytes": 4124,
+      "sha256": "7205b70117a1ba2bd4da4ebb72ccddfb0e0591d935288d3ff0c506af8e651a60"
     },
     {
       "path": "src/application/datasets/__init__.py",
@@ -3209,8 +3209,8 @@
     },
     {
       "path": "src/domain/catalog/models.py",
-      "bytes": 1975,
-      "sha256": "18441c016f04ff263aaf747a28c1d211a1fa31de73ef0aad1ca16e04ff7e4165"
+      "bytes": 2901,
+      "sha256": "bb40eabf4ba4696b1f4406c691b3863d3fa075a503771379724f90c07953296e"
     },
     {
       "path": "src/domain/catalog/native.py",
@@ -3469,8 +3469,8 @@
     },
     {
       "path": "src/infrastructure/catalog/databricks_metadata.py",
-      "bytes": 17254,
-      "sha256": "8c94315cc9c4e6ff8031addacb678e6098da231ca879e8cb948c3b8c607857c0"
+      "bytes": 17849,
+      "sha256": "7b80144e552429f443438bb1fa81f7c42a54b0fd472d459de55263ee6552b06a"
     },
     {
       "path": "src/infrastructure/catalog/native_policy.py",
@@ -4239,13 +4239,18 @@
     },
     {
       "path": "tests/ml/catalog/test_databricks_metadata.py",
-      "bytes": 23486,
-      "sha256": "e5585e01639be1d176af08f63e37b34facc81195e8bea2824614293f3bd12519"
+      "bytes": 27808,
+      "sha256": "20d45c5453c634bd70d42f35288d59bb9f62a0e57a7327bb76052d2404d2b1ca"
+    },
+    {
+      "path": "tests/ml/catalog/test_databricks_table_verification.py",
+      "bytes": 9085,
+      "sha256": "26f31f4d6523d181f17086c82ebc08aa51bf0dfbc2f0ecc06f9898c7dd570971"
     },
     {
       "path": "tests/ml/catalog/test_discovery_foundation.py",
-      "bytes": 15315,
-      "sha256": "a5136bafa110012267e8353df2f7e1c0f59b183f3fcac2eb0d50e30a937b2126"
+      "bytes": 16630,
+      "sha256": "513fa2a9aac2b9d7557e6cc4bfcebd2c1cb93bf7d6c65e90aee08be7170fc28f"
     },
     {
       "path": "tests/ml/catalog/test_native_discovery.py",
@@ -4774,8 +4779,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 54749,
-      "sha256": "8a6a63feea51213d3e7f22e9a8ea42a126f557e554d96253387fdfed0fa5f100"
+      "bytes": 55981,
+      "sha256": "cc7ea4f82cd2518e78da7e1c377d01c70d3c3466cc0cc28b999d6b0fdbea9638"
     },
     {
       "path": "tests/ml/test_platform_portal.py",
