@@ -1295,7 +1295,7 @@
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
       "bytes": 24697,
-      "sha256": "614c70be84f7b8d5b6bde52900d0f2a614889ff1443ed9720190cb977becb106"
+      "sha256": "7d4fb44681bd5c778be7d2055e70913e56a0c0ad8064a25475386cab0e5ef8fe"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -1399,8 +1399,8 @@
     },
     {
       "path": "frontend/src/app/App.tsx",
-      "bytes": 39552,
-      "sha256": "a92f1c76c1da0b2897c2b4f2a71aae14849a0f710113b23a322e6aaff3be9fa5"
+      "bytes": 39799,
+      "sha256": "062481d82243746898b040c44936f20b56e45f6e24d83b4112df9918ed9d42dc"
     },
     {
       "path": "frontend/src/app/CapabilitiesContext.tsx",
@@ -1439,8 +1439,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 9252,
-      "sha256": "eb1b1a403fb9606153d9a3eaecf92662936bf426e5f020b56fcd7292f2bd1ed6"
+      "bytes": 9588,
+      "sha256": "2ee35f743b524f79f77b9f55900567cb0aaf5877e51009783d2e0a7ec5c63af5"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogHierarchy.tsx",

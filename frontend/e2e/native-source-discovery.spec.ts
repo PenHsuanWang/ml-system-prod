@@ -371,14 +371,14 @@ if (discoveryOnly !== undefined) {
 
     await signIn(page, "/studio/catalog", "explorer");
     await expect(page).toHaveURL(/\/studio\/catalog$/);
+    const picker = page.getByLabel("Discovery provider");
+    await picker.selectOption(disabled);
     const advertised = await availability;
     expect(advertised.status()).toBe(200);
     expect(await advertised.json()).toEqual({
       databricks: false, oracle: provider === "oracle", s3: provider === "s3",
     });
 
-    const picker = page.getByLabel("Discovery provider");
-    await picker.selectOption(disabled);
     await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
     await picker.selectOption("databricks");
     await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();

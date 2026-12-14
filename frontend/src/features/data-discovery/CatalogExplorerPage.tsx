@@ -41,6 +41,8 @@ export interface CatalogExplorerPageProps {
    * or ambiguous dependency unavailability (`503 DEPENDENCY_UNAVAILABLE`).
    */
   readonly capabilityAdvertised?: boolean;
+  /** Management advertises the Native Catalog entry point only when Databricks is off. */
+  readonly nativeOnly?: boolean;
 }
 
 function DatabricksExplorer(props: CatalogExplorerPageProps) {
@@ -246,7 +248,10 @@ function ProviderCatalog(props: CatalogExplorerPageProps) {
         <option value="s3">S3 compatible</option>
       </select>
     </label>}
-    {!advertised || provider === "databricks" ? <DatabricksExplorer {...props} />
-      : <NativeCatalogExplorer key={provider} workspace={props} provider={provider} />}
+    {!advertised ? <DatabricksExplorer {...props} />
+      : provider !== "databricks" ? <NativeCatalogExplorer key={provider} workspace={props} provider={provider} />
+      : props.nativeOnly ? <UnavailableState title="Provider disabled"
+        message="Databricks discovery is disabled in this deployment. Select a native provider." />
+      : <DatabricksExplorer {...props} />}
   </div>;
 }
