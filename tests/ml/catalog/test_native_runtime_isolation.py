@@ -74,6 +74,7 @@ def test_native_cleanup_after_join_failure(monkeypatch, caplog, recover):
                 runtime.run(slow_metadata, lambda: False)
             assert len(kill_attempts) == 2
             assert {child.pid for child in multiprocessing.active_children()} == initial
+            runtime.timeout = 8.0  # Allow successful spawn and IPC on the same slot.
             assert runtime.run(successful_metadata, lambda: False) == {"items": ["authorized"]}
             assert "capacity slot retained" not in caplog.text
         else:
@@ -101,6 +102,7 @@ def test_native_timeout_releases_slot_after_confirmed_exit():
     with pytest.raises(DiscoveryTimeout):
         runtime.run(slow_metadata, lambda: False)
     assert {child.pid for child in multiprocessing.active_children()} == initial
+    runtime.timeout = 8.0  # Allow successful spawn and IPC on the same slot.
     assert runtime.run(successful_metadata, lambda: False) == {"items": ["authorized"]}
 
 

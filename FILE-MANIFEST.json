@@ -4259,8 +4259,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
-      "bytes": 6628,
-      "sha256": "161c2b4118991c5ec77c43861069f09430b65dbe36b311443a311d6b133ec80b"
+      "bytes": 6792,
+      "sha256": "242affac032f2af1f425277be82df84cbbbad135c8f6d82a756edacbb3adc072"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
