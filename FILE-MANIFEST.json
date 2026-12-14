@@ -3474,8 +3474,8 @@
     },
     {
       "path": "src/infrastructure/catalog/native_runtime.py",
-      "bytes": 5795,
-      "sha256": "97732c93756936b702812246d6e9828e93ad53727931ad0064bb50407f45c86a"
+      "bytes": 6416,
+      "sha256": "30f4598e657668e4112953949a031fd81ca84fd7239c35e37228f24636d3f022"
     },
     {
       "path": "src/infrastructure/catalog/oracle_metadata.py",
@@ -4254,8 +4254,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
-      "bytes": 5000,
-      "sha256": "9480bd87b5bca986b90f4ad0adc6fdede349d3dce58fd66895bccddacd2b7d13"
+      "bytes": 6628,
+      "sha256": "161c2b4118991c5ec77c43861069f09430b65dbe36b311443a311d6b133ec80b"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",

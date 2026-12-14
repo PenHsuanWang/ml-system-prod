@@ -10,6 +10,7 @@ import stat
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Any
@@ -18,6 +19,7 @@ from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
 from src.domain.ml import CapacityExceeded
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import relative_file_fd
 
+logger = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 256 * 1024
 
 
@@ -70,6 +72,25 @@ def _child(
             value = b"E"
         with suppress(OSError):
             sock.sendall(value)
+
+
+def _stop_worker(process: BaseProcess) -> bool:
+    with suppress(OSError, ValueError, RuntimeError):
+        process.join(timeout=0.05)
+    for _ in range(2):
+        try:
+            if not process.is_alive():
+                return True
+            with suppress(ProcessLookupError):
+                process.kill()
+            process.join(timeout=0.5)
+        except (OSError, ValueError, RuntimeError):
+            # A cleanup error does not establish whether the worker exited.
+            continue
+    try:
+        return not process.is_alive()
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 class NativeRuntime:
@@ -132,18 +153,15 @@ class NativeRuntime:
                         raise ValueError
                     return decoded
                 finally:
-                    try:
-                        process.join(timeout=0.05)
-                        if process.is_alive():
-                            with suppress(ProcessLookupError):
-                                process.kill()
-                            process.join(timeout=0.5)
-                        stopped = not process.is_alive()
-                    finally:
-                        if stopped:
-                            process.close()
-                    if not stopped:
-                        raise DiscoveryFailed("Metadata worker cleanup is incomplete")
+                    stopped = _stop_worker(process)
+                    if stopped:
+                        process.close()
+                    else:
+                        logger.error(
+                            "Native discovery worker exit unconfirmed; capacity slot retained",
+                            extra={"event": "catalog.native.cleanup_incomplete"},
+                        )
+                        raise DiscoveryFailed("Metadata worker cleanup is incomplete") from None
         except (ValueError, OSError, RecursionError):
             raise DiscoveryFailed("Metadata request failed") from None
         finally:

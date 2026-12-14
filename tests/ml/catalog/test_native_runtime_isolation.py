@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.domain.catalog.models import DiscoveryFailed
+from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
 from src.domain.ml import CapacityExceeded
 from src.infrastructure.catalog import native_runtime
 from src.infrastructure.catalog.native_runtime import NativeRuntime
@@ -32,43 +32,76 @@ def malformed_reply(sock, fetch, deadline):
         sock.sendall(b"private malformed fixture")
 
 
-def test_native_join_failure_does_not_release_a_live_workers_slot(monkeypatch):
+@pytest.mark.parametrize("recover", [False, True], ids=["unconfirmed", "retry-confirms-exit"])
+def test_native_cleanup_after_join_failure(monkeypatch, caplog, recover):
     context = multiprocessing.get_context("spawn")
     children = []
+    kill_attempts = []
+    initial = {child.pid for child in multiprocessing.active_children()}
 
     def child_process(**kwargs):
         child = context.Process(**kwargs)
-        children.append((child, child.join, child.is_alive))
+        children.append(child)
+        if len(children) > 1:
+            return child
 
-        class UnconfirmedProcess:
+        class CleanupFault:
             def join(self, timeout):
-                raise OSError("private cleanup detail")
+                if timeout == 0.05:
+                    raise OSError("private join detail")
+                child.join(timeout)
+
+            def kill(self):
+                kill_attempts.append(child.pid)
+                if not recover or len(kill_attempts) == 1:
+                    raise OSError("private kill detail")
+                child.kill()
 
             def __getattr__(self, name):
                 return getattr(child, name)
 
-        return UnconfirmedProcess()
+        return CleanupFault()
 
     monkeypatch.setattr(
         native_runtime.multiprocessing,
         "get_context",
         lambda method: SimpleNamespace(Process=child_process),
     )
-    runtime = NativeRuntime(timeout=0.3, capacity=1)
+    runtime = NativeRuntime(timeout=0.5, capacity=1)
     try:
-        with pytest.raises(DiscoveryFailed) as failure:
-            runtime.run(slow_metadata, lambda: False)
-        assert "private cleanup detail" not in str(failure.value)
-        assert children[0][2]()
-        with pytest.raises(CapacityExceeded):
-            runtime.run(successful_metadata, lambda: False)
-        assert len(children) == 1
+        if recover:
+            with pytest.raises(DiscoveryTimeout):
+                runtime.run(slow_metadata, lambda: False)
+            assert len(kill_attempts) == 2
+            assert {child.pid for child in multiprocessing.active_children()} == initial
+            assert runtime.run(successful_metadata, lambda: False) == {"items": ["authorized"]}
+            assert "capacity slot retained" not in caplog.text
+        else:
+            with pytest.raises(DiscoveryFailed, match="cleanup is incomplete") as failure:
+                runtime.run(slow_metadata, lambda: False)
+            assert "private" not in str(failure.value)
+            assert children[0].is_alive()
+            with pytest.raises(CapacityExceeded):
+                runtime.run(successful_metadata, lambda: False)
+            assert len(children) == 1
+            assert len(kill_attempts) == 2
+            assert caplog.text.count("capacity slot retained") == 1
+        assert "private" not in caplog.text
     finally:
-        for child, join, alive in children:
-            if alive():
+        for child in children:
+            if child in multiprocessing.active_children():
                 child.kill()
-                join(timeout=3)
+                child.join(timeout=3)
             child.close()
+
+
+def test_native_timeout_releases_slot_after_confirmed_exit():
+    runtime = NativeRuntime(timeout=0.5, capacity=1)
+    initial = {child.pid for child in multiprocessing.active_children()}
+    with pytest.raises(DiscoveryTimeout):
+        runtime.run(slow_metadata, lambda: False)
+    assert {child.pid for child in multiprocessing.active_children()} == initial
+    assert runtime.run(successful_metadata, lambda: False) == {"items": ["authorized"]}
 
 
 @pytest.mark.parametrize("fault", ["startup", "exit", "malformed"])
