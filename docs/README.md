@@ -28,6 +28,7 @@ Start with the [engineering guidance](../AGENTS.md), [architecture](architecture
 
 - [Multi-source provider enrollment](deployment/multi-source-provider-enrollment.md) covers initializer imports, role isolation, Kubernetes egress, rotation and separate live qualification.
 - [Multi-source integrated qualification](deployment/multi-source-integrated-qualification.md) covers `Q0`–`Q6` evidence mapping, provider Compose/Kubernetes runtime qualification, cross-provider EBM Data-to-ML lifecycle, and live external provider handoff.
+- [Independent data exploration qualification](deployment/independent-data-exploration-qualification.md) covers Catalog-only access, provider enablement and separate runtime evidence.
 - [Dynamic MLflow credential provider](deployment/dynamic-mlflow-authentication.md) covers the standalone acquisition contract and runtime integration handoff.
 - [Compose configuration and mounts](deployment/compose-configuration-mounts.md) covers configuration directories, shared runtime, migration and policy reload.
 - [Enterprise build portability](deployment/enterprise-build-portability.md) covers default and restricted-network builds, approved mirrors and prebuilt releases.

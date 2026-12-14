@@ -70,8 +70,10 @@ async def build(root: Path, assets: Path) -> FastAPI:
     )
     manager = await identity.bootstrap_admin(TENANT, "manager", PASSWORD)
     reader = await identity.bootstrap_admin(TENANT, "reader", PASSWORD)
+    explorer = await identity.bootstrap_admin(TENANT, "explorer", PASSWORD)
     for user, scopes in (
         (manager, {"ml.catalog.read", "ml.source.manage"}),
+        (explorer, {"ml.catalog.read"}),
         (reader, {"ml.ingest", "ml.ingestion.read"}),
     ):
         await identity_repo.update_user(
@@ -190,7 +192,7 @@ async def build(root: Path, assets: Path) -> FastAPI:
 
     def policy(kind, scope, parser):
         value = grants(kind, scope)
-        value["grants"][0]["actor_ids"] = [manager.user_id]
+        value["grants"][0]["actor_ids"] = [manager.user_id, explorer.user_id]
         return FileDiscoveryPolicy(kind + "-discovery-v1", {"shared": None}, lambda: value, parser)
 
     native = NativeCatalog(

@@ -313,3 +313,41 @@ for (const [provider, enrollment] of [["oracle-sql", "oracle"], ["s3-object", "s
     expect(writes.map(body => body.expected_template_digest)).toEqual([original.template_digest, replacement.template_digest]);
   });
 }
+
+for (const provider of ["oracle", "s3"] as const) {
+  test(`Catalog-only login can browse a ${provider}-only profile without doing acquisition`, async ({ page }) => {
+    // Use the real native HTTP reads. Control only the advertised provider combination.
+    await page.route("**/catalog/native/providers", route => route.fulfill({
+      json: { databricks: false, oracle: provider === "oracle", s3: provider === "s3" },
+    }));
+    const writes: string[] = [];
+    const disabledReads: string[] = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/mgmt/api/v1/") && !path.includes("/identity/") &&
+          !["GET", "HEAD"].includes(request.method())) writes.push(path);
+      if (path.endsWith(`/catalog/native/${provider === "oracle" ? "s3" : "oracle"}/connections`)) {
+        disabledReads.push(path);
+      }
+    });
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page).toHaveURL(/\/studio\/catalog$/);
+    await expect(page.getByTestId("nav-link-studio-source-manager")).toHaveCount(0);
+    await page.getByLabel("Discovery provider").selectOption(provider === "oracle" ? "s3" : "oracle");
+    await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
+    expect(disabledReads).toEqual([]);
+
+    await page.getByLabel("Discovery provider").selectOption(provider);
+    await page.getByRole("button", { name: "shared", exact: true }).click();
+    if (provider === "oracle") {
+      await page.getByRole("button", { name: "APP", exact: true }).click();
+      await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
+      await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toBeVisible();
+    } else {
+      await page.getByRole("button", { name: "sample-data", exact: true }).click();
+      await page.getByRole("button", { name: "equipment/", exact: true }).click();
+      await expect(page.getByRole("table", { name: "Authorized object metadata" })).toBeVisible();
+    }
+    expect(writes).toEqual([]);
+  });
+}
