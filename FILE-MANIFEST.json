@@ -45,7 +45,7 @@
     {
       "path": ".github/workflows/k8s-acceptance.yml",
       "bytes": 17676,
-      "sha256": "5be5dbf0d0753753d71cef5356c6813ec20d8cd854918e9c3858fb35538c78dd"
+      "sha256": "ebc25163705be6ecc1bbf0572d063e810f93ea5841a88825611bf6f88d278279"
     },
     {
       "path": ".github/workflows/k8s-foundation.yml",
@@ -2449,8 +2449,8 @@
     },
     {
       "path": "scripts/k8s_production.py",
-      "bytes": 76555,
-      "sha256": "f362313d9c13752d4be145c3b6c78b03c7cf48c06a54332f6b8dc4c930cd8c62"
+      "bytes": 76695,
+      "sha256": "2248f1522a00d2b05942aac72fea994800b9325639f656d82018d5aaa0bf412e"
     },
     {
       "path": "scripts/k8s_serving_admission.py",
@@ -4179,8 +4179,8 @@
     },
     {
       "path": "tests/k8s/test_production_foundation.py",
-      "bytes": 64691,
-      "sha256": "264025b4ee245ad689cb0a0f40525cab91320938a301f5791a4fceedcf508a77"
+      "bytes": 64840,
+      "sha256": "6fa75f9e966c79171d07dc86ec521df66172fccd963e8acaf792119ad5ed23b8"
     },
     {
       "path": "tests/ml/__init__.py",
@@ -4619,8 +4619,8 @@
     },
     {
       "path": "tests/ml/k8s/test_acceptance.py",
-      "bytes": 27900,
-      "sha256": "7b1f9889b9ab8c4214746f11dbdee95fdbe0c259f5f375b4af15b831e7ff616b"
+      "bytes": 29535,
+      "sha256": "e2543c243b2cccf612ad36ef0ada1101b141c2b6a4af9f9434ed14c3efcc5668"
     },
     {
       "path": "tests/ml/k8s/test_foundation.py",
