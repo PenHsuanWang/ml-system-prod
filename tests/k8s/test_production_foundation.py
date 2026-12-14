@@ -1420,11 +1420,17 @@ def test_native_production_roles_project_only_owned_credentials_and_approved_egr
     site, inputs, output, _ = site_inputs
     selection = deployment_enrollment(inputs)
     site["enrollment"] = {
-        cap: {"approval": "synthetic-review", **{key: Path(value).name for key, value in paths.items()}}
+        cap: {
+            "approval": "synthetic-review",
+            **{key: Path(value).name for key, value in paths.items()},
+        }
         for cap, paths in selection.items()
     }
     for index, cap in enumerate(CAPABILITIES, start=101):
-        site["egress"][cap] = {"cidrs": [f"192.0.2.{index}/32"], "ports": [2484 if cap.startswith("oracle") else 443]}
+        site["egress"][cap] = {
+            "cidrs": [f"192.0.2.{index}/32"],
+            "ports": [2484 if cap.startswith("oracle") else 443],
+        }
     (inputs / "site.json").write_text(json.dumps(site))
     production.prepare(inputs, output)
     common = list(yaml.safe_load_all((output / "common.yaml").read_text()))
@@ -1450,7 +1456,11 @@ def test_native_production_roles_project_only_owned_credentials_and_approved_egr
                     name == "ml-ingestion-worker" or cap.endswith("-discovery")
                 )
                 init_mounts = pod["initContainers"][0]["volumeMounts"]
-                assert {"name": key, "mountPath": "/projected/" + key, "readOnly": True} in init_mounts
+                assert {
+                    "name": key,
+                    "mountPath": "/projected/" + key,
+                    "readOnly": True,
+                } in init_mounts
             policy = policies["production-" + name.removeprefix("ml-")]
             rendered_peers = [
                 peer.get("ipBlock", {}).get("cidr")

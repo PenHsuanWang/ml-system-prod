@@ -1,0 +1,359 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-labelledby="svg-title svg-desc" role="img" width="1288" height="1688" viewBox="0 0 1288 1688">
+  <title id="svg-title">Training recovery after worker ownership expires</title>
+  <desc id="svg-desc">LOCAL and POD are alternative branches. Stop handling and successful result recovery are separate outcomes. | 82325cb9a415c932f92495cb1279982c4b09daaf</desc>
+  <defs>
+    <marker id="arrow-sync" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#3f6574" />
+    </marker>
+    <marker id="arrow-return" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#667c84" />
+    </marker>
+    <marker id="arrow-async" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#477366" />
+    </marker>
+    <marker id="arrow-data" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#706247" />
+    </marker>
+    <marker id="arrow-manual" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#915e40" />
+    </marker>
+    <marker id="arrow-observe" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#795e79" />
+    </marker>
+    <marker id="arrow-launch" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#386c67" />
+    </marker>
+    <marker id="arrow-dependency" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#6b6785" />
+    </marker>
+    <marker id="arrow-wire" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#986f40" />
+    </marker>
+    <marker id="arrow-branch" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 8 4 L 0 8 Z" fill="#985953" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="100%" height="100%" fill="white" />
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="32" y="26" font-size="12" font-weight="bold" text-anchor="start" fill="#41585c">ML SYSTEM EBM   /   ARCHITECTURE GUIDE</text>
+    <text x="1256" y="26" font-size="12" font-weight="normal" text-anchor="end" fill="#41585c">09   /   82325cb9</text>
+    <text x="32" y="61" font-size="28" font-weight="bold" text-anchor="start" fill="#223b40">Training recovery after worker ownership expires</text>
+    <text x="32" y="88" font-size="15" font-weight="normal" text-anchor="start" fill="#41585c">LOCAL and POD are alternative branches. Stop handling and successful result recovery are separate outcomes.</text>
+    <g id="worker" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Worker | Taskiq process</title>
+      <rect x="37" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="108.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Worker</text>
+      <text x="108.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Taskiq process</text>
+    </g>
+    <path id="life-worker" d="M 108 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="sql" data-parent="" data-kind="participant" data-boundary="false">
+      <title>SQL | job + attempt</title>
+      <rect x="191" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="262.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">SQL</text>
+      <text x="262.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">job + attempt</text>
+    </g>
+    <path id="life-sql" d="M 262 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="control" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Control | new claim owner</title>
+      <rect x="343" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="414.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Control</text>
+      <text x="414.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">new claim owner</text>
+    </g>
+    <path id="life-control" d="M 414 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="records" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Execution files | original handle</title>
+      <rect x="497" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="568.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Execution files</text>
+      <text x="568.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">original handle</text>
+    </g>
+    <path id="life-records" d="M 568 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="kube" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Kubernetes API | Pod identity</title>
+      <rect x="649" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="720.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Kubernetes API</text>
+      <text x="720.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Pod identity</text>
+    </g>
+    <path id="life-kube" d="M 720 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="guardian" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Guardian | Pod backend</title>
+      <rect x="803" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="874.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Guardian</text>
+      <text x="874.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Pod backend</text>
+    </g>
+    <path id="life-guardian" d="M 874 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="compute" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Compute group | original fit</title>
+      <rect x="955" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="1026.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Compute group</text>
+      <text x="1026.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">original fit</text>
+    </g>
+    <path id="life-compute" d="M 1026 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <g id="tracker" data-parent="" data-kind="participant" data-boundary="false">
+      <title>Tracker | model versions</title>
+      <rect x="1109" y="114" width="142" height="61" rx="4" fill="#e8efed" stroke="#77918e" stroke-width="1.2" stroke-dasharray="none" />
+      <text x="1180.0" y="141.5" font-size="14" font-weight="bold" text-anchor="middle" fill="#223b40">Tracker</text>
+      <text x="1180.0" y="158.5" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">model versions</text>
+    </g>
+    <path id="life-tracker" d="M 1180 175 V 1549" stroke="#a5b3b2" stroke-width="1" stroke-dasharray="3 4" />
+    <rect x="24" y="197" width="1240" height="27" rx="3" fill="#e7efed" data-phase="Ownership transfer · worker heartbeat lost or delayed" />
+    <text x="34" y="216" font-size="15" font-weight="bold" text-anchor="start" fill="#223b40">Ownership transfer · worker heartbeat lost or delayed</text>
+    <rect x="87.0" y="233.0" width="43" height="11" fill="white" />
+    <text x="108" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Worker</text>
+    <rect x="248.0" y="233.0" width="28" height="12" fill="white" />
+    <text x="262" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">SQL</text>
+    <rect x="393.0" y="232.0" width="43" height="12" fill="white" />
+    <text x="414" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Control</text>
+    <rect x="527.0" y="232.0" width="81" height="12" fill="white" />
+    <text x="568" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Execution files</text>
+    <rect x="676.0" y="232.0" width="87" height="12" fill="white" />
+    <text x="720" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Kubernetes API</text>
+    <rect x="847.0" y="233.0" width="53" height="11" fill="white" />
+    <text x="874" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Guardian</text>
+    <rect x="983.0" y="232.0" width="87" height="14" fill="white" />
+    <text x="1026" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Compute group</text>
+    <rect x="1158.0" y="233.0" width="45" height="11" fill="white" />
+    <text x="1180" y="243" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Tracker</text>
+    <path d="M 414 287 L 262 287" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-01" d="M 414 287 L 262 287" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="sql" data-kind="observe" data-evidence="E04" stroke-dasharray="7 3 2 3">
+      <title>Poll stale, nonterminal attempts within recovery budget</title>
+    </path>
+    <rect x="166.0" y="268.0" width="343" height="16" fill="white" />
+    <text x="338.0" y="280" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Poll stale, nonterminal attempts within recovery budget</text>
+    <path d="M 262 321 L 292 321 L 292 334 L 262 334" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-02" d="M 262 321 L 292 321 L 292 334 L 262 334" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="sql" data-target="sql" data-kind="data" data-evidence="E04" stroke-dasharray="3 3">
+      <title>Fence old owner; record new token and reconciliation state</title>
+    </path>
+    <rect x="78.60000000000002" y="302.0" width="370" height="15" fill="white" />
+    <text x="263.6" y="314" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">Fence old owner; record new token and reconciliation state</text>
+    <path d="M 262 368 L 414 368" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-03" d="M 262 368 L 414 368" fill="none" stroke="#667c84" stroke-width="1.8" marker-end="url(#arrow-return)" data-source="sql" data-target="control" data-kind="return" data-evidence="E04" stroke-dasharray="5 4">
+      <title>Return new claim with original execution_ref</title>
+    </path>
+    <rect x="199.0" y="349.0" width="279" height="16" fill="white" />
+    <text x="338.0" y="361" font-size="14" font-weight="normal" text-anchor="middle" fill="#667c84">Return new claim with original execution_ref</text>
+    <path d="M 262 402 L 292 402 L 292 415 L 262 415" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-04" d="M 262 402 L 292 402 L 292 415 L 262 415" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="sql" data-target="sql" data-kind="branch" data-evidence="E04" stroke-dasharray="5 3">
+      <title>If handle missing → record EXECUTION_IDENTITY_MISSING</title>
+    </path>
+    <rect x="65.0" y="384.0" width="395" height="15" fill="white" />
+    <text x="262.0" y="395" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">If handle missing → record EXECUTION_IDENTITY_MISSING</text>
+    <path d="M 262 449 L 108 449" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-05" d="M 262 449 L 108 449" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="sql" data-target="worker" data-kind="branch" data-evidence="E04" stroke-dasharray="5 3">
+      <title>If old owner writes again → reject expired claim</title>
+    </path>
+    <rect x="72.60000000000002" y="430.0" width="297" height="16" fill="white" />
+    <text x="221.60000000000002" y="442" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">If old owner writes again → reject expired claim</text>
+    <rect x="24" y="471" width="1240" height="27" rx="3" fill="#e7efed" data-phase="Alternative A · LOCAL Control can block in monitor until exit or uncertainty" />
+    <text x="34" y="490" font-size="15" font-weight="bold" text-anchor="start" fill="#223b40">Alternative A · LOCAL Control can block in monitor until exit or uncertainty</text>
+    <rect x="87.0" y="507.0" width="43" height="11" fill="white" />
+    <text x="108" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Worker</text>
+    <rect x="248.0" y="507.0" width="28" height="12" fill="white" />
+    <text x="262" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">SQL</text>
+    <rect x="393.0" y="506.0" width="43" height="12" fill="white" />
+    <text x="414" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Control</text>
+    <rect x="527.0" y="506.0" width="81" height="12" fill="white" />
+    <text x="568" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Execution files</text>
+    <rect x="676.0" y="506.0" width="87" height="12" fill="white" />
+    <text x="720" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Kubernetes API</text>
+    <rect x="847.0" y="507.0" width="53" height="11" fill="white" />
+    <text x="874" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Guardian</text>
+    <rect x="983.0" y="506.0" width="87" height="14" fill="white" />
+    <text x="1026" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Compute group</text>
+    <rect x="1158.0" y="507.0" width="45" height="11" fill="white" />
+    <text x="1180" y="517" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Tracker</text>
+    <path d="M 414 561 L 444 561 L 444 574 L 414 574" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-06" d="M 414 561 L 444 561 L 444 574 L 414 574" fill="none" stroke="#3f6574" stroke-width="1.8" marker-end="url(#arrow-sync)" data-source="control" data-target="control" data-kind="sync" data-evidence="E04">
+      <title>Call monitor on the existing handle</title>
+    </path>
+    <rect x="305.0" y="542.0" width="219" height="16" fill="white" />
+    <text x="414.0" y="554" font-size="14" font-weight="normal" text-anchor="middle" fill="#3f6574">Call monitor on the existing handle</text>
+    <path d="M 414 608 L 568 608" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-07" d="M 414 608 L 568 608" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="records" data-kind="observe" data-evidence="E04" stroke-dasharray="7 3 2 3">
+      <title>Inspect saved process identity and host PID evidence</title>
+    </path>
+    <rect x="323.0" y="589.0" width="336" height="16" fill="white" />
+    <text x="491.0" y="601" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Inspect saved process identity and host PID evidence</text>
+    <path d="M 414 642 L 262 642" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-08" d="M 414 642 L 262 642" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="sql" data-kind="observe" data-evidence="E04" stroke-dasharray="7 3 2 3">
+      <title>RUNNING → renew claim and continue monitoring</title>
+    </path>
+    <rect x="178.0" y="623.0" width="319" height="16" fill="white" />
+    <text x="338.0" y="635" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">RUNNING → renew claim and continue monitoring</text>
+    <path d="M 414 676 L 262 676" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-09" d="M 414 676 L 262 676" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="control" data-target="sql" data-kind="branch" data-evidence="E04" stroke-dasharray="5 3">
+      <title>Persistent UNKNOWN → record uncertainty and leave monitor</title>
+    </path>
+    <rect x="142.0" y="657.0" width="393" height="16" fill="white" />
+    <text x="338.0" y="669" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">Persistent UNKNOWN → record uncertainty and leave monitor</text>
+    <rect x="24" y="698" width="1240" height="27" rx="3" fill="#e7efed" data-phase="Alternative B · POD Control retains the claim across observation ticks" />
+    <text x="34" y="717" font-size="15" font-weight="bold" text-anchor="start" fill="#223b40">Alternative B · POD Control retains the claim across observation ticks</text>
+    <rect x="87.0" y="734.0" width="43" height="11" fill="white" />
+    <text x="108" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Worker</text>
+    <rect x="248.0" y="734.0" width="28" height="12" fill="white" />
+    <text x="262" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">SQL</text>
+    <rect x="393.0" y="733.0" width="43" height="12" fill="white" />
+    <text x="414" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Control</text>
+    <rect x="527.0" y="733.0" width="81" height="12" fill="white" />
+    <text x="568" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Execution files</text>
+    <rect x="676.0" y="733.0" width="87" height="12" fill="white" />
+    <text x="720" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Kubernetes API</text>
+    <rect x="847.0" y="734.0" width="53" height="11" fill="white" />
+    <text x="874" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Guardian</text>
+    <rect x="983.0" y="733.0" width="87" height="14" fill="white" />
+    <text x="1026" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Compute group</text>
+    <rect x="1158.0" y="734.0" width="45" height="11" fill="white" />
+    <text x="1180" y="744" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Tracker</text>
+    <path d="M 414 788 L 444 788 L 444 801 L 414 801" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-10" d="M 414 788 L 444 788 L 444 801 L 414 801" fill="none" stroke="#3f6574" stroke-width="1.8" marker-end="url(#arrow-sync)" data-source="control" data-target="control" data-kind="sync" data-evidence="E11">
+      <title>tick calls reconcile_once for this claimed handle</title>
+    </path>
+    <rect x="265.0" y="769.0" width="299" height="16" fill="white" />
+    <text x="414.0" y="781" font-size="14" font-weight="normal" text-anchor="middle" fill="#3f6574">tick calls reconcile_once for this claimed handle</text>
+    <path d="M 414 835 L 568 835" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-11" d="M 414 835 L 568 835" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="records" data-kind="observe" data-evidence="E11" stroke-dasharray="7 3 2 3">
+      <title>Inspect launch identity, stopped receipt or guardian marker</title>
+    </path>
+    <rect x="307.0" y="816.0" width="367" height="16" fill="white" />
+    <text x="491.0" y="828" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Inspect launch identity, stopped receipt or guardian marker</text>
+    <path d="M 414 869 L 720 869" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-12" d="M 414 869 L 720 869" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="kube" data-kind="observe" data-evidence="E11" stroke-dasharray="7 3 2 3">
+      <title>Without receipt, check original Pod and container identity</title>
+    </path>
+    <rect x="389.0" y="850.0" width="356" height="16" fill="white" />
+    <text x="567.0" y="862" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Without receipt, check original Pod and container identity</text>
+    <path d="M 414 903 L 444 903 L 444 916 L 414 916" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-13" d="M 414 903 L 444 903 L 444 916 L 414 916" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="control" data-target="control" data-kind="branch" data-evidence="E11" stroke-dasharray="5 3">
+      <title>RUNNING → return to loop; observe on a later tick</title>
+    </path>
+    <rect x="255.0" y="884.0" width="318" height="16" fill="white" />
+    <text x="414.0" y="896" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">RUNNING → return to loop; observe on a later tick</text>
+    <path d="M 414 950 L 262 950" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-14" d="M 414 950 L 262 950" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="control" data-target="sql" data-kind="branch" data-evidence="E11" stroke-dasharray="5 3">
+      <title>UNKNOWN → preserve unresolved execution; revisit</title>
+    </path>
+    <rect x="171.0" y="931.0" width="335" height="16" fill="white" />
+    <text x="338.0" y="943" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">UNKNOWN → preserve unresolved execution; revisit</text>
+    <rect x="24" y="972" width="1240" height="27" rx="3" fill="#e7efed" data-phase="POD cancel or deadline · physical stop can span several ticks" />
+    <text x="34" y="991" font-size="15" font-weight="bold" text-anchor="start" fill="#223b40">POD cancel or deadline · physical stop can span several ticks</text>
+    <rect x="87.0" y="1008.0" width="43" height="11" fill="white" />
+    <text x="108" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Worker</text>
+    <rect x="248.0" y="1008.0" width="28" height="12" fill="white" />
+    <text x="262" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">SQL</text>
+    <rect x="393.0" y="1007.0" width="43" height="12" fill="white" />
+    <text x="414" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Control</text>
+    <rect x="527.0" y="1007.0" width="81" height="12" fill="white" />
+    <text x="568" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Execution files</text>
+    <rect x="676.0" y="1007.0" width="87" height="12" fill="white" />
+    <text x="720" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Kubernetes API</text>
+    <rect x="847.0" y="1008.0" width="53" height="11" fill="white" />
+    <text x="874" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Guardian</text>
+    <rect x="983.0" y="1007.0" width="87" height="14" fill="white" />
+    <text x="1026" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Compute group</text>
+    <rect x="1158.0" y="1008.0" width="45" height="11" fill="white" />
+    <text x="1180" y="1018" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Tracker</text>
+    <path d="M 414 1062 L 568 1062" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-15" d="M 414 1062 L 568 1062" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="control" data-target="records" data-kind="data" data-evidence="E11" stroke-dasharray="3 3">
+      <title>If stop unconfirmed, publish stop-request.json for original identity</title>
+    </path>
+    <rect x="289.0" y="1043.0" width="404" height="16" fill="white" />
+    <text x="491.0" y="1055" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">If stop unconfirmed, publish stop-request.json for original identity</text>
+    <path d="M 874 1096 L 568 1096" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-16" d="M 874 1096 L 568 1096" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="guardian" data-target="records" data-kind="observe" data-evidence="E11" stroke-dasharray="7 3 2 3">
+      <title>Check request against original launch identity</title>
+    </path>
+    <rect x="578.0" y="1077.0" width="286" height="16" fill="white" />
+    <text x="721.0" y="1089" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Check request against original launch identity</text>
+    <path d="M 874 1130 L 1026 1130" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-17" d="M 874 1130 L 1026 1130" fill="none" stroke="#3f6574" stroke-width="1.8" marker-end="url(#arrow-sync)" data-source="guardian" data-target="compute" data-kind="sync" data-evidence="E11">
+      <title>Terminate remaining group; escalate to SIGKILL if needed</title>
+    </path>
+    <rect x="768.0" y="1111.0" width="364" height="16" fill="white" />
+    <text x="950.0" y="1123" font-size="14" font-weight="normal" text-anchor="middle" fill="#3f6574">Terminate remaining group; escalate to SIGKILL if needed</text>
+    <path d="M 874 1164 L 568 1164" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-18" d="M 874 1164 L 568 1164" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="guardian" data-target="records" data-kind="data" data-evidence="E11" stroke-dasharray="3 3">
+      <title>After group stops, publish confirmed stopped.json</title>
+    </path>
+    <rect x="564.0" y="1145.0" width="312" height="16" fill="white" />
+    <text x="721.0" y="1157" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">After group stops, publish confirmed stopped.json</text>
+    <path d="M 414 1198 L 568 1198" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-19" d="M 414 1198 L 568 1198" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="control" data-target="records" data-kind="observe" data-evidence="E11" stroke-dasharray="7 3 2 3">
+      <title>Accept STOPPED only with matching confirmed receipt and exit code</title>
+    </path>
+    <rect x="273.0" y="1179.0" width="436" height="16" fill="white" />
+    <text x="491.0" y="1191" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Accept STOPPED only with matching confirmed receipt and exit code</text>
+    <path d="M 414 1232 L 262 1232" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-20" d="M 414 1232 L 262 1232" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="control" data-target="sql" data-kind="data" data-evidence="E11" stroke-dasharray="3 3">
+      <title>Confirmed stop → commit cancellation or deadline failure</title>
+    </path>
+    <rect x="159.0" y="1213.0" width="359" height="16" fill="white" />
+    <text x="338.0" y="1225" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">Confirmed stop → commit cancellation or deadline failure</text>
+    <path d="M 108 1266 L 568 1266" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-21" d="M 108 1266 L 568 1266" fill="none" stroke="#795e79" stroke-width="1.8" marker-end="url(#arrow-observe)" data-source="worker" data-target="records" data-kind="observe" data-evidence="E11" stroke-dasharray="7 3 2 3">
+      <title>Admit if slot empty or its matching receipt confirms stop</title>
+    </path>
+    <rect x="164.0" y="1247.0" width="347" height="16" fill="white" />
+    <text x="338.0" y="1259" font-size="14" font-weight="normal" text-anchor="middle" fill="#795e79">Admit if slot empty or its matching receipt confirms stop</text>
+    <rect x="24" y="1288" width="1240" height="27" rx="3" fill="#e7efed" data-phase="Alternative outcome · original compute stopped normally before the deadline" />
+    <text x="34" y="1307" font-size="15" font-weight="bold" text-anchor="start" fill="#223b40">Alternative outcome · original compute stopped normally before the deadline</text>
+    <rect x="87.0" y="1324.0" width="43" height="11" fill="white" />
+    <text x="108" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Worker</text>
+    <rect x="248.0" y="1324.0" width="28" height="12" fill="white" />
+    <text x="262" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">SQL</text>
+    <rect x="393.0" y="1323.0" width="43" height="12" fill="white" />
+    <text x="414" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Control</text>
+    <rect x="527.0" y="1323.0" width="81" height="12" fill="white" />
+    <text x="568" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Execution files</text>
+    <rect x="676.0" y="1323.0" width="87" height="12" fill="white" />
+    <text x="720" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Kubernetes API</text>
+    <rect x="847.0" y="1324.0" width="53" height="11" fill="white" />
+    <text x="874" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Guardian</text>
+    <rect x="983.0" y="1323.0" width="87" height="14" fill="white" />
+    <text x="1026" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Compute group</text>
+    <rect x="1158.0" y="1324.0" width="45" height="11" fill="white" />
+    <text x="1180" y="1334" font-size="12" font-weight="normal" text-anchor="middle" fill="#41585c">Tracker</text>
+    <path d="M 414 1378 L 568 1378" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-22" d="M 414 1378 L 568 1378" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="control" data-target="records" data-kind="data" data-evidence="E04" stroke-dasharray="3 3">
+      <title>Read existing result.json and frozen bundle reference</title>
+    </path>
+    <rect x="323.0" y="1359.0" width="336" height="16" fill="white" />
+    <text x="491.0" y="1371" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">Read existing result.json and frozen bundle reference</text>
+    <path d="M 414 1412 L 262 1412" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-23" d="M 414 1412 L 262 1412" fill="none" stroke="#985953" stroke-width="1.8" marker-end="url(#arrow-branch)" data-source="control" data-target="sql" data-kind="branch" data-evidence="E04" stroke-dasharray="5 3">
+      <title>If exit failed or output missing → record TRAINING_FAILED</title>
+    </path>
+    <rect x="151.0" y="1393.0" width="373" height="16" fill="white" />
+    <text x="338.0" y="1405" font-size="14" font-weight="normal" text-anchor="middle" fill="#985953">If exit failed or output missing → record TRAINING_FAILED</text>
+    <path d="M 414 1446 L 1180 1446" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-24" d="M 414 1446 L 1180 1446" fill="none" stroke="#3f6574" stroke-width="1.8" marker-end="url(#arrow-sync)" data-source="control" data-target="tracker" data-kind="sync" data-evidence="E04">
+      <title>Register original bundle by attempt identity</title>
+    </path>
+    <rect x="663.0" y="1427.0" width="268" height="16" fill="white" />
+    <text x="797.0" y="1439" font-size="14" font-weight="normal" text-anchor="middle" fill="#3f6574">Register original bundle by attempt identity</text>
+    <path d="M 414 1480 L 444 1480 L 444 1493 L 414 1493" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-25" d="M 414 1480 L 444 1480 L 444 1493 L 414 1493" fill="none" stroke="#3f6574" stroke-width="1.8" marker-end="url(#arrow-sync)" data-source="control" data-target="control" data-kind="sync" data-evidence="E04">
+      <title>Evaluate exact registered bundle using saved training spec</title>
+    </path>
+    <rect x="229.0" y="1461.0" width="370" height="16" fill="white" />
+    <text x="414.0" y="1473" font-size="14" font-weight="normal" text-anchor="middle" fill="#3f6574">Evaluate exact registered bundle using saved training spec</text>
+    <path d="M 414 1527 L 262 1527" fill="none" stroke="white" stroke-width="4.5" />
+    <path id="msg-26" d="M 414 1527 L 262 1527" fill="none" stroke="#706247" stroke-width="1.8" marker-end="url(#arrow-data)" data-source="control" data-target="sql" data-kind="data" data-evidence="E04" stroke-dasharray="3 3">
+      <title>Finish with binding and evaluation under current claim</title>
+    </path>
+    <rect x="169.0" y="1508.0" width="338" height="16" fill="white" />
+    <text x="338.0" y="1520" font-size="14" font-weight="normal" text-anchor="middle" fill="#706247">Finish with binding and evaluation under current claim</text>
+    <path d="M 32 1561 H 1256" stroke="#bdc9c8" />
+    <path d="M 32 1585 h 25" stroke="#795e79" stroke-width="2" stroke-dasharray="7 3 2 3" marker-end="url(#arrow-observe)" />
+    <text x="64" y="1589" font-size="13" font-weight="normal" text-anchor="start" fill="#41585c">Observe / reconcile</text>
+    <path d="M 240 1585 h 25" stroke="#706247" stroke-width="2" stroke-dasharray="3 3" marker-end="url(#arrow-data)" />
+    <text x="272" y="1589" font-size="13" font-weight="normal" text-anchor="start" fill="#41585c">State / artifact I/O</text>
+    <path d="M 456 1585 h 25" stroke="#667c84" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-return)" />
+    <text x="488" y="1589" font-size="13" font-weight="normal" text-anchor="start" fill="#41585c">Response</text>
+    <path d="M 576 1585 h 25" stroke="#985953" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-branch)" />
+    <text x="608" y="1589" font-size="13" font-weight="normal" text-anchor="start" fill="#41585c">Conditional exit / path</text>
+    <path d="M 816 1585 h 25" stroke="#3f6574" stroke-width="2" stroke-dasharray="none" marker-end="url(#arrow-sync)" />
+    <text x="848" y="1589" font-size="13" font-weight="normal" text-anchor="start" fill="#41585c">Call</text>
+    <text x="32" y="1612" font-size="14" font-weight="normal" text-anchor="start" fill="#41585c">Pod Control observes the original container. A vanished Pod or a stale SQL heartbeat leaves physical stop unproven.</text>
+    <text x="32" y="1635" font-size="14" font-weight="normal" text-anchor="start" fill="#41585c">The guardian owns signals to its local compute group. A replacement SQL owner still observes the immutable launch identity.</text>
+    <text x="32" y="1658" font-size="14" font-weight="normal" text-anchor="start" fill="#41585c">A STOPPED observation with usable output enters finalization. Control can spend time in tracking and evaluation; it never starts another fit.</text>
+  </g>
+</svg>

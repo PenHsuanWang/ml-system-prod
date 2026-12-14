@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from bootstrap.ebm_e2e import wait_run_finished
 from src.api.ebm_schemas import EBMPredictionRequest
 from src.api.prediction_docs import GatewayPredictionResult
 from src.domain.datasets.ebm import EBM_DATASET_SCHEMA, EBM_FEATURE_SHAPE
+from src.domain.datasets.ebm_native import EBM_NATIVE_BUILDER_VERSION, EBM_NATIVE_INPUT_SCHEMA
 from src.domain.ingestion.models import SourceDefinition
 from src.domain.ml import canonical_json, digest
 from src.infrastructure.datasets.ebm_snapshots import EBMFileDatasetSource
@@ -29,7 +31,9 @@ ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
 PATH = re.compile(r"/api/v1(?:/[a-zA-Z0-9_.:-]+)+")
 RECIPE = {"id": "ebm_poc_replay_v1", "version": "1.0.0"}
 BUILDER = {"id": "ebm-dataset-builder", "version": "1.0.0"}
+NATIVE_BUILDER = {"id": "ebm-dataset-builder", "version": EBM_NATIVE_BUILDER_VERSION}
 INPUT_SCHEMA = "ebm-spectrogram-input-v1"
+NATIVE_INPUT_SCHEMA = EBM_NATIVE_INPUT_SCHEMA
 SPLIT_SEED = 17
 REVIEW = {
     "display_name": "Synthetic EBM acceptance",
@@ -50,6 +54,7 @@ GRANTS = {
     "deployer": {"ml.deploy", "ml.deployment.read"},
     "predictor": {"ml.predict"},
 }
+SOURCE_MANAGER_GRANTS = {"ml.catalog.read", "ml.source.manage"}
 
 
 class Failure(RuntimeError):
@@ -268,9 +273,127 @@ def one(value: dict[str, Any], **identity: Any) -> dict[str, Any]:
     return object_json(matches[0])
 
 
+@dataclass(frozen=True)
+class EnrolledSource:
+    """Authoritative source identity returned by Management API registration."""
+
+    source_id: str
+    version: str
+    adapter_type: str
+    configuration_digest: str
+
+
+def native_provider_sources(
+    source_manager: httpx.Client,
+    tenant: str,
+    producer_actor_id: str,
+    specs: list[dict[str, str]],
+    report: dict[str, Any],
+) -> list[tuple[str, EnrolledSource, str | None]]:
+    """Register approved Oracle FDC and S3 Wafer sources via the public Management HTTP API.
+
+    Refuses any File Batch substitution so native cross-provider lineage cannot
+    silently degrade to local file inputs.
+
+    :param source_manager: Authenticated Source Manager HTTP client.
+    :param tenant: Tenant identifier.
+    :param producer_actor_id: Provisioned producer ``user_id`` authorized to ingest.
+    :param specs: Two entries for ``fdc`` (``oracle-sql``) and ``wafer`` (``s3-object``),
+        each with ``role``, ``adapter_type``, ``connection_ref``, ``template_ref``,
+        and optional ``expected_sha256``.
+    :param report: Mutable qualification report dictionary.
+    :return: List of ``(role, SourceDefinition, expected_content_sha256_or_none)``.
+    """
+    require(len(specs) == 2, "NATIVE_PROVIDER_PAIR_REQUIRED")
+    roles_seen = {item.get("role") for item in specs}
+    adapters_seen = {item.get("adapter_type") for item in specs}
+    require(roles_seen == {"fdc", "wafer"}, "NATIVE_PROVIDER_ROLES_REQUIRED")
+    require(adapters_seen == {"oracle-sql", "s3-object"}, "FILE_BATCH_SUBSTITUTION_FORBIDDEN")
+
+    definitions: list[tuple[str, EnrolledSource, str | None]] = []
+    enrolled_records: list[dict[str, Any]] = []
+    for item in specs:
+        role = safe(item["role"])
+        adapter_type = item["adapter_type"]
+        require(adapter_type in {"oracle-sql", "s3-object"}, "FILE_BATCH_SUBSTITUTION_FORBIDDEN")
+        connection_ref = safe(item["connection_ref"])
+        template_ref = safe(item["template_ref"])
+        expected_sha = item.get("expected_sha256")
+        if expected_sha is not None:
+            safe(expected_sha, SHA)
+
+        # Verify approved template and pin its exact immutable template digest.
+        templates = public(
+            source_manager,
+            "GET",
+            WEB + "/ingestion/templates",
+            params={"adapter_type": adapter_type, "connection_ref": connection_ref},
+        )
+        require(isinstance(templates, list), "EXPECTED_TEMPLATE_LIST")
+        matched = [
+            t for t in templates if isinstance(t, dict) and t.get("template_ref") == template_ref
+        ]
+        require(len(matched) == 1, "APPROVED_TEMPLATE_MISSING")
+        template_digest = safe(matched[0]["template_digest"], SHA)
+
+        source_id = f"c2-native-{role}"
+        registered = public(
+            source_manager,
+            "POST",
+            WEB + "/ingestion/sources",
+            201,
+            json={
+                "source_id": source_id,
+                "version": "v1",
+                "adapter_type": adapter_type,
+                "connection_ref": connection_ref,
+                "template_ref": template_ref,
+                "expected_template_digest": template_digest,
+                "allowed_actor_ids": [producer_actor_id],
+            },
+        )
+        readback = public(
+            source_manager,
+            "GET",
+            f"{WEB}/ingestion/sources/{source_id}/versions/v1",
+        )
+        cfg_digest = safe(registered["configuration_digest"], SHA)
+        match(
+            readback,
+            {
+                "source_id": source_id,
+                "version": "v1",
+                "adapter_type": adapter_type,
+                "configuration_digest": cfg_digest,
+            },
+            "NATIVE_SOURCE_READBACK_MISMATCH",
+        )
+        definition = EnrolledSource(
+            source_id=source_id,
+            version="v1",
+            adapter_type=adapter_type,
+            configuration_digest=cfg_digest,
+        )
+        definitions.append((role, definition, expected_sha))
+        enrolled_records.append(
+            {
+                "role": role,
+                "adapter_type": adapter_type,
+                "source_id": source_id,
+                "source_version": "v1",
+                "connection_ref": connection_ref,
+                "template_ref": template_ref,
+                "template_digest": template_digest,
+                "configuration_digest": registered["configuration_digest"],
+            }
+        )
+    report["native_provider_sources"] = enrolled_records
+    return definitions
+
+
 def ingest(
     producer: httpx.Client,
-    definitions: list[tuple[str, SourceDefinition, str]],
+    definitions: list[tuple[str, SourceDefinition | EnrolledSource, str | None]],
     verify: Callable[[str, str], dict[str, Any]],
     report: dict[str, Any],
 ) -> list[dict[str, Any]]:
@@ -278,7 +401,12 @@ def ingest(
     with scenario(report, "S02"):
         available = public(producer, "GET", WEB + "/ingestion/available-sources")
         for _, definition, _ in definitions:
-            one(available, source_id=definition.source_id, version="v1", adapter_type="file")
+            one(
+                available,
+                source_id=definition.source_id,
+                version="v1",
+                adapter_type=definition.adapter_type,
+            )
     snapshots = []
     with scenario(report, "S03") as observed:
         for role, definition, checksum in definitions:
@@ -312,17 +440,26 @@ def ingest(
             require(final["attempt_count"] >= 1 and safe(final["attempt_id"]), "INGESTION_ATTEMPT")
             snapshot_id = safe(final["snapshot_id"])
             result = public(producer, "GET", advertised(admitted["result_url"], status + "/result"))
-            match(
-                result,
-                {
-                    "snapshot_id": snapshot_id,
-                    "job_id": job_id,
-                    **body,
-                    "source_configuration_digest": definition.configuration_digest,
-                    "content_digest": checksum,
-                },
-                "RAW_SOURCE_LINEAGE",
-            )
+            expected_lineage: dict[str, Any] = {
+                "snapshot_id": snapshot_id,
+                "job_id": job_id,
+                **body,
+                "source_configuration_digest": definition.configuration_digest,
+            }
+            if checksum is not None:
+                expected_lineage["content_digest"] = checksum
+            match(result, expected_lineage, "RAW_SOURCE_LINEAGE")
+            observed_content = safe(result["content_digest"], SHA)
+            if definition.adapter_type == "oracle-sql":
+                require(
+                    str(result.get("source_revision", "")).startswith("oracle:"),
+                    "ORACLE_SOURCE_REVISION_REQUIRED",
+                )
+            elif definition.adapter_type == "s3-object":
+                require(
+                    str(result.get("source_revision", "")).startswith("s3:"),
+                    "S3_SOURCE_REVISION_REQUIRED",
+                )
             snapshot = public(producer, "GET", f"{WEB}/ingestion/snapshots/{snapshot_id}")
             require(snapshot == result, "RAW_SNAPSHOT_DISCOVERY")
             manifest = safe(snapshot["manifest_digest"], SHA)
@@ -332,26 +469,30 @@ def ingest(
                     "verified": True,
                     "snapshot_id": snapshot_id,
                     "manifest_digest": manifest,
-                    "content_digest": checksum,
+                    "content_digest": observed_content,
                     "job_id": job_id,
                 },
                 "RAW_SNAPSHOT_FILE_VERIFICATION",
             )
-            snapshots.append({"role": role, **snapshot})
+            snapshots.append({"role": role, "adapter_type": definition.adapter_type, **snapshot})
             report["snapshots"] = [
-                fields(
-                    item,
-                    (
-                        "role",
-                        "snapshot_id",
-                        "job_id",
-                        "source_id",
-                        "source_version",
-                        "source_configuration_digest",
-                        "manifest_digest",
-                        "content_digest",
+                {
+                    **fields(
+                        item,
+                        (
+                            "role",
+                            "adapter_type",
+                            "snapshot_id",
+                            "job_id",
+                            "source_id",
+                            "source_version",
+                            "source_configuration_digest",
+                            "manifest_digest",
+                            "content_digest",
+                        ),
                     ),
-                )
+                    "source_revision": item.get("source_revision"),
+                }
                 for item in snapshots
             ]
     return snapshots
@@ -364,35 +505,42 @@ def build_dataset(
     tenant: str,
     dataset_id: str,
     report: dict[str, Any],
+    *,
+    builder_spec: dict[str, str] = BUILDER,
+    input_schema: str = "ebm-raw-input-v1",
 ) -> tuple[dict[str, str], int]:
     route = WEB + "/datasets"
     with scenario(report, "S04") as observed:
         builders = public(producer, "GET", route + "/builders")
         require(
-            {item["builder_version"] for item in builders if item["builder_id"] == BUILDER["id"]}
+            {
+                item["builder_version"]
+                for item in builders
+                if item["builder_id"] == builder_spec["id"]
+            }
             >= {"1.0.0", "2.0.0"},
             "BUILDER_DISCOVERY",
         )
         builder = public(
             producer,
             "GET",
-            f"{route}/builders/{BUILDER['id']}/versions/{BUILDER['version']}",
+            f"{route}/builders/{builder_spec['id']}/versions/{builder_spec['version']}",
         )
         match(
             builder,
             {
-                "builder_id": BUILDER["id"],
-                "builder_version": BUILDER["version"],
+                "builder_id": builder_spec["id"],
+                "builder_version": builder_spec["version"],
                 "feature_shape": list(EBM_FEATURE_SHAPE),
-                "input_schema_version": "ebm-raw-input-v1",
+                "input_schema_version": input_schema,
                 "input_roles": ["fdc", "wafer"],
             },
             "BUILDER_VERSION",
         )
         config = {"recipe_id": "recipe-a", "segment_id": 1, "split_seed": SPLIT_SEED, "log1p": True}
         request: dict[str, Any] = {
-            "builder_id": BUILDER["id"],
-            "builder_version": BUILDER["version"],
+            "builder_id": builder_spec["id"],
+            "builder_version": builder_spec["version"],
             "dataset_id": dataset_id,
             "version": "v1",
             "configuration": config,
@@ -442,7 +590,7 @@ def build_dataset(
                 "dataset_schema_version": EBM_DATASET_SCHEMA,
                 "feature_schema_version": INPUT_SCHEMA,
                 "feature_shape": list(EBM_FEATURE_SHAPE),
-                "builder": BUILDER,
+                "builder": builder_spec,
                 "lineage_status": "recorded",
             },
             "DATASET_PUBLICATION",
@@ -464,7 +612,7 @@ def build_dataset(
         match(
             receipt,
             {
-                "builder": BUILDER,
+                "builder": builder_spec,
                 "dataset": reference,
                 "tenant_id": tenant,
                 "receipt_version": "ebm-dataset-build-receipt-v1",
@@ -475,13 +623,17 @@ def build_dataset(
         require(len(receipt["inputs"]) == len(snapshots), "RECEIPT_INPUT_COUNT")
         inputs = {item["role"]: item for item in receipt["inputs"]}
         for snapshot in snapshots:
-            expected = {k: v for k, v in snapshot.items() if k not in {"job_id", "created_at"}}
+            expected = {
+                k: v
+                for k, v in snapshot.items()
+                if k not in {"job_id", "created_at", "adapter_type"}
+            }
             match(inputs[snapshot["role"]], expected, "RECEIPT_SNAPSHOT_MISMATCH")
 
         shape, held_out = verify_dataset_artifacts(runtime, receipt, receipt_digest, content)
         report["dataset"] = {
             **reference,
-            "builder": BUILDER,
+            "builder": builder_spec,
             "job_id": job_id,
             "receipt_digest": receipt_digest,
             "feature_shape": shape,
@@ -1051,3 +1203,124 @@ def deploy_and_predict(
             {**common, "deployment_id": deployment_id},
             "POST_PREDICTION_DISCOVERY",
         )
+
+
+def assemble_distributed_lineage(
+    report: dict[str, Any],
+    *,
+    require_native_providers: bool = False,
+) -> dict[str, Any]:
+    """Extract and validate observed end-to-end distributed lineage from a C2 report.
+
+    Fails closed if any mandatory observed artifact—especially real MLflow Run ID,
+    Deployment Generation, Active Route revision, Gateway prediction request ID,
+    or (when ``require_native_providers=True``) Oracle FDC + S3 Wafer native
+    provider lineage—is missing or substituted with File Batch.
+
+    :param report: Populated qualification report dictionary.
+    :param require_native_providers: Enforce Oracle FDC + S3 Wafer native inputs.
+    :return: Verified immutable distributed lineage record.
+    :raises Failure: If any lineage link is missing, malformed, or substituted.
+    """
+    snapshots = report.get("snapshots")
+    require(isinstance(snapshots, list) and len(snapshots) == 2, "DISTRIBUTED_LINEAGE_SNAPSHOTS")
+
+    if require_native_providers:
+        enrolled = report.get("native_provider_sources")
+        require(isinstance(enrolled, list) and len(enrolled) == 2, "NATIVE_LINEAGE_SOURCES_MISSING")
+        adapters = {item.get("adapter_type") for item in snapshots}
+        require(adapters == {"oracle-sql", "s3-object"}, "FILE_BATCH_SUBSTITUTION_FORBIDDEN")
+        by_role = {item.get("role"): item for item in snapshots}
+        require(
+            str(by_role.get("fdc", {}).get("source_revision", "")).startswith("oracle:"),
+            "ORACLE_FDC_REVISION_MISSING",
+        )
+        require(
+            str(by_role.get("wafer", {}).get("source_revision", "")).startswith("s3:"),
+            "S3_WAFER_REVISION_MISSING",
+        )
+
+    dataset = report.get("dataset") or {}
+    training = report.get("training") or {}
+    binding = report.get("binding") or {}
+    tracking = report.get("tracking") or {}
+    evaluation = report.get("evaluation") or {}
+    approval = report.get("approval") or {}
+    deployment = report.get("deployment") or {}
+    prediction = report.get("prediction") or {}
+
+    run_id = safe(str(tracking.get("run_id", "")), re.compile(r"[a-f0-9]{32}"))
+    require(run_id == binding.get("run_id"), "MLFLOW_RUN_ID_MISMATCH")
+    require(tracking.get("status") == "FINISHED", "MLFLOW_RUN_NOT_FINISHED")
+    require(
+        tracking.get("verified_bundle_digest") == binding.get("manifest_digest"),
+        "VERIFIED_BUNDLE_DIGEST_MISMATCH",
+    )
+    route_revision = deployment.get("route_revision")
+    require(
+        isinstance(route_revision, int) and route_revision >= 1, "ACTIVE_ROUTE_REVISION_MISSING"
+    )
+    generation = deployment.get("generation")
+    require(isinstance(generation, int) and generation >= 1, "DEPLOYMENT_GENERATION_MISSING")
+    pred_request_id = safe(str(prediction.get("request_id", "")))
+    require(
+        (prediction.get("provenance") or {}).get("deployment_id")
+        == deployment.get("deployment_id"),
+        "PREDICTION_DEPLOYMENT_MISMATCH",
+    )
+
+    dataset_builder = dataset.get("builder")
+    require(isinstance(dataset_builder, dict), "DATASET_BUILDER_MISSING")
+    expected_builder = NATIVE_BUILDER if require_native_providers else BUILDER
+    match(dataset_builder, expected_builder, "DATASET_BUILDER_MISMATCH")
+
+    lineage = {
+        "provider_mode": "native-cross-provider" if require_native_providers else "file",
+        "native_provider_sources": report.get("native_provider_sources", []),
+        "snapshots": snapshots,
+        "dataset": {
+            "dataset_id": safe(str(dataset.get("id", ""))),
+            "version": safe(str(dataset.get("version", ""))),
+            "content_digest": safe(str(dataset.get("content_digest", "")), SHA),
+            "receipt_digest": safe(str(dataset.get("receipt_digest", "")), SHA),
+            "builder": {
+                "id": safe(str(dataset_builder.get("id", ""))),
+                "version": safe(str(dataset_builder.get("version", ""))),
+            },
+        },
+        "training": {
+            "job_id": safe(str(training.get("job_id", ""))),
+            "attempt_id": safe(str(training.get("attempt_id", ""))),
+            "spec_digest": safe(str(training.get("spec_digest", "")), SHA),
+        },
+        "mlflow": {
+            "run_id": run_id,
+            "status": tracking["status"],
+            "verified_bundle_digest": safe(str(tracking["verified_bundle_digest"]), SHA),
+        },
+        "model": {
+            "binding_id": safe(str(binding.get("binding_id", ""))),
+            "model_version": safe(str(binding.get("model_version", ""))),
+            "manifest_digest": safe(str(binding.get("manifest_digest", "")), SHA),
+        },
+        "evaluation": {
+            "evaluation_id": safe(str(evaluation.get("evaluation_id", ""))),
+            "report_digest": safe(str(evaluation.get("report_digest", "")), SHA),
+        },
+        "approval": {
+            "approval_id": safe(str(approval.get("approval_id", ""))),
+            "approver_id": safe(str(approval.get("approver_id", ""))),
+        },
+        "deployment": {
+            "deployment_id": safe(str(deployment.get("deployment_id", ""))),
+            "generation": generation,
+            "route_revision": route_revision,
+            "spec_digest": safe(str(deployment.get("spec_digest", "")), SHA),
+        },
+        "prediction": {
+            "request_id": pred_request_id,
+            "provenance": prediction.get("provenance"),
+        },
+    }
+    report["distributed_lineage"] = lineage
+    return lineage

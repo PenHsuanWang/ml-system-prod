@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from bootstrap.init_config import build_plan
+from bootstrap.init_files import PrivateFiles
 from bootstrap.init_providers import load_providers
 from bootstrap.provider_configuration import CAPABILITIES, configuration_name, provider_environment
 from scripts.verify_init_compose import ROOT, compose_command, render
@@ -83,3 +84,121 @@ def test_native_provider_on_prebuilt_external_without_databricks(
         assert service["environment"]["ML_ORACLE_ENABLED"] == "true"
         assert service["environment"]["ML_S3_ENABLED"] == "true"
     assert "DATABRICKS_TOKEN" not in plan.outputs[external.project / ".env.ml.production"].decode()
+
+
+def test_provider_disabled_and_upgrade_enable_disable_roundtrip(spec, files, approved, publish):
+    """Qualify C01, C11, and C12: disabled baseline, enable provider, disable preserving files."""
+    selection, manifest = approved
+
+    # 1. All native providers disabled baseline (C01).
+    write_private_json(manifest, {})
+    spec.manage_provider_selection = True
+    spec.providers = load_providers(spec.private, files, manifest)
+    disabled_plan = build_plan(spec, files)
+    for filename in disabled_plan.compose_files:
+        shutil.copyfile(ROOT / filename, spec.project / filename)
+    publish(spec, files, disabled_plan)
+    disabled_services = render(
+        compose_command(), spec.project, disabled_plan.env_files, disabled_plan.compose_files
+    )["services"]
+    for name, service in disabled_services.items():
+        env = service.get("environment", {})
+        assert env.get("ML_ORACLE_ENABLED") != "true", f"{name} must not enable Oracle"
+        assert env.get("ML_S3_ENABLED") != "true", f"{name} must not enable S3"
+        assert env.get("ML_CATALOG_ORACLE_ENABLED") != "true"
+        assert env.get("ML_CATALOG_S3_ENABLED") != "true"
+
+    # 2. Upgrade by enabling oracle-acquisition + s3-discovery (C11).
+    files = PrivateFiles(spec.project)
+    write_private_json(
+        manifest,
+        {
+            "oracle-acquisition": selection["oracle-acquisition"],
+            "s3-discovery": selection["s3-discovery"],
+        },
+    )
+    spec.providers = load_providers(spec.private, files, manifest)
+    enabled_plan = build_plan(spec, files)
+    for filename in enabled_plan.compose_files:
+        shutil.copyfile(ROOT / filename, spec.project / filename)
+    publish(spec, files, enabled_plan)
+    enabled_services = render(
+        compose_command(), spec.project, enabled_plan.env_files, enabled_plan.compose_files
+    )["services"]
+    assert enabled_services["management"]["environment"]["ML_ORACLE_ENABLED"] == "true"
+    assert enabled_services["management"]["environment"]["ML_CATALOG_S3_ENABLED"] == "true"
+    assert enabled_services["ingestion-worker"]["environment"]["ML_ORACLE_ENABLED"] == "true"
+    # Unrelated services must never receive provider mounts or environment flags (C09).
+    for unrelated in ("gateway", "relay", "supervisor", "control", "postgres"):
+        if unrelated in enabled_services:
+            mounts = [item["target"] for item in enabled_services[unrelated].get("volumes", [])]
+            assert not any("/providers/" in target for target in mounts)
+    # Native-only acquisition must not broaden File Batch roots when File Batch is unselected.
+    assert (
+        enabled_services["ingestion-worker"]["environment"].get("ML_INGESTION_FILE_ROOTS_JSON")
+        == "{}"
+    )
+
+    oracle_config = spec.private / "providers/oracle/acquisition/config/enrollment.json"
+    assert oracle_config.is_file()
+    inode_before_repeat = oracle_config.stat().st_ino
+
+    # 3. Repeat initialization preserves unchanged provider file inodes.
+    files = PrivateFiles(spec.project)
+    spec.providers = load_providers(spec.private, files, manifest)
+    repeat_plan = build_plan(spec, files)
+    publish(spec, files, repeat_plan)
+    assert oracle_config.stat().st_ino == inode_before_repeat
+
+    # 4. Disable all native providers; historical files remain in place (C12).
+    files = PrivateFiles(spec.project)
+    write_private_json(manifest, {})
+    spec.providers = load_providers(spec.private, files, manifest)
+    final_plan = build_plan(spec, files)
+    publish(spec, files, final_plan)
+    final_services = render(
+        compose_command(), spec.project, final_plan.env_files, final_plan.compose_files
+    )["services"]
+    assert final_services["management"].get("environment", {}).get("ML_ORACLE_ENABLED") != "true"
+    assert oracle_config.is_file()
+
+
+def test_hybrid_topology_with_combined_native_providers_and_external_mlflow(
+    external, files, approved, publish
+):
+    """Qualify C10: hybrid enterprise topology preserves external MLflow and prebuilt images."""
+    from bootstrap.init_config import HYBRID_PASSWORDS
+
+    selection, manifest = approved
+    write_private_json(manifest, selection)
+    external.profile = "hybrid"
+    external.environment.update(
+        {key: f"hybrid-pass-{index:02d}" for index, key in enumerate(HYBRID_PASSWORDS)},
+        ML_HYBRID_PROJECT="ml-hybrid-qual",
+        ML_FRONTEND_PORT="18080",
+        ML_RUNTIME_ROOT=str(external.project / "var/hybrid"),
+        ML_FRONTEND_CONTRACTS_ROOT=str(external.project / "var/hybrid-contracts"),
+        ML_EBM_QUALITY_POLICY_JSON=(
+            '{"policy_version":"engineering-test-only-v1","max_anchor_loss":1000000.0,'
+            '"minimum_lot_correlation":-1.0,"minimum_lots":2}'
+        ),
+    )
+    external.connections = None
+    external.manage_provider_selection = True
+    external.providers = load_providers(external.private, files, manifest)
+    plan = build_plan(external, files)
+    for filename in plan.compose_files:
+        shutil.copyfile(ROOT / filename, external.project / filename)
+    publish(external, files, plan)
+    services = render(compose_command(), external.project, plan.env_files, plan.compose_files)[
+        "services"
+    ]
+    assert "mlflow" not in services
+    assert services["management"]["environment"]["ML_ORACLE_ENABLED"] == "true"
+    assert services["management"]["environment"]["ML_S3_ENABLED"] == "true"
+    assert services["management"]["environment"]["ML_CATALOG_ORACLE_ENABLED"] == "true"
+    assert services["management"]["environment"]["ML_CATALOG_S3_ENABLED"] == "true"
+    assert services["ingestion-worker"]["environment"]["ML_ORACLE_ENABLED"] == "true"
+    assert services["ingestion-worker"]["environment"]["ML_S3_ENABLED"] == "true"
+    assert services["ingestion-worker"]["environment"].get("ML_CATALOG_ORACLE_ENABLED") != "true"
+    assert services["ingestion-worker"]["environment"].get("ML_CATALOG_S3_ENABLED") != "true"

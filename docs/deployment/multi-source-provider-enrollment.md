@@ -213,7 +213,7 @@ requires zero unexpected skips and records these four external cases separately
 as `NOT_RUN`. Treat live provider, MinIO/AWS compatibility, enterprise
 Kubernetes, integrated load and release qualification as separate evidence.
 
-The Interactive Init and Contracts jobs require all six provider Compose model
+The Interactive Init and Contracts jobs require all eight provider Compose model
 cases in `tests/ml/init_setup/test_provider_compose_deployment.py` on the
 Docker-enabled host. Backend Stack runs the remaining initializer tests
 inside its acceptance image and verifies the installed provider lock pins.

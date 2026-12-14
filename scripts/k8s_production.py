@@ -511,7 +511,8 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
             scope = "discovery" if role == "management" else "acquisition"
             names.update(key for key in native_keys if key.endswith("-" + scope))
         restricted_ports = {
-            rule["port"] for key in names & (native_keys | (optional_egress if source_scopes else set()))
+            rule["port"]
+            for key in names & (native_keys | (optional_egress if source_scopes else set()))
             for rule in rules[key]["ports"]
         }
         for port in restricted_ports:
@@ -531,7 +532,8 @@ def network_policies(egress, network, namespace, ports, *, enrollment=None):
                     )
                 ),
                 "Additive source or discovery rules allow unrestricted HTTPS egress"
-                if port == 443 else "Additive source or discovery rules allow unrestricted network egress",
+                if port == 443
+                else "Additive source or discovery rules allow unrestricted network egress",
             )
         out = [dns, *(rules[key] for key in sorted(names - {"kubernetes_api"}))]
         incoming = []
@@ -985,7 +987,8 @@ def plan_digest(files):
 
 def site_enrollment(directory, raw):
     require(
-        isinstance(raw, dict) and raw.keys() <= {"source", "catalog", "ebm", "frontend", *CAPABILITIES},
+        isinstance(raw, dict)
+        and raw.keys() <= {"source", "catalog", "ebm", "frontend", *CAPABILITIES},
         "Invalid site enrollment fields",
     )
     used_files = {"site.json", "mlflow-ca.crt", "frontend-release.json", "qualification.json"}
@@ -1099,7 +1102,10 @@ def site_enrollment(directory, raw):
         )
 
     def read_credential(_capability, path, maximum):
-        require(path.parent == directory, "Provider credentials must be directly in the site input directory")
+        require(
+            path.parent == directory,
+            "Provider credentials must be directly in the site input directory",
+        )
         return read_site_file(path, maximum)
 
     try:
@@ -1243,7 +1249,9 @@ def project_enrollment(stages, enrollment, namespace):
         }
         credentials = {"secret-" + key: value for key, value in provider.secrets.items()}
         discovery = capability.endswith("-discovery")
-        mount_projection(capability, "management", {**metadata, **(credentials if discovery else {})})
+        mount_projection(
+            capability, "management", {**metadata, **(credentials if discovery else {})}
+        )
         environment("management", provider_environment(capability))
         if not discovery:
             mount_projection(capability, "ingestion-worker", {**metadata, **credentials})
@@ -1255,7 +1263,9 @@ def project_enrollment(stages, enrollment, namespace):
             volume["name"].removeprefix("site-") in CAPABILITIES for volume in pod["volumes"]
         )
         if native_count:
-            private = next(volume for volume in pod["volumes"] if volume["name"] == role + "-private")
+            private = next(
+                volume for volume in pod["volumes"] if volume["name"] == role + "-private"
+            )
             private["emptyDir"]["sizeLimit"] = f"{2 + native_count}Mi"
     if "ebm" in enrollment:
         environment(
@@ -1614,7 +1624,8 @@ def prepare(
             else:
                 checked = doc
             require(
-                not PLACEHOLDER.search(yaml.safe_dump(checked)), "Unresolved rendered production settings"
+                not PLACEHOLDER.search(yaml.safe_dump(checked)),
+                "Unresolved rendered production settings",
             )
     stages["common"].extend(
         role_secret(role, values, namespace) for role, values in private.items()

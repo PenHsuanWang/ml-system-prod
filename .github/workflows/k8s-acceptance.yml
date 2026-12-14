@@ -61,13 +61,13 @@ jobs:
         run: |
           set -euo pipefail
           docker_root=$(timeout 15s docker info --format '{{.DockerRootDir}}')
-          mkdir -p var/k8s-acceptance-evidence
+          mkdir -p var/k8s-storage-diagnostics
           {
             timeout 15s df -h . "$docker_root" "$RUNNER_TEMP"
             timeout 15s df -Pi . "$docker_root" "$RUNNER_TEMP"
             timeout 25s du -xhd1 /usr/share /opt /usr/local 2>/dev/null | sort -hr | head -30 || true
             timeout 30s docker system df -v || true
-          } | tee var/k8s-acceptance-evidence/storage-before.log
+          } | tee var/k8s-storage-diagnostics/storage-before.log
       - name: Reclaim disposable build cache before building
         if: ${{ runner.environment == 'github-hosted' }}
         run: |
@@ -284,7 +284,7 @@ jobs:
             var/k8s-acceptance-evidence/training.json
             var/k8s-acceptance-evidence/pods.txt
             var/k8s-acceptance-evidence/bootstrap.txt
-            var/k8s-acceptance-evidence/storage-before.log
+            var/k8s-storage-diagnostics/storage-before.log
             var/k8s-acceptance/smoke.json
             var/k8s-acceptance-images.json
             var/k8s-acceptance-tools.txt

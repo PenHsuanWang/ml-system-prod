@@ -117,7 +117,41 @@ def test_workflow_uploads_failure_receipt_and_excludes_private_capture():
     paths = upload["with"]["path"].splitlines()
     assert upload["if"] == "always()"
     assert "var/k8s-acceptance-evidence/failure.json" in paths
+    assert "var/k8s-storage-diagnostics/storage-before.log" in paths
     assert all("*" not in path and "private-operation-error.log" not in path for path in paths)
+
+
+def test_workflow_keeps_governed_acceptance_output_directory_fresh_before_execution():
+    """Verify CI-F02: no pre-acceptance step creates var/k8s-acceptance-evidence."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/k8s-acceptance.yml").read_text())
+    steps = workflow["jobs"]["governed-lifecycle"]["steps"]
+    acceptance_index = next(
+        idx
+        for idx, step in enumerate(steps)
+        if "python -m scripts.verify_k8s_acceptance" in step.get("run", "")
+    )
+    acceptance_step = steps[acceptance_index]
+    assert "--output var/k8s-acceptance-evidence" in acceptance_step["run"]
+    assert "--require-durable-finish" in acceptance_step["run"]
+
+    for prior in steps[:acceptance_index]:
+        assert "var/k8s-acceptance-evidence" not in prior.get("run", ""), prior.get("name")
+        for value in (prior.get("with") or {}).values():
+            assert "var/k8s-acceptance-evidence" not in str(value), prior.get("name")
+
+    storage_step = next(
+        step for step in steps[:acceptance_index] if "storage-before.log" in step.get("run", "")
+    )
+    assert "mkdir -p var/k8s-storage-diagnostics" in storage_step["run"]
+    assert "var/k8s-storage-diagnostics/storage-before.log" in storage_step["run"]
+
+    finish_step = next(
+        step
+        for step in steps[acceptance_index + 1 :]
+        if step.get("uses") == "./.github/actions/qualification-evidence"
+        and (step.get("with") or {}).get("phase") == "finish"
+    )
+    assert "k8s.json=var/k8s-acceptance-evidence/result.json" in finish_step["with"]["reports"]
 
 
 def complete_report():
