@@ -388,7 +388,7 @@ if (discoveryOnly !== undefined) {
       await page.getByRole("button", { name: "APP", exact: true }).click();
       await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
       await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toBeVisible();
-      await expect(page.getByRole("cell", { name: "NUMBER" })).toBeVisible();
+      await expect(page.getByRole("cell", { name: "NUMBER", exact: true })).toBeVisible();
     } else {
       await page.getByRole("button", { name: "sample-data", exact: true }).click();
       await page.getByRole("button", { name: "equipment/", exact: true }).click();
