@@ -105,8 +105,11 @@ class NativeRuntime:
                 except (RuntimeError, OSError):
                     process.close()
                     raise DiscoveryFailed("Metadata worker did not start") from None
-                child.close()
+                # After spawn the slot stays owned until physical exit is confirmed,
+                # even if joining or inspecting the child raises during cleanup.
+                stopped = False
                 try:
+                    child.close()
                     value = bytearray()
                     while True:
                         if cancelled():
