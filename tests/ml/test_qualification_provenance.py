@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import json
 import stat
+import subprocess
 
+import pytest
+
+from scripts import qualification_provenance
 from scripts.qualification_provenance import (
     PROVENANCE_COMPLETE,
     PROVENANCE_FAILED,
     PROVENANCE_INCOMPLETE_LOCAL,
+    ProvenanceError,
     classify_provenance_status,
     evidence_sha256,
+    git_candidate_identity,
     parse_registry_manifest_digest,
     validate_candidate_and_image_identity,
     write_private_report,
@@ -163,3 +169,37 @@ def test_classify_provenance_status_separates_complete_local_smoke_and_failed():
     assert failed["provenance_status"] == PROVENANCE_FAILED
     assert failed["evidence_class"] == "INVALID_PROVENANCE"
     assert failed["is_protected_release_receipt"] is False
+
+
+def test_git_candidate_identity_fails_closed_outside_git_repository(tmp_path, monkeypatch):
+    """Verify AC08: real git_candidate_identity rejects directories without Git metadata."""
+    non_git_dir = tmp_path / "no-git-tree"
+    non_git_dir.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    with pytest.raises(ProvenanceError, match="Unable to resolve Git candidate identity"):
+        git_candidate_identity(non_git_dir)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_message"),
+    [
+        ("missing_git", "Unable to resolve Git candidate identity"),
+        ("failed_git", "Unable to resolve Git candidate identity"),
+        ("malformed_sha", "Resolved Git commit or tree SHA is invalid"),
+    ],
+)
+def test_git_candidate_identity_fails_closed_on_git_errors_and_malformed_output(
+    tmp_path, monkeypatch, outcome, expected_message
+):
+    """Verify AC08: real git_candidate_identity rejects missing git, exit errors, and bad SHAs."""
+
+    def fake_run(*_args, **_kwargs):
+        if outcome == "missing_git":
+            raise FileNotFoundError("git")
+        if outcome == "failed_git":
+            raise subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"])
+        return subprocess.CompletedProcess(["git", "rev-parse", "HEAD"], 0, "not-a-40-hex-sha\n")
+
+    monkeypatch.setattr(qualification_provenance.subprocess, "run", fake_run)
+    with pytest.raises(ProvenanceError, match=expected_message):
+        git_candidate_identity(tmp_path)

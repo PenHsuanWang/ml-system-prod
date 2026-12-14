@@ -78,6 +78,11 @@
       "sha256": "f538b2539282276438cf530f311451bfc412a51cd10267bcac0a1650ff1ac63b"
     },
     {
+      "path": "DIE_PR06_CI_FIX02_BACKEND_TEST_ISOLATION_REPORT.md",
+      "bytes": 13460,
+      "sha256": "f5ce04569b5fb426cd2ed643dd2e8b638ae82cecc2400495eb8aba68b5746a5f"
+    },
+    {
       "path": "DIE_PR06_FIX02_FINAL_HARNESS_REPORT.md",
       "bytes": 20158,
       "sha256": "85b008340a24c8fc8d889d04cc21590caff141e4f6e2d19d6442db4b7ea330dc"
@@ -4629,8 +4634,8 @@
     },
     {
       "path": "tests/ml/k8s/test_provider_runtime_qualification.py",
-      "bytes": 35773,
-      "sha256": "22955cbba6c20e15435b84a8b07a197f2ac66f6bb7877f6f90fe7d3076f9f62a"
+      "bytes": 36491,
+      "sha256": "e13c08b57e121c01cf93ae2ad211a7d1c624eca5a3870e01e10febbacccf43b1"
     },
     {
       "path": "tests/ml/k8s/test_storage_configuration.py",
@@ -4779,8 +4784,8 @@
     },
     {
       "path": "tests/ml/test_qualification_provenance.py",
-      "bytes": 6911,
-      "sha256": "8bc3d4d1fac80a70c21444970d9208887bcd4449b15a9380186752957965a213"
+      "bytes": 8538,
+      "sha256": "ecdb8acfb872b9ca0d70379582a4571ba51305ae226a82a70bf8d642e4d53454"
     },
     {
       "path": "tests/ml/test_reconciliation_liveness.py",

@@ -15,17 +15,16 @@ from typing import Any
 
 import pytest
 
+from scripts import verify_k8s_provider_runtime as provider_verifier
 from scripts.qualification_provenance import (
     PROVENANCE_COMPLETE,
     PROVENANCE_INCOMPLETE_LOCAL,
     evidence_sha256,
-    git_candidate_identity,
 )
 from scripts.verify_k8s_provider_runtime import (
     DEFAULT_UNRELATED_WORKLOADS,
     DYNAMIC_SERVING_POD_SELECTOR,
     EXPECTED_SDKS,
-    ROOT,
     evaluate_network_policies,
     validate_network_policies,
     validate_pod_isolation,
@@ -33,6 +32,8 @@ from scripts.verify_k8s_provider_runtime import (
 )
 
 ALL_CAPS = {"oracle-acquisition", "oracle-discovery", "s3-acquisition", "s3-discovery"}
+TEST_CANDIDATE_SHA = "a" * 40
+TEST_TREE_ID = "b" * 40
 IMMUTABLE_DIGEST = "sha256:" + "a" * 64
 IMMUTABLE_IMAGE = f"registry.example/ml@{IMMUTABLE_DIGEST}"
 IMMUTABLE_IMAGE_ID = f"docker-pullable://{IMMUTABLE_IMAGE}"
@@ -43,6 +44,21 @@ UNRELATED_ROLES = (
     "ml-dataset-build-worker",
     "ml-relay",
 )
+
+
+@pytest.fixture
+def candidate_identity(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Provide a deterministic test candidate identity isolated from host Git metadata."""
+    identity = {
+        "candidate_sha": TEST_CANDIDATE_SHA,
+        "git_tree_id": TEST_TREE_ID,
+    }
+    monkeypatch.setattr(
+        provider_verifier,
+        "git_candidate_identity",
+        lambda _repo_root: dict(identity),
+    )
+    return identity
 
 
 def _mount(
@@ -259,9 +275,11 @@ def _mock_kubectl(state: dict[str, Any]):
     return runner
 
 
-def test_verify_namespace_passes_only_with_complete_multi_replica_and_unrelated_evidence(tmp_path):
+def test_verify_namespace_passes_only_with_complete_multi_replica_and_unrelated_evidence(
+    tmp_path, candidate_identity
+):
     """Verify verify_namespace passes with complete multi-replica, policy, and provenance data."""
-    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    sha = candidate_identity["candidate_sha"]
     state = _compliant_cluster_state(sha)
     out = tmp_path / "k8s-report.json"
     expected_egress = {
@@ -281,6 +299,8 @@ def test_verify_namespace_passes_only_with_complete_multi_replica_and_unrelated_
         kubectl_runner=_mock_kubectl(state),
     )
     assert report["status"] == "PASSED", report["violations"]
+    assert report["candidate_sha"] == TEST_CANDIDATE_SHA
+    assert report["git_tree_id"] == TEST_TREE_ID
     assert len(report["management_replicas"]) == 2
     assert set(report["unrelated_replicas"]) == set(DEFAULT_UNRELATED_WORKLOADS)
     assert report["network_policy_manifests_verified"] is True
@@ -349,10 +369,10 @@ def test_verify_namespace_passes_only_with_complete_multi_replica_and_unrelated_
     ],
 )
 def test_verify_namespace_fails_closed_on_every_f01_negative_case(
-    tmp_path, fault, expected_fragment
+    tmp_path, candidate_identity, fault, expected_fragment
 ):
     """Verify FIX01-FIX08 & FIX21: incomplete, unsafe, or mismatched cluster checks fail."""
-    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    sha = candidate_identity["candidate_sha"]
     state = _compliant_cluster_state(sha)
 
     if fault == "missing_unrelated_deployment":
@@ -496,9 +516,11 @@ def test_validate_network_policies_rejects_swapped_cidr_port_pairs():
     assert "NETWORK_POLICY:s3-discovery:MISSING_APPROVED_EGRESS_RULE_PAIR" in violations
 
 
-def test_verify_namespace_inspects_dynamic_serving_pods_and_rejects_empty_inventory(tmp_path):
+def test_verify_namespace_inspects_dynamic_serving_pods_and_rejects_empty_inventory(
+    tmp_path, candidate_identity
+):
     """Verify FIX2-12: active dynamic serving pods are inspected and empty inventory fails."""
-    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    sha = candidate_identity["candidate_sha"]
     state = _compliant_cluster_state(sha)
 
     serving_pod = {
@@ -574,9 +596,11 @@ def test_verify_namespace_inspects_dynamic_serving_pods_and_rejects_empty_invent
     assert "UNRELATED_WORKLOADS:EMPTY_REQUIRED_INVENTORY" in empty_inv_report["violations"]
 
 
-def test_verify_namespace_fails_closed_on_missing_image_id_and_missing_source_revision(tmp_path):
+def test_verify_namespace_fails_closed_on_missing_image_id_and_missing_source_revision(
+    tmp_path, candidate_identity
+):
     """Verify FIX2-09/10: missing imageID or source revision fails; local smoke is incomplete."""
-    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    sha = candidate_identity["candidate_sha"]
 
     # Case 1: requested image matches immutable digest, but actual container imageID is empty.
     missing_id_state = _compliant_cluster_state(sha)
@@ -640,10 +664,10 @@ def test_verify_namespace_fails_closed_on_missing_image_id_and_missing_source_re
 
 
 def test_r01_accepts_independent_serving_image_without_source_revision_file_and_rejects_mismatches(
-    tmp_path,
+    tmp_path, candidate_identity
 ):
     """Verify R01: Backend and Serving roles use independent images and provenance contracts."""
-    backend_sha = git_candidate_identity(ROOT)["candidate_sha"]
+    backend_sha = candidate_identity["candidate_sha"]
     serving_sha = "c" * 40
     serving_digest = "sha256:" + "b" * 64
     serving_image = f"registry.example/ml-serving@{serving_digest}"
@@ -788,9 +812,11 @@ def test_r01_accepts_independent_serving_image_without_source_revision_file_and_
     ), bad_rev_report["violations"]
 
 
-def test_r03_network_policy_requires_complete_nonempty_protocol_checked_expected_rules(tmp_path):
+def test_r03_network_policy_requires_complete_nonempty_protocol_checked_expected_rules(
+    tmp_path, candidate_identity
+):
     """Verify R03: empty/partial expected egress or wrong protocol never marks rules verified."""
-    sha = git_candidate_identity(ROOT)["candidate_sha"]
+    sha = candidate_identity["candidate_sha"]
     state = _compliant_cluster_state(sha)
 
     # 1. Protocol mismatch (UDP in manifest vs required TCP) must fail closed.
