@@ -66,6 +66,12 @@ ListObjectsV2. Compare the full UTF-8 key, distinguish objects from prefixes,
 and make limits, continuation and incomplete verification explicit. Leave
 content preview to a separately governed work package.
 
+Databricks exposes exact table verification and catalog/schema-scoped
+literal-prefix search through the same Catalog service and metadata worker.
+Exact lookup reports `found`, `not_visible` or `inconclusive`. Search exposes
+bounded page progress even when filtering removes every item in a page.
+[Databricks discovery API](../multi-source-catalog-discovery.md#databricks-exact-lookup-and-prefix-search)
+
 ## Execution model
 
 Databricks has its own bounded spawned metadata worker and SQL deadline. The
@@ -90,7 +96,7 @@ approved prefix after expiry or instance replacement.
 | PR | Work |
 |---|---|
 | IDE-PR01 | Qualify independent enablement, authorization, bounded execution and existing browser interactions |
-| IDE-PR02 | Databricks exact lookup and scoped table search |
+| IDE-PR02 | Databricks API exact lookup and scoped literal-prefix search |
 | IDE-PR03 | Oracle exact lookup and scoped table search |
 | IDE-PR04 | S3-compatible exact object lookup and scoped prefix search |
 | IDE-PR05 | Unified provider-native explorer experience |

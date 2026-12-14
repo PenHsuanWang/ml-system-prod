@@ -128,6 +128,11 @@
       "sha256": "6348c1f35e3456304082c3110852cdb94e552bb2565262511e0f07141ae25f90"
     },
     {
+      "path": "IDE_PR02_DATABRICKS_DISCOVERY_DELIVERY_REPORT.md",
+      "bytes": 20971,
+      "sha256": "ca91ef96362e2dd60fbe38fda5139f423edc6f5f878460fc141b9ac915058b69"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -759,8 +764,8 @@
     },
     {
       "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
-      "bytes": 5963,
-      "sha256": "b725101178f7490c61b7dfff52d60948e3225d7ad5046f2716e44e5e59e0c7d1"
+      "bytes": 6380,
+      "sha256": "2b6d23f0a1f0297efca8abe0de136f15ef01e026176691a220f44070c988eb23"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -834,8 +839,8 @@
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 9570,
-      "sha256": "e96d6ec266622ab0173145d1098fe47f056d4e0f04b7495b659c0c3051f9f967"
+      "bytes": 10490,
+      "sha256": "b7b97e101f4167929b45bae2899e9f717beb595eb7247363568d1ba06b0e3393"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -1164,8 +1169,8 @@
     },
     {
       "path": "docs/multi-source-catalog-discovery.md",
-      "bytes": 8141,
-      "sha256": "a0180cb2d959fa3e85fa244cd9bb303ed070d227f24be76ce61d398f0eb39758"
+      "bytes": 10528,
+      "sha256": "3823c4259a200367ae61772018b96ee243787b07344e5038e3686d8e830e6195"
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",
