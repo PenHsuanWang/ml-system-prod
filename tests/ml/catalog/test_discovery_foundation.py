@@ -17,7 +17,7 @@ from src.api.auth import IdentityServices
 from src.api.identity.routers import router as identity_router
 from src.config.settings import Settings
 from src.domain.catalog.models import DiscoveryFailed, MetadataItem
-from src.domain.catalog.native import ObjectMetadata, ObjectPage
+from src.domain.catalog.native import ObjectLookupQuery, ObjectMetadata, ObjectPage
 from src.domain.identity.models import Principal
 from src.domain.ml import Actor, AuthenticationRequired
 from src.infrastructure.catalog.databricks_metadata import DatabricksMetadataProvider
@@ -59,6 +59,10 @@ DATABRICKS_TABLE_OPERATIONS = {
 ORACLE_TABLE_OPERATIONS = {
     "table": {"owner": "APP", "table": "MEASUREMENTS"},
     "tables/search": {"owner": "APP", "prefix": "MEASURE"},
+}
+S3_OBJECT_OPERATIONS = {
+    "object": {"bucket": "fixture-bucket", "key": "approved/readable"},
+    "objects/search": {"bucket": "fixture-bucket", "prefix": "approved/", "name_prefix": "read"},
 }
 READER = {"Authorization": "Bearer reader"}
 
@@ -206,8 +210,10 @@ def catalog_factory(monkeypatch, tmp_path, components):
             return (MetadataItem("MEASUREMENTS"),)
         return (MetadataItem("VISIBLE"), MetadataItem("PRIVATE_COLUMN"))
 
-    def s3(*args):
+    def s3(_self, connection, query, token, cancelled):
         record("s3")
+        if isinstance(query, ObjectLookupQuery):
+            return ObjectPage((), (ObjectMetadata("approved/readable", 12, None, None),), None)
         return ObjectPage(
             (),
             (
@@ -320,10 +326,29 @@ def test_production_discovery_profiles_are_independent(catalog_factory, componen
                 elif enabled:
                     assert result.json()["message"] == "Oracle discovery is disabled"
 
+            for operation, params in S3_OBJECT_OPERATIONS.items():
+                path = f"{ROOT}/native/s3/shared/{operation}"
+                template_path = f"{ROOT}/native/s3/{{connection}}/{operation}"
+                assert (template_path in paths) is bool(enabled)
+                result = client.get(path, params=params, headers=READER)
+                assert result.status_code == (200 if "s3" in enabled else 404)
+                if "s3" in enabled:
+                    payload = result.json()
+                    if operation == "object":
+                        assert payload["status"] == "found"
+                        assert payload["item"]["key"] == "approved/readable"
+                        assert "next_cursor" not in payload
+                    else:
+                        assert [item["key"] for item in payload["objects"]] == ["approved/readable"]
+                        assert "PRIVATE_" not in result.text
+                elif enabled:
+                    assert result.json()["message"] == "S3 discovery is disabled"
+
             assert catalog_factory.calls == (
                 list(enabled)
                 + (["databricks"] * 2 if "databricks" in enabled else [])
                 + (["oracle"] * 2 if "oracle" in enabled else [])
+                + (["s3"] * 2 if "s3" in enabled else [])
             )
     finally:
         event.remove(components.database.engine, "before_cursor_execute", record_sql)

@@ -20,7 +20,14 @@ from src.api.collection_schemas import CollectionError
 from src.api.ml_http import ActorDependency
 from src.application.catalog.native import NativeCatalog, OracleDiscovery, S3Discovery
 from src.domain.catalog.models import TableLookupStatus
-from src.domain.catalog.native import ObjectQuery, OracleQuery, bucket_name
+from src.domain.catalog.native import (
+    ObjectLookupQuery,
+    ObjectPage,
+    ObjectQuery,
+    ObjectSearchQuery,
+    OracleQuery,
+    bucket_name,
+)
 from src.domain.ml import NotFound
 from src.domain.pagination import MAX_COLLECTION_OFFSET
 
@@ -83,6 +90,49 @@ class ObjectPageResponse(BaseModel):
     objects: list[ObjectResponse] = Field(max_length=100)
     next_cursor: str | None = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     version_discovery: Literal["unavailable"]
+
+
+class ObjectLookupParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bucket: str
+    key: str
+
+
+class ObjectSearchParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bucket: str
+    prefix: str
+    name_prefix: str
+    limit: int = Field(default=25, ge=1, le=100)
+    cursor: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class ObjectLookupResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: TableLookupStatus
+    bucket: str
+    key: str
+    item: ObjectResponse | None
+    version_discovery: Literal["unavailable"]
+
+
+class ObjectSearchResponse(ObjectPageResponse):
+    limit: int
+    has_more: bool
+
+
+_S3_DISCOVERY_RESPONSES = _CATALOG_BROWSE_RESPONSES | {
+    404: {"model": CollectionError, "description": "S3 discovery is disabled."}
+}
+
+
+def _object_page_response(page: ObjectPage) -> ObjectPageResponse:
+    return ObjectPageResponse(
+        prefixes=list(page.prefixes),
+        objects=[ObjectResponse(**asdict(item)) for item in page.objects],
+        next_cursor=page.next_cursor,
+        version_discovery=page.version_discovery,
+    )
 
 
 def _native(request: Request) -> NativeCatalog:
@@ -313,9 +363,61 @@ async def s3_objects(
     page = await _run(
         request, lambda cancelled: service.browse(actor, connection, query, cursor, cancelled)
     )
-    return ObjectPageResponse(
-        prefixes=list(page.prefixes),
-        objects=[ObjectResponse(**asdict(item)) for item in page.objects],
-        next_cursor=page.next_cursor,
-        version_discovery=page.version_discovery,
+    return _object_page_response(page)
+
+
+@router.get(
+    "/s3/{connection}/object",
+    operation_id="verify_s3_catalog_object",
+    response_model=ObjectLookupResponse,
+    summary="Verify an exact authorized S3 object",
+    description=(
+        "Reads one bounded ListObjectsV2 page under the authorized bucket and literal key. "
+        "Reports found, not_visible, or inconclusive. ETags are opaque metadata."
+    ),
+    responses=_S3_DISCOVERY_RESPONSES,
+)
+async def s3_object_lookup(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: S3,
+    params: Annotated[ObjectLookupParams, Query()],
+) -> ObjectLookupResponse:
+    query = ObjectLookupQuery(params.bucket, params.key)
+    result = await _run(
+        request, lambda cancelled: service.verify_object(actor, connection, query, cancelled)
+    )
+    return ObjectLookupResponse.model_validate(asdict(result))
+
+
+@router.get(
+    "/s3/{connection}/objects/search",
+    operation_id="search_s3_catalog_objects",
+    response_model=ObjectSearchResponse,
+    summary="Search authorized S3 children by literal name prefix",
+    description=(
+        "Searches direct children of one authorized directory using a literal name prefix. "
+        "An empty filtered page can retain an opaque search continuation."
+    ),
+    responses=_S3_DISCOVERY_RESPONSES,
+)
+async def s3_object_search(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: S3,
+    params: Annotated[ObjectSearchParams, Query()],
+) -> ObjectSearchResponse:
+    query = ObjectSearchQuery(params.bucket, params.prefix, params.name_prefix, params.limit)
+    page = await _run(
+        request,
+        lambda cancelled: service.search_objects(
+            actor, connection, query, params.cursor, cancelled
+        ),
+    )
+    return ObjectSearchResponse(
+        **_object_page_response(page).model_dump(),
+        limit=query.limit,
+        has_more=page.next_cursor is not None,
     )

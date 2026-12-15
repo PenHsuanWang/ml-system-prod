@@ -2684,8 +2684,8 @@
     },
     {
       "path": "src/api/catalog/native.py",
-      "bytes": 10197,
-      "sha256": "e5d15760d4905e1576ae81d0d673780ef0076e930544f2fc3ce2b5e445f113c9"
+      "bytes": 13187,
+      "sha256": "fae48a50198f957d56fa976ffacfe40bd3120ec4d0571b34e82849631643a738"
     },
     {
       "path": "src/api/catalog/routers.py",
@@ -2944,8 +2944,8 @@
     },
     {
       "path": "src/application/catalog/native.py",
-      "bytes": 8713,
-      "sha256": "dbda0cbac08b43bd4fc9cb1cb65b0d897c3f7870cdaa0e34a8a080ba68124f81"
+      "bytes": 11777,
+      "sha256": "9527fb6711c28ae6d1ff3a2eea6fed3e5591282e225ac4a122b5511558798496"
     },
     {
       "path": "src/application/catalog/ports.py",
@@ -3224,8 +3224,8 @@
     },
     {
       "path": "src/domain/catalog/native.py",
-      "bytes": 3671,
-      "sha256": "29be99351ae46ca1b05bb4362af49d5cc1f56c52c324d014f6e9081cfc27a62f"
+      "bytes": 4835,
+      "sha256": "ece6d3637e9b256cd34bfaa7f5f68cd1c7e2a5c68f826058a68306c4d09bfb46"
     },
     {
       "path": "src/domain/datasets/__init__.py",
@@ -3504,8 +3504,8 @@
     },
     {
       "path": "src/infrastructure/catalog/s3_metadata.py",
-      "bytes": 7724,
-      "sha256": "55ce1734d7c6a5315569b698a37dd1f861be9146fff9dd3eee7f3e38bae84079"
+      "bytes": 8827,
+      "sha256": "3142f71df715b04b1427c8b79453ad9e24cd31ef7ec1a18fe164e70d77dc5272"
     },
     {
       "path": "src/infrastructure/databricks/__init__.py",
@@ -4259,8 +4259,8 @@
     },
     {
       "path": "tests/ml/catalog/test_discovery_foundation.py",
-      "bytes": 18051,
-      "sha256": "6ed3db6334e505d935c1d97d03d60e597310372e09fce6f615d7112c58331134"
+      "bytes": 19556,
+      "sha256": "2991502342627356c85ab96a08f434096463405099cb4a479f559601d079cbb4"
     },
     {
       "path": "tests/ml/catalog/test_native_discovery.py",
@@ -4269,8 +4269,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 12037,
-      "sha256": "77afbdc23ab4cda1bfb9fa1fb341ee6a519ef632065fc59750e1b908b49d8ee5"
+      "bytes": 19561,
+      "sha256": "d068a3b8b69164aed9b5f614c87041c97b0e3fb3a216628c5fc9eb785b1533be"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
@@ -4286,6 +4286,11 @@
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
       "bytes": 18687,
       "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
+    },
+    {
+      "path": "tests/ml/catalog/test_s3_object_verification.py",
+      "bytes": 19391,
+      "sha256": "7205f2590a8cc0d689bc9f67ba44da87fcc683f7e59c1a12bfe62c1498f0c2de"
     },
     {
       "path": "tests/ml/conftest.py",
@@ -4794,8 +4799,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 57348,
-      "sha256": "001bbb6bd3a5c90a9b8e0998836ae499bb6767db89a7a5102cbd71cbfeea1128"
+      "bytes": 58836,
+      "sha256": "eb51be7713cb7c48e3a5a1160ffc1f2664b2c6975042ec82e77d53c2b6326f0f"
     },
     {
       "path": "tests/ml/test_platform_portal.py",
