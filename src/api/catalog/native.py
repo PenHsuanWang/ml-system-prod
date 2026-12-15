@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from threading import Event
 from typing import Annotated, Literal, TypeVar, cast
+from urllib.parse import unquote_to_bytes
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,7 +29,7 @@ from src.domain.catalog.native import (
     OracleQuery,
     bucket_name,
 )
-from src.domain.ml import NotFound
+from src.domain.ml import NotFound, SchemaMismatch
 from src.domain.pagination import MAX_COLLECTION_OFFSET
 
 router = APIRouter(prefix="/native", tags=["catalog discovery"])
@@ -124,6 +125,18 @@ class ObjectSearchResponse(ObjectPageResponse):
 _S3_DISCOVERY_RESPONSES = _CATALOG_BROWSE_RESPONSES | {
     404: {"model": CollectionError, "description": "S3 discovery is disabled."}
 }
+
+
+def _require_object_query_utf8(request: Request) -> None:
+    # Validate the URI bytes before relying on the query parser's decoded fields.
+    # Its replacement behavior otherwise makes invalid UTF-8 alias a real key.
+    raw = request.scope["query_string"]
+    try:
+        if not raw.isascii():
+            raise UnicodeError
+        unquote_to_bytes(raw).decode("utf-8")
+    except UnicodeError:
+        raise SchemaMismatch("Object query requires valid UTF-8 URI encoding") from None
 
 
 def _object_page_response(page: ObjectPage) -> ObjectPageResponse:
@@ -384,6 +397,7 @@ async def s3_object_lookup(
     service: S3,
     params: Annotated[ObjectLookupParams, Query()],
 ) -> ObjectLookupResponse:
+    _require_object_query_utf8(request)
     query = ObjectLookupQuery(params.bucket, params.key)
     result = await _run(
         request, lambda cancelled: service.verify_object(actor, connection, query, cancelled)
@@ -409,6 +423,7 @@ async def s3_object_search(
     service: S3,
     params: Annotated[ObjectSearchParams, Query()],
 ) -> ObjectSearchResponse:
+    _require_object_query_utf8(request)
     query = ObjectSearchQuery(params.bucket, params.prefix, params.name_prefix, params.limit)
     page = await _run(
         request,

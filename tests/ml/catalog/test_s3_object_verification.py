@@ -274,6 +274,29 @@ def test_invalid_http_parameters_do_not_reach_provider(object_api, path, params)
     assert provider.calls == []
 
 
+@pytest.mark.parametrize(
+    "path,query,params",
+    [
+        (LOOKUP, "bucket=sample-data&key=equipment%2F%FF", TARGET | {"key": "equipment/�"}),
+        (
+            SEARCH,
+            "bucket=sample-data&prefix=equipment%2F&name_prefix=%FF",
+            PREFIX | {"prefix": "equipment/", "name_prefix": "�"},
+        ),
+    ],
+)
+def test_malformed_uri_utf8_cannot_alias_a_literal_key(object_api, path, query, params):
+    client, _, provider, _ = object_api
+    with client() as http:
+        rejected = http.get(f"{path}?{query}", headers=AUTH)
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "SCHEMA_MISMATCH"
+        assert provider.calls == []
+        accepted = http.get(path, params=params, headers=AUTH)
+        assert accepted.status_code == 200
+    assert len(provider.calls) == 1
+
+
 def test_utf8_lengths_and_existing_browse_query_semantics():
     key = "é" * 512
     assert ObjectLookupQuery(BUCKET, key).key == key

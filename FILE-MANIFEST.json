@@ -2684,8 +2684,8 @@
     },
     {
       "path": "src/api/catalog/native.py",
-      "bytes": 13187,
-      "sha256": "fae48a50198f957d56fa976ffacfe40bd3120ec4d0571b34e82849631643a738"
+      "bytes": 13816,
+      "sha256": "ff19e32815088dc3086012746ec52ceaf76468cc6455468b85faa2947c34ea32"
     },
     {
       "path": "src/api/catalog/routers.py",
@@ -4289,8 +4289,8 @@
     },
     {
       "path": "tests/ml/catalog/test_s3_object_verification.py",
-      "bytes": 19391,
-      "sha256": "7205f2590a8cc0d689bc9f67ba44da87fcc683f7e59c1a12bfe62c1498f0c2de"
+      "bytes": 20232,
+      "sha256": "c7211b408f72d9490b3b8e18dbef34bbe57714d5cb8972458210708691367344"
     },
     {
       "path": "tests/ml/conftest.py",
