@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from src.domain.catalog.models import MetadataItem, TableLookupStatus
 from src.domain.ml import SchemaMismatch
+from src.domain.pagination import MAX_COLLECTION_OFFSET
 
 
 def oracle_name(value: str) -> str:
@@ -43,25 +45,47 @@ class OracleScope:
 
 @dataclass(frozen=True)
 class OracleQuery:
-    kind: Literal["owners", "tables", "columns"]
+    kind: Literal["owners", "tables", "columns", "table_lookup", "table_search"]
     owner: str | None = None
     table: str | None = None
     limit: int = 25
     offset: int = 0
+    prefix: str | None = None
 
     def __post_init__(self) -> None:
-        expected = {"owners": (False, False), "tables": (True, False), "columns": (True, True)}
-        if expected.get(self.kind) != (self.owner is not None, self.table is not None):
+        expected = {
+            "owners": (False, False, False),
+            "tables": (True, False, False),
+            "columns": (True, True, False),
+            "table_lookup": (True, True, False),
+            "table_search": (True, False, True),
+        }
+        if expected.get(self.kind) != (
+            self.owner is not None,
+            self.table is not None,
+            self.prefix is not None,
+        ):
             raise SchemaMismatch("Invalid Oracle metadata scope")
-        for name in (self.owner, self.table):
+        for name in (self.owner, self.table, self.prefix):
             if name is not None:
                 oracle_name(name)
         if (
             type(self.limit) is not int
             or not 1 <= self.limit <= 100
-            or (type(self.offset) is not int or not 0 <= self.offset <= 1_000_000)
+            or type(self.offset) is not int
+            or not 0 <= self.offset <= MAX_COLLECTION_OFFSET
+            or (self.kind == "table_lookup" and (self.limit != 1 or self.offset != 0))
         ):
             raise SchemaMismatch("Invalid Oracle metadata pagination")
+
+
+@dataclass(frozen=True)
+class OracleTableLookup:
+    status: TableLookupStatus
+    owner: str
+    table: str
+    item: MetadataItem | None
+    version_discovery: Literal["unavailable"] = "unavailable"
 
 
 @dataclass(frozen=True, order=True)

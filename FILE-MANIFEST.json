@@ -2679,8 +2679,8 @@
     },
     {
       "path": "src/api/catalog/native.py",
-      "bytes": 6805,
-      "sha256": "04fdecbee0279e7d8b73ff5d274e9d0a79018204e6d47cf0cd2fa83aa6961aab"
+      "bytes": 10197,
+      "sha256": "e5d15760d4905e1576ae81d0d673780ef0076e930544f2fc3ce2b5e445f113c9"
     },
     {
       "path": "src/api/catalog/routers.py",
@@ -2939,8 +2939,8 @@
     },
     {
       "path": "src/application/catalog/native.py",
-      "bytes": 6600,
-      "sha256": "dfad0a2b85b955deb198c2e61b4409945c21e044ce09ddce502c4b203f01b165"
+      "bytes": 8713,
+      "sha256": "dbda0cbac08b43bd4fc9cb1cb65b0d897c3f7870cdaa0e34a8a080ba68124f81"
     },
     {
       "path": "src/application/catalog/ports.py",
@@ -3219,8 +3219,8 @@
     },
     {
       "path": "src/domain/catalog/native.py",
-      "bytes": 2920,
-      "sha256": "433a94cf7e6653916d15c796a55916fa19b5fc442408795735f614f5e4c77dbf"
+      "bytes": 3671,
+      "sha256": "29be99351ae46ca1b05bb4362af49d5cc1f56c52c324d014f6e9081cfc27a62f"
     },
     {
       "path": "src/domain/datasets/__init__.py",
@@ -3489,8 +3489,8 @@
     },
     {
       "path": "src/infrastructure/catalog/oracle_metadata.py",
-      "bytes": 5767,
-      "sha256": "f47a97a14ffb18559a14a89abdc3447bd1f188207c12d72605097d3c2aa20877"
+      "bytes": 6465,
+      "sha256": "7d8711788712da4cf4c4920a0f015924a901e33f7ddecb796b827302f8c209dd"
     },
     {
       "path": "src/infrastructure/catalog/policy.py",
@@ -4254,8 +4254,8 @@
     },
     {
       "path": "tests/ml/catalog/test_discovery_foundation.py",
-      "bytes": 16630,
-      "sha256": "513fa2a9aac2b9d7557e6cc4bfcebd2c1cb93bf7d6c65e90aee08be7170fc28f"
+      "bytes": 18051,
+      "sha256": "6ed3db6334e505d935c1d97d03d60e597310372e09fce6f615d7112c58331134"
     },
     {
       "path": "tests/ml/catalog/test_native_discovery.py",
@@ -4264,13 +4264,18 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 10064,
-      "sha256": "ab8efe51cbf8c82988b6e7fbb6f1974177a14939591b45903de352a4ad2de11e"
+      "bytes": 12037,
+      "sha256": "77afbdc23ab4cda1bfb9fa1fb341ee6a519ef632065fc59750e1b908b49d8ee5"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
       "bytes": 6792,
       "sha256": "242affac032f2af1f425277be82df84cbbbad135c8f6d82a756edacbb3adc072"
+    },
+    {
+      "path": "tests/ml/catalog/test_oracle_table_verification.py",
+      "bytes": 16520,
+      "sha256": "24d2cb949ef9eb7ab6ecaf77c9b5ebe91765bf253dfcb8fbc1d53fbea6d287de"
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
@@ -4784,8 +4789,8 @@
     },
     {
       "path": "tests/ml/test_openapi_export.py",
-      "bytes": 55981,
-      "sha256": "cc7ea4f82cd2518e78da7e1c377d01c70d3c3466cc0cc28b999d6b0fdbea9638"
+      "bytes": 57348,
+      "sha256": "001bbb6bd3a5c90a9b8e0998836ae499bb6767db89a7a5102cbd71cbfeea1128"
     },
     {
       "path": "tests/ml/test_platform_portal.py",

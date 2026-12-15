@@ -1227,6 +1227,37 @@ if __name__ == "__main__":
             assert {"401", "403", "429", "503", "504"} <= responses.keys()
             assert path not in pred_spec["paths"]
 
+        for suffix, op_id, dto, expected_params in (
+            (
+                "table",
+                "verify_oracle_catalog_table",
+                "OracleTableLookupResponse",
+                {"owner", "table"},
+            ),
+            (
+                "tables/search",
+                "search_oracle_catalog_tables",
+                "OracleTableSearchResponse",
+                {"owner", "prefix", "limit", "offset"},
+            ),
+        ):
+            path = f"/api/v1/catalog/native/oracle/{{connection}}/{suffix}"
+            operation = mgmt_spec["paths"][path]["get"]
+            assert operation["operationId"] == op_id
+            parameters = {p["name"]: p for p in operation["parameters"] if p["in"] == "query"}
+            assert parameters.keys() == expected_params
+            if suffix.endswith("search"):
+                assert parameters["limit"]["schema"]["default"] == 25
+            responses = operation["responses"]
+            assert responses["200"]["content"]["application/json"]["schema"]["$ref"] == (
+                f"#/components/schemas/{dto}"
+            )
+            for status in ("404", "422"):
+                assert responses[status]["content"]["application/json"]["schema"]["$ref"] == (
+                    "#/components/schemas/CollectionError"
+                )
+            assert path not in pred_spec["paths"]
+
         expected_gateway_ops = {
             ("get", "/api/v1/platform/info"): "get_platform_info",
             ("get", "/api/v1/platform/capabilities"): "list_platform_capabilities",

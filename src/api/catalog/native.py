@@ -9,12 +9,20 @@ from typing import Annotated, Literal, TypeVar, cast
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.api.catalog.routers import _CATALOG_BROWSE_RESPONSES, response
-from src.api.catalog.schemas import ConnectionReference, MetadataPageResponse
+from src.api.catalog.routers import _CATALOG_BROWSE_RESPONSES, _page_data, response
+from src.api.catalog.schemas import (
+    ConnectionReference,
+    MetadataPageResponse,
+    MetadataResponse,
+    TableSearchResponse,
+)
+from src.api.collection_schemas import CollectionError
 from src.api.ml_http import ActorDependency
 from src.application.catalog.native import NativeCatalog, OracleDiscovery, S3Discovery
+from src.domain.catalog.models import TableLookupStatus
 from src.domain.catalog.native import ObjectQuery, OracleQuery, bucket_name
 from src.domain.ml import NotFound
+from src.domain.pagination import MAX_COLLECTION_OFFSET
 
 router = APIRouter(prefix="/native", tags=["catalog discovery"])
 T = TypeVar("T")
@@ -24,6 +32,41 @@ class ProviderAvailability(BaseModel):
     databricks: bool
     oracle: bool
     s3: bool
+
+
+OracleIdentifier = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,127}$")]
+
+
+class OracleTableLookupQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: OracleIdentifier
+    table: OracleIdentifier
+
+
+class OracleTableSearchQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    owner: OracleIdentifier
+    prefix: OracleIdentifier
+    limit: int = Field(default=25, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=MAX_COLLECTION_OFFSET)
+
+
+class OracleTableLookupResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    status: TableLookupStatus
+    owner: str
+    table: str
+    item: MetadataResponse | None
+    version_discovery: Literal["unavailable"]
+
+
+class OracleTableSearchResponse(TableSearchResponse):
+    limit: int = Field(description="Requested page size (1–100, default 25).")
+
+
+_ORACLE_TABLE_RESPONSES = _CATALOG_BROWSE_RESPONSES | {
+    404: {"model": CollectionError, "description": "Oracle discovery is disabled."}
+}
 
 
 class ObjectResponse(BaseModel):
@@ -168,6 +211,68 @@ async def oracle_columns(
     return response(
         await _run(request, lambda cancelled: service.browse(actor, connection, query, cancelled))
     )
+
+
+@router.get(
+    "/oracle/{connection}/table",
+    operation_id="verify_oracle_catalog_table",
+    response_model=OracleTableLookupResponse,
+    summary="Verify an exact authorized Oracle table",
+    description=(
+        "Requires a Catalog read grant for the exact connection, owner and table. "
+        "A bounded dictionary query reports found, not_visible for an empty authorized read, "
+        "or inconclusive for evidence that cannot verify the exact identity."
+    ),
+    responses=_ORACLE_TABLE_RESPONSES,
+)
+async def oracle_table_lookup(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: Oracle,
+    query: Annotated[OracleTableLookupQuery, Query()],
+) -> OracleTableLookupResponse:
+    result = await _run(
+        request,
+        lambda cancelled: service.verify_table(
+            actor, connection, query.owner, query.table, cancelled
+        ),
+    )
+    return OracleTableLookupResponse.model_validate(asdict(result))
+
+
+@router.get(
+    "/oracle/{connection}/tables/search",
+    operation_id="search_oracle_catalog_tables",
+    response_model=OracleTableSearchResponse,
+    summary="Search authorized Oracle tables by literal prefix",
+    description=(
+        "Search one authorized owner using an uppercase literal prefix and explicit table grants. "
+        "An underscore matches itself. A filtered empty page can have a continuation. "
+        "At the offset ceiling, has_more=true with next_offset=null indicates incomplete search."
+    ),
+    responses=_ORACLE_TABLE_RESPONSES,
+)
+async def oracle_table_search(
+    connection: ConnectionReference,
+    request: Request,
+    actor: ActorDependency,
+    service: Oracle,
+    query: Annotated[OracleTableSearchQuery, Query()],
+) -> OracleTableSearchResponse:
+    page = await _run(
+        request,
+        lambda cancelled: service.search_tables(
+            actor,
+            connection,
+            query.owner,
+            query.prefix,
+            cancelled,
+            limit=query.limit,
+            offset=query.offset,
+        ),
+    )
+    return OracleTableSearchResponse.model_validate(_page_data(page))
 
 
 @router.get(
