@@ -451,3 +451,26 @@ def test_new_query_transport_rejects_bad_responses(tls_material, connection, fai
             provider.fetch(config.reference, query, None, lambda: False)
         assert "unapproved" not in str(error.value)
         assert len(observed.requests) == (0 if failure == "wrong-ca" else 1)
+
+
+def test_new_search_rejects_ambiguous_bare_plus_on_tls_wire(tls_material, connection):
+    query = ObjectSearchQuery("synthetic-fixture", "equipment/", "trace")
+
+    def reply(handler, state):
+        # A form-style encoder uses a bare plus for the space in "trace file".
+        # There is no declared encoding convention that distinguishes it from a plus key.
+        xml = (
+            "<ListBucketResult><Name>synthetic-fixture</Name><EncodingType>url</EncodingType>"
+            "<IsTruncated>false</IsTruncated><Prefix>equipment/trace</Prefix>"
+            "<Contents><Key>equipment/trace+file</Key><Size>5</Size></Contents>"
+            "</ListBucketResult>"
+        ).encode()
+        respond(handler, length=len(xml), body=xml, Content_Type="application/xml")
+
+    with listen(tls_material, reply) as (url, requests):
+        config = replace(connection, endpoint_url=url, ca_file=tls_material[0])
+        provider = S3MetadataProvider({config.reference: config}, NativeRuntime(timeout=7))
+        with pytest.raises(DiscoveryFailed) as error:
+            provider.fetch(config.reference, query, None, lambda: False)
+        assert "trace+file" not in str(error.value)
+        assert len(requests.requests) == 1

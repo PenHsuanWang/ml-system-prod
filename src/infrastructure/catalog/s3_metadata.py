@@ -70,7 +70,9 @@ def _listing(data: dict[str, Any], query: ObjectListingQuery) -> ObjectPage:
     strict_encoding = not isinstance(query, ObjectQuery)
 
     def decode(value: str) -> str:
-        if strict_encoding and re.search(r"%(?![0-9a-fA-F]{2})", value):
+        # Some compatible servers use form-style spaces. With URL encoding,
+        # a bare plus cannot establish which exact object was listed.
+        if strict_encoding and ("+" in value or re.search(r"%(?![0-9a-fA-F]{2})", value)):
             raise ValueError
         return unquote(value, errors="strict")
 

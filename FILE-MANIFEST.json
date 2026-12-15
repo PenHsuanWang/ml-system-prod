@@ -769,8 +769,8 @@
     },
     {
       "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
-      "bytes": 6851,
-      "sha256": "b8dfefb5a956c8f934507b94d84724a73f65f1c424220d59f7d4f6e3837e5389"
+      "bytes": 7343,
+      "sha256": "6eff3cb8ad81bbeaaee4f16904dc24dced9abeb284a023aee206a70736203d96"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -844,8 +844,8 @@
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 11210,
-      "sha256": "b47b139af830f969500c0e34463d497ed37f97621166d342f420b017f659b539"
+      "bytes": 12140,
+      "sha256": "9c719f5119ca5d211e50ab9d17e769896de90c2f621dbaab9c56104d7e9e5a2c"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -1174,8 +1174,8 @@
     },
     {
       "path": "docs/multi-source-catalog-discovery.md",
-      "bytes": 12704,
-      "sha256": "1ff728483d59d92f2c50a5e15e89e09b08e7392b394c4af1d2d26b448b7a42c9"
+      "bytes": 15459,
+      "sha256": "bab479d1ba6c59890368ddcd288aec4c993c4db6eb89808129445fe462352c47"
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",
@@ -3504,8 +3504,8 @@
     },
     {
       "path": "src/infrastructure/catalog/s3_metadata.py",
-      "bytes": 8827,
-      "sha256": "3142f71df715b04b1427c8b79453ad9e24cd31ef7ec1a18fe164e70d77dc5272"
+      "bytes": 8991,
+      "sha256": "1548739714a97636dbceadb95eb672fdd3d1252296a925806b794a36e85844d8"
     },
     {
       "path": "src/infrastructure/databricks/__init__.py",
@@ -4269,8 +4269,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 19561,
-      "sha256": "d068a3b8b69164aed9b5f614c87041c97b0e3fb3a216628c5fc9eb785b1533be"
+      "bytes": 20785,
+      "sha256": "5dfba5d5a0b4ac2b82a92089374cffa34b7fbf8aca023b7fb4b7123486e6741b"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
