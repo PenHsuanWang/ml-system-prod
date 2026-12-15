@@ -56,6 +56,10 @@ DATABRICKS_TABLE_OPERATIONS = {
     "table": {"catalog": "fixture", "schema": "sensor", "table": "events"},
     "tables/search": {"catalog": "fixture", "schema": "sensor", "prefix": "ev"},
 }
+ORACLE_TABLE_OPERATIONS = {
+    "table": {"owner": "APP", "table": "MEASUREMENTS"},
+    "tables/search": {"owner": "APP", "prefix": "MEASURE"},
+}
 READER = {"Authorization": "Bearer reader"}
 
 
@@ -196,8 +200,10 @@ def catalog_factory(monkeypatch, tmp_path, components):
             return (MetadataItem("events", table_type="MANAGED", data_format="DELTA"),)
         return (MetadataItem("VISIBLE"), MetadataItem("PRIVATE_COLUMN"))
 
-    def oracle(*args):
+    def oracle(_self, connection, query, scopes, cancelled):
         record("oracle")
+        if query.kind in {"table_lookup", "table_search"}:
+            return (MetadataItem("MEASUREMENTS"),)
         return (MetadataItem("VISIBLE"), MetadataItem("PRIVATE_COLUMN"))
 
     def s3(*args):
@@ -298,6 +304,26 @@ def test_production_discovery_profiles_are_independent(catalog_factory, componen
                         assert [item["name"] for item in payload["items"]] == ["events"]
             assert catalog_factory.calls == list(enabled) + (
                 ["databricks", "databricks"] if "databricks" in enabled else []
+            )
+            for operation, params in ORACLE_TABLE_OPERATIONS.items():
+                path = f"{ROOT}/native/oracle/shared/{operation}"
+                template_path = f"{ROOT}/native/oracle/{{connection}}/{operation}"
+                assert (template_path in paths) is bool(enabled)
+                result = client.get(path, params=params, headers=READER)
+                assert result.status_code == (200 if "oracle" in enabled else 404)
+                if "oracle" in enabled:
+                    payload = result.json()
+                    if operation == "table":
+                        assert payload["status"] == "found" and payload["owner"] == "APP"
+                    else:
+                        assert [item["name"] for item in payload["items"]] == ["MEASUREMENTS"]
+                elif enabled:
+                    assert result.json()["message"] == "Oracle discovery is disabled"
+
+            assert catalog_factory.calls == (
+                list(enabled)
+                + (["databricks"] * 2 if "databricks" in enabled else [])
+                + (["oracle"] * 2 if "oracle" in enabled else [])
             )
     finally:
         event.remove(components.database.engine, "before_cursor_execute", record_sql)

@@ -8,9 +8,17 @@ from threading import Lock
 from typing import Protocol, TypeVar
 
 from src.domain.catalog.models import MetadataItem, MetadataPage
-from src.domain.catalog.native import ObjectPage, ObjectQuery, ObjectScope, OracleQuery, OracleScope
+from src.domain.catalog.native import (
+    ObjectPage,
+    ObjectQuery,
+    ObjectScope,
+    OracleQuery,
+    OracleScope,
+    OracleTableLookup,
+)
 from src.domain.ingestion.models import identifier
 from src.domain.ml import Actor, Forbidden, SchemaMismatch
+from src.domain.pagination import CollectionWindow
 
 Scope = TypeVar("Scope", covariant=True)
 
@@ -58,6 +66,64 @@ class OracleDiscovery:
             raise Forbidden("Oracle metadata scope is not authorized")
         return scopes
 
+    def _fetch(
+        self,
+        actor: Actor,
+        connection: str,
+        query: OracleQuery,
+        cancelled: Callable[[], bool],
+    ) -> tuple[tuple[OracleScope, ...], tuple[MetadataItem, ...]]:
+        actor.require("ml:catalog:read")
+        identifier(connection)
+        scopes = self._scopes(actor, connection, query)
+        items = self.provider.fetch(connection, query, scopes, cancelled)
+        if self._scopes(actor, connection, query) != scopes:
+            raise Forbidden("Discovery access changed; repeat the request")
+        return scopes, items
+
+    def verify_table(
+        self,
+        actor: Actor,
+        connection: str,
+        owner: str,
+        table: str,
+        cancelled: Callable[[], bool],
+    ) -> OracleTableLookup:
+        query = OracleQuery("table_lookup", owner, table, limit=1)
+        _, items = self._fetch(actor, connection, query, cancelled)
+        if not items:
+            return OracleTableLookup("not_visible", owner, table, None)
+        if len(items) == 1 and items[0].name == table:
+            return OracleTableLookup("found", owner, table, MetadataItem(table))
+        return OracleTableLookup("inconclusive", owner, table, None)
+
+    def search_tables(
+        self,
+        actor: Actor,
+        connection: str,
+        owner: str,
+        prefix: str,
+        cancelled: Callable[[], bool],
+        *,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> MetadataPage:
+        query = OracleQuery("table_search", owner, limit=limit, offset=offset, prefix=prefix)
+        scopes, items = self._fetch(actor, connection, query, cancelled)
+        # Scopes are limited to the requested owner. Policy table names are validated.
+        authorized = {scope.table for scope in scopes}
+        more = len(items) > limit
+        return MetadataPage(
+            tuple(
+                MetadataItem(item.name)
+                for item in items[:limit]
+                if item.name in authorized and item.name.startswith(prefix)
+            ),
+            limit,
+            CollectionWindow(limit, offset).next_offset(has_more=more),
+            more,
+        )
+
     def browse(
         self,
         actor: Actor,
@@ -65,12 +131,9 @@ class OracleDiscovery:
         query: OracleQuery,
         cancelled: Callable[[], bool],
     ) -> MetadataPage:
-        actor.require("ml:catalog:read")
-        identifier(connection)
-        scopes = self._scopes(actor, connection, query)
-        items = self.provider.fetch(connection, query, scopes, cancelled)
-        if self._scopes(actor, connection, query) != scopes:
-            raise Forbidden("Discovery access changed; repeat the request")
+        if query.kind in {"table_lookup", "table_search"}:
+            raise SchemaMismatch("Use the Oracle table lookup or search operation")
+        scopes, items = self._fetch(actor, connection, query, cancelled)
         names = {
             name
             for scope in scopes

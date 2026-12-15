@@ -122,6 +122,18 @@ runtime. Host repetitions qualify the test correction locally. The existing
 [Backend Stack](../../.github/workflows/ml-ci.yml) gate remains required to
 close the PR #94 CI exception.
 
+## Qualify Oracle exact lookup and search
+
+In an approved Oracle discovery-only profile, use a Catalog-only reader and
+the enrolled metadata credential. Verify the exact enrolled owner/table
+and a literal prefix within that owner. Include an unauthorized sibling and
+an underscore prefix against approved test metadata. Capture the database
+version, effective character comparison, statuses and candidate revision in
+private evidence. The controlled SDK and SQL tests cover value binding,
+literal matching, owner validation and cancellation. A new live result is
+required for the enrolled database version and collation.
+[Oracle API contract](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
+
 ## Recover native discovery capacity
 
 Oracle and S3 share two worker slots per Management process by default. After

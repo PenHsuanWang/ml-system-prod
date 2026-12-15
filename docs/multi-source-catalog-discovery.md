@@ -84,6 +84,43 @@ continues using its browse routes.
 [Databricks SQL startswith reference](https://docs.databricks.com/aws/en/sql/language-manual/functions/startswith) ·
 [API examples and qualification](../IDE_PR02_DATABRICKS_DISCOVERY_DELIVERY_REPORT.md)
 
+## Oracle exact lookup and prefix search
+
+Both operations require a Catalog reader and matching tenant, actor,
+connection, owner and table grants in `oracle-discovery-v1`.
+
+| Management GET | Required query | Result |
+|---|---|---|
+| `/api/v1/catalog/native/oracle/{connection}/table` | `owner`, `table` | `found`, `not_visible` or `inconclusive` for the exact authorized identity |
+| `/api/v1/catalog/native/oracle/{connection}/tables/search` | `owner`, `prefix` | A bounded page of matching granted tables in that owner |
+
+Table lookup is limited to the exact grant. `not_visible` means a complete
+authorized dictionary read had no visible match for the enrolled identity.
+Only a verified `found` response includes a metadata item. Conflicting or
+unexpected evidence yields `inconclusive` or a sanitized Catalog error.
+
+Search uses `INSTR(TABLE_NAME, :prefix) = 1` with a literal bound value in
+`ALL_TABLES`. The identifier and prefix grammar is uppercase ASCII
+`[A-Z][A-Z0-9_]{0,127}`. `MEASURE_` matches `MEASURE_TRACE` and leaves out
+`MEASUREX`. Oracle can derive character comparison from database collation.
+The provider checks the returned owner, and the service rechecks exact
+case-sensitive prefix and table membership after refreshing the grants.
+
+Search defaults to `limit=25` and `offset=0`. The bounds are 1–100 for the
+limit and 0–1,000,000 for the offset. A filtered empty page can retain a
+continuation. `has_more=true` with `next_offset=null` means additional raw
+results exist beyond the supported continuation range. Verify database
+version and effective comparison behavior on the enrolled site.
+
+The shared native router exposes these paths in OpenAPI whenever any Catalog
+provider is configured. Oracle-disabled requests get 404 without using
+Oracle credentials or calling its provider. Both operations use the same
+disconnect handling and shared worker capacity as Oracle browse. They
+return metadata only and always report `version_discovery=unavailable`.
+
+[Oracle SQL INSTR reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/INSTR.html) ·
+[API examples and evidence](../IDE_PR03_ORACLE_DISCOVERY_DELIVERY_REPORT.md)
+
 ## Manual enrollment
 
 The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)

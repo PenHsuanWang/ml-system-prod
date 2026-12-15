@@ -23,6 +23,8 @@ def metadata_statement(
     view, projection, ordering = {
         "owners": ("ALL_TABLES", "OWNER", "OWNER"),
         "tables": ("ALL_TABLES", "TABLE_NAME", "TABLE_NAME"),
+        "table_lookup": ("ALL_TABLES", "OWNER, TABLE_NAME", "OWNER, TABLE_NAME"),
+        "table_search": ("ALL_TABLES", "OWNER, TABLE_NAME", "OWNER, TABLE_NAME"),
         "columns": ("ALL_TAB_COLUMNS", "COLUMN_NAME, DATA_TYPE, NULLABLE", "COLUMN_NAME"),
     }[query.kind]
     values: dict[str, str | int] = {"skip": query.offset, "take": query.limit + 1}
@@ -33,6 +35,9 @@ def metadata_statement(
     if query.table is not None:
         predicates.append("TABLE_NAME = :selected_table")
         values["selected_table"] = query.table
+    if query.prefix is not None:
+        predicates.append("INSTR(TABLE_NAME, :prefix) = 1")
+        values["prefix"] = query.prefix
     allowed = []
     for index, scope in enumerate(scopes):
         owner, table = f"owner_{index}", f"table_{index}"
@@ -78,6 +83,18 @@ def _column(row: tuple[Any, ...]) -> MetadataItem:
         ingestion_type=kind,
         supported=kind is not None,
     )
+
+
+def _metadata_item(query: OracleQuery, row: tuple[Any, ...]) -> MetadataItem:
+    if query.kind == "columns":
+        return _column(row)
+    if query.kind in {"table_lookup", "table_search"}:
+        owner, table = row
+        if owner != query.owner:
+            raise ValueError("Invalid Oracle metadata owner")
+        # Keep every raw row for ambiguity checks and bounded page progress.
+        return MetadataItem(oracle_name(table))
+    return MetadataItem(oracle_name(row[0]))
 
 
 def fetch_metadata(
@@ -126,10 +143,7 @@ def fetch_metadata(
         rows = cursor.fetchmany(query.limit + 1)
         if len(rows) > query.limit + 1:
             raise ValueError
-        items = [
-            asdict(_column(row) if query.kind == "columns" else MetadataItem(oracle_name(row[0])))
-            for row in rows
-        ]
+        items = [asdict(_metadata_item(query, row)) for row in rows]
     return {"items": items}
 
 

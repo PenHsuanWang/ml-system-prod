@@ -1,5 +1,6 @@
 """Actual pinned SDK calls using synthetic Oracle cursors and S3 TLS wire fixtures."""
 
+import ssl
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 
 from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
 from src.domain.catalog.native import ObjectQuery, OracleQuery, OracleScope
+from src.domain.ml import SchemaMismatch
 from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.catalog.oracle_metadata import fetch_metadata
 from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
@@ -21,21 +23,56 @@ connection = s3_fixtures.connection
 tls_material = s3_protocol.tls_material
 
 
-def test_oracle_driver_params_and_binds(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "query,rows,error",
+    [
+        (
+            OracleQuery("columns", "LAB", "MEASUREMENTS", 2, 2),
+            [("ID", "NUMBER", "N"), ("BINARY", "BLOB", "Y")],
+            None,
+        ),
+        (OracleQuery("table_lookup", "LAB", "MEASUREMENTS", 1), [("LAB", "MEASUREMENTS")], None),
+        (
+            OracleQuery("table_search", "LAB", limit=1, prefix="MEASURE_"),
+            [("LAB", "MEASURE_TRACE"), ("LAB", "MEASURE_TEMP")],
+            None,
+        ),
+        (
+            OracleQuery("table_lookup", "LAB", "MEASUREMENTS", 1),
+            [("OTHER", "MEASUREMENTS")],
+            ValueError,
+        ),
+        (
+            OracleQuery("table_search", "LAB", prefix="MEASURE"),
+            [("lab", "MEASUREMENTS")],
+            ValueError,
+        ),
+        (OracleQuery("table_lookup", "LAB", "MEASUREMENTS", 1), [("LAB",)], ValueError),
+        (
+            OracleQuery("table_lookup", "LAB", "MEASUREMENTS", 1),
+            [("LAB", "measured")],
+            SchemaMismatch,
+        ),
+    ],
+)
+def test_oracle_driver_params_and_binds(monkeypatch, tmp_path, query, rows, error):
     sdk = pytest.importorskip("oracledb")
     password = tmp_path / "metadata-secret"
     password.touch(mode=0o600)
     password.write_text("SYNTHETIC_METADATA_PASSWORD")
     calls = []
+    take = query.limit + 1
 
     class Cursor:
         def execute(self, sql, parameters):
             calls.append((sql, parameters))
-            assert self.arraysize == self.prefetchrows == 3
+            assert self.arraysize == self.prefetchrows == take
+            assert 0 < connection.call_timeout <= 3000
 
         def fetchmany(self, limit):
-            assert limit == 3
-            return [("ID", "NUMBER", "N"), ("BINARY", "BLOB", "Y")]
+            assert limit == take
+            assert 0 < connection.call_timeout <= 3000
+            return rows
 
         def close(self):
             calls.append("cursor-closed")
@@ -47,24 +84,43 @@ def test_oracle_driver_params_and_binds(monkeypatch, tmp_path):
         def close(self):
             calls.append("connection-closed")
 
+    connection = Connection()
+
     def connect(*, user, password, params):
         assert isinstance(params, sdk.ConnectParams)
         assert user == "META_READER" and password == "SYNTHETIC_METADATA_PASSWORD"
         assert params.protocol == "tcps" and params.ssl_server_dn_match and params.retry_count == 0
-        return Connection()
+        assert 0 < params.tcp_connect_timeout <= 3
+        assert params.ssl_context.verify_mode == ssl.CERT_REQUIRED
+        return connection
 
+    assert sdk.is_thin_mode()
     monkeypatch.setattr(sdk, "connect", connect)
     config = ConnectionConfig("meta", "oracle.example.org", 2484, "APP", "META_READER", password)
-    data = fetch_metadata(
-        config,
-        OracleQuery("columns", "LAB", "MEASUREMENTS", limit=2, offset=2),
-        (OracleScope("LAB", "MEASUREMENTS", ("ID", "BINARY")),),
-        time.monotonic() + 3,
-    )
+    scopes = (OracleScope("LAB", query.table or "MEASURE_TRACE", ("ID", "BINARY")),)
+    args = config, query, scopes, time.monotonic() + 3
+    if error:
+        with pytest.raises(error):
+            fetch_metadata(*args)
+    else:
+        data = fetch_metadata(*args)
+        if query.kind == "columns":
+            assert (
+                data["items"][1]["native_type"] == "BLOB" and data["items"][1]["supported"] is False
+            )
+        else:
+            assert [item["name"] for item in data["items"]] == [row[1] for row in rows]
+            assert all(
+                item["table_type"] is None and item["data_format"] is None for item in data["items"]
+            )
     sql, params = calls[0]
-    assert "FROM ALL_TAB_COLUMNS" in sql and "MEASUREMENTS" not in sql
-    assert params["selected_table"] == "MEASUREMENTS" and params["take"] == 3
-    assert data["items"][1]["native_type"] == "BLOB" and data["items"][1]["supported"] is False
+    view = "ALL_TAB_COLUMNS" if query.kind == "columns" else "ALL_TABLES"
+    assert f"FROM {view}" in sql and "MEASUREMENTS" not in sql
+    assert params["selected_owner"] == "LAB" and params["take"] == take
+    if query.table:
+        assert params["selected_table"] == query.table
+    if query.prefix:
+        assert params["prefix"] == query.prefix
     assert calls[1:] == ["cursor-closed", "connection-closed"]
 
 

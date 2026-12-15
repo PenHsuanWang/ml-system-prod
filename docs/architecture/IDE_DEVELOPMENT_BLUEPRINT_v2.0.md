@@ -2,8 +2,9 @@
 
 A Catalog reader can browse authorized external metadata through Management
 without creating a source registration or starting an ML lifecycle. The
-foundation qualifies the existing Data Catalog at `/studio/catalog`. Exact
-lookup, scoped search and the redesigned explorer follow in later work packages.
+foundation qualifies the existing Data Catalog at `/studio/catalog`. Databricks
+and Oracle also expose exact table lookup and bounded prefix search through
+their Management APIs. The unified explorer follows in a later work package.
 
 ## Boundaries
 
@@ -48,8 +49,8 @@ dependency failures, deadlines and capacity exhaustion retain their current
 HTTP semantics. Invalid enabled native enrollment can fail Management startup.
 A runtime provider failure does not disable an unrelated provider.
 
-Future lookup/search semantics below define interpretation for IDE-PR02–04.
-Current response types and HTTP error codes continue to apply to IDE-PR01.
+The lookup and search semantics below define interpretation for IDE-PR02–04.
+Existing browse response types and HTTP error codes still apply.
 
 | Result | Required evidence |
 |---|---|
@@ -71,6 +72,12 @@ literal-prefix search through the same Catalog service and metadata worker.
 Exact lookup reports `found`, `not_visible` or `inconclusive`. Search exposes
 bounded page progress even when filtering removes every item in a page.
 [Databricks discovery API](../multi-source-catalog-discovery.md#databricks-exact-lookup-and-prefix-search)
+
+Oracle verifies an exact owner/table identity and searches one owner at a time
+using explicit table grants. It checks returned parent identity before
+projecting metadata and enforces the uppercase literal prefix at readback.
+Both operations use the existing native runtime and HTTP disconnect behavior.
+[Oracle discovery API](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
 
 ## Execution model
 
