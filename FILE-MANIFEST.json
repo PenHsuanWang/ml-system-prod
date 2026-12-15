@@ -4269,8 +4269,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 20785,
-      "sha256": "5dfba5d5a0b4ac2b82a92089374cffa34b7fbf8aca023b7fb4b7123486e6741b"
+      "bytes": 20780,
+      "sha256": "a270456587eac167829cd43ab8df2058fce01a4dc340a8eef37506f9c36cfa04"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",

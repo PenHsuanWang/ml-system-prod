@@ -460,11 +460,11 @@ def test_new_search_rejects_ambiguous_bare_plus_on_tls_wire(tls_material, connec
         # A form-style encoder uses a bare plus for the space in "trace file".
         # There is no declared encoding convention that distinguishes it from a plus key.
         xml = (
-            "<ListBucketResult><Name>synthetic-fixture</Name><EncodingType>url</EncodingType>"
-            "<IsTruncated>false</IsTruncated><Prefix>equipment/trace</Prefix>"
-            "<Contents><Key>equipment/trace+file</Key><Size>5</Size></Contents>"
-            "</ListBucketResult>"
-        ).encode()
+            b"<ListBucketResult><Name>synthetic-fixture</Name><EncodingType>url</EncodingType>"
+            b"<IsTruncated>false</IsTruncated><Prefix>equipment/trace</Prefix>"
+            b"<Contents><Key>equipment/trace+file</Key><Size>5</Size></Contents>"
+            b"</ListBucketResult>"
+        )
         respond(handler, length=len(xml), body=xml, Content_Type="application/xml")
 
     with listen(tls_material, reply) as (url, requests):
