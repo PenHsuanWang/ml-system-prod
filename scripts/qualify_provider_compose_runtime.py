@@ -88,6 +88,66 @@ MINIO_SAMPLE_PAYLOAD = (
     b'{"schema_version":"ebm-raw-input-v1","id":1,"signal":"voltage","value":1.25}\n'
     b'{"schema_version":"ebm-raw-input-v1","id":2,"signal":"voltage","value":2.5}\n'
 )
+MINIO_DISCOVERY_KEYS = (
+    "equipment/trace file.parquet",
+    "equipment/trace+file.parquet",
+    "equipment/trace%2Bfile.parquet",
+    "equipment/trace%2Ffile.parquet",
+    "equipment/trace%25file.parquet",
+    "equipment/測試 資料+.parquet",
+    "equipment/folder marker/",
+    "equipment/folder+marker/",
+    "equipment/virtual space/nested.parquet",
+    "equipment-other/private.parquet",
+    "scope +/trace file.parquet",
+)
+
+MINIO_DISCOVERY_SETUP = """
+import json
+import sys
+from tempfile import NamedTemporaryFile
+from urllib.parse import quote_plus
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+fixture = json.load(sys.stdin)
+with NamedTemporaryFile() as ca:
+    ca.write(fixture["ca"].encode("ascii"))
+    ca.flush()
+
+    def client(identity):
+        access, secret = fixture[identity]
+        return boto3.client(
+            "s3", endpoint_url="https://minio-compose-qual:9000", verify=ca.name,
+            region_name="us-east-1", aws_access_key_id=access, aws_secret_access_key=secret,
+            config=Config(signature_version="s3v4", proxies={},
+                          retries={"total_max_attempts": 1},
+                          s3={"addressing_style": "path"}),
+        )
+
+    with client("provisioner") as provisioner:
+        for index, key in enumerate(fixture["keys"], 1):
+            provisioner.put_object(Bucket="fixture-bucket", Key=key, Body=b"x" * index)
+    with client("reader") as reader:
+        page = reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment/",
+                                      Delimiter="/", MaxKeys=25, EncodingType="url")
+        try:
+            reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment-other/",
+                                   Delimiter="/", MaxKeys=1, EncodingType="url")
+        except ClientError as error:
+            assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 403
+        else:
+            raise RuntimeError("Disposable MinIO reader listed an unrelated prefix")
+    expected = {
+        quote_plus(key, safe="/") for key in fixture["keys"]
+        if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
+    }
+    wire_keys = {obj["Key"] for obj in page.get("Contents", [])}
+    assert page.get("EncodingType") == "url" and not page["IsTruncated"]
+    assert expected == wire_keys, "Disposable MinIO did not return the approved form encoding"
+"""
 
 INSPECT_CONTAINER_SCRIPT = r"""
 import importlib.metadata, json, os, stat
@@ -390,12 +450,14 @@ def _setup_disposable_tls_minio(
     workspace: Path,
     network_name: str,
     container_name: str,
+    compose_cmd: list[str],
 ) -> dict[str, Any]:
     """Start a TLS-verified disposable MinIO container with separate read-only IAM users.
 
     :param workspace: Disposable root directory.
     :param network_name: Docker network name shared with the Compose project.
     :param container_name: Owned container name for teardown tracking.
+    :param compose_cmd: Existing project with the provider-ready Management image.
     :return: Dictionary containing endpoint URL, CA path, IAM credentials, and payload digest.
     """
     minio_dir = workspace / "minio"
@@ -523,6 +585,9 @@ def _setup_disposable_tls_minio(
                         "Effect": "Allow",
                         "Action": ["s3:ListBucket"],
                         "Resource": ["arn:aws:s3:::fixture-bucket"],
+                        "Condition": {
+                            "StringLike": {"s3:prefix": ["fixture/*", "equipment/*", "scope +/*"]}
+                        },
                     }
                 ],
             }
@@ -592,6 +657,19 @@ def _setup_disposable_tls_minio(
         ]
     )
 
+    _run(
+        [*compose_cmd, "exec", "-T", "management", "python", "-c", MINIO_DISCOVERY_SETUP],
+        data=json.dumps(
+            {
+                "ca": (minio_dir / "ca.crt").read_text(encoding="ascii"),
+                "provisioner": ["minioadmin", root_pw],
+                "reader": ["die-disc-reader", disc_secret],
+                "keys": MINIO_DISCOVERY_KEYS,
+            }
+        ),
+    )
+    minio_image_id = _run(["docker", "inspect", "-f", "{{.Image}}", container_name]).stdout.strip()
+    version = _run(["docker", "exec", container_name, "minio", "--version"]).stdout.splitlines()[0]
     return {
         "endpoint_url": "https://minio-compose-qual:9000",
         "ca_file": minio_dir / "ca.crt",
@@ -600,6 +678,15 @@ def _setup_disposable_tls_minio(
         "disc_id": "die-disc-reader",
         "disc_secret": disc_secret,
         "payload_sha256": sample_sha,
+        "discovery_evidence": {
+            "server_version": version,
+            "image_provenance": inspect_docker_image_provenance(minio_image_id),
+            "response_key_encoding": "form_urlencoded",
+            "addressing_style": "path",
+            "tls_ca_sha256": hashlib.sha256((minio_dir / "ca.crt").read_bytes()).hexdigest(),
+            "wire_form_encoding_verified": True,
+            "list_only_principal_verified": True,
+        },
     }
 
 
@@ -729,6 +816,10 @@ def _build_provider_inputs_for_actors(
         disc_pol = inputs_dir / f"{name}-discovery-policy.json"
         fields = asdict(disc_conn)
         fields.pop("reference")
+        scopes = [scope]
+        if name == "s3" and minio_info is not None:
+            fields["response_key_encoding"] = "form_urlencoded"
+            scopes.extend(dict(scope, prefix=prefix) for prefix in ("equipment/", "scope +/"))
         write_private_json(
             disc_meta,
             {
@@ -745,8 +836,9 @@ def _build_provider_inputs_for_actors(
                         "tenant_id": tenant_id,
                         "actor_ids": [manager_id],
                         "connection_ref": disc_conn.reference,
-                        "scope": scope,
+                        "scope": approved_scope,
                     }
+                    for approved_scope in scopes
                 ],
             },
         )
@@ -980,6 +1072,75 @@ def _inspect_docker_container(compose_cmd: list[str], service: str) -> dict[str,
     }
 
 
+def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> dict[str, Any]:
+    root = "/api/v1/catalog/native/s3/reader"
+
+    def get(path: str, **params: str | int) -> Any:
+        response = client.get(
+            f"{root}/{path}", headers=headers, params={"bucket": "fixture-bucket", **params}
+        )
+        assert response.status_code == 200, f"MinIO discovery {path} HTTP {response.status_code}"
+        return response.json()
+
+    sizes = {key: index for index, key in enumerate(MINIO_DISCOVERY_KEYS, 1)}
+    files = {
+        key
+        for key in sizes
+        if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
+    }
+    prefixes = {
+        "equipment/folder marker/",
+        "equipment/folder+marker/",
+        "equipment/virtual space/",
+    }
+    browse = get("objects", prefix="equipment/", limit=2)
+    items = {}
+    observed_prefixes = set()
+    assert browse["next_cursor"] is not None, "MinIO fixture did not exercise pagination"
+    for _ in range(len(files) + len(prefixes)):
+        for item in browse["objects"]:
+            assert item["key"] not in items, "MinIO browse returned a duplicate identity"
+            items[item["key"]] = item
+        observed_prefixes.update(browse["prefixes"])
+        if browse["next_cursor"] is None:
+            break
+        browse = get("objects", prefix="equipment/", limit=2, cursor=browse["next_cursor"])
+    else:
+        raise RuntimeError("MinIO browse did not terminate within the fixture bound")
+    assert set(items) == files and observed_prefixes == prefixes
+
+    nested = get("objects", prefix="scope +/")["objects"]
+    assert [item["key"] for item in nested] == ["scope +/trace file.parquet"]
+    for item in [*items.values(), *nested]:
+        key = item["key"]
+        assert item["size"] == sizes[key]
+        lookup = get("object", key=key)
+        assert lookup["status"] == "found" and lookup["item"] == item
+        prefix, _, name = key.rpartition("/")
+        search = get("objects/search", prefix=prefix + "/", name_prefix=name)
+        assert search["objects"] == [item] and not search["has_more"]
+
+    for marker in ("equipment/folder marker/", "equipment/folder+marker/"):
+        evidence = get("object", key=marker)
+        assert evidence["status"] == "found"
+        assert evidence["item"]["key"] == marker and evidence["item"]["size"] == sizes[marker]
+    virtual = get("object", key="equipment/virtual space/")
+    assert virtual["status"] in {"not_visible", "inconclusive"} and virtual["item"] is None
+    denied = client.get(
+        f"{root}/object",
+        headers=headers,
+        params={"bucket": "fixture-bucket", "key": "equipment-other/private.parquet"},
+    )
+    assert denied.status_code == 403
+    return {
+        "status": "PASSED_DISPOSABLE_TLS_MINIO",
+        "verified_object_identities": len(files) + len(nested),
+        "pagination_verified": True,
+        "folder_markers_and_virtual_prefixes_verified": True,
+        "authorized_encoded_prefix_and_sibling_denial_verified": True,
+    }
+
+
 def _verify_management_apis(
     port: int,
     identities: dict[str, dict[str, str]],
@@ -1171,6 +1332,11 @@ def _verify_management_apis(
             "admission_status": "NOT_EXECUTED_SYNTHETIC_ENDPOINT",
             "publication_status": "NOT_VERIFIED_NO_LIVE_ORACLE",
         }
+        discovery = (
+            _verify_minio_discovery(client, mgr_h)
+            if live_minio_sha is not None
+            else {"status": "NOT_EXECUTED_SYNTHETIC_ENDPOINT"}
+        )
 
         return {
             "health_ready": True,
@@ -1182,6 +1348,7 @@ def _verify_management_apis(
             "registered_sources": registered_sources,
             "available_sources_verified": True,
             "s3_ingestion": s3_stage,
+            "s3_discovery": discovery,
             "oracle_ingestion": oracle_stage,
         }
 
@@ -1316,7 +1483,10 @@ def qualify(
             minio_info = None
             if with_disposable_minio and minio_container is not None:
                 network_name = f"{project_name}_default"
-                minio_info = _setup_disposable_tls_minio(workspace, network_name, minio_container)
+                minio_info = _setup_disposable_tls_minio(
+                    workspace, network_name, minio_container, compose_cmd
+                )
+                report["minio_discovery_fixture"] = minio_info["discovery_evidence"]
 
             # Phase 2: Generate approved provider enrollment with REAL provisioned actor IDs
             # via the official initializer, then start provider-enabled management + worker.
@@ -1564,7 +1734,7 @@ def main() -> int:
     parser.add_argument(
         "--with-disposable-minio",
         action="store_true",
-        help="Attach a disposable TLS-verified MinIO container to qualify live S3 publication",
+        help="Attach disposable TLS-verified MinIO for live S3 publication and discovery",
     )
     parser.add_argument(
         "--output",

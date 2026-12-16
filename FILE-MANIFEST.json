@@ -159,8 +159,8 @@
     },
     {
       "path": "bootstrap/catalog_wiring.py",
-      "bytes": 8495,
-      "sha256": "c77f325effc0a36415bb83cb1f13c0e5629117cb6e97e9824ca83c088ba5e5ce"
+      "bytes": 8940,
+      "sha256": "b7bfbf49ac3f5695657f8f8c1f054ab0969d8197f59b89c854a54b05022e1b75"
     },
     {
       "path": "bootstrap/components.py",
@@ -354,8 +354,8 @@
     },
     {
       "path": "bootstrap/provider_configuration.py",
-      "bytes": 8500,
-      "sha256": "c925e1b7cc28ced7afe964d9fd2d6f081142f241b7fc64c79131f3d458b857a5"
+      "bytes": 8300,
+      "sha256": "1b0ae91436db74c4af491ed7fefc2f9904a9c774d0b7edd6713183a1a68f5819"
     },
     {
       "path": "bootstrap/runtime_logging.py",
@@ -2534,8 +2534,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 60996,
-      "sha256": "3a8b99e3f141066ce63f15ba469449eab2260c26b18dc08dc4b61ee5a54e1c11"
+      "bytes": 68495,
+      "sha256": "ffef67a095a121ba328936124614305d6bcb9ec61be3bfa0d5114a73d6039678"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2689,8 +2689,8 @@
     },
     {
       "path": "src/api/catalog/native.py",
-      "bytes": 13816,
-      "sha256": "ff19e32815088dc3086012746ec52ceaf76468cc6455468b85faa2947c34ea32"
+      "bytes": 14107,
+      "sha256": "4603a029d84572f5630fd7d475381af1f98270a9160e3f02b82fff5a85548d34"
     },
     {
       "path": "src/api/catalog/routers.py",
@@ -3509,8 +3509,8 @@
     },
     {
       "path": "src/infrastructure/catalog/s3_metadata.py",
-      "bytes": 8991,
-      "sha256": "1548739714a97636dbceadb95eb672fdd3d1252296a925806b794a36e85844d8"
+      "bytes": 9890,
+      "sha256": "9b9f8178a574fc6dbc436404c861fb30c2bccf15290502f6a0e7d444fabd11f4"
     },
     {
       "path": "src/infrastructure/databricks/__init__.py",
@@ -4293,9 +4293,14 @@
       "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
     },
     {
+      "path": "tests/ml/catalog/test_s3_metadata_encoding.py",
+      "bytes": 16254,
+      "sha256": "17ef19ca7922878a53d2912c661d10c7a48bc7975bdb215a974e64fcfd5556cf"
+    },
+    {
       "path": "tests/ml/catalog/test_s3_object_verification.py",
-      "bytes": 20232,
-      "sha256": "c7211b408f72d9490b3b8e18dbef34bbe57714d5cb8972458210708691367344"
+      "bytes": 22713,
+      "sha256": "934c05a6c1d046cf771f057e97c8e929041b21eda7c3adc3b2c1983ff7244262"
     },
     {
       "path": "tests/ml/conftest.py",
@@ -4634,13 +4639,13 @@
     },
     {
       "path": "tests/ml/init_setup/test_providers.py",
-      "bytes": 3059,
-      "sha256": "f795e157a0a078f6545d876c9f9c732649f59040ac9f0dad08db147ca2f34db1"
+      "bytes": 3942,
+      "sha256": "ce22c2b4533a1239df2a5d5421844adf3883071bda0f58fccbf432ab74a65ed4"
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 9099,
-      "sha256": "2ac9791a833d2d375bdc9ba6e5177095aa3d54a07d252faadb0846cb61e27c7a"
+      "bytes": 11840,
+      "sha256": "00ea5b67afc9e00d4b95c348bc726c038c26f6cd5c185e72b118d41b3be500db"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",

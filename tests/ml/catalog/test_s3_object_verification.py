@@ -476,3 +476,64 @@ async def test_s3_disconnect_releases_shared_capacity(
             await asyncio.gather(oracle_task, s3_task)
         assert oracle_task.result().status_code == 200
     assert {child.pid for child in multiprocessing.active_children()} == initial
+
+
+@pytest.mark.parametrize(
+    "path,query",
+    [
+        (ROOT + "/s3/shared/objects", "bucket=sample-data&prefix=equipment/%FF/"),
+        (LOOKUP, "bucket=sample-data&key=equipment/trace%ZZ"),
+        (SEARCH, "bucket=sample-data&prefix=equipment/&name_prefix=trace%"),
+        (ROOT + "/s3/shared/objects", "bucket=sample-data&prefix=outside/&%70refix=equipment/"),
+        (LOOKUP, "bucket=other-bucket&%62ucket=sample-data&key=equipment/trace"),
+        (LOOKUP, "bucket=sample-data&key=outside/private&%6Bey=equipment/trace"),
+        (SEARCH, "bucket=sample-data&prefix=equipment/&name_prefix=other&name_prefix=trace"),
+    ],
+)
+def test_unsafe_object_uri_never_reaches_provider(object_api, path, query):
+    client, _, provider, _ = object_api
+    with client() as http:
+        response = http.get(f"{path}?{query}", headers=AUTH)
+    assert (response.status_code, len(provider.calls)) == (422, 0)
+    assert response.json()["code"] == "SCHEMA_MISMATCH"
+
+
+@pytest.mark.parametrize("escape", ["%FF", "%C0%AF", "%ZZ", "%", "%2", "%00"])
+@pytest.mark.parametrize(
+    "path,query",
+    [
+        (ROOT + "/s3/shared/objects", "prefix=equipment/{}/"),
+        (LOOKUP, "key=equipment/{}"),
+        (SEARCH, "prefix=equipment/&name_prefix={}"),
+    ],
+)
+def test_invalid_encoding_at_all_s3_http_boundaries(object_api, path, query, escape):
+    client, _, provider, _ = object_api
+    with client() as http:
+        response = http.get(f"{path}?bucket=sample-data&{query.format(escape)}", headers=AUTH)
+    assert (response.status_code, response.json()["code"], provider.calls) == (
+        422,
+        "SCHEMA_MISMATCH",
+        [],
+    )
+
+
+@pytest.mark.parametrize("value", ["�", "trace%ZZ", "trace+file", "trace file"])
+def test_valid_http_query_preserves_exact_identity(object_api, value):
+    client, _, provider, _ = object_api
+    directory = f"equipment/{value}/"
+    key = f"equipment/{value}"
+    with client() as http:
+        for path, query in (
+            (ROOT + "/s3/shared/objects", {"prefix": directory}),
+            (LOOKUP, {"key": key}),
+            (SEARCH, {"prefix": "equipment/", "name_prefix": value}),
+        ):
+            assert (
+                http.get(path, params={"bucket": BUCKET, **query}, headers=AUTH).status_code == 200
+            )
+    assert [call[1] for call in provider.calls] == [
+        ObjectQuery(BUCKET, directory),
+        ObjectLookupQuery(BUCKET, key),
+        ObjectSearchQuery(BUCKET, "equipment/", value),
+    ]

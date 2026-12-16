@@ -6,9 +6,11 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from datetime import datetime
+from enum import StrEnum
 from functools import partial
+from types import MappingProxyType
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
 
 from src.domain.catalog.models import DiscoveryFailed
 from src.domain.catalog.native import (
@@ -16,8 +18,6 @@ from src.domain.catalog.native import (
     ObjectLookupQuery,
     ObjectMetadata,
     ObjectPage,
-    ObjectQuery,
-    ObjectSearchQuery,
     listing_prefix,
     object_key,
 )
@@ -29,6 +29,11 @@ from src.infrastructure.catalog.native_runtime import (
 )
 from src.infrastructure.ingestion.adapters.s3.contract import ConnectionConfig
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import relative_file_fd
+
+
+class S3ResponseKeyEncoding(StrEnum):
+    STRICT_PERCENT = "strict_percent"
+    FORM_URLENCODED = "form_urlencoded"
 
 
 def _target(
@@ -66,20 +71,28 @@ def _target(
         raise DiscoveryFailed("SDK request would leave the approved listing scope")
 
 
-def _listing(data: dict[str, Any], query: ObjectListingQuery) -> ObjectPage:
-    strict_encoding = not isinstance(query, ObjectQuery)
+def _decode_identity(value: str, encoding: S3ResponseKeyEncoding, *, prefix: bool = False) -> str:
+    if not isinstance(value, str) or re.search(r"%(?![0-9a-fA-F]{2})", value):
+        raise ValueError
+    if encoding is S3ResponseKeyEncoding.FORM_URLENCODED:
+        return object_key(unquote_plus(value, errors="strict"), prefix=prefix)
+    if encoding is not S3ResponseKeyEncoding.STRICT_PERCENT or "+" in value:
+        raise ValueError
+    return object_key(unquote(value, errors="strict"), prefix=prefix)
 
-    def decode(value: str) -> str:
-        # Some compatible servers use form-style spaces. With URL encoding,
-        # a bare plus cannot establish which exact object was listed.
-        if strict_encoding and ("+" in value or re.search(r"%(?![0-9a-fA-F]{2})", value)):
-            raise ValueError
-        return unquote(value, errors="strict")
 
-    if strict_encoding and (
+def _listing(
+    data: dict[str, Any],
+    query: ObjectListingQuery,
+    encoding: S3ResponseKeyEncoding = S3ResponseKeyEncoding.STRICT_PERCENT,
+) -> ObjectPage:
+    if (
         data.get("EncodingType") != "url"
         or data.get("Name", query.bucket) != query.bucket
-        or ("Prefix" in data and decode(data["Prefix"]) != listing_prefix(query))
+        or (
+            "Prefix" in data
+            and _decode_identity(data["Prefix"], encoding, prefix=True) != listing_prefix(query)
+        )
         or data.get("Delimiter", "/") not in ("/", "%2F", "%2f")
     ):
         raise ValueError
@@ -92,7 +105,7 @@ def _listing(data: dict[str, Any], query: ObjectListingQuery) -> ObjectPage:
         raise ValueError
     entries = []
     for item in objects:
-        key = object_key(decode(item["Key"]))
+        key = _decode_identity(item["Key"], encoding)
         size, modified, etag = item.get("Size"), item.get("LastModified"), item.get("ETag")
         if (
             type(size) is not int
@@ -104,10 +117,10 @@ def _listing(data: dict[str, Any], query: ObjectListingQuery) -> ObjectPage:
         ):
             raise ValueError
         entries.append(ObjectMetadata(key, size, modified.isoformat() if modified else None, etag))
-    names = tuple(object_key(decode(item["Prefix"]), prefix=True) for item in prefixes)
+    names = tuple(_decode_identity(item["Prefix"], encoding, prefix=True) for item in prefixes)
     if any(not name or not name.endswith("/") for name in names):
         raise ValueError
-    if isinstance(query, ObjectSearchQuery) and (
+    if not isinstance(query, ObjectLookupQuery) and (
         len(set(names)) != len(names) or len({item.key for item in entries}) != len(entries)
     ):
         raise ValueError
@@ -125,6 +138,8 @@ def fetch_metadata(
     query: ObjectListingQuery,
     token: str | None,
     deadline: float,
+    *,
+    response_key_encoding: S3ResponseKeyEncoding = S3ResponseKeyEncoding.STRICT_PERCENT,
 ) -> dict[str, Any]:
     if isinstance(query, ObjectLookupQuery) and token is not None:
         raise DiscoveryFailed("Object lookup does not accept continuation")
@@ -208,12 +223,19 @@ def fetch_metadata(
             EncodingType="url",
             **params,
         )
-        return asdict(_listing(data, query))
+        return asdict(_listing(data, query, response_key_encoding))
 
 
 class S3MetadataProvider:
-    def __init__(self, connections: Mapping[str, ConnectionConfig], runtime: NativeRuntime) -> None:
+    def __init__(
+        self,
+        connections: Mapping[str, ConnectionConfig],
+        runtime: NativeRuntime,
+        *,
+        response_key_encodings: Mapping[str, S3ResponseKeyEncoding] | None = None,
+    ) -> None:
         self.connections, self.runtime = dict(connections), runtime
+        self._response_key_encodings = MappingProxyType(dict(response_key_encodings or {}))
 
     def fetch(
         self,
@@ -222,9 +244,10 @@ class S3MetadataProvider:
         token: str | None,
         cancelled: Callable[[], bool],
     ) -> ObjectPage:
-        output = self.runtime.run(
-            partial(fetch_metadata, self.connections[connection], query, token), cancelled
-        )
+        fetch = partial(fetch_metadata, self.connections[connection], query, token)
+        if (encoding := self._response_key_encodings.get(connection)) is not None:
+            fetch = partial(fetch, response_key_encoding=encoding)
+        output = self.runtime.run(fetch, cancelled)
         return ObjectPage(
             tuple(output["prefixes"]),
             tuple(ObjectMetadata(**item) for item in output["objects"]),

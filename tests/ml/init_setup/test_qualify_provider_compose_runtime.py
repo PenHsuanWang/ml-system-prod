@@ -4,14 +4,78 @@ from __future__ import annotations
 
 import copy
 from typing import Any
+from urllib.parse import unquote
 
+import httpx
 import pytest
 
 from scripts.qualify_provider_compose_runtime import (
     EXPECTED_SDK_PINS,
+    MINIO_DISCOVERY_KEYS,
+    _verify_minio_discovery,
     sanitized_env,
     validate_compose_isolation,
 )
+
+
+@pytest.mark.parametrize("corrupt_lookup", [True, False])
+def test_minio_discovery_verifier_reads_all_three_management_operations(corrupt_lookup):
+    sizes = {key: index for index, key in enumerate(MINIO_DISCOVERY_KEYS, 1)}
+    virtual = "equipment/virtual space/"
+    dirs = ["equipment/folder marker/", "equipment/folder+marker/", virtual]
+    direct = [
+        key
+        for key in sizes
+        if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
+    ]
+    seen = set()
+
+    def record(key):
+        return {"key": key, "size": sizes[key]}
+
+    def serve(request):
+        params = request.url.params
+        assert request.headers["Authorization"] == "Bearer fixture"
+        assert params["bucket"] == "fixture-bucket"
+        route = request.url.path.removeprefix("/api/v1/catalog/native/s3/reader/")
+        seen.add(route)
+        if route == "objects":
+            if params["prefix"] == "scope +/":
+                return httpx.Response(200, json={"objects": [record("scope +/trace file.parquet")]})
+            page = int(params.get("cursor", "0"))
+            current = direct[page : page + 2]
+            cursor = str(page + 2) if page + 2 < len(direct) else None
+            return httpx.Response(
+                200,
+                json={
+                    "objects": [record(key) for key in current],
+                    "prefixes": dirs if page == 0 else [],
+                    "next_cursor": cursor,
+                },
+            )
+        if route == "objects/search":
+            key = params["prefix"] + params["name_prefix"]
+            return httpx.Response(200, json={"objects": [record(key)], "has_more": False})
+        assert route == "object"
+        key = params["key"]
+        if key == virtual:
+            return httpx.Response(200, json={"status": "not_visible", "item": None})
+        if key == "equipment-other/private.parquet":
+            return httpx.Response(403)
+        item = record(key)
+        if corrupt_lookup:
+            item["key"] = unquote(item["key"]).replace(" ", "+")
+        return httpx.Response(200, json={"status": "found", "item": item})
+
+    with httpx.Client(transport=httpx.MockTransport(serve), base_url="http://test") as client:
+        headers = {"Authorization": "Bearer fixture"}
+        if corrupt_lookup:
+            with pytest.raises(AssertionError):
+                _verify_minio_discovery(client, headers)
+        else:
+            evidence = _verify_minio_discovery(client, headers)
+            assert evidence["verified_object_identities"] == len(direct) + 1
+            assert seen == {"objects", "object", "objects/search"}
 
 
 def _mount(

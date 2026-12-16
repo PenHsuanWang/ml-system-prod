@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from bootstrap.catalog_wiring import (
     parse_native_connections,
+    parse_s3_discovery_connections,
     validate_oracle_identity,
     validate_s3_identity,
 )
@@ -107,7 +108,7 @@ def validate_providers(
                 FileDiscoveryPolicy(
                     "oracle-discovery-v1",
                     oracle_discovery,
-                    lambda policy=policy: policy,
+                    policy.copy,
                     oracle_scope,
                 )
                 ports[cap] = frozenset(connection.port for connection in oracle_discovery.values())
@@ -128,13 +129,8 @@ def validate_providers(
                     urlsplit(c.endpoint_url).port or 443 for c in s3_acquisition.values()
                 )
             else:
-                s3_discovery = {
-                    key: s3.ConnectionConfig(reference=key, **_paths(fields, *SECRET_FIELDS["s3"]))
-                    for key, fields in parse_native_connections(metadata, "s3").items()
-                }
-                FileDiscoveryPolicy(
-                    "s3-discovery-v1", s3_discovery, lambda policy=policy: policy, object_scope
-                )
+                s3_discovery, _ = parse_s3_discovery_connections(metadata)
+                FileDiscoveryPolicy("s3-discovery-v1", s3_discovery, policy.copy, object_scope)
                 ports[cap] = frozenset(
                     urlsplit(c.endpoint_url).port or 443 for c in s3_discovery.values()
                 )

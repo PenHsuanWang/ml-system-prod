@@ -1,6 +1,7 @@
 """Provider-native discovery paths that do not overlap legacy connection routes."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import asdict
 from threading import Event
@@ -127,16 +128,17 @@ _S3_DISCOVERY_RESPONSES = _CATALOG_BROWSE_RESPONSES | {
 }
 
 
-def _require_object_query_utf8(request: Request) -> None:
-    # Validate the URI bytes before relying on the query parser's decoded fields.
-    # Its replacement behavior otherwise makes invalid UTF-8 alias a real key.
+def _validate_object_query_encoding(request: Request, *identity_fields: str) -> None:
+    # The framework tolerates malformed percent escapes and replaces invalid UTF-8.
     raw = request.scope["query_string"]
     try:
-        if not raw.isascii():
-            raise UnicodeError
+        if not raw.isascii() or re.search(rb"%(?![0-9a-fA-F]{2})", raw):
+            raise ValueError
         unquote_to_bytes(raw).decode("utf-8")
-    except UnicodeError:
+    except ValueError:
         raise SchemaMismatch("Object query requires valid UTF-8 URI encoding") from None
+    if any(len(request.query_params.getlist(field)) > 1 for field in identity_fields):
+        raise SchemaMismatch("Object query identity fields must occur once")
 
 
 def _object_page_response(page: ObjectPage) -> ObjectPageResponse:
@@ -372,6 +374,7 @@ async def s3_objects(
     limit: Limit = 25,
     cursor: Annotated[str | None, Query(min_length=43, max_length=43)] = None,
 ) -> ObjectPageResponse:
+    _validate_object_query_encoding(request, "bucket", "prefix")
     query = ObjectQuery(bucket, prefix, limit)
     page = await _run(
         request, lambda cancelled: service.browse(actor, connection, query, cursor, cancelled)
@@ -397,7 +400,7 @@ async def s3_object_lookup(
     service: S3,
     params: Annotated[ObjectLookupParams, Query()],
 ) -> ObjectLookupResponse:
-    _require_object_query_utf8(request)
+    _validate_object_query_encoding(request, "bucket", "key")
     query = ObjectLookupQuery(params.bucket, params.key)
     result = await _run(
         request, lambda cancelled: service.verify_object(actor, connection, query, cancelled)
@@ -423,7 +426,7 @@ async def s3_object_search(
     service: S3,
     params: Annotated[ObjectSearchParams, Query()],
 ) -> ObjectSearchResponse:
-    _require_object_query_utf8(request)
+    _validate_object_query_encoding(request, "bucket", "prefix", "name_prefix")
     query = ObjectSearchQuery(params.bucket, params.prefix, params.name_prefix, params.limit)
     page = await _run(
         request,
