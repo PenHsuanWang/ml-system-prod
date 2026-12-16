@@ -81,10 +81,11 @@ projecting metadata and enforces the uppercase literal prefix at readback.
 Both operations use the existing native runtime and HTTP disconnect behavior.
 [Oracle discovery API](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
 
-S3-compatible lookup and search use one bounded `ListObjectsV2` call
+S3-compatible Browse, Exact Lookup and Scoped Search use one bounded `ListObjectsV2` call
 per page, with explicit bucket and key-prefix policy and a verified signed
-request. Exact keys, directory marker objects and virtual prefixes retain
-distinct evidence. Browse and search continuations bind different query
+request. One startup-loaded connection mode governs response identity decoding
+in all three operations. Exact keys, directory marker objects and virtual prefixes
+retain distinct evidence. Browse and search continuations bind different query
 identities. [S3 discovery API](../multi-source-catalog-discovery.md#s3-exact-object-lookup-and-prefix-search)
 
 ## Execution model

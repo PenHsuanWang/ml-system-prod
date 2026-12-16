@@ -148,14 +148,21 @@ It filters out deeper descendants and values outside the literal prefix.
 Search defaults to 25 entries per page, with a limit of 1–100.
 
 Keys and name prefixes retain their case, spaces, plus signs and UTF-8 bytes.
-Percent-encode the query string, including literal percent signs. Both routes
-reject malformed UTF-8 URI bytes before dispatch. The pinned provider path
-requests URL encoding and decodes returned keys once. For example, a decoded
-key containing literal `%2F` remains different from a key containing slash.
-The new endpoints reject a bare plus in a URL-encoded provider response
-because some S3-compatible servers use it for a space. Percent-encoded
-`%2B` and `%20` retain their respective meanings. Verify the server's
-encoding behavior before site enrollment for keys containing spaces.
+Use standard query-string encoding for Browse, Exact Lookup and Scoped Search.
+Send `%2B` for a literal plus and `%25` for a literal percent. For example,
+`trace%25ZZ` in the query identifies the literal key portion `trace%ZZ`.
+The three routes reject malformed percent escapes, malformed UTF-8 and repeated
+identity fields before dispatch.
+
+The pinned SDK explicitly requests `EncodingType=url`. Browse, Exact Lookup
+and Scoped Search decode listing identities once using the enrolled connection
+mode. The default `strict_percent` rejects a bare plus as ambiguous.
+Operators can enroll `form_urlencoded` for a verified server convention
+where a bare plus represents a space. Both modes preserve encoded `%2B`
+as a literal plus and `%20` as a space. A decoded key containing literal
+`%2F` remains distinct from a key containing slash. Continuation tokens and
+ETags remain opaque. Unsafe listing evidence yields the existing sanitized
+unavailable response. [Provider enrollment](deployment/multi-source-provider-enrollment.md)
 
 Search continuations bind the operation, directory, literal name, limit,
 bucket, connection, caller and matching grants. Browse and search handles
@@ -208,7 +215,10 @@ enrollment envelope. For example:
 For S3 use `s3-discovery-connections-v1` with explicit endpoint_url, region,
 addressing_style, principal, access_key_id_file and secret_access_key_file.
 An optional session_token_file and ca_file follow the existing S3 connection
-contract. Discovery settings must point to distinct credential files from
+contract. The optional discovery-only `response_key_encoding` field
+defaults to `strict_percent`. Verify the provider's wire convention before
+enrolling `form_urlencoded` and use the controlled configuration rollout
+when changing modes. Discovery settings must point to distinct credential files from
 acquisition. When acquisition definitions are present, startup rejects
 overlapping Oracle identity or password reference and overlapping S3
 principal alias or credential references. Operators must verify the actual

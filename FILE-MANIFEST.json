@@ -138,9 +138,14 @@
       "sha256": "9f76466e41f0f38713d071fdca183d6f5056f15ef41e1a7fcb7900337faa4b22"
     },
     {
+      "path": "IDE_PR04_FIX01_S3_METADATA_ENCODING_DELIVERY_REPORT.md",
+      "bytes": 32105,
+      "sha256": "fa2b891b9fee9e33d019e44e5d6c055f14c053d236ae46f7d00ba7db363691c9"
+    },
+    {
       "path": "IDE_PR04_S3_OBJECT_DISCOVERY_DELIVERY_REPORT.md",
-      "bytes": 29622,
-      "sha256": "3315452b2c9acaf4fefc940f3fbb38f6fe58ca71e7749f404fd71811d70e25ed"
+      "bytes": 29925,
+      "sha256": "f931d80f79a5ef39eb28b457b0adecf8411b652a6ebf609f842974a735fdb126"
     },
     {
       "path": "README.md",
@@ -774,8 +779,8 @@
     },
     {
       "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
-      "bytes": 7343,
-      "sha256": "6eff3cb8ad81bbeaaee4f16904dc24dced9abeb284a023aee206a70736203d96"
+      "bytes": 7459,
+      "sha256": "1c638d3b825e6f57fbe60319f2ef75dda387d6f12ee1e552945e6ec266e4dda8"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -849,8 +854,8 @@
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 12140,
-      "sha256": "9c719f5119ca5d211e50ab9d17e769896de90c2f621dbaab9c56104d7e9e5a2c"
+      "bytes": 12682,
+      "sha256": "d1fe242293c538a5ea475ef99e11aea599f53f5934b2cf58896d9234315d7a2c"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -924,8 +929,8 @@
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
-      "bytes": 11932,
-      "sha256": "1fab76ef626f8bf7907a99623ac1e89f29eff01f57634b41364a69f4dda794cb"
+      "bytes": 13369,
+      "sha256": "b57428187dd3ac583a171eb08678683c94fbfc17a49634040a89efa2d3697b77"
     },
     {
       "path": "docs/deployment/postgresql-identity-cutover.md",
@@ -1179,8 +1184,8 @@
     },
     {
       "path": "docs/multi-source-catalog-discovery.md",
-      "bytes": 15741,
-      "sha256": "3c50c6c692c7f0cf5c79d327e3fd7b94467b4cc7936569eb7919b7db0a39957c"
+      "bytes": 16406,
+      "sha256": "01268b8b7b6ea582567361e233a7fe8f880a60f641f23400b4ef2504ba21dc30"
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",

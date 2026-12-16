@@ -27,6 +27,40 @@ optional session token files. Keep acquisition and discovery identities and
 credential paths separate. An S3 alias cannot prove remote IAM identity separation.
 Verify that the site provisioned distinct IAM principals and permissions.
 
+### S3 discovery response encoding
+
+Set the optional `response_key_encoding` field on each discovery connection.
+Omitting it selects `strict_percent`, which rejects bare plus in a provider
+key or prefix. Enroll `form_urlencoded` only after verifying that the exact
+provider release represents a space as a bare plus and a literal plus as
+`%2B` in URL-encoded ListObjectsV2 identity fields. Verify with distinct
+space and plus keys in the same directory. Incorrect enrollment can still
+misidentify objects if the actual provider uses a different convention.
+
+```json
+{
+  "contract": "s3-discovery-connections-v1",
+  "connections": {
+    "metadata-reader": {
+      "endpoint_url": "https://objects.example.org",
+      "region": "us-east-1",
+      "addressing_style": "path",
+      "principal": "discovery-reader",
+      "access_key_id_file": "/private/discovery/access-key",
+      "secret_access_key_file": "/private/discovery/secret-key",
+      "response_key_encoding": "form_urlencoded"
+    }
+  }
+}
+```
+
+Management loads the mode at startup. Use the existing controlled
+configuration rollout to change it and restart Browse or Search pagination
+after Management replacement. The field belongs only to the discovery
+envelope. The deployed acquisition contracts, credentials and template
+digests use their existing configuration.
+[Discovery qualification](independent-data-exploration-qualification.md#qualify-s3-exact-lookup-and-search)
+
 ## Initialize and start Compose
 
 Create a private `providers.json` mapping capability names to two approved input

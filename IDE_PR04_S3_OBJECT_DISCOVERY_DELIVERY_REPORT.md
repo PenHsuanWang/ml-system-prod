@@ -1,5 +1,10 @@
 # IDE-PR04 S3 Object Discovery Delivery Report
 
+The interface and acceptance evidence below describe the original IDE-PR04
+candidate. IDE-PR04-FIX01 supplies current encoding behavior and the updated
+AC01–AC49 results for its own candidate. AC47 and AC48 remain open.
+[FIX01 delivery report](IDE_PR04_FIX01_S3_METADATA_ENCODING_DELIVERY_REPORT.md)
+
 ## A. Executive summary
 
 IDE-PR04 adds exact authorized S3 object metadata verification and single-directory literal-prefix search. Both operations use the existing isolated Catalog runtime and ListObjectsV2. The existing browser continues to use the browse contract.
