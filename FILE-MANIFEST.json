@@ -138,6 +138,11 @@
       "sha256": "9f76466e41f0f38713d071fdca183d6f5056f15ef41e1a7fcb7900337faa4b22"
     },
     {
+      "path": "IDE_PR04_S3_OBJECT_DISCOVERY_DELIVERY_REPORT.md",
+      "bytes": 29622,
+      "sha256": "3315452b2c9acaf4fefc940f3fbb38f6fe58ca71e7749f404fd71811d70e25ed"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -1174,8 +1179,8 @@
     },
     {
       "path": "docs/multi-source-catalog-discovery.md",
-      "bytes": 15459,
-      "sha256": "bab479d1ba6c59890368ddcd288aec4c993c4db6eb89808129445fe462352c47"
+      "bytes": 15741,
+      "sha256": "3c50c6c692c7f0cf5c79d327e3fd7b94467b4cc7936569eb7919b7db0a39957c"
     },
     {
       "path": "docs/oracle-ingestion-adapter.md",

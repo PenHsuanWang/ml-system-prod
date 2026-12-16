@@ -134,6 +134,20 @@ literal matching, owner validation and cancellation. A new live result is
 required for the enrolled database version and collation.
 [Oracle API contract](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
 
+## Qualify S3 exact lookup and search
+
+Use an approved S3-only discovery profile and a Catalog reader. Provision
+synthetic fixtures with a separate authorized identity. Enroll a discovery
+identity that can list the approved bucket and prefixes with TLS verification.
+Verify exact, missing and same-prefix neighboring keys, literal `%2F`, plus,
+whitespace, non-ASCII keys and a real folder marker. Check separately returned
+virtual prefixes, a filtered empty continuation and rejected cross-operation
+or changed-query cursors. Record the server version, fixture authority,
+trust evidence and candidate revision. Controlled SDK wire evidence and an
+actual disposable MinIO run are separate qualification results.
+[Existing TLS MinIO procedure](multi-source-integrated-qualification.md#3-provider-enabled-docker-compose-runtime-q2) ·
+[S3 API contract](../multi-source-catalog-discovery.md#s3-exact-object-lookup-and-prefix-search)
+
 ## Recover native discovery capacity
 
 Oracle and S3 share two worker slots per Management process by default. After

@@ -121,6 +121,56 @@ return metadata only and always report `version_discovery=unavailable`.
 [Oracle SQL INSTR reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/INSTR.html) ·
 [API examples and evidence](../IDE_PR03_ORACLE_DISCOVERY_DELIVERY_REPORT.md)
 
+## S3 exact object lookup and prefix search
+
+Both operations require `ml:catalog:read` and an explicit matching
+`s3-discovery-v1` grant for the tenant, actor, connection and bucket.
+
+| Management GET | Required query | Result |
+|---|---|---|
+| `/api/v1/catalog/native/s3/{connection}/object` | `bucket`, `key` | `found`, `not_visible` or `inconclusive` for the exact authorized key |
+| `/api/v1/catalog/native/s3/{connection}/objects/search` | `bucket`, `prefix`, `name_prefix` | Bounded page of immediate child objects and virtual prefixes |
+
+Exact lookup reads a single two-entry ListObjectsV2 page with the full key
+as the remote prefix and `Delimiter=/`. Only one exact `Contents` record
+establishes `found`, including on a truncated page. Without that record,
+an incomplete page or a virtual prefix equal to the key is inconclusive.
+A real folder-marker object ending in slash is visible when the provider
+returns it in `Contents`. Virtual prefixes are separate evidence.
+A complete authorized page without an exact match provides `not_visible`
+for the enrolled identity.
+
+Search first authorizes the directory in `prefix`, then appends the literal
+`name_prefix` to the provider prefix. Only an explicitly granted bucket root
+allows an empty directory. Names containing slash cannot be search prefixes.
+The service keeps direct child objects and virtual child prefixes separate.
+It filters out deeper descendants and values outside the literal prefix.
+Search defaults to 25 entries per page, with a limit of 1–100.
+
+Keys and name prefixes retain their case, spaces, plus signs and UTF-8 bytes.
+Percent-encode the query string, including literal percent signs. Both routes
+reject malformed UTF-8 URI bytes before dispatch. The pinned provider path
+requests URL encoding and decodes returned keys once. For example, a decoded
+key containing literal `%2F` remains different from a key containing slash.
+The new endpoints reject a bare plus in a URL-encoded provider response
+because some S3-compatible servers use it for a space. Percent-encoded
+`%2B` and `%20` retain their respective meanings. Verify the server's
+encoding behavior before site enrollment for keys containing spaces.
+
+Search continuations bind the operation, directory, literal name, limit,
+bucket, connection, caller and matching grants. Browse and search handles
+cannot be interchanged. An empty filtered search page may have a continuation.
+The existing five-minute, 1,024-handle process-local registry applies.
+Restart the authorized search when a handle is no longer valid. The service
+rejects immediately repeated provider tokens and handles all continuation
+server-side. Exact lookup accepts and issues no cursor.
+
+These operations use the same approved HTTPS destination and dedicated
+list-only credentials as browse, with no access to object contents.
+An ETag is opaque and version discovery is unavailable. A mounted native
+router returns 404 when S3 discovery is disabled.
+[API examples and evidence](../IDE_PR04_S3_OBJECT_DISCOVERY_DELIVERY_REPORT.md)
+
 ## Manual enrollment
 
 The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)
