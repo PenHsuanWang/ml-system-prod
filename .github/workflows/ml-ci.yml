@@ -94,7 +94,7 @@ jobs:
       rabbitmq:
         image: rabbitmq:4.4
         ports: [5672:5672]
-        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 5s --health-retries 20
+        options: --health-cmd "gosu rabbitmq rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 5s --health-retries 20
       redis:
         image: redis:7
         ports: [6379:6379]
