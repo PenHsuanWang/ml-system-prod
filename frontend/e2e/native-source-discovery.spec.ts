@@ -644,7 +644,7 @@ for (const scenario of [{
       await page.getByRole("button", { name: "Find", exact: true }).click();
       await aborted;
       await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
-      await page.getByLabel("Literal prefix").fill(scenario.searchPrefix);
+      await page.getByRole("textbox", { name: "Literal prefix", exact: true }).fill(scenario.searchPrefix);
       const found = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(scenario.findPath));
       await page.getByRole("button", { name: "Search", exact: true }).click();
       expect((await found).ok()).toBe(true);
@@ -655,7 +655,10 @@ for (const scenario of [{
       await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-find-active.png`) });
       await page.getByRole("button", { name: "Browse", exact: true }).click();
-      await expect(page.getByRole("button", { name: scenario.browseResult, exact: true })).toBeVisible();
+      const recoveredRow = scenario.profile === "databricks"
+        ? page.getByTestId(`catalog-table-select-${scenario.browseResult}`)
+        : page.getByRole("button", { name: scenario.browseResult, exact: true });
+      await expect(recoveredRow).toBeVisible();
       await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
       await expect(page.getByText(/Metadata request cancelled/)).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-recovered.png`) });

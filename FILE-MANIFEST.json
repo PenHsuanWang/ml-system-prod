@@ -1324,8 +1324,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 39303,
-      "sha256": "608d6c88da45d832c053df7418dc7eb16ecc1bffe38683f0f321621e43ab925d"
+      "bytes": 39497,
+      "sha256": "74b7c70b6b5c9aea535643f36348b3d87f9632f4ae642931dfb6e42007586338"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
