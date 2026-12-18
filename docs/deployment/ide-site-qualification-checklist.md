@@ -65,6 +65,65 @@ pagination, denied sibling, and cleanup proof. The verifier includes
 controlled assertions for cursor replay and checks actual server IAM at
 runtime. Record remaining limitations for provider-specific behavior.
 
+### Inspect the IDE-PR06-FIX01 runtime witnesses
+
+Before starting the proxy campaign, run `docker image inspect
+nginxinc/nginx-unprivileged:1.27-alpine` and record the approved resolved
+image identity. The runner reserves a loopback client port and two ports
+on its owned Docker bridge gateway for Management and Gateway. Confirm
+the host can bind the bridge gateway and permit the Nginx containers to
+reach it. A missing image or unavailable bind is a blocked preflight.
+Use `--nginx-image` for an explicitly approved image reference.
+
+Require `catalog-runtime.json` to show all eleven legacy scenarios plus
+these nine native scenarios, with no missing IDs and verified cleanup:
+
+| Native scenario | Required observation |
+|---|---|
+| `native_route_admission_and_isolation` | Both providers advertised and readable through Nginx, denied missing/invalid tokens and unauthorized scopes, Gateway 404, security headers. |
+| `native_shared_capacity_saturation` | Two live child starts, Management responds, the third request returns 429 `CAPACITY_EXCEEDED` and starts no child. |
+| `oracle_lookup_disconnect`, `oracle_search_disconnect` | Client socket closes, Oracle child exits while the S3 peer remains live, new read succeeds, peer finishes. |
+| `s3_lookup_disconnect`, `s3_search_disconnect` | Client socket closes, S3 child exits while the Oracle peer remains live, new read succeeds, peer finishes. |
+| `oracle_native_timeout_recovery`, `s3_native_timeout_recovery` | The independent five-second test budget returns the backend 504 `CATALOG_TIMEOUT` through Nginx, with physical exit and recovered capacity. |
+| `native_policy_revocation` | A held Oracle read is denied after policy replacement and discloses no revoked metadata. |
+
+For Compose and disposable TLS MinIO, require both Management stages
+and the dedicated provider stage in `provider-compose-runtime.json`.
+The integrated stage keeps approved source registration and publication
+with the acquisition worker. The runner then removes that worker and
+recreates Management with an initializer-generated discovery-only
+selection and explicit `ML_INGESTION_ENABLED=false`. It retains only
+its own database and disposable MinIO during the transition. Compare
+running service inventory, runtime source revision/image IDs, private
+file/mount observations, non-root identity and the actual Catalog-only
+actor's permissions. With Oracle's synthetic configuration, verify
+enrollment and local authorization rather than external metadata.
+
+Require actual ListObjectsV2 of an existing discovery object under its
+approved scope, and actual 403 authorization denials for its HEAD and
+GET, the acquisition sample HEAD, unauthorized sibling listing and
+version listing. The GET negative probe closes the body without reading
+if an unexpected response succeeds, then fails the campaign. Preserve
+the literal identity and encoding checks. Require eight cursor
+rejections: both operation directions, changed literal prefix, changed
+limit for each operation, changed authorized directory for each
+operation, and replay by the independently authorized second actor.
+Require fresh first-page and valid continuation recovery.
+
+Require no mounted ingestion routes or active acquisition credentials in
+the Catalog-only stage. The only business POST probes are empty JSON to
+disabled source and job routes and must return 404. Review the redacted
+method/path/status ledger and the PostgreSQL before/after row-count and
+row-digest comparison for sources, jobs, snapshots, datasets, model and
+deployment records, routes and outbox. This window excludes identity
+initialization and the approved integrated acquisition publication.
+Queue activity is recorded as unobserved. A missing disposable provider
+leaves the full Compose campaign incomplete. Any unexpected status,
+provenance drift, unconfirmed cleanup or unauthorized result stops
+qualification. Escalate with the named stage or scenario and the
+private JSON. Run the [Full Backend Stack](multi-source-integrated-qualification.md#2-full-docker-backend-stack-q2)
+on an eligible host and retain its original JUnit and EBM E2E reports.
+
 ## Exercise approved live providers
 
 Use the [private fixture commands](multi-source-integrated-qualification.md#external-live-provider-operator-handoff-q4).

@@ -158,6 +158,11 @@
       "sha256": "d43686f2aaa0cba2bba4f2cf459b010589bf145b0c5f67dcaef75d9f2768efcb"
     },
     {
+      "path": "IDE_PR06_FIX01_QUALIFICATION_COVERAGE_DELIVERY_REPORT.md",
+      "bytes": 40917,
+      "sha256": "cb23f85ebc1e353c00b755b55d8b971d41709c61608f9436cb2f1d190dbfe6c7"
+    },
+    {
       "path": "IDE_PR06_INTEGRATED_SITE_QUALIFICATION_DELIVERY_REPORT.md",
       "bytes": 28134,
       "sha256": "7c3ab3415da9eee0aee9771a48ce2af54dc6a6bc4ee586bc4d02d005c56bd196"
@@ -868,19 +873,24 @@
       "sha256": "5e4c88182627ad548624d2ea9b177ab7429594d7ee4b246a13388b5733325113"
     },
     {
+      "path": "docs/deployment/evidence/ide-pr06-fix01-candidate.zip",
+      "bytes": 130750,
+      "sha256": "6cd69d88850749e8aa153ac14f5962e31e665f025e476868577420efa32f6638"
+    },
+    {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 31101,
       "sha256": "39acd7b151cece9f8a6fba816e4d1d1cd746aa9b4ffc01f2eea930d1f6fbc962"
     },
     {
       "path": "docs/deployment/ide-site-qualification-checklist.md",
-      "bytes": 8629,
-      "sha256": "8f85a3022baa5810cd16ab3d44169078384483e8361b88c7070675a6f0d80699"
+      "bytes": 12756,
+      "sha256": "060f87b1d400e0489360a6c4ce8ca8af0ceaafaff4ef4c8ce51d4e4348047f97"
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 13401,
-      "sha256": "af166e4e30ebe5e2dd5c280d7f12411a2ce3daa2d99fe60f26a108d55231473a"
+      "bytes": 14315,
+      "sha256": "ac0f65007d203fa902581ad6bb7817a217b3f0970d9d3528fe365cb62fe49466"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -949,8 +959,8 @@
     },
     {
       "path": "docs/deployment/multi-source-integrated-qualification.md",
-      "bytes": 19966,
-      "sha256": "f0e62c13062e8973cfd0829144b95f561fefc0f626f76a36d4f0c22b25c93f64"
+      "bytes": 20728,
+      "sha256": "b5d3ff55b873773560d219dbd36cfa68c7eb254bd7dac901b68899cf41c91725"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",

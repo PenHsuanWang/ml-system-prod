@@ -117,6 +117,22 @@ Rendered Compose models and offline Kustomize do not establish live isolation.
 A synthetic SDK fixture establishes its controlled protocol and application
 assertions. Disposable TLS MinIO evidence is separate from enterprise S3.
 
+## Verify native runtime through Nginx
+
+On an eligible disposable host, preload the approved default Nginx image
+and run `python -m scripts.qualify_catalog_runtime --output "$EVIDENCE_DIR/catalog-runtime.json"`.
+The same runner verifies both Oracle and S3 against one production
+NativeRuntime and the actual Management routes. Only the external
+metadata edges use controlled fixture workers. The worker markers and
+observed child PIDs establish local worker start, peer isolation, physical
+exit and capacity recovery. They do not establish termination of a
+remote Oracle or Databricks operation.
+
+Require the [full scenario manifest](ide-site-qualification-checklist.md#inspect-the-ide-pr06-fix01-runtime-witnesses).
+The production 30-second native budget, two slots and 256 KiB response
+bound remain in effect. The timeout scenarios explicitly select a
+separate five-second test runtime with the same two slots.
+
 ## Qualify Databricks exact lookup and search
 
 Use a Catalog-only reader and a discovery-only Databricks identity.

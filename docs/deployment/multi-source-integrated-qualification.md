@@ -157,6 +157,18 @@ provenance (`provenance_status`, `evidence_class`, `is_protected_release_receipt
 observed source revision, or observed container image ID is missing; mutable
 local smoke runs explicitly emit `provenance_status = "INCOMPLETE_LOCAL_DIAGNOSTIC"`.
 
+The FIX01 Compose campaign completes only after it also recreates
+Management with the initializer's Catalog-only selection, stops and
+removes the ingestion worker, and verifies the runtime flag, mounts,
+capabilities, actor, denied acquisition API and business-state witness.
+The database and MinIO remain within the same owned project for the
+discovery window. Inspect all three stage results and shared teardown.
+The MinIO runtime must deny HEAD and GET on the same discovery object
+positively established through ListObjectsV2 and enforce all eight
+cursor-context rejection checks. See the
+[operator witness checklist](ide-site-qualification-checklist.md#inspect-the-ide-pr06-fix01-runtime-witnesses)
+for exact scenario IDs, controls, and evidence decisions.
+
 ### 4. Kubernetes governed and provider-enabled runtime (`Q3`)
 
 1. Run offline foundation, production site-generation, and fail-closed verifier
