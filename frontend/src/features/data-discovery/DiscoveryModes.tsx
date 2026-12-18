@@ -1,21 +1,22 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "../../shared/ui";
 import { CatalogRemoteLoadingState } from "./CatalogRemoteStates";
 import { DiscoveryInspector } from "./DiscoveryInspector";
 import {
-  PROVIDER_LABELS, readExplorer, resourceReference, scopeText, validQuery,
-  type ExplorerMode, type ExplorerQuery, type ExplorerResource, type ExplorerScope, type Position,
+  PROVIDER_LABELS, readExplorer, resourceIdentity, resourceReference, scopeText, validQuery,
+  type ExplorerMode, type ExplorerQuery, type ExplorerScope, type Position,
 } from "./discoveryOperations";
 import { DiscoveryReadState, useDiscoveryRead, type DiscoveryWorkspace } from "./useDiscoveryRead";
 
-export function DiscoveryModes({ workspace, scope, findAvailable, mode, setMode, browse, openPrefix }: {
+export function DiscoveryModes({ workspace, scope, findAvailable, mode, setMode, browse, openPrefix, parentEvidence }: {
   workspace: DiscoveryWorkspace;
   scope: ExplorerScope | null;
   findAvailable: boolean;
   mode: ExplorerMode;
   setMode: (mode: ExplorerMode) => void;
   browse: ReactNode;
+  parentEvidence?: ReactNode;
   openPrefix?: (prefix: string) => void;
 }) {
   return <>
@@ -29,6 +30,7 @@ export function DiscoveryModes({ workspace, scope, findAvailable, mode, setMode,
         <> <span aria-hidden="true">·</span> <code className="ml-explorer-identity">{scopeText(scope)}</code></>}
       </p>}
     </div>
+    {mode !== "browse" && parentEvidence}
     {mode === "browse" ? browse : !scope ?
       <p>Choose an authorized connection in Browse.</p> :
       mode === "find" && !findAvailable ? <p>Choose the search scope in Browse first.</p> :
@@ -98,19 +100,28 @@ function OperationResult({ workspace, query, openPrefix }: {
 }) {
   const request = useId();
   const [position, setPosition] = useState<Position>(null);
-  const [selected, setSelected] = useState<ExplorerResource | null>(null);
+  const [selectedIdentity, setSelectedIdentity] = useState<string | null>(null);
   const read = useDiscoveryRead(workspace, "explorer-operation",
     [request, query.provider, query.connection, query.kind, JSON.stringify(query),
       query.provider === "databricks" ? 50 : 25, position],
     options => readExplorer(workspace.runtime.managementClient, query, position, options),
     true, query.provider === "databricks");
   const data = read.view.data;
-  const resource = data ? (data.status === "found" ? data.items[0] ?? null : selected) : null;
+  const selected = data?.items.find(item => resourceIdentity(item) === selectedIdentity);
+  const resource = query.kind === "verify"
+    ? data?.status === "found" ? data.items[0] ?? null : null
+    : selected ?? null;
+  // Hide suspended evidence during a read, then forget a selection absent from a settled result.
+  useLayoutEffect(() => {
+    if (selectedIdentity !== null && !selected && (read.cancelled || read.view.kind !== "loading")) {
+      setSelectedIdentity(null);
+    }
+  }, [selected, selectedIdentity, read.cancelled, read.view.kind]);
   const failure = "failure" in read.view ? read.view.failure : null;
   const restart = query.provider === "s3" && typeof position === "string" && failure?.status === 422;
 
   function move(next: Position) {
-    setSelected(null);
+    setSelectedIdentity(null);
     setPosition(next);
   }
 
@@ -132,10 +143,10 @@ function OperationResult({ workspace, query, openPrefix }: {
       }[data.status]}</p>}
       {data && query.kind === "find" && <>
         {data.items.length ? <ul className="ml-native-choices" aria-label="Visible results">
-          {data.items.map(item => <li key={JSON.stringify([item.kind, resourceReference(item)])}>
-            <Button size="sm" aria-pressed={selected === item} onClick={() => {
+          {data.items.map(item => <li key={resourceIdentity(item)}>
+            <Button size="sm" aria-pressed={selectedIdentity === resourceIdentity(item)} onClick={() => {
               if (item.kind === "prefix" && openPrefix) openPrefix(item.key);
-              else setSelected(item);
+              else setSelectedIdentity(resourceIdentity(item));
             }}><span className="ml-explorer-identity">{item.kind === "prefix" ? "Browse prefix " : ""}
               {resourceReference(item)}</span></Button>
           </li>)}
@@ -148,7 +159,7 @@ function OperationResult({ workspace, query, openPrefix }: {
           {data.next !== null && <Button size="sm" onClick={() => move(data.next)}>Next results</Button>}
         </div>
       </>}
-      {data && <Button size="sm" onClick={() => { setSelected(null); read.refresh(); }}>Refresh results</Button>}
+      {data && <Button size="sm" onClick={() => { setSelectedIdentity(null); read.refresh(); }}>Refresh results</Button>}
     </section>
     <DiscoveryInspector workspace={workspace} resource={resource} />
   </div>;

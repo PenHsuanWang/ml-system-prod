@@ -592,3 +592,76 @@ if (discoveryOnly === "s3") {
     noWrites();
   });
 }
+
+for (const scenario of [{
+  profile: "databricks", provider: "Databricks", browsePath: "/catalog/warehouse/tables",
+  findPath: "/catalog/warehouse/tables/search", searchPrefix: "event_", result: "synthetic.fdc.event_unlisted",
+  browseResult: "event_trace",
+}, {
+  profile: "oracle", provider: "Oracle", browsePath: "/catalog/native/oracle/shared/tables",
+  findPath: "/catalog/native/oracle/shared/tables/search", searchPrefix: "MEASUREMENTS_",
+  result: "APP.MEASUREMENTS_ARCHIVE", browseResult: "MEASUREMENTS",
+}] as const) {
+  if (discoveryOnly !== scenario.profile) continue;
+  test(`unified explorer: ${scenario.provider} Browse cancellation and recovery across operation modes`, async ({ page }, info) => {
+    const noWrites = trackDiscoveryOnlyReads(page);
+    let release!: () => void;
+    let fetched!: () => void;
+    let finished!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const upstreamReturned = new Promise<void>(resolve => { fetched = resolve; });
+    const responseReleased = new Promise<void>(resolve => { finished = resolve; });
+    const browseUrl = (url: URL) => url.pathname.endsWith(scenario.browsePath);
+    await page.route(browseUrl, async route => {
+      try {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        fetched();
+        const body = await response.json();
+        await gate;
+        // Controlled late payload. The original endpoint executes against actual Management.
+        await route.fulfill({ response, json: { ...body, items: [{ ...body.items[0], name: "OBSOLETE_BROWSE" }] } })
+          .catch(() => undefined);
+      } finally {
+        finished();
+      }
+    }, { times: 1 });
+
+    try {
+      await signIn(page, "/studio/catalog", "explorer");
+      await expect(page.getByLabel("Discovery provider")).toHaveValue(scenario.profile);
+      if (scenario.profile === "databricks") {
+        await page.getByTestId("catalog-item-synthetic").click();
+        await page.getByTestId("catalog-schema-fdc").click();
+      } else {
+        await page.getByRole("button", { name: "shared", exact: true }).click();
+        await page.getByRole("button", { name: "APP", exact: true }).click();
+      }
+      await upstreamReturned;
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-pending.png`) });
+      const aborted = page.waitForEvent("requestfailed", request => browseUrl(new URL(request.url())));
+      await page.getByRole("button", { name: "Find", exact: true }).click();
+      await aborted;
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
+      await page.getByLabel("Literal prefix").fill(scenario.searchPrefix);
+      const found = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(scenario.findPath));
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      expect((await found).ok()).toBe(true);
+      await page.getByRole("button", { name: scenario.result }).click();
+      await expect(page.getByTestId("explorer-inspector")).toContainText(scenario.result);
+      release();
+      await responseReleased;
+      await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-find-active.png`) });
+      await page.getByRole("button", { name: "Browse", exact: true }).click();
+      await expect(page.getByRole("button", { name: scenario.browseResult, exact: true })).toBeVisible();
+      await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
+      await expect(page.getByText(/Metadata request cancelled/)).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-recovered.png`) });
+      noWrites();
+    } finally {
+      release();
+    }
+  });
+}

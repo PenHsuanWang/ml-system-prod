@@ -32,10 +32,22 @@ and an authorized connection describe enrollment and scope.
   An ETag is opaque metadata. Version discovery is unavailable and
   acquisition requires independently approved source evidence.
 
-New operations use session-scoped protected reads with one visible result
-page. Provider, connection, parent and submission changes discard obsolete
-operation and clipboard evidence. The Databricks read uses the existing 110 s
-attempt and 130 s total budgets. Native requests use the 35 s frontend budget.
+Each mode owns its metadata reads. Leaving Browse aborts its table, column,
+or object requests and ends any Databricks Refresh sequence. The workspace
+retains validated parent context for the current connection. Pending Oracle
+owner and S3 bucket or approved-prefix checks remain visible while they
+establish scope. Returning to Browse issues a bounded read for missing
+results and clears the previous Inspector selection. If the user explicitly
+cancelled a native Browse read, its Retry control remains available.
+
+Find and Verify use session-scoped protected reads with one visible result
+page. The Inspector resolves a Find selection against that page by its
+complete provider-native identity. If fresh results remove the identity,
+the Inspector and Copy control clear. Provider, connection, parent and
+submission changes discard obsolete operation and clipboard evidence.
+
+Databricks keeps the 110 s attempt and 130 s total budgets, with at least
+95 s remaining before retry. Native requests use the 35 s frontend budget.
 Cancel stops browser waiting while remote cleanup follows the provider's
 existing bounded execution contract. The following sections describe the
 retained Databricks Browse experience.

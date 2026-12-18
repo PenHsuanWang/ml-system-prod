@@ -42,12 +42,18 @@ function OracleTree({ workspace, connection }: { workspace: DiscoveryWorkspace; 
   const tables = useDiscoveryRead(workspace, scope, ["oracle", connection, "tables", activeOwner, tableOffset],
     async options => validateOffsetPage((await client.oracleMetadata(
       connection, "tables", { owner: activeOwner, offset: tableOffset }, options,
-    )).data, 25, tableOffset, oracleName), !!activeOwner);
+    )).data, 25, tableOffset, oracleName), !!activeOwner, false, mode !== "browse");
   const item = tables.view.data?.items.find(value => value.name === table);
   const active = { provider: "oracle" as const, connection, owner: activeOwner };
 
   return <DiscoveryModes workspace={workspace} scope={active} findAvailable={!!activeOwner}
-    mode={mode} setMode={setMode} browse={<div className="ml-catalog-workspace">
+    mode={mode} setMode={nextMode => {
+      if (mode === "browse" && nextMode !== "browse") {
+        tables.abort();
+        setTable("");
+      }
+      setMode(nextMode);
+    }} parentEvidence={<DiscoveryReadState {...owners} />} browse={<div className="ml-catalog-workspace">
       <section className="ml-native-tier" aria-label="Oracle hierarchy">
         <div className="ml-explorer-toolbar"><h2>Owners</h2>
           {(activeOwner ? tables.view.data : owners.view.data) && <Button size="sm" onClick={() => {
@@ -117,7 +123,7 @@ function S3Tree({ workspace, connection }: { workspace: DiscoveryWorkspace; conn
   const activeRoot = root !== null && prefixes.view.data?.includes(root) === true;
   const listing = useDiscoveryRead(workspace, scope, ["s3", connection, activeBucket, prefix, cursor],
     async options => verifyListing((await client.s3Objects(connection, activeBucket, prefix, cursor, options)).data, prefix),
-    activeRoot && mode === "browse");
+    activeRoot, false, mode !== "browse");
   const active = { provider: "s3" as const, connection, bucket: activeBucket, prefix: activeRoot ? prefix : "" };
   const selected = listing.view.data?.objects.find(item => item.key === selectedKey);
   const resource: ExplorerResource | null = selected ? { ...active, kind: "object", item: selected } : null;
@@ -131,10 +137,13 @@ function S3Tree({ workspace, connection }: { workspace: DiscoveryWorkspace; conn
 
   return <DiscoveryModes workspace={workspace} scope={active} findAvailable={activeRoot} mode={mode}
     setMode={value => {
-      if (value !== "browse" && listing.canCancel) listing.cancel();
+      if (mode === "browse" && value !== "browse") listing.abort();
       setSelectedKey(null);
       setMode(value);
-    }} openPrefix={browse}
+    }} openPrefix={browse} parentEvidence={<>
+      <DiscoveryReadState {...buckets} />
+      {activeBucket && <DiscoveryReadState {...prefixes} />}
+    </>}
     browse={<div className="ml-catalog-workspace">
       <section className="ml-native-tier" aria-label="S3 hierarchy">
         <div className="ml-explorer-toolbar"><h2>Buckets</h2>

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "../../shared/ui";
 import { isValidColumnIdentifierName } from "./catalogExplorerDomain";
 import {
-  oracleName, resourceReference, scopeText, validateOffsetPage, type ExplorerResource,
+  oracleName, resourceIdentity, resourceReference, validateOffsetPage, type ExplorerResource,
 } from "./discoveryOperations";
 import { DiscoveryReadState, useDiscoveryRead, type DiscoveryWorkspace } from "./useDiscoveryRead";
 
@@ -13,7 +13,7 @@ export function DiscoveryInspector({ workspace, resource }: {
 }) {
   return <section className="ml-native-tier" aria-label="Metadata Inspector" data-testid="explorer-inspector">
     <h2>Metadata Inspector</h2>
-    {resource ? <ResourceDetails key={JSON.stringify(resource)} workspace={workspace}
+    {resource ? <ResourceDetails key={resourceIdentity(resource)} workspace={workspace}
       resource={resource} /> : <p>Select a visible resource to inspect its metadata.</p>}
   </section>;
 }
@@ -23,10 +23,11 @@ function ResourceDetails({ workspace, resource }: {
 }) {
   const [feedback, setFeedback] = useState("");
   const copyAttempt = useRef(0);
+  const copyAuthority = useRef(false);
   const [offset, setOffset] = useState(0);
   const reference = resourceReference(resource);
   const columns = useDiscoveryRead(workspace, "explorer-columns",
-    [resource.provider, resource.connection, scopeText(resource), reference, offset],
+    [resourceIdentity(resource), offset],
     async options => {
       if (resource.kind !== "table") throw new Error("Columns require a table selection.");
       const page = resource.provider === "oracle"
@@ -41,12 +42,17 @@ function ResourceDetails({ workspace, resource }: {
     }, resource.kind === "table", resource.provider === "databricks");
   const failure = "failure" in columns.view ? columns.view.failure : null;
   const copyable = resource.kind !== "prefix" && !failure;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    copyAuthority.current = copyable;
     setFeedback("");
-    return () => { copyAttempt.current++; };
+    return () => {
+      copyAuthority.current = false;
+      copyAttempt.current++;
+    };
   }, [copyable]);
 
   async function copy() {
+    if (!copyAuthority.current || workspace.runtime.sessionManager.getSnapshot().epoch !== workspace.session.epoch) return;
     const attempt = ++copyAttempt.current;
     setFeedback("");
     try {

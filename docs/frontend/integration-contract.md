@@ -290,3 +290,12 @@ immediate-child scope. Protected read keys include the authenticated principal,
 session epoch, operation, submitted parameters and page. Databricks retains
 its bounded remote retry policy. Native providers use a single 35-second
 frontend attempt.
+
+Browse and submitted operations own separate observers. Switching modes
+aborts obsolete Browse descendants and invalidates a sequential Databricks
+refresh, while retaining validated parent scope in the same session. The
+Find Inspector looks up the selected identity in the current result page.
+Both loading and denied responses withhold copy authority. A 403 or 404
+drops cached discovery metadata while retaining the denial for the mounted
+observer. Controller-initiated cancellation stops waiting in the browser.
+Provider-side cleanup follows the existing backend execution bounds.

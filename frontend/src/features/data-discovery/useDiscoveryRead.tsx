@@ -35,7 +35,7 @@ export function names(value: string[], validate: (value: string) => boolean) {
 
 export function useDiscoveryRead<T>(
   workspace: DiscoveryWorkspace, resource: string, qualifiers: readonly QueryKeyQualifier[],
-  read: (options: RequestOptions) => Promise<T>, enabled = true, remoteDatabricks = false,
+  read: (options: RequestOptions) => Promise<T>, enabled = true, remoteDatabricks = false, paused = false,
 ) {
   const { runtime, session } = workspace;
   const queryClient = useQueryClient();
@@ -44,9 +44,10 @@ export function useDiscoveryRead<T>(
   const requestId = JSON.stringify(key);
   const [cancelledKey, setCancelledKey] = useState<string | null>(null);
   const cancelled = requestId === cancelledKey;
+  const abort = () => { void queryClient.cancelQueries({ queryKey: key, exact: true }); };
   const query = useQuery({
     queryKey: key,
-    enabled: enabled && authenticated && !cancelled,
+    enabled: enabled && authenticated && !cancelled && !paused,
     queryFn: ({ signal }) => remoteDatabricks ? executeReadWithRetry(
       (_attempt, ctx) => read({ signal: ctx.signal, timeoutMs: ctx.attemptTimeoutMs }),
       { service: "management", signal, ...CATALOG_REMOTE_READ_RETRY_POLICY },
@@ -61,23 +62,32 @@ export function useDiscoveryRead<T>(
   }) : null;
   const view = resolveProtectedQueryViewState({
     isAuthenticated: authenticated, hasCapability: enabled,
-    isPending: cancelled || query.isPending || query.isFetching,
+    isPending: paused || cancelled || query.isPending || query.isFetching,
     isError: !cancelled && query.isError, failure, data: cancelled ? undefined : query.data,
   });
   useEffect(() => {
     if (view.shouldPurgeCache && query.data !== undefined) {
-      purgeProtectedQueryOnAuthLoss({ queryCache: runtime.queryCache, initiatingEpoch: session.epoch, queryKey: key });
+      if (failure) {
+        // Keep the mounted observer's denial. Evicting the whole entry would remount
+        // the active query and automatically send another request after 403 or 404.
+        runtime.queryCache.runIfEpochCurrent(session.epoch, client => {
+          const cached = client.getQueryCache().find({ queryKey: key, exact: true });
+          cached?.setState({ data: undefined, dataUpdatedAt: 0 });
+        });
+      } else {
+        purgeProtectedQueryOnAuthLoss({ queryCache: runtime.queryCache, initiatingEpoch: session.epoch, queryKey: key });
+      }
     }
-  }, [view.shouldPurgeCache, query.data, runtime.queryCache, session.epoch, key]);
+  }, [view.shouldPurgeCache, failure, query.data, runtime.queryCache, session.epoch, key]);
   return {
-    view, cancelled,
-    canCancel: enabled && authenticated && query.isFetching && !cancelled,
+    view, cancelled, abort,
+    canCancel: enabled && authenticated && query.isFetching && !cancelled && !paused,
     cancel: () => {
       setCancelledKey(requestId);
-      void queryClient.cancelQueries({ queryKey: key, exact: true });
+      abort();
     },
     refresh: () => {
-      if (!enabled || !authenticated) return;
+      if (!enabled || !authenticated || paused) return;
       setCancelledKey(null);
       void query.refetch({ cancelRefetch: false });
     },

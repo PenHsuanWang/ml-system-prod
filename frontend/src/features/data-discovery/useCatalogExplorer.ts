@@ -80,6 +80,7 @@ export interface UseCatalogExplorerParams {
   readonly runtime: FrontendRuntime;
   readonly session: SessionSnapshot;
   readonly capabilityAdvertised: boolean;
+  readonly browseActive: boolean;
 }
 
 export interface CatalogExplorerController {
@@ -90,6 +91,7 @@ export interface CatalogExplorerController {
   readonly confirmedForbiddenFailure: ApiFailure | null;
   readonly hasApprovedSourcesAccess: boolean;
   readonly observedVersionDiscovery: string;
+  readonly suspendBrowse: () => void;
   readonly isRefreshing: boolean;
 
   // Active path & expansion
@@ -192,7 +194,7 @@ function isInvalidApiFailure(failure: ApiFailure | null): boolean {
 }
 
 export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExplorerController {
-  const { runtime, session, capabilityAdvertised } = params;
+  const { runtime, session, capabilityAdvertised, browseActive } = params;
   const capabilities = useCapabilities();
   const queryClient = useQueryClient();
   const principal = session.principal;
@@ -570,7 +572,8 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
   const catalogsQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
     queryKey: catalogsQueryKey,
-    enabled: queriesPermitted && selectedConnection !== null && !connectionsAccInvalid,
+    staleTime: Infinity,
+    enabled: browseActive && queriesPermitted && selectedConnection !== null && !connectionsAccInvalid,
     queryFn: async ({ signal }) => {
       const seeded = refreshSeededRef.current.catalogs;
       if (seeded && catalogOffset === 0 && seeded.scopeKey === catScopeKey) {
@@ -638,8 +641,9 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
   const schemasQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
     queryKey: schemasQueryKey,
+    staleTime: Infinity,
     enabled:
-      queriesPermitted &&
+      browseActive && queriesPermitted &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
       !connectionsAccInvalid &&
@@ -716,8 +720,9 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
   const tablesQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
     queryKey: tablesQueryKey,
+    staleTime: Infinity,
     enabled:
-      queriesPermitted &&
+      browseActive && queriesPermitted &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
       selectedSchema !== null &&
@@ -801,8 +806,9 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
 
   const columnsQuery = useQuery<TierFetchPayload<CatalogMetadataPageResponse>>({
     queryKey: columnsQueryKey,
+    staleTime: Infinity,
     enabled:
-      queriesPermitted &&
+      browseActive && queriesPermitted &&
       selectedConnection !== null &&
       selectedCatalog !== null &&
       selectedSchema !== null &&
@@ -1173,6 +1179,19 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     },
     [invalidateRefreshSequence, cancelCatalogTier],
   );
+
+  // Leave admission and validated parent evidence intact. A resumed observer can reuse a
+  // completed page, while an interrupted first read still needs its own bounded request.
+  const suspendBrowse = () => {
+    const refreshing = refreshInFlightRef.current;
+    invalidateRefreshSequence();
+    if (refreshing) cancelCatalogTier("catalog-connections");
+    for (const tier of ["catalogs", "schemas", "tables", "columns"] as const) {
+      cancelCatalogTier(`catalog-${tier}`);
+    }
+    setSelectedTable(null);
+    setColumnOffset(0);
+  };
 
   // Explicit user hierarchy interactions (each invalidates any active Refresh sequence)
   const toggleConnection = useCallback(
@@ -1588,7 +1607,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
   // F08: Sequential capacity-aware Refresh with synchronous mutex, cancelRefetch: false joining,
   // accumulated-page consistency (offset-0 fresh reread when >0), and parent membership revalidation.
   const refreshAll = useCallback(async () => {
-    if (refreshInFlightRef.current || !isAuthenticated || !principal || isCapabilityRevoked) {
+    if (!browseActive || refreshInFlightRef.current || !isAuthenticated || !principal || isCapabilityRevoked) {
       return;
     }
     if (forbiddenLockFailure !== null || connectionsInvalid) {
@@ -2048,6 +2067,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
       }
     }
   }, [
+    browseActive,
     isAuthenticated,
     principal,
     isCapabilityRevoked,
@@ -2170,6 +2190,7 @@ export function useCatalogExplorer(params: UseCatalogExplorerParams): CatalogExp
     confirmedForbiddenFailure,
     hasApprovedSourcesAccess,
     observedVersionDiscovery,
+    suspendBrowse,
     isRefreshing,
 
     selectedConnection: isAccessBlocked || connectionsInvalid ? null : selectedConnection,

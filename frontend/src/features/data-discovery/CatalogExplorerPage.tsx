@@ -60,6 +60,7 @@ function DatabricksExplorer(props: CatalogExplorerPageProps) {
     runtime,
     session,
     capabilityAdvertised,
+    browseActive: mode === "browse",
   });
 
   const {
@@ -187,10 +188,14 @@ function DatabricksExplorer(props: CatalogExplorerPageProps) {
   };
 
   const connection = controller.selectedConnection;
-  const scope = capabilityAdvertised && connection && !confirmedForbiddenFailure && !controller.isAccessBlocked &&
+  const catalog = controller.catalogsState.items.some(item => item.name === controller.selectedCatalog)
+    ? controller.selectedCatalog ?? "" : "";
+  const schema = catalog && controller.schemasState.items.some(item => item.name === controller.selectedSchema)
+    ? controller.selectedSchema ?? "" : "";
+  const scope = capabilityAdvertised && connection && controller.connectionsState.items.includes(connection) && !confirmedForbiddenFailure && !controller.isAccessBlocked &&
     !connectionsFailure && !controller.catalogsFailure && !controller.schemasFailure && !isRefreshing ? {
       provider: "databricks" as const, connection,
-      catalog: controller.selectedCatalog ?? "", schema: controller.selectedSchema ?? "",
+      catalog, schema,
     } : null;
   return <>
     {mode === "browse" && <div className="ml-catalog-header-actions">
@@ -199,7 +204,11 @@ function DatabricksExplorer(props: CatalogExplorerPageProps) {
     </div>}
     {!capabilityAdvertised || confirmedForbiddenFailure || isCapabilityRevoked
       ? renderRootBody()
-      : <DiscoveryModes workspace={props} scope={scope} mode={mode} setMode={setMode}
+      : <DiscoveryModes workspace={props} scope={scope} mode={mode} setMode={nextMode => {
+          if (mode === "browse" && nextMode !== "browse") controller.suspendBrowse();
+          setMode(nextMode);
+        }}
+        parentEvidence={(connectionsInitialLoading || !!rootFailureClassified) && renderRootBody()}
         findAvailable={!!(scope?.catalog && scope.schema)} browse={renderRootBody()} />}
   </>;
 }

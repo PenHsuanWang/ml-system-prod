@@ -67,6 +67,15 @@ export function resourceReference(resource: ExplorerResource): string {
     `${resource.catalog}.${resource.schema}.${resource.item.name}`;
 }
 
+export function resourceIdentity(resource: ExplorerResource): string {
+  if (resource.kind !== "table") return JSON.stringify([
+    resource.provider, resource.connection, resource.kind, resource.bucket,
+    resource.kind === "object" ? resource.item.key : resource.key,
+  ]);
+  const parent = resource.provider === "oracle" ? [resource.owner] : [resource.catalog, resource.schema];
+  return JSON.stringify([resource.provider, resource.connection, resource.kind, ...parent, resource.item.name]);
+}
+
 export function validObject(item: S3ObjectMetadata): boolean {
   return !!item && typeof item.key === "string" && item.key.length > 0 && keyText(item.key) &&
     Number.isSafeInteger(item.size) && item.size >= 0 &&

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { defaultDiscoveryProvider } from "../src/features/data-discovery/CatalogExplorerPage";
 import {
-  readExplorer, resourceReference, validQuery, validateOffsetPage,
+  readExplorer, resourceIdentity, resourceReference, validQuery, validateOffsetPage,
   type ExplorerQuery,
 } from "../src/features/data-discovery/discoveryOperations";
 import type { FrontendRuntime } from "../src/app/sessionRuntime";
@@ -86,4 +86,23 @@ it.each([
     query.provider === "oracle" ? "LAB.TRACE_" : "lab.fdc.TRACE_",
   ]);
   await expect(readExplorer(client, query, null, {})).rejects.toThrow();
+});
+
+it("distinguishes complete provider-native identities independently of display and metadata", () => {
+  const base = { ...s3, kind: "object", item: object } as const;
+  expect(resourceIdentity({ ...base, item: { ...object, size: 999 } })).toBe(resourceIdentity(base));
+  for (const changed of [
+    { ...base, connection: "another-reader" },
+    { ...base, bucket: "other-bucket" },
+    { ...base, item: { ...object, key: object.key.trimEnd() } },
+    { ...base, item: { ...object, key: object.key.replace("%2F", "/") } },
+    { ...s3, kind: "prefix", key: object.key },
+  ] as const) {
+    expect(resourceIdentity(changed)).not.toBe(resourceIdentity(base));
+  }
+  const table = { provider: "databricks", connection: "warehouse", catalog: "one",
+    schema: "two", kind: "table", item: { name: "TRACE" } } as const;
+  expect(resourceIdentity({ ...table, catalog: "another" })).not.toBe(resourceIdentity(table));
+  expect(resourceIdentity({ provider: "oracle", connection: table.connection, owner: "TWO",
+    kind: "table", item: table.item })).not.toBe(resourceIdentity(table));
 });
