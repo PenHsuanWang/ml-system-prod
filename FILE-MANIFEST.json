@@ -148,6 +148,11 @@
       "sha256": "f931d80f79a5ef39eb28b457b0adecf8411b652a6ebf609f842974a735fdb126"
     },
     {
+      "path": "IDE_PR05_FIX01_DISCOVERY_LIFECYCLE_DELIVERY_REPORT.md",
+      "bytes": 28263,
+      "sha256": "e3d3e9978bfd9b5a75d94bf1e95005207126d1ec1b5834957fceb69b50d1c5d1"
+    },
+    {
       "path": "IDE_PR05_UNIFIED_DATA_EXPLORER_DELIVERY_REPORT.md",
       "bytes": 27553,
       "sha256": "d43686f2aaa0cba2bba4f2cf459b010589bf145b0c5f67dcaef75d9f2768efcb"
