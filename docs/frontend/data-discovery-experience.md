@@ -2,6 +2,44 @@
 
 This document specifies the implemented **UX-PR04 — Governed Data Discovery Experience** (`/studio/catalog`, route ID `studio-catalog`) built on top of [Design System 2.0](design-system-v2.md) (PR #69), the [Application Shell & Login Experience](application-shell-and-login.md) (PR #73), the [Lifecycle Home Experience](lifecycle-home.md) (PR #74), and the [Frontend Route & Capability Architecture](architecture.md) (PR #68 / PR #72). For backend metadata-only discovery governance, see [ADR-023](../adr/023-governed-metadata-discovery.md).
 
+
+## Unified multi-source workspace
+
+IDE-PR05 extends the same `/studio/catalog` route with configured-provider
+selection and Browse, Find and Verify. The Management capability gates the
+workspace. The provider response selects the sole configured provider or the
+first enabled provider in Databricks, Oracle, S3 order. A disabled selection
+shows its state without dispatching provider reads. A configured provider
+and an authorized connection describe enrollment and scope.
+
+- **Browse** follows the provider's own hierarchy. Databricks keeps its
+  loaded-item filter, lazy branch reads and bounded accumulation. Oracle
+  lists owners, tables and columns. S3 keeps bucket, approved root, child
+  prefix and object evidence distinct.
+- **Find by literal prefix** dispatches only on submit. Its scope is the
+  selected Databricks catalog/schema, Oracle owner or S3 directory.
+  Remote results describe the current visible page. Load the next page
+  explicitly when the server supplies a continuation. An empty filtered
+  page can still have a continuation. A ceiling without an offset is
+  incomplete. Restart an expired S3 continuation from the first page.
+- **Verify** accepts an exact identity under an authorized connection.
+  Enter its catalog and schema, owner, or bucket and key as appropriate.
+  Findings distinguish a visible exact match, no visible match and
+  incomplete verification. Valid findings can be inspected directly.
+- **Inspect and copy** uses provider-native metadata and identity. Copy
+  produces `catalog.schema.table`, `owner.table`, or the exact object key.
+  S3 object keys retain whitespace, literal percent sequences and Unicode.
+  An ETag is opaque metadata. Version discovery is unavailable and
+  acquisition requires independently approved source evidence.
+
+New operations use session-scoped protected reads with one visible result
+page. Provider, connection, parent and submission changes discard obsolete
+operation and clipboard evidence. The Databricks read uses the existing 110 s
+attempt and 130 s total budgets. Native requests use the 35 s frontend budget.
+Cancel stops browser waiting while remote cleanup follows the provider's
+existing bounded execution contract. The following sections describe the
+retained Databricks Browse experience.
+
 ---
 
 ## 1. Purpose and Scope

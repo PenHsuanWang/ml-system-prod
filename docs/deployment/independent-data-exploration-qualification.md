@@ -96,7 +96,18 @@ connection and policy files. The browser signs in as a Catalog-only reader.
 The fixtures control remote metadata reads, and the production factory
 mounts no acquisition routes. The browser asserts the disabled selections
 send no metadata GETs and the enabled hierarchy sends only its four expected
-GETs. The default fixture still exercises Source Manager and ingestion.
+GETs after returning to the chosen provider. The default mixed fixture also
+exercises Source Manager and ingestion. IDE-PR05 adds real Management browser
+Find, Verify, Inspect and Copy checks in the Oracle-only and S3-only fixtures.
+Use the same launcher with `PROVIDER=databricks` for the Databricks-only
+fixture. To run the new cases, select the matching `unified explorer:`
+scenario in the Playwright profile. The `--discovery-only off` fixture
+supports provider-disabled OpenAPI export and code generation.
+
+Retain the actual disposable TLS MinIO obligation from IDE-PR04 AC47 /
+FIX-AC34. The Explorer's Chromium fixtures use controlled provider edges.
+IDE-PR06 owns the site-specific warehouse, Oracle, S3, Compose, Kubernetes,
+proxy and ingress qualification.
 
 Stop the owned fixture on completion. Use the existing
 `scripts.qualify_catalog_runtime` runner for real proxy and bounded process

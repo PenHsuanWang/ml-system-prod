@@ -264,3 +264,29 @@ Implemented in [frontend/src/shared/retry/retryPolicy.ts](../../frontend/src/sha
   - `ManagementApiClient.getTrainingJob()` (`GET /mgmt/api/v1/training/jobs/{job_id}`) validates advertised `status_url` via `resolveTrustedTrainingJobStatusUrl()` and drives bounded, non-overlapping TanStack Query polling ([jobPolling.ts](../../frontend/src/shared/training/jobPolling.ts)) that stops cleanly on terminal states (`SUCCEEDED`, `FAILED`, `CANCELLED`), observation budget exhaustion, auth/access errors, or user stop without ever calling `/cancel`.
 - **Runtime schema validation & CSP note:** [predictionSchema.ts](../../frontend/src/shared/schema/predictionSchema.ts) compiles validated Draft 2020-12 input schemas with `ajv@8.20.0` (`coerceTypes: false`, `useDefaults: false`, `removeAdditional: false`) after rejecting external `$ref`, `$dynamicRef`, remote `$id`, unsupported dialects, cycles, and oversized/deep schemas. Because Ajv relies on runtime `Function` compilation, future production CSP hardening (M4) must evaluate precompiled validators or a zero-eval validator rather than weakening production CSP with `unsafe-eval`.
 - **Reproducible Compose Playwright E2E entry point:** [run_frontend_compose_e2e.py](../../scripts/run_frontend_compose_e2e.py) runs the isolated Compose stack (`compose.ml.yaml` + `compose.ml.frontend.yaml`), exports/verifies OpenAPI contracts, builds/starts the hardened read-only Nginx Web container, runs [integration-spike.spec.ts](../../frontend/e2e/integration-spike.spec.ts) (`npm run test:e2e`), and tears down only that project. Playwright disables raw trace, video, and screenshot recording by default so synthetic credentials and Bearer tokens are never written to disk artifacts. See [browser-integration-spike.md](browser-integration-spike.md) for full execution evidence and current blockers.
+
+
+## Unified Data Explorer
+
+The Management client integrates these read operations on the existing
+same-origin Management boundary.
+
+| Operation ID | Method and Management path | Query |
+|---|---|---|
+| `verify_catalog_table` | GET `/api/v1/catalog/{connection}/table` | `catalog`, `schema`, `table` |
+| `search_catalog_tables` | GET `/api/v1/catalog/{connection}/tables/search` | `catalog`, `schema`, literal `prefix`, `limit`, `offset` |
+| `verify_oracle_catalog_table` | GET `/api/v1/catalog/native/oracle/{connection}/table` | `owner`, `table` |
+| `search_oracle_catalog_tables` | GET `/api/v1/catalog/native/oracle/{connection}/tables/search` | `owner`, literal `prefix`, `limit`, `offset` |
+| `verify_s3_catalog_object` | GET `/api/v1/catalog/native/s3/{connection}/object` | `bucket`, exact `key` |
+| `search_s3_catalog_objects` | GET `/api/v1/catalog/native/s3/{connection}/objects/search` | `bucket`, directory `prefix`, literal `name_prefix`, `limit`, optional opaque `cursor` |
+
+The client uses generated types and compile-time fallback shapes for optional
+profiles. Availability comes from the Management capability and provider
+evidence. Identifiers are submitted through `URLSearchParams`. The browser
+compares and copies Management's already-decoded object identity verbatim.
+Lookups validate parent identity, status and payload agreement. Searches
+validate the literal prefix, page progress, distinct resources and S3
+immediate-child scope. Protected read keys include the authenticated principal,
+session epoch, operation, submitted parameters and page. Databricks retains
+its bounded remote retry policy. Native providers use a single 35-second
+frontend attempt.
