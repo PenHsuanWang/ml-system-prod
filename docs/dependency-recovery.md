@@ -2,6 +2,15 @@
 
 Current local/VM and MLflow recovery contracts; Kubernetes uses its own runtime adapter. SQL remains authoritative. Engineering tests do not qualify external services or production.
 
+
+Optional dynamic MLflow authentication uses the same durable recovery
+contract. Failed credential acquisition is pre-dispatch evidence, while a
+timeout after SDK launch preserves possible remote dispatch. A confirmed
+SDK 401 invalidates the used lease generation. The transport only retries
+an explicitly safe observation, within the same deadline. Writes remain
+subject to the existing observation, fencing and reconciliation rules.
+See [credential and dispatch evidence](deployment/dynamic-mlflow-authentication.md#transport-deadlines-and-dispatch-evidence).
+
 ## Architecture and consistency decisions
 
 - The adapter validates an explicit HTTP(S) tracking endpoint and experiment

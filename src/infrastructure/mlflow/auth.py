@@ -197,6 +197,12 @@ class AuthConfig:
         self._refresh_margin = margin
         self._acquisition_timeout = timeout
 
+    def shares_identity_with(self, other: AuthConfig) -> bool:
+        return (
+            self._settings["client_id"] == other._settings["client_id"]
+            or self._settings["secret_file"] == other._settings["secret_file"]
+        )
+
     def __reduce_ex__(self, protocol: SupportsIndex) -> Never:
         raise TypeError("MLflow credential configuration cannot be serialized")
 

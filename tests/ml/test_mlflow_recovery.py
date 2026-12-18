@@ -65,7 +65,12 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
     remote = MlflowClient(tracking_uri=url, registry_uri=url)
     transport = MLflowTransport.call
     pending = [
-        "run.create", "metrics", "metrics", "upload", "model_version.create", "artifact.download"
+        "run.create",
+        "metrics",
+        "metrics",
+        "upload",
+        "model_version.create",
+        "artifact.download",
     ]
     calls: list[str] = []
     metric_commits: list[int] = []
@@ -99,8 +104,12 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
                 else:
                     assert len(points) == 4 and not params
                 transport(self, operation, run_id, timestamp, points, params, **kwargs)
-                metric_commits.append(sum(len(remote.get_metric_history(run_id, key))
-                                          for key in ("loss", "validation_accuracy")))
+                metric_commits.append(
+                    sum(
+                        len(remote.get_metric_history(run_id, key))
+                        for key in ("loss", "validation_accuracy")
+                    )
+                )
             elif operation in {"run.create", "upload", "model_version.create"}:
                 transport(self, operation, *args, **kwargs)
             raise RemoteFailure("DEPENDENCY_TIMEOUT")
@@ -334,12 +343,14 @@ def test_tracking_sync_fences_distinct_leases_and_retains_exhausted_intent(
 
 
 @pytest.mark.parametrize("wrong_source", [False, True])
+@pytest.mark.parametrize("cli", [False, True])
 def test_historical_recovery_requires_verified_model_origin(
-    components, actor, intent, monkeypatch, wrong_source
+    components, actor, intent, monkeypatch, wrong_source, cli
 ):
     claim, binding, evaluation = _sql_result(components, actor, intent, managed=False)
     components.training.finish(claim, binding.binding_id, evaluation.evaluation_id)
-    adapter = MLflowExperimentTracker("http://127.0.0.1:1")
+    uri = "https://runtime.example.invalid" if cli else "http://127.0.0.1:1"
+    adapter = MLflowExperimentTracker(uri)
     recovery = MLflowFinalization(adapter, components.training)
     dataset = json.loads(claim.job.spec_json)["dataset"]
     tags = {
@@ -376,6 +387,58 @@ def test_historical_recovery_requires_verified_model_origin(
                 }
             ],
         }
+
+    if cli:
+        from bootstrap import mlflow_recovery
+        from src.infrastructure.mlflow import auth
+
+        config = auth.AuthConfig(
+            oauth_endpoint=uri + "/oauth",
+            jwt_endpoint=uri + "/jwt",
+            client_id="synthetic-writer",
+            secret_file=components.settings.artifact_root.absolute() / "writer-secret",
+        )
+        settings = replace(
+            components.settings,
+            tracking_uri=uri,
+            tracker_backend="mlflow",
+            mlflow_writer_auth=config,
+        )
+
+        def exchange(configuration, _):
+            assert configuration["client_id"] == "synthetic-writer"
+            return auth._Issued("synthetic-recovery-writer", 120)
+
+        def invoke(self, operation, args, deadline, timeout, authentication, lease, guard):
+            assert self.uri == uri and lease.token == "synthetic-recovery-writer"
+            return read(operation, *args)
+
+        monkeypatch.setattr(mlflow_recovery.MLSettings, "from_env", lambda: settings)
+        monkeypatch.setattr(auth, "_run_exchange", exchange)
+        monkeypatch.setattr(MLflowTransport, "_invoke", invoke)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "mlflow_recovery",
+                "--job-id",
+                claim.job.job_id,
+                "--evaluation-id",
+                evaluation.evaluation_id,
+                "--approved-store-id",
+                adapter.store_id,
+            ],
+        )
+        if wrong_source:
+            with pytest.raises(SystemExit) as failure:
+                mlflow_recovery.main()
+            assert failure.value.code == 1
+        else:
+            mlflow_recovery.main()
+        with components.database.transaction() as connection:
+            witness = row(connection, claim.job.attempt_id, "FINISH")
+            assert (witness is None) == wrong_source
+        return
 
     monkeypatch.setattr(adapter.transport, "call", read)
     if wrong_source:
@@ -859,3 +922,121 @@ def test_remote_result_never_reopens_dispatch(components, actor, intent, monkeyp
     assert calls == ["run.create"]
     with components.database.transaction() as connection:
         assert row(connection, job.attempt_id, "RUN")["state"] == state
+
+
+@pytest.mark.parametrize("kind", ["RUN", "VERSION"])
+def test_dynamic_acquisition_failure_leaves_mutation_retryable_only_as_non_dispatch(
+    components, actor, intent, monkeypatch, tmp_path, kind
+):
+    from src.infrastructure.mlflow import auth
+
+    job = components.services.training.submit(actor, "dynamic-non-dispatch", intent)
+    claim = components.training.claim(SQLOutboxRepository(components.database).lease(1)[0].command)
+    url = "https://runtime.example.invalid"
+    config = auth.AuthConfig(
+        oauth_endpoint=url + "/oauth",
+        jwt_endpoint=url + "/jwt",
+        client_id="synthetic-writer",
+        secret_file=tmp_path / "missing",
+    )
+    transport = MLflowTransport(
+        url, credentials=auth.MLflowCredentialProvider(config), authentication={}
+    )
+    tracker = MLflowFinalization(
+        MLflowExperimentTracker(url, transport=transport), components.training
+    ).begin(claim)
+    spawns = []
+
+    def spawn(argv, **kwargs):
+        if argv[1:3] == ["-m", "src.infrastructure.mlflow.transport"]:
+            spawns.append(argv)
+            pytest.fail("SDK mutation dispatched despite missing credential")
+        return launch(argv, **kwargs)
+
+    launch = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    with pytest.raises(NotDispatched) as error:
+        tracker._create(kind, "a" * 64, "run.create")
+    assert not spawns and error.value.evidence["failure_stage"] == "CREDENTIAL_ACQUISITION"
+    with components.database.transaction() as connection:
+        witness = row(connection, job.attempt_id, kind)
+        assert witness["state"] == "NOT_DISPATCHED" and witness["remote_id"] is None
+
+    monkeypatch.setattr(auth, "_run_exchange", lambda *_: auth._Issued("synthetic-live", 120))
+
+    def fence(_):
+        raise Conflict("Fenced")
+
+    monkeypatch.setattr(type(tracker.journal), "check", fence)
+    with pytest.raises(Conflict, match="Fenced"):
+        tracker._create(kind, "a" * 64, "run.create")
+    assert not spawns
+    with components.database.transaction() as connection:
+        assert row(connection, job.attempt_id, kind)["state"] == "DISPATCH_POSSIBLE"
+
+
+def test_runtime_composition_reuses_only_the_matching_identity(components, tmp_path, monkeypatch):
+    from bootstrap.ml_config import MLSettings, RuntimeSettingError
+    from bootstrap.ml_wiring import build_components
+    from src.infrastructure.mlflow import auth
+
+    url = "https://runtime.example.invalid"
+    environment = {"ML_TRACKER_BACKEND": "mlflow", "ML_TRACKING_URI": url}
+    for role in ("WRITER", "READER"):
+        prefix = f"ML_MLFLOW_{role}_"
+        environment.update(
+            {
+                prefix + "OAUTH_ENDPOINT": url + "/oauth",
+                prefix + "JWT_ENDPOINT": url + "/jwt",
+                prefix + "CLIENT_ID": "synthetic-" + role.lower(),
+                prefix + "SECRET_FILE": str(tmp_path / role.lower()),
+            }
+        )
+    options = MLSettings.from_env(environment)
+    assert options.mlflow_writer_auth is not None and options.mlflow_reader_auth is not None
+    assert str(tmp_path) not in repr(options)
+    with pytest.raises(RuntimeSettingError, match="ML_MLFLOW_READER_AUTH"):
+        MLSettings.from_env(environment | {"ML_MLFLOW_READER_CLIENT_ID": "synthetic-writer"})
+    with pytest.raises(RuntimeSettingError, match="SECRET_FILE"):
+        MLSettings.from_env(environment | {"ML_MLFLOW_READER_SECRET_FILE": ""})
+    with pytest.raises(ValueError, match="HTTPS"):
+        MLflowTransport(
+            "http://runtime.example.invalid",
+            credentials=auth.MLflowCredentialProvider(options.mlflow_writer_auth),
+        )
+
+    settings = replace(
+        components.settings,
+        tracker_backend="mlflow",
+        tracking_uri=url,
+        mlflow_writer_auth=options.mlflow_writer_auth,
+        mlflow_reader_auth=options.mlflow_reader_auth,
+    )
+    runtime = build_components(settings)
+    try:
+        assert runtime.supervisor().tracking.tracker.transport is runtime.writer_transport
+        assert runtime.supervisor().tracking.tracker.transport is runtime.writer_transport
+        materializer = runtime.reader_materializer
+        assert materializer is runtime.reader_materializer
+        assert materializer.transport.credentials is not runtime.writer_transport.credentials
+        assert all(
+            p is not None
+            for p in (materializer.transport.credentials, runtime.writer_transport.credentials)
+        )
+
+        acquired = []
+
+        def exchange(config, deadline):
+            acquired.append(config["client_id"])
+            return auth._Issued(config["client_id"] + "-jwt", 120)
+
+        monkeypatch.setattr(auth, "_run_exchange", exchange)
+        for provider in (runtime.writer_transport.credentials, materializer.transport.credentials):
+            lease = provider.get_credentials(deadline=time.monotonic() + 12)
+            assert (
+                provider.get_credentials(deadline=time.monotonic() + 12).generation
+                is lease.generation
+            )
+        assert acquired == ["synthetic-writer", "synthetic-reader"]
+    finally:
+        runtime.database.close()

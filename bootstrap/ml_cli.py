@@ -78,7 +78,15 @@ def control(settings: MLSettings, once: bool) -> None:
         components = build_components(settings)
         stop = threading.Event()
         try:
-            executor = serving_executor(settings, components.deployments)
+            executor = serving_executor(
+                settings,
+                components.deployments,
+                reader_materializer=(
+                    components.reader_materializer
+                    if settings.serving_backend == "local" and settings.mlflow_reader_auth is not None
+                    else None
+                ),
+            )
             controller = (
                 DeploymentController(
                     components.deployments, executor, rollout_deadline=executor.rollout_deadline

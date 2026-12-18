@@ -36,18 +36,27 @@ from src.infrastructure.deployment.local_runtime import (
     valid_runtime_id,
 )
 from src.infrastructure.execution.local_process import process_identity
-from src.infrastructure.mlflow.environment import network_environment
+from src.infrastructure.mlflow.environment import network_environment, serving_authentication
+from src.infrastructure.serving.materializer import BundleMaterializer
 
 logger = logging.getLogger(__name__)
 Authority = Callable[[Deployment, bool], AbstractContextManager[Route]]
 
 
 class LocalServingExecutor:
-    def __init__(self, root: Path, *, authority: Authority, startup_timeout: int = 60) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        authority: Authority,
+        startup_timeout: int = 60,
+        reader_materializer: BundleMaterializer | None = None,
+    ) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.authority = authority
         self.startup_timeout = startup_timeout
+        self._reader_materializer = reader_materializer
         self._processes: dict[str, subprocess.Popen[bytes]] = {}
         self._ready_runtime: dict[str, str] = {}
         self._legacy_blocked: set[str] = set()
@@ -186,6 +195,8 @@ class LocalServingExecutor:
                         raise Unavailable("Invalid local Serving instance timestamp")
                     if now - stamp < min(5, self.startup_timeout):
                         return
+                reader = self._reader_materializer
+                prefetch = reader is not None and spec["artifact_ref"].startswith("runs:/")
                 with self.authority(deployment, False) as route:
                     if not enrolled:
                         if launch is not None:
@@ -212,18 +223,36 @@ class LocalServingExecutor:
                         "ML_CODE_REVISION", "development"
                     ):
                         raise Unavailable("Local Serving runtime qualification does not match")
-                    runtime_id = uuid4().hex
-                    logger.info(
-                        "Local Serving lifetime ownership acquired",
-                        extra={
-                            "event": "deployment.recovery.ownership_acquired",
-                            "runtime_id": runtime_id,
-                            "route_revision": route.revision,
-                        },
-                    )
-                    self._launch(deployment, directory, fd, runtime_id)
+                    if not prefetch:
+                        self._launch_authorized(deployment, directory, fd, route)
+                        return
+
+                # Keep the physical reservation, release SQL locks during the bounded
+                # download, then fence the launch again against current SQL authority.
+                assert reader is not None
+                deadline = self.rollout_deadline(deployment) or now + self.startup_timeout
+                reader.materialize(spec["artifact_ref"], spec["manifest_digest"], deadline=deadline)
+                with self.authority(deployment, False) as route:
+                    self.rollout_deadline(deployment)
+                    if time.time() >= deadline:
+                        raise Unavailable("Prepared Serving bundle exceeded the startup deadline")
+                    self._launch_authorized(deployment, directory, fd, route)
         except OSError:
             raise Conflict("Serving process could not be prepared") from None
+
+    def _launch_authorized(
+        self, deployment: Deployment, directory: Path, fd: int, route: Route
+    ) -> None:
+        runtime_id = uuid4().hex
+        logger.info(
+            "Local Serving lifetime ownership acquired",
+            extra={
+                "event": "deployment.recovery.ownership_acquired",
+                "runtime_id": runtime_id,
+                "route_revision": route.revision,
+            },
+        )
+        self._launch(deployment, directory, fd, runtime_id)
 
     def _launch(self, deployment: Deployment, directory: Path, fd: int, runtime_id: str) -> None:
         runtime_home = directory / "home"
@@ -253,13 +282,11 @@ class LocalServingExecutor:
         if serving_identity_url := os.environ.get("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"):
             environment["APP_IDENTITY_DATABASE_URL"] = serving_identity_url
         environment.update(network_environment(os.environ))
-        for source, target in (
-            ("ML_SERVING_MLFLOW_USERNAME", "MLFLOW_TRACKING_USERNAME"),
-            ("ML_SERVING_MLFLOW_PASSWORD", "MLFLOW_TRACKING_PASSWORD"),
-            ("ML_SERVING_MLFLOW_TOKEN", "MLFLOW_TRACKING_TOKEN"),
-        ):
-            if source in os.environ:
-                environment[target] = os.environ[source]
+        if self._reader_materializer is None:
+            environment.update(serving_authentication(os.environ))
+        else:
+            environment["ML_ARTIFACT_ROOT"] = str(self._reader_materializer.local_root)
+            environment["ML_SERVING_PREPARED_BUNDLE"] = "1"
         environment.update(
             HOME=str(runtime_home),
             ML_DEPLOYMENT_SPEC_PATH=str(spec),

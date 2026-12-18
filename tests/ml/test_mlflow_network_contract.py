@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import certifi
@@ -110,6 +110,7 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
     tls, ca = load_test_ca(tmp_path)
     reader_auth = "Basic " + base64.b64encode(b"reader:fixture").decode()
     writer_auth = "Bearer fixture-writer"
+    exchanges = []
 
     class Ingress(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -119,12 +120,35 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
 
         def forward(self):
             path = urlsplit(self.path).path
+            if path == "/fixture-oauth":
+                fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                identity = fields["client_id"][0]
+                assert identity in {"writer", "reader"}
+                assert fields["client_secret"] == [f"synthetic-{identity}-secret"]
+                exchanges.append((identity, "oauth"))
+                self.respond(
+                    200,
+                    "application/json",
+                    json.dumps({"access_token": f"{identity}-oauth"}).encode(),
+                )
+                return
+            if self.path == "/fixture-jwt?get_jwt_key=true":
+                bearer = self.headers["Authorization"]
+                assert bearer in {"Bearer writer-oauth", "Bearer reader-oauth"}
+                identity = bearer.split()[1].removesuffix("-oauth")
+                exchanges.append((identity, "jwt"))
+                self.respond(
+                    200,
+                    "application/json",
+                    json.dumps({"jwt": f"fixture-{identity}-jwt", "expires_in_mins": 10}).encode(),
+                )
+                return
             artifact = "mlflow-artifacts" in path
             operation = "artifact" if artifact else path.partition("/mlflow/")[2]
             credential = self.headers.get("Authorization")
-            if credential == reader_auth:
+            if credential in {reader_auth, "Bearer fixture-reader-jwt"}:
                 principal = "reader"
-            elif credential == writer_auth:
+            elif credential in {writer_auth, "Bearer fixture-writer-jwt"}:
                 principal = "writer"
             else:
                 principal = "unexpected"
@@ -249,6 +273,57 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
             assert completed.state == "SUCCEEDED"
             binding = runtime.registry.get_model(actor, completed.model_binding_id)
             (evaluation,) = runtime.registry.list_evaluations(binding.binding_id)
+
+            from src.infrastructure.mlflow.auth import AuthConfig, MLflowCredentialProvider
+            from src.infrastructure.serving.materializer import BundleMaterializer, verify_bundle
+
+            dynamic = {}
+            for principal in ("writer", "reader"):
+                secret_file = tmp_path / f"fixture-{principal}-secret"
+                secret_file.write_text(f"synthetic-{principal}-secret")
+                secret_file.chmod(0o600)
+                dynamic[principal] = MLflowTransport(
+                    uri,
+                    authentication={},
+                    credentials=MLflowCredentialProvider(
+                        AuthConfig(
+                            oauth_endpoint=uri + "/fixture-oauth",
+                            jwt_endpoint=uri + "/fixture-jwt",
+                            client_id=principal,
+                            secret_file=secret_file,
+                            ca_file=ca,
+                            proxy=proxy,
+                        )
+                    ),
+                )
+            writer = dynamic["writer"]
+            experiment = writer.call("experiment.lookup", "Default")
+            uploaded = writer.call("run.create", experiment["id"], {}, "dynamic-fixture")
+            bundle = runtime.reader_materializer.materialize(
+                binding.artifact_ref, binding.manifest_digest
+            )
+            writer.call("upload", uploaded["run_id"], str(bundle))
+            reader = dynamic["reader"]
+            downloaded = BundleMaterializer(
+                tmp_path / "dynamic-cache", uri, transport=reader
+            ).materialize(
+                f"runs:/{uploaded['run_id']}/bundle",
+                binding.manifest_digest,
+            )
+            assert verify_bundle(downloaded, binding.manifest_digest) == verify_bundle(
+                bundle, binding.manifest_digest
+            )
+            with pytest.raises(RemoteFailure) as denied:
+                reader.call("run.terminate", uploaded["run_id"], "FINISHED")
+            assert denied.value.evidence["http_status"] == 403
+            assert writer.call("run.get", uploaded["run_id"])["status"] == "RUNNING"
+            assert exchanges == [
+                ("writer", "oauth"),
+                ("writer", "jwt"),
+                ("reader", "oauth"),
+                ("reader", "jwt"),
+            ]
+
             before_serving = len(operations)
             reads.clear()
 
@@ -427,3 +502,154 @@ def test_sdk_evidence_retains_actual_http_status_and_never_exception_text():
         "exception_category": "RUNTIME",
         "error_code": "UNEXPECTED_ERROR",
     }
+
+
+@pytest.mark.parametrize("mode", ["none", "basic", "token", "dynamic", "conflict", "mixed"])
+def test_mlflow_sdk_environment_projects_only_the_selected_identity(monkeypatch, mode):
+    import subprocess
+    import time
+
+    from src.infrastructure.mlflow.auth import CredentialLease
+    from src.infrastructure.mlflow.transport import NotDispatched
+
+    for name in AUTH_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ML_MLFLOW_WRITER_SECRET_FILE", "/synthetic/writer-secret")
+    monkeypatch.setenv("ML_MLFLOW_READER_CLIENT_ID", "synthetic-client")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "synthetic-unrelated-secret")
+    monkeypatch.setenv("MLFLOW_TRACKING_INSECURE_TLS", "true")
+    scoped = {}
+    if mode in {"basic", "mixed"}:
+        scoped = dict(zip(AUTH_KEYS[:2], ("synthetic-user", "synthetic-password"), strict=True))
+    if mode in {"token", "conflict", "mixed"}:
+        scoped[AUTH_KEYS[2]] = "synthetic-static-token"
+    for name, value in scoped.items():
+        monkeypatch.setenv(name, value)
+
+    class Provider:
+        def get_credentials(self, *, deadline, minimum_validity_seconds):
+            return CredentialLease("synthetic-dynamic-token", time.monotonic() + 60, object())
+
+    provider = Provider() if mode in {"dynamic", "conflict"} else None
+    real_spawn = subprocess.Popen
+    seen = []
+
+    def spawn(argv, *, env, **kwargs):
+        seen.append(env)
+        program = "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('{\"value\":17}')"
+        return real_spawn([argv[0], "-c", program, argv[-1]], env=env, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    original = dict(os.environ)
+    transport = MLflowTransport("https://runtime.example.invalid", credentials=provider)
+    if mode in {"conflict", "mixed"}:
+        with pytest.raises(NotDispatched) as failure:
+            transport.call("run.get", "a" * 32)
+        assert failure.value.code == "LOCAL_CONFIGURATION_INVALID"
+        assert seen == []
+    else:
+        assert transport.call("run.get", "a" * 32) == 17
+        (child,) = seen
+        assert {key: child[key] for key in AUTH_KEYS if key in child} == (
+            {"MLFLOW_TRACKING_TOKEN": "synthetic-dynamic-token"} if mode == "dynamic" else scoped
+        )
+        assert child["MLFLOW_TRACKING_INSECURE_TLS"] == "false"
+        assert child["MLFLOW_ALLOW_HTTP_REDIRECTS"] == "false"
+        assert child["NETRC"] == os.devnull
+        assert not any(key.startswith(("ML_MLFLOW_", "ML_SERVING_MLFLOW_")) for key in child)
+        assert "AWS_SECRET_ACCESS_KEY" not in child
+    assert dict(os.environ) == original
+
+
+@pytest.mark.parametrize(
+    ("operation", "caller_budget", "limit"),
+    [
+        ("run.get", None, 12),
+        ("metrics", None, 30),
+        ("artifact.download", None, 30),
+        ("run.get", 2, 2),
+    ],
+)
+def test_transport_charges_credential_and_setup_time_to_one_deadline(
+    monkeypatch, operation, caller_budget, limit
+):
+    from types import SimpleNamespace
+
+    from src.infrastructure.mlflow import transport as module
+    from src.infrastructure.mlflow.auth import CredentialLease
+    from src.infrastructure.mlflow.transport import NotDispatched
+
+    now = 100.0
+    acquired = []
+
+    class Provider:
+        def get_credentials(self, *, deadline, minimum_validity_seconds):
+            nonlocal now
+            acquired.append((deadline, minimum_validity_seconds))
+            now += limit - 0.5
+            return CredentialLease("synthetic", now + 60, object())
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: 1000.0))
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *a, **kw: pytest.fail("Late SDK spawn"))
+    transport = MLflowTransport(
+        "https://runtime.example.invalid", credentials=Provider(), authentication={}
+    )
+
+    def fence():
+        nonlocal now
+        now += 0.5
+
+    with pytest.raises(NotDispatched) as failure:
+        transport.call(
+            operation,
+            deadline=1000 + caller_budget if caller_budget is not None else None,
+            before_dispatch=fence,
+        )
+    assert acquired == [(100 + limit, limit)]
+    assert failure.value.evidence == {"failure_stage": "DEADLINE"}
+
+
+@pytest.mark.parametrize("operation", ["artifact.download", "upload"])
+def test_dynamic_artifact_transport_uses_only_prevalidated_tracking_proxy(monkeypatch, operation):
+    from types import SimpleNamespace
+
+    from mlflow.store.artifact.mlflow_artifacts_repo import MlflowArtifactsRepository
+
+    from src.infrastructure.mlflow.transport import _dispatch
+
+    selected = []
+    tracking = "https://runtime.example.invalid"
+    approved = "mlflow-artifacts:/fixture/artifacts"
+    client = SimpleNamespace(
+        tracking_uri=tracking,
+        get_run=lambda run_id: SimpleNamespace(info=SimpleNamespace(artifact_uri=approved)),
+    )
+
+    def initialize(self, uri, *, tracking_uri):
+        selected.append((uri, tracking_uri))
+
+    def record(self, directory, *, artifact_path):
+        selected.append((directory, artifact_path))
+
+    monkeypatch.setattr(MlflowArtifactsRepository, "__init__", initialize)
+    monkeypatch.setattr(MlflowArtifactsRepository, "log_artifacts", record)
+    monkeypatch.setattr(
+        MlflowArtifactsRepository,
+        "download_artifacts",
+        lambda _, path, directory: selected.append((directory, path)) or "/fixture/download",
+    )
+    _dispatch(client, operation, ["a" * 32, "/fixture/staging"], require_proxied_artifacts=True)
+    assert selected == [(approved, tracking), ("/fixture/staging", "bundle")]
+    for invalid in (
+        "https://different.example.invalid/bundle",
+        "mlflow-artifacts://different.example.invalid/",
+    ):
+        selected.clear()
+        client.get_run = lambda run_id, uri=invalid: SimpleNamespace(
+            info=SimpleNamespace(artifact_uri=uri)
+        )
+        with pytest.raises(ValueError, match="proxied"):
+            _dispatch(
+                client, operation, ["a" * 32, "/fixture/staging"], require_proxied_artifacts=True
+            )
+        assert not selected

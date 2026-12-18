@@ -22,6 +22,21 @@ NETWORK_KEYS = (
 )
 AUTH_KEYS = ("MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD", "MLFLOW_TRACKING_TOKEN")
 PROCESS_KEYS = ("PATH", "PYTHONPATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH")
+_SERVING_AUTH_KEYS = dict(
+    zip(
+        ("ML_SERVING_MLFLOW_USERNAME", "ML_SERVING_MLFLOW_PASSWORD", "ML_SERVING_MLFLOW_TOKEN"),
+        AUTH_KEYS,
+        strict=True,
+    )
+)
+
+
+def serving_authentication(parent: Mapping[str, str]) -> dict[str, str]:
+    return {
+        target: parent[source]
+        for source, target in _SERVING_AUTH_KEYS.items()
+        if parent.get(source)
+    }
 
 
 def http_timeout(environment: Mapping[str, str]) -> int:

@@ -39,6 +39,13 @@ bundle/cache data reside in the configured filesystem. Bundled Compose MLflow
 has its own database and MinIO artifact storage. External MLflow storage
 depends on the configured service.
 
+Optional dynamic MLflow authentication is implemented in Infrastructure.
+Supervisor and Control own process-local writer credentials for tracking and
+recovery. Evaluation, contract publication and local Serving preparation
+use independently scoped reader credentials. Local Serving loads the
+verified bundle from the prepared cache. See the
+[credential and transport contract](deployment/dynamic-mlflow-authentication.md#runtime-configuration-and-role-ownership).
+
 ## Dependency and trust boundaries
 
 Domain owns immutable identities and policies. Application owns use cases

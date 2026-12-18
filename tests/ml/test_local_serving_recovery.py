@@ -666,3 +666,165 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
                 if child.poll() is None:
                     child.kill()
                 child.wait(timeout=5)
+
+
+@pytest.mark.parametrize("result", ["authorized", "denied", "fenced"])
+def test_dynamic_reader_prepares_only_verified_bytes_before_local_launch(
+    components, actor, intent, tmp_path, monkeypatch, result
+):
+    import hashlib
+    import os
+    import time
+    from pathlib import Path
+    from uuid import uuid4
+
+    from src.domain.ml import Conflict, MLError, canonical_json, digest
+    from src.domain.model_registry.models import Evaluation, ModelBinding
+    from src.infrastructure.mlflow.auth import AuthConfig, MLflowCredentialProvider
+    from src.infrastructure.mlflow.transport import MLflowTransport, NotDispatched
+    from src.infrastructure.serving.materializer import BundleMaterializer
+
+    service, repo = components.services.deployments, components.deployments
+    active_binding, _, active_approval = evidence(components, actor, intent, "current")
+    old = service.create(
+        actor, "dynamic-reader", active_binding.binding_id, active_approval.approval_id
+    )
+    repo.transition(old.deployment_id, "REQUESTED", "READY")
+    active_route = repo.activate(old)
+    contents = {
+        key: f"synthetic-bytes-{key}".encode()
+        for key in (
+            "weights.pt",
+            "preprocessing.json",
+            "feature_schema.json",
+            "output_mapping.json",
+            "golden_io.json",
+        )
+    }
+    manifest = canonical_json(
+        {
+            "manifest_version": "2",
+            "artifact": {
+                "format": "trusted_pytorch_state_dict",
+                "files": [
+                    {
+                        "path": name,
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "size_bytes": len(data),
+                    }
+                    for name, data in contents.items()
+                ],
+            },
+        }
+    ).encode()
+    artifact_ref = "runs:/" + "b" * 32 + "/bundle"
+    expected_digest = hashlib.sha256(manifest).hexdigest()
+    job = components.services.training.submit(actor, "candidate", intent)
+    binding = components.registry.save_binding(
+        ModelBinding(
+            str(uuid4()),
+            actor.tenant_id,
+            job.attempt_id,
+            "tenant-nn",
+            "2",
+            "b" * 32,
+            artifact_ref,
+            expected_digest,
+            digest("candidate"),
+        )
+    )
+    evaluation = components.registry.save_evaluation(
+        Evaluation(
+            str(uuid4()),
+            binding.binding_id,
+            expected_digest,
+            "data",
+            "policy-v1",
+            "evaluator-v1",
+            "APPROVED_BY_POLICY",
+            '{"accuracy":1}',
+            digest(["candidate", "report"]),
+        )
+    )
+    approval = components.services.registry.approve(
+        actor, binding.binding_id, evaluation.evaluation_id, "dev"
+    )
+    candidate = service.create(actor, "dynamic-reader", binding.binding_id, approval.approval_id)
+    repo.transition(candidate.deployment_id, "REQUESTED", "STARTING")
+    cache = tmp_path / "cache"
+    transport = MLflowTransport(
+        "https://runtime.example.invalid",
+        credentials=MLflowCredentialProvider(
+            AuthConfig(
+                oauth_endpoint="https://issuer.example.invalid/oauth",
+                jwt_endpoint="https://issuer.example.invalid/jwt",
+                client_id="synthetic-reader",
+                secret_file=tmp_path / "reader",
+            )
+        ),
+        authentication={},
+    )
+    materializer = BundleMaterializer(cache, transport.uri, transport=transport)
+    reads = []
+
+    def download(operation, identifier, staging, **kwargs):
+        assert operation == "artifact.download" and identifier == kwargs["run_id"] == "b" * 32
+        assert time.time() < kwargs["deadline"] <= time.time() + 60
+        reads.append(operation)
+        if result == "denied":
+            raise NotDispatched("AUTHORIZATION_FAILURE", "CREDENTIAL_ACQUISITION")
+        if result == "fenced":
+            # This transaction can finish because the runtime guard released SQL
+            # locks during the remote call. The subsequent launch must be refused.
+            assert repo.fence(candidate)
+        downloaded = Path(staging) / "bundle"
+        downloaded.mkdir()
+        for name, content in (contents | {"manifest.json": manifest}).items():
+            (downloaded / name).write_bytes(content)
+        return str(downloaded)
+
+    spawned = []
+
+    def spawn(command, *, env, **kwargs):
+        spawned.append(env)
+        return object()
+
+    monkeypatch.setattr(transport, "call", download)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "synthetic-writer")
+    monkeypatch.setenv("ML_MLFLOW_READER_SECRET_FILE", str(tmp_path / "reader"))
+    monkeypatch.setenv("ML_MLFLOW_WRITER_CLIENT_ID", "synthetic-client")
+    monkeypatch.setenv("ML_SERVING_MLFLOW_TOKEN", "synthetic-reader-static")
+    executor = LocalServingExecutor(
+        tmp_path / "execution", authority=repo.runtime_guard, reader_materializer=materializer
+    )
+    if result == "authorized":
+        executor.prepare(candidate)
+        (child,) = spawned
+        assert child["ML_SERVING_PREPARED_BUNDLE"] == "1"
+        assert child["ML_ARTIFACT_ROOT"] == str(cache)
+        assert not any(key.startswith(("ML_MLFLOW_", "ML_SERVING_MLFLOW_")) for key in child)
+        assert "MLFLOW_TRACKING_TOKEN" not in child
+        child_materializer = BundleMaterializer(cache, transport.uri)
+        assert (
+            child_materializer.materialize(artifact_ref, expected_digest, cached_only=True)
+            == cache / expected_digest
+        )
+        (cache / expected_digest / "weights.pt").write_bytes(b"tampered")
+        with pytest.raises(MLError, match="digest mismatch|size mismatch"):
+            child_materializer.materialize(artifact_ref, expected_digest, cached_only=True)
+        with pytest.raises(MLError, match="Prepared artifact cache"):
+            child_materializer.materialize(artifact_ref, "c" * 64, cached_only=True)
+    else:
+        with pytest.raises(NotDispatched if result == "denied" else Conflict):
+            executor.prepare(candidate)
+        assert not spawned
+    assert reads == ["artifact.download"]
+    # Fencing advances the route revision, while the prior healthy target stays active.
+    route = repo.route(actor.tenant_id, candidate.endpoint_id)
+    assert (route.deployment_id, route.generation) == (
+        active_route.deployment_id,
+        active_route.generation,
+    )
+    assert repo.get(actor, old.deployment_id).state == "ACTIVE"
+    assert os.environ["MLFLOW_TRACKING_TOKEN"] == "synthetic-writer"

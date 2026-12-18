@@ -3,7 +3,7 @@
 import argparse
 
 from bootstrap.ml_config import MLSettings
-from bootstrap.ml_wiring import build_components
+from bootstrap.ml_wiring import build_components, mlflow_writer
 from src.domain.ml import MLError
 from src.infrastructure.mlflow.finalization import MLflowFinalization
 from src.infrastructure.mlflow.tracking import MLflowExperimentTracker
@@ -19,14 +19,14 @@ def main() -> None:
     settings = MLSettings.from_env()
     if settings.tracker_backend != "mlflow":
         parser.error("The operator must select an approved MLflow backend")
-    tracker = MLflowExperimentTracker(settings.tracking_uri)
     if args.print_store_id:
-        print(tracker.store_id)
+        print(MLflowExperimentTracker(settings.tracking_uri).store_id)
         return
     if not all((args.job_id, args.evaluation_id, args.approved_store_id)):
         parser.error("Job, evaluation and independently approved store identity are required")
     components = build_components(settings)
     try:
+        tracker = MLflowExperimentTracker(settings.tracking_uri, transport=mlflow_writer(settings))
         MLflowFinalization(tracker, components.training).enroll_historical(
             args.job_id, args.evaluation_id, args.approved_store_id
         )

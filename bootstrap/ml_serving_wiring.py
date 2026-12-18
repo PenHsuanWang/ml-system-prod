@@ -7,6 +7,7 @@ from src.infrastructure.deployment.endpoints import (
 )
 from src.infrastructure.deployment.local_serving import LocalServingExecutor
 from src.infrastructure.persistence.ml_deployments import SQLDeploymentRepository
+from src.infrastructure.serving.materializer import BundleMaterializer
 
 
 def endpoint_resolver(settings: MLSettings):
@@ -15,7 +16,12 @@ def endpoint_resolver(settings: MLSettings):
     return LocalEndpointResolver(settings.execution_root / "serving")
 
 
-def serving_executor(settings: MLSettings, repository: SQLDeploymentRepository):
+def serving_executor(
+    settings: MLSettings,
+    repository: SQLDeploymentRepository,
+    *,
+    reader_materializer: BundleMaterializer | None = None,
+):
     if settings.serving_backend == "kubernetes":
         from src.infrastructure.deployment.kubernetes_serving import (
             KubernetesAPI,
@@ -28,5 +34,7 @@ def serving_executor(settings: MLSettings, repository: SQLDeploymentRepository):
             settings.serving_image_repository,
         )
     return LocalServingExecutor(
-        settings.execution_root / "serving", authority=repository.runtime_guard
+        settings.execution_root / "serving",
+        authority=repository.runtime_guard,
+        reader_materializer=reader_materializer,
     )
