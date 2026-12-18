@@ -61,7 +61,10 @@ import type {
   CatalogProviders, ExactProvider, NativeProvider, ObjectListing, SourceConnection, SourcePage,
   SourceProvider, SourceRecord, SourceRegistration, SourceTemplate,
 } from "./sourceManagementTypes";
-import type { CatalogConnectionsResponse, CatalogMetadataPageResponse } from "./catalogTypes";
+import type {
+  CatalogConnectionsResponse, CatalogMetadataPageResponse, DatabricksLookup, DatabricksSearch,
+  OracleLookup, OracleSearch, S3Lookup, S3Search,
+} from "./catalogTypes";
 
 export type { CatalogConnectionsResponse, CatalogMetadataItem, CatalogMetadataPageResponse } from "./catalogTypes";
 export { DATASET_BUILD_STATES };
@@ -840,6 +843,46 @@ export class ManagementApiClient {
     return this.getManagementResource<ObjectListing>(
       `/api/v1/catalog/native/s3/${conn}/objects`, options, query,
     );
+  }
+
+  verifyCatalogTable(connection: string, identity: { catalog: string; schema: string; table: string }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<DatabricksLookup>(`/api/v1/catalog/${ref}/table`, options,
+      new URLSearchParams(identity));
+  }
+
+  searchCatalogTables(connection: string, scope: { catalog: string; schema: string; prefix: string; limit: number; offset: number }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<DatabricksSearch>(`/api/v1/catalog/${ref}/tables/search`, options,
+      new URLSearchParams({ ...scope, limit: String(scope.limit), offset: String(scope.offset) }));
+  }
+
+  verifyOracleTable(connection: string, identity: { owner: string; table: string }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<OracleLookup>(`/api/v1/catalog/native/oracle/${ref}/table`, options,
+      new URLSearchParams(identity));
+  }
+
+  searchOracleTables(connection: string, scope: { owner: string; prefix: string; limit: number; offset: number }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<OracleSearch>(`/api/v1/catalog/native/oracle/${ref}/tables/search`, options,
+      new URLSearchParams({ ...scope, limit: String(scope.limit), offset: String(scope.offset) }));
+  }
+
+  verifyS3Object(connection: string, identity: { bucket: string; key: string }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    return this.getManagementResource<S3Lookup>(`/api/v1/catalog/native/s3/${ref}/object`, options,
+      new URLSearchParams(identity));
+  }
+
+  searchS3Objects(connection: string, scope: {
+    bucket: string; prefix: string; name_prefix: string; limit: number; cursor: string | null;
+  }, options: RequestOptions) {
+    const ref = assertValidResourceIdentifier(connection, "Connection reference");
+    const { cursor, ...fields } = scope;
+    const query = new URLSearchParams({ ...fields, limit: String(fields.limit) });
+    if (cursor !== null) query.set("cursor", cursor);
+    return this.getManagementResource<S3Search>(`/api/v1/catalog/native/s3/${ref}/objects/search`, options, query);
   }
 
   sourceConnections(provider: SourceProvider, options: RequestOptions) {

@@ -5,8 +5,8 @@ without creating a source registration or starting an ML lifecycle. The
 foundation qualifies the existing Data Catalog at `/studio/catalog`. Databricks
 and Oracle expose exact table lookup and bounded prefix search. S3-compatible
 discovery exposes exact object verification and single-directory prefix search
-through the same Management API. The unified explorer follows in a later work
-package.
+through the same Management API. The unified Explorer integrates these
+operations with provider-native Browse, metadata inspection and copy.
 
 ## Boundaries
 
@@ -51,7 +51,14 @@ dependency failures, deadlines and capacity exhaustion retain their current
 HTTP semantics. Invalid enabled native enrollment can fail Management startup.
 A runtime provider failure does not disable an unrelated provider.
 
-The lookup and search semantics below define interpretation for IDE-PR02–04.
+The Explorer uses authoritative provider flags and independent Catalog
+authorization. Find submits the active provider scope. Verify accepts an
+exact identity under an authorized connection. The frontend validates returned
+identity, binds continuations to the session and submitted scope, and
+discards obsolete observations on provider or scope changes.
+[Explorer behavior](../frontend/data-discovery-experience.md#unified-multi-source-workspace)
+
+The lookup and search semantics below define interpretation for IDE-PR02–05.
 Existing browse response types and HTTP error codes still apply.
 
 | Result | Required evidence |

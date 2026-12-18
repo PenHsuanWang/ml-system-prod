@@ -353,7 +353,7 @@ for (const provider of ["oracle", "s3"] as const) {
 }
 
 const discoveryOnly = process.env["DIE_BROWSER_DISCOVERY_ONLY"];
-if (discoveryOnly !== undefined) {
+if (discoveryOnly !== undefined && discoveryOnly !== "databricks") {
   if (discoveryOnly !== "oracle" && discoveryOnly !== "s3") {
     throw new Error("DIE_BROWSER_DISCOVERY_ONLY must be oracle or s3");
   }
@@ -372,6 +372,8 @@ if (discoveryOnly !== undefined) {
     await signIn(page, "/studio/catalog", "explorer");
     await expect(page).toHaveURL(/\/studio\/catalog$/);
     const picker = page.getByLabel("Discovery provider");
+    await expect(picker).toHaveValue(provider);
+    await expect(page.getByRole("button", { name: "shared", exact: true })).toBeVisible();
     await picker.selectOption(disabled);
     const advertised = await availability;
     expect(advertised.status()).toBe(200);
@@ -398,7 +400,8 @@ if (discoveryOnly !== undefined) {
     const prefix = `${catalog}/native/${provider}`;
     const reads = calls.filter(call => call.path.startsWith(prefix + "/"));
     expect(reads).toEqual([
-      { method: "GET", path: prefix + "/connections" },
+      { method: "GET", path: prefix + "/connections" }, // Sole configured provider is preselected.
+      { method: "GET", path: prefix + "/connections" }, // Returning to it establishes fresh evidence.
       ...(provider === "oracle" ? ["owners", "tables", "columns"] : ["buckets", "prefixes", "objects"])
         .map(level => ({ method: "GET", path: `${prefix}/shared/${level}` })),
     ]);
@@ -422,5 +425,246 @@ if (discoveryOnly !== undefined) {
     }
     await info.attach("native-metadata-reads", { body: JSON.stringify(reads), contentType: "application/json" });
     await page.screenshot({ path: info.outputPath(`${provider}-discovery-only.png`) });
+  });
+}
+
+function trackDiscoveryOnlyReads(page: Page) {
+  const requests: Array<{ path: string; method: string }> = [];
+  page.on("request", request => requests.push({
+    path: new URL(request.url()).pathname, method: request.method(),
+  }));
+  return () => {
+    expect(requests.filter(({ path, method }) =>
+      /^\/(mgmt|gateway)\/api\/v1\//.test(path) && !path.includes("/identity/") &&
+      (method !== "GET" || /\/(ingestion|training|deployments|predictions)(\/|$)/.test(path)),
+    )).toEqual([]);
+  };
+}
+
+async function inspectCopied(page: Page, reference: string) {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("explorer-inspector").getByRole("button", { name: "Copy reference" }).click();
+  await expect(page.getByText("Copied reference.", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reference);
+}
+
+if (discoveryOnly === undefined || discoveryOnly === "databricks") {
+  test("unified explorer: Databricks Find and Verify on actual Management", async ({ page }, info) => {
+    const noWrites = trackDiscoveryOnlyReads(page);
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page.getByLabel("Discovery provider")).toHaveValue("databricks");
+    await page.getByTestId("catalog-item-synthetic").click();
+    await page.getByTestId("catalog-schema-fdc").click();
+    await page.getByTestId("catalog-table-select-event_trace").click();
+    await expect(page.getByTestId("catalog-columns-table")).toContainText("temperature");
+    await page.screenshot({ path: info.outputPath("explorer-databricks-browse.png") });
+    await page.getByTestId("catalog-refresh-button").click();
+    await expect(page.getByTestId("catalog-refresh-button")).toBeEnabled();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page.getByLabel("Literal prefix", { exact: true }).fill("event_");
+    await page.getByLabel("Literal prefix", { exact: true }).press("Enter");
+    await page.getByRole("button", { name: "synthetic.fdc.event_unlisted" }).click();
+    await expect(page.getByTestId("explorer-inspector")).toContainText("temperature");
+    await inspectCopied(page, "synthetic.fdc.event_unlisted");
+    await page.screenshot({ path: info.outputPath("explorer-databricks-find.png") });
+    await page.getByRole("button", { name: "Verify", exact: true }).click();
+    await page.getByLabel("Exact table").fill("event_unlisted");
+    await page.getByRole("button", { name: "Verify resource" }).click();
+    await expect(page.getByText("Visible exact resource verified")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("explorer-databricks-verify.png") });
+    const search = "**/catalog/warehouse/tables/search?*";
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(search, async route => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response }).catch(() => undefined);
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page.getByLabel("Literal prefix", { exact: true }).fill("event_");
+    const requested = page.waitForRequest(request => request.url().includes("/tables/search?"));
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await requested;
+    await page.getByTestId("explorer-cancel").click();
+    await expect(page.getByText(/Metadata request cancelled/)).toBeVisible();
+    await page.screenshot({ path: info.outputPath("explorer-cancelled.png") });
+    release();
+    if (!discoveryOnly) {
+      let finishSwitch!: () => void;
+      const switchGate = new Promise<void>(resolve => { finishSwitch = resolve; });
+      await page.route(search, async route => {
+        const response = await route.fetch();
+        await switchGate;
+        await route.fulfill({ response }).catch(() => undefined);
+      }, { times: 1 });
+      const inFlight = page.waitForRequest(request => request.url().includes("/tables/search?"));
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await inFlight;
+      await page.getByLabel("Discovery provider").selectOption("oracle");
+      finishSwitch();
+      await page.getByRole("button", { name: "shared", exact: true }).click();
+      await expect(page.getByRole("button", { name: "APP", exact: true })).toBeVisible();
+      await page.getByLabel("Discovery provider").selectOption("s3");
+      await expect(page.getByRole("button", { name: "APP", exact: true })).toHaveCount(0);
+      await expect(page.getByText("synthetic.fdc.event_unlisted")).toHaveCount(0);
+    }
+    noWrites();
+  });
+}
+
+if (discoveryOnly === "oracle") {
+  test("unified explorer: Oracle Find and Verify on actual Management", async ({ page }, info) => {
+    const noWrites = trackDiscoveryOnlyReads(page);
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page.getByLabel("Discovery provider")).toHaveValue("oracle");
+    await page.getByRole("button", { name: "shared", exact: true }).click();
+    await page.getByRole("button", { name: "APP", exact: true }).click();
+    await page.getByRole("button", { name: "MEASUREMENTS", exact: true }).click();
+    await expect(page.getByRole("table", { name: "Authorized Oracle columns" })).toContainText("BLOB");
+    await page.screenshot({ path: info.outputPath("explorer-oracle-browse.png") });
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page.getByLabel("Literal prefix", { exact: true }).fill("MEASUREMENTS_");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.getByRole("button", { name: "APP.MEASUREMENTS_ARCHIVE" }).click();
+    await inspectCopied(page, "APP.MEASUREMENTS_ARCHIVE");
+    await page.screenshot({ path: info.outputPath("explorer-oracle-find.png") });
+    await page.getByRole("button", { name: "Verify", exact: true }).click();
+    await page.getByLabel("Exact table").fill("MEASUREMENTS_ARCHIVE");
+    await page.getByRole("button", { name: "Verify resource" }).click();
+    await expect(page.getByText("Visible exact resource verified")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("explorer-oracle-verify.png") });
+    await page.getByLabel("Owner").fill("RESTRICTED");
+    await page.getByRole("button", { name: "Verify resource" }).click();
+    await expect(page.getByText("Access restricted", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy reference" })).toHaveCount(0);
+    await page.route("**/catalog/native/oracle/shared/table?*", () => new Promise<void>(resolve => {
+      page.once("requestfailed", () => resolve());
+    }), { times: 1 });
+    await page.getByLabel("Owner").fill("APP");
+    await page.getByRole("button", { name: "Verify resource" }).click();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page.getByText(/Metadata request cancelled/)).toBeVisible();
+    noWrites();
+  });
+}
+
+if (discoveryOnly === "s3") {
+  test("unified explorer: S3 literal identities, continuation and inspector", async ({ page }, info) => {
+    const noWrites = trackDiscoveryOnlyReads(page);
+    await signIn(page, "/studio/catalog", "explorer");
+    await expect(page.getByLabel("Discovery provider")).toHaveValue("s3");
+    await page.getByRole("button", { name: "shared", exact: true }).click();
+    await page.getByRole("button", { name: "sample-data", exact: true }).click();
+    await page.getByRole("button", { name: "equipment/", exact: true }).click();
+    await page.getByRole("button", { name: "equipment/data # é%?.jsonl" }).click();
+    await expect(page.getByTestId("explorer-inspector")).toContainText("14 bytes");
+    await page.screenshot({ path: info.outputPath("explorer-s3-browse.png") });
+    await page.getByRole("button", { name: "equipment/sub/", exact: true }).click();
+    await expect(page.getByRole("rowheader", { name: "equipment/sub/child.jsonl" })).toBeVisible();
+    await page.getByRole("button", { name: "Return to approved prefix" }).click();
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await page.getByLabel("Literal prefix", { exact: true }).fill("trace");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.getByRole("button", { name: "equipment/trace file.jsonl" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "equipment/trace+file.jsonl" })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("explorer-s3-find.png") });
+    await page.route(url => url.pathname.endsWith("/objects/search") && url.searchParams.has("cursor"),
+      route => route.fulfill({ status: 422, json: { code: "SCHEMA_MISMATCH", message: "Expired cursor",
+        request_id: "fixture-expired", retryable: false } }), { times: 1 });
+    await page.getByRole("button", { name: "Next results" }).click();
+    await expect(page.getByText(/continuation is invalid or expired/)).toBeVisible();
+    await page.screenshot({ path: info.outputPath("explorer-s3-incomplete.png") });
+    await page.getByRole("button", { name: "Restart from first page" }).click();
+    await page.getByRole("button", { name: "Next results" }).click();
+    const literal = "equipment/trace%2B測試.jsonl";
+    await page.getByRole("button", { name: literal }).click();
+    await inspectCopied(page, literal);
+    await page.getByRole("button", { name: "Verify", exact: true }).click();
+    await page.getByLabel("Exact object key").fill(literal);
+    await page.getByRole("button", { name: "Verify resource" }).click();
+    await expect(page.getByText("Visible exact resource verified")).toBeVisible();
+    await inspectCopied(page, literal);
+    await page.screenshot({ path: info.outputPath("explorer-s3-verify.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId("explorer-inspector")).toContainText(literal);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: info.outputPath("explorer-narrow.png"), fullPage: true });
+    noWrites();
+  });
+}
+
+for (const scenario of [{
+  profile: "databricks", provider: "Databricks", browsePath: "/catalog/warehouse/tables",
+  findPath: "/catalog/warehouse/tables/search", searchPrefix: "event_", result: "synthetic.fdc.event_unlisted",
+  browseResult: "event_trace",
+}, {
+  profile: "oracle", provider: "Oracle", browsePath: "/catalog/native/oracle/shared/tables",
+  findPath: "/catalog/native/oracle/shared/tables/search", searchPrefix: "MEASUREMENTS_",
+  result: "APP.MEASUREMENTS_ARCHIVE", browseResult: "MEASUREMENTS",
+}] as const) {
+  if (discoveryOnly !== scenario.profile) continue;
+  test(`unified explorer: ${scenario.provider} Browse cancellation and recovery across operation modes`, async ({ page }, info) => {
+    const noWrites = trackDiscoveryOnlyReads(page);
+    let release!: () => void;
+    let fetched!: () => void;
+    let finished!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const upstreamReturned = new Promise<void>(resolve => { fetched = resolve; });
+    const responseReleased = new Promise<void>(resolve => { finished = resolve; });
+    const browseUrl = (url: URL) => url.pathname.endsWith(scenario.browsePath);
+    await page.route(browseUrl, async route => {
+      try {
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        fetched();
+        const body = await response.json();
+        await gate;
+        // Controlled late payload. The original endpoint executes against actual Management.
+        await route.fulfill({ response, json: { ...body, items: [{ ...body.items[0], name: "OBSOLETE_BROWSE" }] } })
+          .catch(() => undefined);
+      } finally {
+        finished();
+      }
+    }, { times: 1 });
+
+    try {
+      await signIn(page, "/studio/catalog", "explorer");
+      await expect(page.getByLabel("Discovery provider")).toHaveValue(scenario.profile);
+      if (scenario.profile === "databricks") {
+        await page.getByTestId("catalog-item-synthetic").click();
+        await page.getByTestId("catalog-schema-fdc").click();
+      } else {
+        await page.getByRole("button", { name: "shared", exact: true }).click();
+        await page.getByRole("button", { name: "APP", exact: true }).click();
+      }
+      await upstreamReturned;
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-pending.png`) });
+      const aborted = page.waitForEvent("requestfailed", request => browseUrl(new URL(request.url())));
+      await page.getByRole("button", { name: "Find", exact: true }).click();
+      await aborted;
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
+      await page.getByRole("textbox", { name: "Literal prefix", exact: true }).fill(scenario.searchPrefix);
+      const found = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(scenario.findPath));
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      expect((await found).ok()).toBe(true);
+      await page.getByRole("button", { name: scenario.result }).click();
+      await expect(page.getByTestId("explorer-inspector")).toContainText(scenario.result);
+      release();
+      await responseReleased;
+      await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-find-active.png`) });
+      await page.getByRole("button", { name: "Browse", exact: true }).click();
+      const recoveredRow = scenario.profile === "databricks"
+        ? page.getByTestId(`catalog-table-select-${scenario.browseResult}`)
+        : page.getByRole("button", { name: scenario.browseResult, exact: true });
+      await expect(recoveredRow).toBeVisible();
+      await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
+      await expect(page.getByText(/Metadata request cancelled/)).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-recovered.png`) });
+      noWrites();
+    } finally {
+      release();
+    }
   });
 }

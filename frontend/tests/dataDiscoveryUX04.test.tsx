@@ -2542,3 +2542,477 @@ describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
     }
   });
 });
+
+describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", () => {
+  const prefix = "/mgmt/api/v1/catalog";
+  const objectKey = "equipment/trace +%2Be\u0301 ";
+  const otherKey = "equipment/trace other";
+  const listing = (objects: { key: string; size: number; etag: string; last_modified: null }[]) =>
+    ({ objects, prefixes: [], next_cursor: null, version_discovery: "unavailable" });
+  const object = (key: string, size: number, etag = "opaque") => ({ key, size, etag, last_modified: null });
+  const page = (names: string[], limit = 50) => ({
+    items: names.map(name => ({ name, table_type: "MANAGED" })),
+    limit, next_offset: null, has_more: false, version_discovery: "unavailable",
+  });
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  async function flush(action: () => void = () => {}) {
+    await act(async () => {
+      action();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  async function shown<T>(find: () => T | undefined): Promise<T> {
+    return vi.waitFor(async () => {
+      await flush();
+      const value = find();
+      expect(value).toBeDefined();
+      return value!;
+    });
+  }
+
+  function node(root: TestElement, name: string, label: string) {
+    let result: TestElement | undefined;
+    walk(root, element => {
+      if (element.nodeName === name && (element.getAttribute("aria-label") === label ||
+        element.textContent === label)) result ??= element;
+    });
+    return result;
+  }
+
+  async function press(root: TestElement, text: string) {
+    const button = await shown(() => node(root, "BUTTON", text));
+    await flush(() => (getReactProps(button)["onClick"] as () => void)());
+  }
+
+  async function submit(root: TestElement, mode: "find" | "verify", value: string) {
+    const section = await shown(() => byTestId(root, `explorer-${mode}`));
+    let form!: TestElement;
+    let input!: TestElement;
+    walk(section, element => {
+      if (element.nodeName === "FORM") form = element;
+      if (element.nodeName === "INPUT") input = element;
+    });
+    await flush(() => (getReactProps(input)["onChange"] as (event: unknown) => void)({ target: { value } }));
+    await flush(() => (getReactProps(form)["onSubmit"] as (event: unknown) => void)({ preventDefault() {} }));
+  }
+
+  async function fixture(provider: "databricks" | "oracle" | "s3", handler: (
+    path: string, request: URL, signal: AbortSignal | null | undefined,
+  ) => Response | Promise<Response> | undefined, allProviders = false) {
+    const app = await mountStandaloneCatalog({
+      permissions: ["ml:catalog:read"], registerUnrelatedQuery: true,
+      handler(url, init) {
+        const path = url.pathname.slice(prefix.length);
+        const response = handler(path, url, init?.signal);
+        if (response) return response;
+        if (path === "/native/providers") return jsonRes({
+          databricks: allProviders || provider === "databricks", oracle: allProviders || provider === "oracle",
+          s3: allProviders || provider === "s3",
+        });
+        if (path === "/connections") return jsonRes({ ...page([]), items: ["reader"] });
+        if (path === "/reader/catalogs") return jsonRes(page(["lab"]));
+        if (path === "/reader/schemas") return jsonRes(page(["fdc"]));
+        if (path === "/reader/tables") return jsonRes(page(["TRACE_BASE"]));
+        if (path === "/native/oracle/connections" || path === "/native/s3/connections") return jsonRes(["reader", "alternate"]);
+        if (path.endsWith("/owners")) return jsonRes(page(["LAB"], 25));
+        if (path.endsWith("/tables")) return jsonRes(page(["TRACE_BASE"], 25));
+        if (path.endsWith("/columns")) return jsonRes(page(["RECORDED_COLUMN"], url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 25));
+        if (path.endsWith("/buckets")) return jsonRes(["sample-data"]);
+        if (path.endsWith("/prefixes")) return jsonRes(["equipment/"]);
+        if (path.endsWith("/objects")) return jsonRes(listing([object(objectKey, 10)]));
+        return jsonRes({ code: "NOT_FOUND", message: "Fixture route missing" }, 404);
+      },
+    });
+    return { ...app, root: app.dom.container };
+  }
+
+  async function selectScope(app: Awaited<ReturnType<typeof fixture>>, provider: "databricks" | "oracle" | "s3") {
+    if (provider === "databricks") {
+      await flush(() => (getReactProps(byTestId(app.root, "catalog-item-lab")!)["onClick"] as () => void)());
+      const schema = await shown(() => byTestId(app.root, "catalog-schema-fdc"));
+      await flush(() => (getReactProps(schema)["onClick"] as () => void)());
+      return;
+    }
+    await press(app.root, "reader");
+    if (provider === "oracle") await press(app.root, "LAB");
+    else {
+      await press(app.root, "sample-data");
+      await press(app.root, "equipment/");
+    }
+  }
+
+  it.each([
+    ["databricks", "Find", "/reader/tables"],
+    ["databricks", "Verify", "/reader/columns"],
+    ["oracle", "Find", "/native/oracle/reader/tables"],
+    ["oracle", "Verify", "/native/oracle/reader/tables"],
+    ["s3", "Find", "/native/s3/reader/objects"],
+    ["s3", "Verify", "/native/s3/reader/objects"],
+  ] as const)("aborts %s Browse %s transition and recovers its scope", async (provider, mode, heldPath) => {
+    const held = deferred<Response>();
+    let signal: AbortSignal | null | undefined;
+    let browseRequests = 0;
+    const operations: (AbortSignal | null | undefined)[] = [];
+    const app = await fixture(provider, (path, url, currentSignal) => {
+      if (path === heldPath && (provider !== "databricks" || !url.searchParams.has("table") ||
+          url.searchParams.get("table") === "TRACE_BASE")) {
+        if (++browseRequests === 1) {
+          signal = currentSignal;
+          return held.promise;
+        }
+      }
+      if (path.endsWith("/search")) {
+        operations.push(currentSignal);
+        if (provider === "s3") return jsonRes({ ...listing([object(objectKey, 10)]), limit: 25, has_more: false });
+        return jsonRes(page(["TRACE_NEW"], provider === "oracle" ? 25 : 50));
+      }
+      if (path.endsWith("/table")) {
+        operations.push(currentSignal);
+        return jsonRes({ ...Object.fromEntries(url.searchParams), status: "found",
+          item: { name: "TRACE_NEW", table_type: "MANAGED" }, version_discovery: "unavailable" });
+      }
+      if (path.endsWith("/object")) {
+        operations.push(currentSignal);
+        return jsonRes({ ...Object.fromEntries(url.searchParams), status: "found",
+          item: object(url.searchParams.get("key")!, 22), version_discovery: "unavailable" });
+      }
+      return undefined;
+    });
+    try {
+      if (provider === "databricks") await shown(() => byTestId(app.root, "catalog-item-lab"));
+      await selectScope(app, provider);
+      if (heldPath.endsWith("/columns")) {
+        const table = await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
+        await flush(() => (getReactProps(table)["onClick"] as () => void)());
+      }
+      await shown(() => signal ?? undefined);
+      await press(app.root, mode);
+      await submit(app.root, mode === "Find" ? "find" : "verify",
+        provider === "s3" ? mode === "Find" ? "trace" : "outside/trace +%2B" : mode === "Find" ? "TRACE" : "TRACE_NEW");
+      await shown(() => app.root.textContent.includes(mode === "Find" ? "Search window complete" : "Visible exact resource verified") || undefined);
+      expect(operations.filter(operation => !operation?.aborted)).toHaveLength(1);
+      const abortedOnTransition = signal?.aborted;
+      await flush(() => held.resolve(jsonRes(provider === "s3"
+        ? listing([object("equipment/trace obsolete", 99)]) : page(["OBSOLETE"], provider === "oracle" ? 25 : 50))));
+      expect(app.root.textContent).not.toContain("OBSOLETE");
+      expect(app.root.textContent).not.toContain("trace obsolete");
+      expect(browseRequests).toBe(1);
+      expect(abortedOnTransition).toBe(true);
+      expect(app.queryClient.getQueryData(app.unrelatedKey)).toEqual(app.unrelatedData);
+      await press(app.root, "Browse");
+      expect(app.root.textContent).not.toContain("Metadata request cancelled.");
+      if (provider === "databricks") {
+        await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
+        if (heldPath.endsWith("/columns")) {
+          expect(byTestId(app.root, "catalog-columns-table")).toBeUndefined();
+          expect(browseRequests).toBe(1);
+          return;
+        }
+      } else {
+        await shown(() => node(app.root, "BUTTON", provider === "oracle" ? "TRACE_BASE" : objectKey));
+      }
+      expect(browseRequests).toBe(2);
+    } finally {
+      held.resolve(jsonRes({}, 503));
+      await app.close();
+    }
+  });
+
+  it("invalidates a sequential Databricks Browse refresh before downstream dispatch", async () => {
+    const held = deferred<Response>();
+    let catalogs = 0;
+    let schemas = 0;
+    let tables = 0;
+    let signal: AbortSignal | null | undefined;
+    const app = await fixture("databricks", (path, _url, currentSignal) => {
+      if (path === "/reader/catalogs" && ++catalogs === 2) {
+        signal = currentSignal;
+        return held.promise;
+      }
+      if (path === "/reader/schemas") schemas++;
+      if (path === "/reader/tables") tables++;
+      return undefined;
+    });
+    try {
+      await shown(() => byTestId(app.root, "catalog-item-lab"));
+      await selectScope(app, "databricks");
+      await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
+      await press(app.root, "Refresh");
+      await shown(() => signal ?? undefined);
+      await press(app.root, "Find");
+      const abortedOnTransition = signal?.aborted;
+      await flush(() => held.resolve(jsonRes(page(["lab"]))));
+      await vi.waitFor(async () => { await flush(); expect(app.queryClient.isFetching()).toBe(0); });
+      expect({ abortedOnTransition, schemas, tables }).toEqual({ abortedOnTransition: true, schemas: 1, tables: 1 });
+      expect(app.root.textContent).toContain("lab / fdc");
+    } finally {
+      held.resolve(jsonRes(page(["lab"])));
+      await app.close();
+    }
+  });
+
+  it.each(["updated", "removed", "invalid", "401", "403", "404"] as const)(
+    "binds the S3 Inspector to %s replacement evidence", async change => {
+      let result = jsonRes({ ...listing([object(otherKey, 5), object(objectKey, 10)]), limit: 25, has_more: false });
+      const writeText = vi.fn(async (_value: string) => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      const searches: (AbortSignal | null | undefined)[] = [];
+      const app = await fixture("s3", (path, _url, signal) => {
+        if (!path.endsWith("/search")) return undefined;
+        searches.push(signal);
+        return result.clone();
+      });
+      try {
+        await selectScope(app, "s3");
+        await press(app.root, "Find");
+        await submit(app.root, "find", "trace");
+        await press(app.root, objectKey);
+        const inspector = byTestId(app.root, "explorer-inspector")!;
+        expect(inspector.textContent).toContain("10 bytes");
+        await press(inspector, "Copy reference");
+        expect(writeText).toHaveBeenCalledExactlyOnceWith(objectKey);
+        const response = (objects: ReturnType<typeof object>[]) =>
+          jsonRes({ ...listing(objects), limit: 25, has_more: false });
+        result = change === "updated" ? response([object(objectKey, 25, "new-etag")]) :
+          change === "removed" ? response([object(otherKey, 6), object("equipment/trace newer", 9)]) :
+            change === "invalid" ? response([object(objectKey, 25), object(objectKey, 26)]) :
+              jsonRes({ code: "DENIED", message: "Fixture access changed" }, Number(change));
+        const revalidate = async () => {
+          await act(async () => {
+            await app.queryClient.refetchQueries({ predicate: entry => entry.queryKey.includes("explorer-operation") });
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+          });
+        };
+        const requestsBefore = searches.length;
+        await revalidate();
+        expect(searches).toHaveLength(requestsBefore + 1);
+        if (change === "updated") {
+          expect(inspector.textContent).toContain("25 bytes");
+          expect(inspector.textContent).toContain("new-etag");
+          expect(node(app.root, "BUTTON", objectKey)?.getAttribute("aria-pressed")).toBe("true");
+        } else {
+          expect(inspector.textContent).not.toContain(objectKey);
+          expect(node(inspector, "BUTTON", "Copy reference")).toBeUndefined();
+        }
+        if (change === "removed") {
+          result = response([object(objectKey, 30)]);
+          await revalidate();
+          expect(inspector.textContent).not.toContain(objectKey);
+          expect(node(inspector, "BUTTON", "Copy reference")).toBeUndefined();
+        }
+      } finally {
+        await app.close();
+      }
+    });
+
+  it("keeps Oracle Owner evidence and cancels the obsolete Browse column observer", async () => {
+    const held = deferred<Response>();
+    const columnReads: (AbortSignal | null | undefined)[] = [];
+    const app = await fixture("oracle", (path, _url, signal) => {
+      if (!path.endsWith("/columns")) return undefined;
+      columnReads.push(signal);
+      return held.promise;
+    });
+    try {
+      await selectScope(app, "oracle");
+      await press(app.root, "TRACE_BASE");
+      await shown(() => columnReads.find(signal => !signal?.aborted) ?? undefined);
+      await press(app.root, "Find");
+      expect(columnReads.every(signal => signal?.aborted)).toBe(true);
+      expect(app.root.textContent).toContain("reader · LAB");
+      await flush(() => held.resolve(jsonRes(page(["OBSOLETE_COLUMN"], 25))));
+      await press(app.root, "Browse");
+      await shown(() => node(app.root, "BUTTON", "TRACE_BASE"));
+      expect(app.root.textContent).not.toContain("OBSOLETE_COLUMN");
+      expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
+    } finally {
+      held.resolve(jsonRes(page([], 25)));
+      await app.close();
+    }
+  });
+
+  it("does not retry a Databricks Browse failure delivered after a rapid operation transition", async () => {
+    const held = deferred<Response>();
+    let tables = 0;
+    const app = await fixture("databricks", path => {
+      if (path === "/reader/tables" && ++tables === 1) return held.promise;
+      return undefined;
+    });
+    try {
+      await shown(() => byTestId(app.root, "catalog-item-lab"));
+      await selectScope(app, "databricks");
+      await press(app.root, "Verify");
+      await press(app.root, "Find");
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          held.resolve(jsonRes({ code: "CATALOG_UNAVAILABLE", retryable: true }, 503));
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(tables).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      await press(app.root, "Browse");
+      await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
+      expect(tables).toBe(2);
+    } finally {
+      held.resolve(jsonRes(page([])));
+      await app.close();
+    }
+  });
+
+  it.each(["provider", "connection", "session", "capability", "directory", "operation", "second Verify", "Cancel"] as const)(
+    "fences a deferred exact result when changing %s without disturbing other catalog-independent evidence",
+    async boundary => {
+      const held = deferred<Response>();
+      const first: (AbortSignal | null | undefined)[] = [];
+      let latest = 0;
+      const exactResult = (key: string, etag: string) => jsonRes({
+        key, bucket: "sample-data", status: "found", item: object(key, 14, etag), version_discovery: "unavailable",
+      });
+      const app = await fixture("s3", (path, url, signal) => {
+        if (path.endsWith("/prefixes")) return jsonRes(["equipment/", "other/"]);
+        if (!path.endsWith("/object")) return undefined;
+        const key = url.searchParams.get("key")!;
+        if (key === objectKey) {
+          first.push(signal);
+          return held.promise;
+        }
+        latest++;
+        return exactResult(key, "NEW_EVIDENCE");
+      }, boundary === "provider");
+      try {
+        if (boundary === "provider") {
+          const selector = await shown(() => node(app.root, "LABEL", "Discovery providerDatabricksOracleS3 compatible"));
+          let select!: TestElement;
+          walk(selector, element => { if (element.nodeName === "SELECT") select = element; });
+          const change = (value: string) => flush(() => (getReactProps(select)["onChange"] as (event: unknown) => void)({ target: { value } }));
+          await change("s3");
+          await selectScope(app, "s3");
+          await press(app.root, "Verify");
+          await submit(app.root, "verify", objectKey);
+          await shown(() => first.find(signal => !signal?.aborted) ?? undefined);
+          await change("oracle");
+          await change("s3");
+          await shown(() => node(app.root, "BUTTON", "reader"));
+        } else {
+          await selectScope(app, "s3");
+          await press(app.root, "Verify");
+          await submit(app.root, "verify", objectKey);
+          await shown(() => first.find(signal => !signal?.aborted) ?? undefined);
+          if (boundary === "connection") await press(app.root, "alternate");
+          if (boundary === "session") {
+            await act(async () => { await app.runtime.sessionManager.logout(); });
+            await app.renderWith(makeDualCaps([]));
+          }
+          if (boundary === "capability") await app.renderWith(makeDualCaps([]), app.runtime.sessionManager.getSnapshot(), false);
+          if (boundary === "directory") {
+            await press(app.root, "Browse");
+            await press(app.root, "other/");
+            await press(app.root, "Verify");
+          }
+          if (boundary === "operation") await press(app.root, "Find");
+          if (boundary === "second Verify") {
+            await submit(app.root, "verify", otherKey);
+            await shown(() => app.root.textContent.includes("NEW_EVIDENCE") || undefined);
+          }
+          if (boundary === "Cancel") await press(app.root, "Cancel");
+        }
+        expect(first.every(signal => signal?.aborted)).toBe(true);
+        await flush(() => held.resolve(exactResult(objectKey, "OBSOLETE_EVIDENCE")));
+        expect(app.root.textContent).not.toContain("OBSOLETE_EVIDENCE");
+        if (boundary === "second Verify") {
+          expect(latest).toBeGreaterThanOrEqual(1);
+          expect(app.root.textContent).toContain("NEW_EVIDENCE");
+        } else {
+          expect(latest).toBe(0);
+          expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
+        }
+        if (boundary !== "session") expect(app.queryClient.getQueryData(app.unrelatedKey)).toEqual(app.unrelatedData);
+      } finally {
+        held.resolve(exactResult(objectKey, "OBSOLETE_EVIDENCE"));
+        await app.close();
+      }
+    },
+  );
+
+  it.each(["selection", "capability"] as const)("discards clipboard completion after %s changes", async boundary => {
+    const clipboard = deferred<void>();
+    let rejectCopy!: (error: Error) => void;
+    const rejected = new Promise<void>((_resolve, reject) => { rejectCopy = reject; });
+    const writeText = vi.fn((_value: string) => boundary === "selection" ? clipboard.promise : rejected);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const app = await fixture("s3", path => path.endsWith("/search")
+      ? jsonRes({ ...listing([object(objectKey, 10), object(otherKey, 20)]), limit: 25, has_more: false }) : undefined);
+    try {
+      await selectScope(app, "s3");
+      await press(app.root, "Find");
+      await submit(app.root, "find", "trace");
+      await press(app.root, objectKey);
+      const inspector = byTestId(app.root, "explorer-inspector")!;
+      const button = await shown(() => node(inspector, "BUTTON", "Copy reference"));
+      const obsoleteCopy = getReactProps(button)["onClick"] as () => void;
+      await flush(obsoleteCopy);
+      if (boundary === "selection") await press(app.root, otherKey);
+      else await app.renderWith(makeDualCaps([]), app.runtime.sessionManager.getSnapshot(), false);
+      await flush(obsoleteCopy);
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(objectKey);
+      await flush(() => {
+        if (boundary === "selection") clipboard.resolve();
+        else rejectCopy(new Error("Synthetic clipboard rejection"));
+      });
+      if (boundary === "selection") expect(inspector.textContent).toContain(otherKey);
+      else expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
+      expect(app.root.textContent).not.toMatch(/Copied reference|Failed to copy reference/);
+    } finally {
+      clipboard.resolve();
+      await app.close();
+    }
+  });
+
+  it("clears selection on cursor changes and never crosses Browse and Find cursors", async () => {
+    const browseCursor = "B".repeat(43);
+    const findCursor = "F".repeat(43);
+    const seen = { browse: [] as (string | null)[], find: [] as (string | null)[] };
+    const app = await fixture("s3", (path, url) => {
+      const cursor = url.searchParams.get("cursor");
+      if (path.endsWith("/objects")) {
+        seen.browse.push(cursor);
+        return jsonRes({ ...listing([object(objectKey, 10)]), next_cursor: cursor ? null : browseCursor });
+      }
+      if (path.endsWith("/search")) {
+        seen.find.push(cursor);
+        return jsonRes({ ...listing([object(objectKey, 11)]), limit: 25,
+          next_cursor: cursor ? null : findCursor, has_more: cursor === null });
+      }
+      return undefined;
+    });
+    try {
+      await selectScope(app, "s3");
+      await press(app.root, "Next objects");
+      await shown(() => seen.browse.includes(browseCursor) || undefined);
+      await press(app.root, "Find");
+      await submit(app.root, "find", "trace");
+      await press(app.root, objectKey);
+      await press(app.root, "Next results");
+      await shown(() => node(app.root, "BUTTON", objectKey));
+      expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
+      await press(app.root, "Browse");
+      await shown(() => node(app.root, "BUTTON", objectKey));
+      expect(seen.browse).not.toContain(findCursor);
+      expect(seen.find).not.toContain(browseCursor);
+      expect(seen.find).toContain(findCursor);
+      expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+});

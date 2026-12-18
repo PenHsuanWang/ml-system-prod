@@ -148,6 +148,16 @@
       "sha256": "f931d80f79a5ef39eb28b457b0adecf8411b652a6ebf609f842974a735fdb126"
     },
     {
+      "path": "IDE_PR05_FIX01_DISCOVERY_LIFECYCLE_DELIVERY_REPORT.md",
+      "bytes": 28263,
+      "sha256": "e3d3e9978bfd9b5a75d94bf1e95005207126d1ec1b5834957fceb69b50d1c5d1"
+    },
+    {
+      "path": "IDE_PR05_UNIFIED_DATA_EXPLORER_DELIVERY_REPORT.md",
+      "bytes": 27553,
+      "sha256": "d43686f2aaa0cba2bba4f2cf459b010589bf145b0c5f67dcaef75d9f2768efcb"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -779,8 +789,8 @@
     },
     {
       "path": "docs/architecture/IDE_DEVELOPMENT_BLUEPRINT_v2.0.md",
-      "bytes": 7459,
-      "sha256": "1c638d3b825e6f57fbe60319f2ef75dda387d6f12ee1e552945e6ec266e4dda8"
+      "bytes": 7961,
+      "sha256": "35324486d834cef4d4acbd35110d8608c843f189040fc09458ca749442bdd50e"
     },
     {
       "path": "docs/architecture/diagrams/09-training-recovery-sequence.svg",
@@ -854,8 +864,8 @@
     },
     {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 12682,
-      "sha256": "d1fe242293c538a5ea475ef99e11aea599f53f5934b2cf58896d9234315d7a2c"
+      "bytes": 13376,
+      "sha256": "1e56ce644efa68fd47f2e246b5e5183b37943f91aacd22e9a5b9c40f35dfe741"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -1069,8 +1079,8 @@
     },
     {
       "path": "docs/frontend/data-discovery-experience.md",
-      "bytes": 21831,
-      "sha256": "08ff5f3441e72f239c3eb85ca69beddc1b8427af0ee96bb8d152b63e67b0727a"
+      "bytes": 24832,
+      "sha256": "20cf9f9fafa4cbcd569a141b90cf7c730b7cc9f412db3e316aad83cdcbbb9b9e"
     },
     {
       "path": "docs/frontend/data-discovery-ingestion.md",
@@ -1114,8 +1124,8 @@
     },
     {
       "path": "docs/frontend/integration-contract.md",
-      "bytes": 38263,
-      "sha256": "c6c90642bdd9a093ae40f2d433bebbeecd1afb5ea91a12bc4a69236e0b38b96d"
+      "bytes": 40529,
+      "sha256": "7b12fbf530f66c90cdffe96d763e97d5a7ad839ffc55359938e2b2f5c97ff212"
     },
     {
       "path": "docs/frontend/lifecycle-home.md",
@@ -1319,8 +1329,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 24710,
-      "sha256": "b960ef952fc4f7360026b7b749ca1781fee9dc9ac18c01f83346ca48524d9447"
+      "bytes": 39497,
+      "sha256": "74b7c70b6b5c9aea535643f36348b3d87f9632f4ae642931dfb6e42007586338"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -1384,13 +1394,13 @@
     },
     {
       "path": "frontend/src/api/management/catalogTypes.ts",
-      "bytes": 1044,
-      "sha256": "4433fb2d929561707118048f2c20dfd125aa8c3a9b494db5ce9908699e845694"
+      "bytes": 2160,
+      "sha256": "3e6eee737c374666956a4c6e1ad70b7137f1c4de173ca32f530c81462fb2ef46"
     },
     {
       "path": "frontend/src/api/management/client.ts",
-      "bytes": 55011,
-      "sha256": "00f9d4d75e6c28b296db7e1e8d56963abf37e6f8d1ee581af35af992f5be9b3e"
+      "bytes": 57583,
+      "sha256": "b4eacea0d6f2b81a85b45644bbf7f9b74f5af9809e8ca6fffcee0c145fa7a858"
     },
     {
       "path": "frontend/src/api/management/ingestionTypes.ts",
@@ -1399,8 +1409,8 @@
     },
     {
       "path": "frontend/src/api/management/resourceValidation.ts",
-      "bytes": 15115,
-      "sha256": "9da26a5621b6ddb4d30cc8dc15f110411f00bb5264855078c7475b49dc8588c9"
+      "bytes": 15122,
+      "sha256": "60f8e5f2dc324811546d6c7da1fcf6a5dd1add564be1f10232c1ddf452fe60a0"
     },
     {
       "path": "frontend/src/api/management/sourceManagementTypes.ts",
@@ -1464,8 +1474,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogExplorerPage.tsx",
-      "bytes": 9588,
-      "sha256": "2ee35f743b524f79f77b9f55900567cb0aaf5877e51009783d2e0a7ec5c63af5"
+      "bytes": 12897,
+      "sha256": "2c79f141a7163735915db2b46cc497fb568752ae97964e75867f5c59db464286"
     },
     {
       "path": "frontend/src/features/data-discovery/CatalogHierarchy.tsx",
@@ -1483,9 +1493,19 @@
       "sha256": "52a86e7e74be1b55d94f4a6aef0927fa8b7f49f85e471478e67df0e8f39a95fe"
     },
     {
+      "path": "frontend/src/features/data-discovery/DiscoveryInspector.tsx",
+      "bytes": 5676,
+      "sha256": "1ebc96976b81ae1aa6ddb3a8b3c354b493fdb98c1bbaad69c3a531602a1a5fdc"
+    },
+    {
+      "path": "frontend/src/features/data-discovery/DiscoveryModes.tsx",
+      "bytes": 9377,
+      "sha256": "01ac4e3e59d0215bbcf1f260b197b33ea97a3dfe40d2610293a96f9021054131"
+    },
+    {
       "path": "frontend/src/features/data-discovery/NativeCatalogExplorer.tsx",
-      "bytes": 11477,
-      "sha256": "f710c879bc448941a1681c77c5ed748465c8a38bdf406f0aa0fc934a6f66f725"
+      "bytes": 11822,
+      "sha256": "e544a6d8fe8674b3934913480613bb54f52879389d1d8064f63c1496ff17d566"
     },
     {
       "path": "frontend/src/features/data-discovery/SourceManagerPage.tsx",
@@ -1499,8 +1519,8 @@
     },
     {
       "path": "frontend/src/features/data-discovery/catalogExplorer.css",
-      "bytes": 11942,
-      "sha256": "7a05bc947772e2c2c7dd5c3a6272001c37cebbb86d619b86903cbe3544e10fa9"
+      "bytes": 12924,
+      "sha256": "d093a0a08f7c007f52b1d59cd83e178732cc3fe665d16f0b81044bfc964be71b"
     },
     {
       "path": "frontend/src/features/data-discovery/catalogExplorerDomain.ts",
@@ -1508,14 +1528,19 @@
       "sha256": "c1c6028821e60a3d91190158e15fccb869be7a8b80e1db021549fb141fe535ae"
     },
     {
+      "path": "frontend/src/features/data-discovery/discoveryOperations.ts",
+      "bytes": 9359,
+      "sha256": "83117ce758aa8c092f3d73d102fad5c673ff35f0f0f578bcb7ae1ee9c6f37bb4"
+    },
+    {
       "path": "frontend/src/features/data-discovery/useCatalogExplorer.ts",
-      "bytes": 78102,
-      "sha256": "cacaf01d902cbcfa7ade6adafd52ba6bb6f103c1647d1b9754d1fe66d1f84886"
+      "bytes": 78952,
+      "sha256": "3773b2ff735f7bbd242d2715f632a8cd2c45c35e6982dac18b07eeab0db07e84"
     },
     {
       "path": "frontend/src/features/data-discovery/useDiscoveryRead.tsx",
-      "bytes": 3860,
-      "sha256": "c5b5ea6fef07719622a2bd13561aa880ad5e7b17204422e0c3c18f7daf9e5545"
+      "bytes": 6259,
+      "sha256": "a8660d4b1c9107ef6ca2345147f5a320f91664830f75078732e588d6d5dcb29a"
     },
     {
       "path": "frontend/src/features/datasets/DatasetBuildJobsPage.tsx",
@@ -2039,8 +2064,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionDomain.test.ts",
-      "bytes": 33226,
-      "sha256": "4bad6480c8c32deb6d60779647bdd69763b44464f76519c95a22df501498e074"
+      "bytes": 36046,
+      "sha256": "3b5ec65a6a8c5b1660b1fb24a4341d9b683c0a3d2626a7e11271c77062e06fc6"
     },
     {
       "path": "frontend/tests/dataDiscoveryAndIngestionUI.test.tsx",
@@ -2049,8 +2074,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
-      "bytes": 104603,
-      "sha256": "8bc597dbf9d1cef5b6ca8ee244268caaa0999b206904379bad2595a90e6577ac"
+      "bytes": 127219,
+      "sha256": "1aa0b0a998cbf418911f90a0c0c8844cb0d5b818fa23d31f5659e74a54a5c522"
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
@@ -2201,6 +2226,11 @@
       "path": "frontend/tests/transport.test.ts",
       "bytes": 11345,
       "sha256": "2e0108167a733d24b3ff11a601171bfd9f96f82ec2f146efbd663f032dc52182"
+    },
+    {
+      "path": "frontend/tests/unifiedDataExplorerDomain.test.ts",
+      "bytes": 6247,
+      "sha256": "d139cb0ccae9673a36bc20a97372e824d02422308a72eee2ba91d67c35e4f16a"
     },
     {
       "path": "frontend/tests/urlResolver.test.ts",
@@ -4234,8 +4264,8 @@
     },
     {
       "path": "tests/ml/catalog/native_browser_fixture.py",
-      "bytes": 16549,
-      "sha256": "3c8dbd2f957a8f81b187f9b24baffb64e64381e312e5d0b6ced4389ec0a91da0"
+      "bytes": 22254,
+      "sha256": "b80f603d0056356390e38552e0232b122d00e6605e88032d728eb75cb8be613c"
     },
     {
       "path": "tests/ml/catalog/test_available_sources.py",

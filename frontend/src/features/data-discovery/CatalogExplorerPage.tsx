@@ -14,6 +14,9 @@
 
 import { useState } from "react";
 
+import { useCapabilities } from "../../app/CapabilitiesContext";
+import { evaluateRouteAccess } from "../../app/routeGuard";
+import { IMPLEMENTED_ROUTES } from "../../shared/navigation/routeContract";
 import { AppLink } from "../../app/router";
 import type { FrontendRuntime } from "../../app/sessionRuntime";
 import type { SessionSnapshot } from "../../shared/auth/sessionManager";
@@ -29,6 +32,10 @@ import { CatalogHierarchy } from "./CatalogHierarchy";
 import { CatalogTableInspector } from "./CatalogTableInspector";
 import { useCatalogExplorer } from "./useCatalogExplorer";
 import { NativeCatalogExplorer } from "./NativeCatalogExplorer";
+import { DiscoveryModes } from "./DiscoveryModes";
+import { PROVIDER_LABELS, type ExplorerMode, type ExplorerProvider } from "./discoveryOperations";
+import { DiscoveryReadState, invalidMetadata, useDiscoveryRead } from "./useDiscoveryRead";
+import type { CatalogProviders } from "../../api/management/sourceManagementTypes";
 import "./catalogExplorer.css";
 
 export interface CatalogExplorerPageProps {
@@ -48,17 +55,18 @@ export interface CatalogExplorerPageProps {
 function DatabricksExplorer(props: CatalogExplorerPageProps) {
   const { runtime, session, capabilityAdvertised = true } = props;
 
+  const [mode, setMode] = useState<ExplorerMode>("browse");
   const controller = useCatalogExplorer({
     runtime,
     session,
     capabilityAdvertised,
+    browseActive: mode === "browse",
   });
 
   const {
     isCapabilityRevoked,
     confirmedForbiddenFailure,
     hasApprovedSourcesAccess,
-    observedVersionDiscovery,
     isRefreshing,
     connectionsInitialLoading,
     connectionsFailure,
@@ -179,53 +187,30 @@ function DatabricksExplorer(props: CatalogExplorerPageProps) {
     );
   };
 
-  return (
-    <div className="ml-catalog-page" data-testid="catalog-explorer-page">
-      <header className="ml-catalog-header" data-testid="catalog-page-header">
-        <div className="ml-catalog-header-copy">
-          <div className="ml-catalog-header-eyebrow">Management Studio · Data Engineering</div>
-          <h1 className="ml-catalog-header-title">Data Catalog</h1>
-          <p className="ml-catalog-header-subtitle">
-            Explore permitted data assets and inspect table metadata.
-          </p>
-        </div>
-
-        <div className="ml-catalog-header-actions">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={isRefreshing}
-            aria-busy={isRefreshing}
-            onClick={() => void refreshAll()}
-            data-testid="catalog-refresh-button"
-          >
-            {isRefreshing ? "Refreshing..." : "Refresh"}
-          </Button>
-          {hasApprovedSourcesAccess && (
-            <AppLink
-              to="/studio/sources"
-              className="ml-btn ml-btn-sm ml-btn-primary"
-              data-testid="catalog-header-sources-link"
-            >
-              Browse approved sources
-            </AppLink>
-          )}
-        </div>
-      </header>
-
-      <div className="ml-catalog-meta-bar" data-testid="catalog-version-discovery-notice">
-        <span>
-          <strong>Metadata-only discovery:</strong> Read-only schema inspection does not execute
-          SQL, preview rows, or register ingestion sources.
-        </span>
-        <span>
-          Delta versions: <code>version_discovery = &quot;{observedVersionDiscovery}&quot;</code>
-        </span>
-      </div>
-
-      {renderRootBody()}
-    </div>
-  );
+  const connection = controller.selectedConnection;
+  const catalog = controller.catalogsState.items.some(item => item.name === controller.selectedCatalog)
+    ? controller.selectedCatalog ?? "" : "";
+  const schema = catalog && controller.schemasState.items.some(item => item.name === controller.selectedSchema)
+    ? controller.selectedSchema ?? "" : "";
+  const scope = capabilityAdvertised && connection && controller.connectionsState.items.includes(connection) && !confirmedForbiddenFailure && !controller.isAccessBlocked &&
+    !connectionsFailure && !controller.catalogsFailure && !controller.schemasFailure && !isRefreshing ? {
+      provider: "databricks" as const, connection,
+      catalog, schema,
+    } : null;
+  return <>
+    {mode === "browse" && <div className="ml-catalog-header-actions">
+      <Button size="sm" disabled={isRefreshing} aria-busy={isRefreshing} onClick={() => void refreshAll()}
+        data-testid="catalog-refresh-button">{isRefreshing ? "Refreshing..." : "Refresh"}</Button>
+    </div>}
+    {!capabilityAdvertised || confirmedForbiddenFailure || isCapabilityRevoked
+      ? renderRootBody()
+      : <DiscoveryModes workspace={props} scope={scope} mode={mode} setMode={nextMode => {
+          if (mode === "browse" && nextMode !== "browse") controller.suspendBrowse();
+          setMode(nextMode);
+        }}
+        parentEvidence={(connectionsInitialLoading || !!rootFailureClassified) && renderRootBody()}
+        findAvailable={!!(scope?.catalog && scope.schema)} browse={renderRootBody()} />}
+  </>;
 }
 
 export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
@@ -233,25 +218,65 @@ export function CatalogExplorerPage(props: CatalogExplorerPageProps) {
   return <ProviderCatalog key={JSON.stringify([props.session.epoch, principal])} {...props} />;
 }
 
+const APPROVED_SOURCES_ROUTE = IMPLEMENTED_ROUTES.find(route => route.id === "studio-sources")!;
+const PROVIDER_ORDER = ["databricks", "oracle", "s3"] as const;
+
+export function defaultDiscoveryProvider(availability: CatalogProviders): ExplorerProvider | undefined {
+  return PROVIDER_ORDER.find(provider => availability[provider]);
+}
+
 function ProviderCatalog(props: CatalogExplorerPageProps) {
-  const [provider, setProvider] = useState<"databricks" | "oracle" | "s3">("databricks");
+  const [selection, setSelection] = useState<ExplorerProvider>();
+  const capabilities = useCapabilities();
+  const hasApprovedSourcesAccess = evaluateRouteAccess(APPROVED_SOURCES_ROUTE, capabilities).decision === "allow";
   const advertised = props.capabilityAdvertised !== false;
-  return <div className="ml-provider-catalog">
-    {advertised && <label className="ml-native-field">
-      Discovery provider
-      <select value={provider} onChange={event => {
-        const value = event.target.value;
-        if (value === "databricks" || value === "oracle" || value === "s3") setProvider(value);
-      }}>
-        <option value="databricks">Databricks</option>
-        <option value="oracle">Oracle</option>
-        <option value="s3">S3 compatible</option>
-      </select>
-    </label>}
-    {!advertised ? <DatabricksExplorer {...props} />
-      : provider !== "databricks" ? <NativeCatalogExplorer key={provider} workspace={props} provider={provider} />
-      : props.nativeOnly ? <UnavailableState title="Provider disabled"
-        message="Databricks discovery is disabled in this deployment. Select a native provider." />
-      : <DatabricksExplorer {...props} />}
+  const read = useDiscoveryRead(props, "explorer-availability", [], async options => {
+    const data = (await props.runtime.managementClient.discoverCatalogProviders(options)).data;
+    if (!data || PROVIDER_ORDER.some(provider => typeof data[provider] !== "boolean")) invalidMetadata();
+    return data;
+  }, advertised);
+  const legacy = advertised && !props.nativeOnly && read.view.kind === "not_found";
+  const availability = read.view.data ?? (legacy ? { databricks: true, oracle: false, s3: false } : null);
+  // A Databricks capability URL is independent evidence when the optional availability probe fails.
+  const databricksAvailable = !props.nativeOnly && advertised && !availability &&
+    read.view.kind !== "forbidden" && read.view.kind !== "unauthenticated";
+  const provider = selection ?? (availability ? defaultDiscoveryProvider(availability) :
+    databricksAvailable ? "databricks" : undefined);
+
+  return <div className="ml-catalog-page" data-testid="catalog-explorer-page">
+    <header className="ml-catalog-header" data-testid="catalog-page-header">
+      <div className="ml-catalog-header-copy">
+        <h1 className="ml-catalog-header-title">Data Catalog</h1>
+        <p className="ml-catalog-header-subtitle">Explore authorized table and object metadata.</p>
+      </div>
+      {hasApprovedSourcesAccess && <AppLink to="/studio/sources" className="ml-btn ml-btn-sm ml-btn-primary"
+        data-testid="catalog-header-sources-link">Browse approved sources</AppLink>}
+    </header>
+    <div className="ml-catalog-meta-bar" data-testid="catalog-version-discovery-notice">
+      <span><strong>Metadata-only discovery.</strong> Observe visible metadata within the approved scope.</span>
+      <span>Version discovery <code>version_discovery = &quot;unavailable&quot;</code></span>
+    </div>
+    {advertised && <div className="ml-explorer-toolbar">
+      <label className="ml-native-field">Discovery provider
+        <select value={provider ?? ""} onChange={event => {
+          const next = PROVIDER_ORDER.find(value => value === event.target.value);
+          if (next) setSelection(next);
+        }}>
+          {!provider && <option value="">Choose a provider</option>}
+          {PROVIDER_ORDER.map(value => <option key={value} value={value}>{PROVIDER_LABELS[value]}</option>)}
+        </select>
+      </label>
+      {provider && availability?.[provider] && <span className="ml-explorer-context">Configured</span>}
+    </div>}
+    {advertised && !availability && <DiscoveryReadState {...read} />}
+    {!advertised ? <DatabricksExplorer key="databricks" {...props} /> :
+      availability && !provider ? <UnavailableState title="No configured discovery providers"
+        message="This deployment currently has no enabled Catalog discovery provider." /> :
+      provider && availability?.[provider] === false ? <UnavailableState title="Provider disabled"
+        message="This discovery provider is disabled in the deployment." onRetry={read.refresh} /> :
+      provider === "databricks" && (availability?.databricks || databricksAvailable) ?
+        <DatabricksExplorer key={provider} {...props} /> :
+      (provider === "oracle" || provider === "s3") && availability?.[provider] ?
+        <NativeCatalogExplorer key={provider} workspace={props} provider={provider} /> : null}
   </div>;
 }

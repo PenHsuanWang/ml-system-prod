@@ -1,13 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import type { NativeProvider, ObjectListing } from "../../api/management/sourceManagementTypes";
-import { Button, EmptyState, UnavailableState } from "../../shared/ui";
-import { DiscoveryReadState, invalidMetadata, names, resourceId, useDiscoveryRead,
-  type DiscoveryWorkspace } from "./useDiscoveryRead";
+import { Button, EmptyState } from "../../shared/ui";
+import { DiscoveryInspector } from "./DiscoveryInspector";
+import { DiscoveryModes } from "./DiscoveryModes";
+import {
+  bucketName, keyText, oracleName, validateOffsetPage, validObject,
+  type ExplorerMode, type ExplorerResource,
+} from "./discoveryOperations";
+import {
+  DiscoveryReadState, invalidMetadata, names, resourceId, useDiscoveryRead, type DiscoveryWorkspace,
+} from "./useDiscoveryRead";
 
 const scope = "native-catalog";
-const keyText = (text: string) => new TextEncoder().encode(text).length <= 1024 &&
-  !/[\u0000-\u001f\u007f]/u.test(text);
 
 function Choices({ label, values, selected, choose }: {
   label: string; values: string[]; selected?: string | undefined; choose: (value: string) => void;
@@ -15,188 +20,198 @@ function Choices({ label, values, selected, choose }: {
   if (values.length === 0) return <p>No authorized {label.toLowerCase()} in this view.</p>;
   return <ul className="ml-native-choices" aria-label={label}>
     {values.map(value => <li key={value}>
-      <Button size="sm" variant="secondary" aria-pressed={selected === value}
-        onClick={() => choose(value)}>{value || "Bucket root"}</Button>
+      <Button size="sm" aria-pressed={selected === value} onClick={() => choose(value)}>
+        <span className="ml-explorer-identity">{value || "Bucket root"}</span>
+      </Button>
     </li>)}
   </ul>;
 }
 
-function OracleLevel({ workspace, connection, kind, owner, table, selected, choose, descendants }: {
-  workspace: DiscoveryWorkspace; connection: string; kind: "owners" | "tables" | "columns";
-  owner?: string; table?: string; selected?: string | undefined; choose?: (name: string) => void;
-  descendants?: ReactNode;
-}) {
-  const [offset, setOffset] = useState(0);
-  const read = useDiscoveryRead(workspace, scope, ["oracle", connection, kind, owner ?? null, table ?? null, offset],
-    async options => {
-      const data = (await workspace.runtime.managementClient.oracleMetadata(connection, kind, {
-        offset, ...(owner !== undefined ? { owner } : {}), ...(table !== undefined ? { table } : {}),
-      }, options)).data;
-      const expected = data.has_more ? offset + data.limit : null;
-      if (data.next_offset !== expected || data.limit !== 25 ||
-        data.items.some(item => !/^[A-Z][A-Z0-9_]{0,127}$/.test(item.name))) invalidMetadata();
-      return data;
-    });
-  const data = read.view.data;
-  return <><section className="ml-native-tier">
-    <h2>{kind === "owners" ? "Owners" : kind === "tables" ? "Tables" : "Columns"}</h2>
-    <DiscoveryReadState {...read} />
-    {data && (kind === "columns" ? (
-      <div className="ml-native-scroll">
-        <table className="ml-native-table">
-          <caption>Authorized Oracle columns</caption>
-          <thead><tr><th scope="col">Column</th><th scope="col">Oracle type</th>
-            <th scope="col">Nullable</th><th scope="col">Ingestion type</th></tr></thead>
-          <tbody>{data.items.map(item => <tr key={item.name}><th scope="row">{item.name}</th>
-            <td>{item.native_type ?? "Unavailable"}</td>
-            <td>{item.nullable === null || item.nullable === undefined ? "Unknown" : item.nullable ? "Yes" : "No"}</td>
-            <td>{item.supported ? item.ingestion_type : "Unsupported"}</td></tr>)}</tbody>
-        </table>
-        {data.items.length === 0 && <p>No authorized columns in this view.</p>}
-      </div>
-    ) : choose && <Choices label={kind} values={data.items.map(item => item.name)}
-          selected={selected} choose={choose} />)}
-    {data && <div className="ml-native-actions">
-      {offset > 0 && <Button size="sm" variant="secondary" onClick={() => setOffset(offset - data.limit)}>Previous {kind}</Button>}
-      {data.next_offset !== null && data.next_offset <= 1_000_000 &&
-        <Button size="sm" variant="secondary" onClick={() => setOffset(data.next_offset ?? 0)}>Next {kind}</Button>}
-    </div>}
-  </section>
-  {selected && data?.items.some(item => item.name === selected) ? descendants : null}
-  </>;
-}
-
 function OracleTree({ workspace, connection }: { workspace: DiscoveryWorkspace; connection: string }) {
-  const [owner, setOwner] = useState<string>();
-  const [table, setTable] = useState<string>();
-  return <>
-    <OracleLevel workspace={workspace} connection={connection} kind="owners" selected={owner}
-      choose={name => { setOwner(name); setTable(undefined); }}
-      descendants={owner && <OracleLevel key={owner} workspace={workspace} connection={connection} kind="tables"
-        owner={owner} selected={table} choose={setTable}
-        descendants={table && <OracleLevel key={table} workspace={workspace}
-          connection={connection} kind="columns" owner={owner} table={table} />} />} />
-    <p>Acquisition compatibility, SCN and historical reproducibility depend on approved templates and provider behavior.</p>
-  </>;
+  const [mode, setMode] = useState<ExplorerMode>("browse");
+  const [owner, setOwner] = useState("");
+  const [table, setTable] = useState("");
+  const [ownerOffset, setOwnerOffset] = useState(0);
+  const [tableOffset, setTableOffset] = useState(0);
+  const client = workspace.runtime.managementClient;
+  const owners = useDiscoveryRead(workspace, scope, ["oracle", connection, "owners", ownerOffset],
+    async options => validateOffsetPage((await client.oracleMetadata(
+      connection, "owners", { offset: ownerOffset }, options,
+    )).data, 25, ownerOffset, oracleName));
+  const activeOwner = owners.view.data?.items.some(item => item.name === owner) ? owner : "";
+  const tables = useDiscoveryRead(workspace, scope, ["oracle", connection, "tables", activeOwner, tableOffset],
+    async options => validateOffsetPage((await client.oracleMetadata(
+      connection, "tables", { owner: activeOwner, offset: tableOffset }, options,
+    )).data, 25, tableOffset, oracleName), !!activeOwner, false, mode !== "browse");
+  const item = tables.view.data?.items.find(value => value.name === table);
+  const active = { provider: "oracle" as const, connection, owner: activeOwner };
+
+  return <DiscoveryModes workspace={workspace} scope={active} findAvailable={!!activeOwner}
+    mode={mode} setMode={nextMode => {
+      if (mode === "browse" && nextMode !== "browse") {
+        tables.abort();
+        setTable("");
+      }
+      setMode(nextMode);
+    }} parentEvidence={<DiscoveryReadState {...owners} />} browse={<div className="ml-catalog-workspace">
+      <section className="ml-native-tier" aria-label="Oracle hierarchy">
+        <div className="ml-explorer-toolbar"><h2>Owners</h2>
+          {(activeOwner ? tables.view.data : owners.view.data) && <Button size="sm" onClick={() => {
+            setTable("");
+            (activeOwner ? tables : owners).refresh();
+          }}>Refresh scope</Button>}
+        </div>
+        <DiscoveryReadState {...owners} />
+        {owners.view.data && <>
+          <Choices label="Owners" values={owners.view.data.items.map(value => value.name)}
+            selected={activeOwner} choose={value => { setOwner(value); setTable(""); setTableOffset(0); }} />
+          <div className="ml-native-actions">
+            {ownerOffset > 0 && <Button size="sm" onClick={() => {
+              setOwner(""); setTableOffset(0); setOwnerOffset(ownerOffset - 25);
+            }}>Previous owners</Button>}
+            {owners.view.data.next_offset !== null && <Button size="sm" onClick={() => {
+              setOwner(""); setTableOffset(0); setOwnerOffset(owners.view.data!.next_offset!);
+            }}>Next owners</Button>}
+          </div>
+        </>}
+        {activeOwner && <>
+          <h2>Tables</h2>
+          <DiscoveryReadState {...tables} />
+          {tables.view.data && <>
+            <Choices label="Tables" values={tables.view.data.items.map(value => value.name)}
+              selected={table} choose={setTable} />
+            <div className="ml-native-actions">
+              {tableOffset > 0 && <Button size="sm" onClick={() => {
+                setTable(""); setTableOffset(tableOffset - 25);
+              }}>Previous tables</Button>}
+              {tables.view.data.next_offset !== null && <Button size="sm" onClick={() => {
+                setTable(""); setTableOffset(tables.view.data!.next_offset!);
+              }}>Next tables</Button>}
+            </div>
+          </>}
+        </>}
+      </section>
+      <DiscoveryInspector workspace={workspace} resource={item ? { ...active, kind: "table", item } : null} />
+    </div>} />;
 }
 
 function verifyListing(data: ObjectListing, prefix: string) {
   if (!data || data.version_discovery !== "unavailable" || !Array.isArray(data.objects) ||
     !Array.isArray(data.prefixes) || data.prefixes.length + data.objects.length > 25 ||
-    (data.next_cursor !== null && !/^[A-Za-z0-9_-]{43}$/.test(data.next_cursor)) ||
-    data.objects.some(item => !item || typeof item.key !== "string" || !keyText(item.key) ||
-      !item.key.startsWith(prefix) || !Number.isSafeInteger(item.size) || item.size < 0 ||
-      (item.etag !== null && (typeof item.etag !== "string" || item.etag.length > 1024)) ||
-      (item.last_modified !== null && (typeof item.last_modified !== "string" || !Number.isFinite(Date.parse(item.last_modified))))) ||
-    new Set(data.objects.map(item => item.key)).size !== data.objects.length) invalidMetadata();
+    (data.next_cursor !== null && (typeof data.next_cursor !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(data.next_cursor))) ||
+    !data.objects.every(item => validObject(item) && item.key.startsWith(prefix))) invalidMetadata();
+  names(data.objects.map(item => item.key), key => key.startsWith(prefix));
   names(data.prefixes, name => keyText(name) && name.startsWith(prefix) && name !== prefix && name.endsWith("/"));
   return data;
 }
 
-function ObjectList({ workspace, connection, bucket, root }: {
-  workspace: DiscoveryWorkspace; connection: string; bucket: string; root: string;
-}) {
-  const [prefix, setPrefix] = useState(root);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const read = useDiscoveryRead(workspace, scope, ["s3", connection, bucket, prefix, cursor],
-    async options => verifyListing((await workspace.runtime.managementClient.s3Objects(
-      connection, bucket, prefix, cursor, options,
-    )).data, prefix));
-  function browse(value: string) { setPrefix(value); setCursor(null); }
-  const data = read.view.data;
-  return <section className="ml-native-tier">
-    <h2>Objects</h2>
-    <p>Prefix <code>{prefix || "(bucket root)"}</code></p>
-    <div className="ml-native-actions">
-      {prefix !== root && <Button size="sm" variant="secondary" onClick={() => browse(root)}>Return to approved prefix</Button>}
-      {cursor && <Button size="sm" variant="secondary" onClick={() => setCursor(null)}>First page</Button>}
-    </div>
-    <DiscoveryReadState {...read} />
-    {data && <>
-      <Choices label="Child prefixes" values={data.prefixes} choose={browse} />
-      <div className="ml-native-scroll">
-        <table className="ml-native-table">
-          <caption>Authorized object metadata</caption>
-          <thead><tr><th scope="col">Object key</th><th scope="col">Bytes</th>
-            <th scope="col">Last modified</th><th scope="col">ETag</th></tr></thead>
-          <tbody>{data.objects.map(item => <tr key={item.key}><th scope="row">{item.key}</th>
-            <td>{item.size}</td><td>{item.last_modified ?? "Unavailable"}</td>
-            <td><code>{item.etag ?? "Unavailable"}</code></td></tr>)}</tbody>
-        </table>
-      </div>
-      {data.objects.length === 0 && <p>No authorized objects in this page.</p>}
-      {data.next_cursor && <Button size="sm" variant="secondary" onClick={() => setCursor(data.next_cursor)}>Next objects</Button>}
-      <p>Version discovery is unavailable. ETags are provider validators. Approved templates determine acquisition revision.</p>
-    </>}
-  </section>;
-}
-
-function S3Prefixes({ workspace, connection, bucket }: {
-  workspace: DiscoveryWorkspace; connection: string; bucket: string;
-}) {
-  const [prefix, setPrefix] = useState<string>();
-  const read = useDiscoveryRead(workspace, scope, ["s3", connection, bucket, "prefixes"],
-    async options => names((await workspace.runtime.managementClient.s3Prefixes(connection, bucket, options)).data,
-      name => keyText(name) && (name === "" || name.endsWith("/"))));
-  return <>
-    <section className="ml-native-tier"><h2>Approved prefixes</h2>
-      <DiscoveryReadState {...read} />
-      {read.view.data && <Choices label="Approved prefixes" values={read.view.data} selected={prefix} choose={setPrefix} />}
-    </section>
-    {prefix !== undefined && read.view.data?.includes(prefix) && <ObjectList key={prefix}
-      workspace={workspace} connection={connection} bucket={bucket} root={prefix} />}
-  </>;
-}
-
 function S3Tree({ workspace, connection }: { workspace: DiscoveryWorkspace; connection: string }) {
-  const [bucket, setBucket] = useState<string>();
-  const read = useDiscoveryRead(workspace, scope, ["s3", connection, "buckets"],
-    async options => names((await workspace.runtime.managementClient.s3Buckets(connection, options)).data,
-      name => /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name)));
-  return <>
-    <section className="ml-native-tier"><h2>Buckets</h2>
-      <DiscoveryReadState {...read} />
-      {read.view.data && <Choices label="Buckets" values={read.view.data} selected={bucket} choose={setBucket} />}
-    </section>
-    {bucket && read.view.data?.includes(bucket) && <S3Prefixes key={bucket} workspace={workspace}
-      connection={connection} bucket={bucket} />}
-  </>;
-}
+  const [mode, setMode] = useState<ExplorerMode>("browse");
+  const [bucket, setBucket] = useState("");
+  const [root, setRoot] = useState<string | null>(null);
+  const [prefix, setPrefix] = useState("");
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const client = workspace.runtime.managementClient;
+  const buckets = useDiscoveryRead(workspace, scope, ["s3", connection, "buckets"],
+    async options => names((await client.s3Buckets(connection, options)).data, bucketName));
+  const activeBucket = buckets.view.data?.includes(bucket) ? bucket : "";
+  const prefixes = useDiscoveryRead(workspace, scope, ["s3", connection, activeBucket, "prefixes"],
+    async options => names((await client.s3Prefixes(connection, activeBucket, options)).data,
+      name => keyText(name) && (name === "" || name.endsWith("/"))), !!activeBucket);
+  const activeRoot = root !== null && prefixes.view.data?.includes(root) === true;
+  const listing = useDiscoveryRead(workspace, scope, ["s3", connection, activeBucket, prefix, cursor],
+    async options => verifyListing((await client.s3Objects(connection, activeBucket, prefix, cursor, options)).data, prefix),
+    activeRoot, false, mode !== "browse");
+  const active = { provider: "s3" as const, connection, bucket: activeBucket, prefix: activeRoot ? prefix : "" };
+  const selected = listing.view.data?.objects.find(item => item.key === selectedKey);
+  const resource: ExplorerResource | null = selected ? { ...active, kind: "object", item: selected } : null;
 
-function NativeConnections({ workspace, provider }: {
-  workspace: DiscoveryWorkspace; provider: NativeProvider;
-}) {
-  const [connection, setConnection] = useState<string>();
-  const read = useDiscoveryRead(workspace, scope, [provider, "connections"],
-    async options => names((await workspace.runtime.managementClient.nativeDiscoveryConnections(provider, options)).data,
-      name => resourceId.test(name)));
-  return <div className="ml-native-grid">
-    <section className="ml-native-tier"><h2>Connections</h2>
-      <DiscoveryReadState {...read} />
-      {read.view.data && (read.view.data.length === 0
-        ? <EmptyState title="No authorized connections" description="The provider is enabled and has no connections available to this account." />
-        : <Choices label="Connections" values={read.view.data} selected={connection} choose={setConnection} />)}
-    </section>
-    {connection && read.view.data?.includes(connection) && (provider === "oracle"
-      ? <OracleTree key={connection} workspace={workspace} connection={connection} />
-      : <S3Tree key={connection} workspace={workspace} connection={connection} />)}
-  </div>;
+  function browse(value: string) {
+    setPrefix(value);
+    setCursor(null);
+    setSelectedKey(null);
+    setMode("browse");
+  }
+
+  return <DiscoveryModes workspace={workspace} scope={active} findAvailable={activeRoot} mode={mode}
+    setMode={value => {
+      if (mode === "browse" && value !== "browse") listing.abort();
+      setSelectedKey(null);
+      setMode(value);
+    }} openPrefix={browse} parentEvidence={<>
+      <DiscoveryReadState {...buckets} />
+      {activeBucket && <DiscoveryReadState {...prefixes} />}
+    </>}
+    browse={<div className="ml-catalog-workspace">
+      <section className="ml-native-tier" aria-label="S3 hierarchy">
+        <div className="ml-explorer-toolbar"><h2>Buckets</h2>
+          {(activeRoot ? listing.view.data : activeBucket ? prefixes.view.data : buckets.view.data) &&
+            <Button size="sm" onClick={() => {
+              setSelectedKey(null);
+              (activeRoot ? listing : activeBucket ? prefixes : buckets).refresh();
+            }}>Refresh scope</Button>}
+        </div>
+        <DiscoveryReadState {...buckets} />
+        {buckets.view.data && <Choices label="Buckets" values={buckets.view.data} selected={activeBucket}
+          choose={value => { setBucket(value); setRoot(null); browse(""); }} />}
+        {activeBucket && <>
+          <h2>Approved prefixes</h2>
+          <DiscoveryReadState {...prefixes} />
+          {prefixes.view.data && <Choices label="Approved prefixes" values={prefixes.view.data}
+            selected={root ?? undefined} choose={value => { setRoot(value); browse(value); }} />}
+        </>}
+        {activeRoot && <>
+          <h2>Objects</h2>
+          <p>Prefix <code className="ml-explorer-identity">{prefix || "(bucket root)"}</code></p>
+          <div className="ml-native-actions">
+            {prefix !== root && <Button size="sm" onClick={() => browse(root!)}>Return to approved prefix</Button>}
+            {cursor && <Button size="sm" onClick={() => browse(prefix)}>First page</Button>}
+          </div>
+          <DiscoveryReadState {...listing} />
+          {listing.view.data && <>
+            <Choices label="Child prefixes" values={listing.view.data.prefixes} choose={browse} />
+            <div className="ml-native-scroll"><table className="ml-native-table">
+              <caption>Authorized object metadata</caption>
+              <thead><tr><th scope="col">Object key</th><th scope="col">Bytes</th></tr></thead>
+              <tbody>{listing.view.data.objects.map(item => <tr key={item.key}>
+                <th scope="row"><Button size="sm" aria-pressed={item.key === selectedKey}
+                  onClick={() => setSelectedKey(item.key)}><span className="ml-explorer-identity">{item.key}</span></Button></th>
+                <td>{item.size}</td>
+              </tr>)}</tbody>
+            </table></div>
+            {listing.view.data.objects.length === 0 && <p>No authorized objects in this page.</p>}
+            {listing.view.data.next_cursor && <Button size="sm" onClick={() => {
+              setSelectedKey(null); setCursor(listing.view.data!.next_cursor);
+            }}>Next objects</Button>}
+          </>}
+        </>}
+      </section>
+      <DiscoveryInspector workspace={workspace} resource={resource} />
+    </div>} />;
 }
 
 export function NativeCatalogExplorer({ workspace, provider }: {
   workspace: DiscoveryWorkspace; provider: NativeProvider;
 }) {
-  const availability = useDiscoveryRead(workspace, scope, ["providers"], async options => {
-    const value = (await workspace.runtime.managementClient.discoverCatalogProviders(options)).data;
-    if (!value || [value.oracle, value.s3, value.databricks].some(item => typeof item !== "boolean")) invalidMetadata();
-    return value;
-  });
+  const [connection, setConnection] = useState<string>();
+  const read = useDiscoveryRead(workspace, scope, [provider, "connections"],
+    async options => names((await workspace.runtime.managementClient.nativeDiscoveryConnections(
+      provider, options,
+    )).data, name => resourceId.test(name)));
   return <>
-    <h1>Data Catalog</h1>
-    <p>Browse authorized {provider === "oracle" ? "Oracle" : "S3"} metadata. Ask an operator to enroll an exact template for source registration.</p>
-    <DiscoveryReadState {...availability} />
-    {availability.view.data?.[provider] === false && <UnavailableState title="Provider disabled"
-      message="This discovery provider is disabled in the deployment." onRetry={availability.refresh} />}
-    {availability.view.data?.[provider] === true && <NativeConnections workspace={workspace} provider={provider} />}
+    <section className="ml-native-tier" aria-label="Authorized connections">
+      <div className="ml-explorer-toolbar"><h2>Connections</h2>
+        {read.view.data && <Button size="sm" onClick={read.refresh}>Refresh connections</Button>}
+      </div>
+      <DiscoveryReadState {...read} />
+      {read.view.data && (read.view.data.length === 0 ?
+        <EmptyState title="No authorized connections" description="This configured provider has no connections for the current account." /> :
+        <Choices label="Connections" values={read.view.data} selected={connection} choose={setConnection} />)}
+    </section>
+    {connection && read.view.data?.includes(connection) && (provider === "oracle" ?
+      <OracleTree key={connection} workspace={workspace} connection={connection} /> :
+      <S3Tree key={connection} workspace={workspace} connection={connection} />)}
   </>;
 }

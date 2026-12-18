@@ -543,3 +543,65 @@
 .ml-source-manager form { display: grid; gap: 12px; }
 .ml-source-manager fieldset { display: grid; gap: 8px; min-width: 0; }
 .ml-source-manager pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ml-explorer-toolbar,
+.ml-explorer-fields {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.ml-explorer-toolbar {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ml-explorer-context {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ml-ink-secondary);
+}
+
+.ml-explorer-fields .ml-native-field {
+  flex: 1 1 10rem;
+  max-width: 26rem;
+  min-width: 0;
+}
+
+.ml-explorer-fields input {
+  max-width: 100%;
+  width: 100%;
+}
+
+.ml-explorer-results {
+  margin-top: 0.75rem;
+}
+
+.ml-explorer-identity,
+.ml-native-tier code.ml-explorer-identity {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  min-width: 0;
+}
+
+.ml-explorer-details {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+}
+
+.ml-explorer-details dt {
+  font-weight: 600;
+}
+
+.ml-explorer-details dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ml-native-tier .ml-btn {
+  max-width: 100%;
+}
