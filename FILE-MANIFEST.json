@@ -2398,6 +2398,11 @@
       "sha256": "35c56675b1552a6adf3b605acd04971d4a1f9f4d5212e5ad4508327f739a388f"
     },
     {
+      "path": "scripts/catalog_native_qualification.py",
+      "bytes": 16013,
+      "sha256": "65b781277b6b080fd0b3fe65111588707e28aa597714389c0bfe3ed7d2dfc894"
+    },
+    {
       "path": "scripts/check_boundaries.py",
       "bytes": 9058,
       "sha256": "fed0cf908f329a6ee3850fd1b274d00165edff3aa35faeb0c614bd90cde11419"
@@ -2569,8 +2574,8 @@
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
-      "bytes": 43263,
-      "sha256": "5f845ccdf721d5bcbb9624bde2ca60e2b438371ec3b805ffe41b5bb2960d827f"
+      "bytes": 47282,
+      "sha256": "e9c70f43a8937e280ec9c7db65d58b3e31f793d5d232a4ea4bc5334946f2d658"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -2584,8 +2589,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 72079,
-      "sha256": "cd5f5c556ed2d6a8d3724cfe59f6775e23d8fb4489847b35766bf7a2cad3c020"
+      "bytes": 90951,
+      "sha256": "1b32474cb0595c0f155212b313935c46732de7508afd9871a1a07ea24e60a649"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -4339,8 +4344,8 @@
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
-      "bytes": 18687,
-      "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
+      "bytes": 24034,
+      "sha256": "fbe9785d46f2a960d0bf4f63c3d28e367f1afe188cd267738fcef40eaf42eab6"
     },
     {
       "path": "tests/ml/catalog/test_s3_metadata_encoding.py",
@@ -4684,8 +4689,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_provider_compose_deployment.py",
-      "bytes": 10025,
-      "sha256": "e5948c55a443ca5bb396ed5deb7fa12987f898417c7454addc89b2f9ae9ad9ea"
+      "bytes": 11602,
+      "sha256": "b2aee83c998322137bdb929a1e16fcc554e8517f5c3bc7dd8fd3e79ce796d51e"
     },
     {
       "path": "tests/ml/init_setup/test_providers.py",
@@ -4694,8 +4699,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 13195,
-      "sha256": "222adea5bda1b8261cf38f2449eaf580317d288ae1781915afc199b796e9cd39"
+      "bytes": 22723,
+      "sha256": "5b65da5c27ab80aa0d1f2ae22df5041762f62331aece6bacad354be7cfdd01f6"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",

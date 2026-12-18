@@ -2,7 +2,7 @@
 
 Exercises the production Nginx reverse-proxy template (non-root, read-only rootfs),
 the actual Management FastAPI application, `CatalogService`, `DatabricksDiscoveryPolicy`,
-the real spawned `DatabricksMetadataProvider`, and an isolated Prediction Gateway using
+the real spawned Databricks and shared Oracle/S3 runtime, and an isolated Gateway using
 synthetic configuration and synthetic delayed metadata only. Never contacts an enterprise
 Databricks workspace and never adds synthetic test hooks to production code.
 
@@ -22,6 +22,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -44,6 +45,12 @@ from bootstrap.ml_api import create_app as create_mgmt_app
 from bootstrap.ml_config import MLSettings
 from bootstrap.ml_gateway import create_app as create_gw_app
 from bootstrap.ml_wiring import build_components
+from scripts.catalog_native_qualification import (
+    NATIVE_SCENARIOS,
+    build_native_fixture,
+    execute_native_scenarios,
+)
+from scripts.qualification_provenance import ProvenanceError, git_candidate_identity
 from src.application.catalog.service import CatalogService
 from src.domain.catalog.models import DiscoveryScope, MetadataItem, MetadataQuery
 from src.domain.ml import Actor, AuthenticationRequired
@@ -53,6 +60,7 @@ from src.infrastructure.catalog.databricks_metadata import (
     DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
     DatabricksMetadataProvider,
 )
+from src.infrastructure.catalog.native_runtime import MAX_RESPONSE_BYTES, NativeRuntime
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.deployment.endpoints import LocalEndpointResolver
 from src.infrastructure.ingestion.adapters.databricks_contract import ConnectionConfig
@@ -96,6 +104,7 @@ ALLOWED_ERROR_CATEGORIES = frozenset(
         "CONFIG_INIT_FAILED",
         "COMPONENTS_INIT_FAILED",
         "NETWORK_INIT_FAILED",
+        "BRIDGE_BIND_UNAVAILABLE",
         "SERVER_START_FAILED",
         "CONTAINER_START_FAILED",
         "PROXY_NOT_READY",
@@ -109,7 +118,7 @@ ALLOWED_ERROR_CATEGORIES = frozenset(
     }
 )
 
-ALLOWED_SCENARIO_IDS = frozenset(
+LEGACY_SCENARIOS = frozenset(
     {
         "route_isolation_and_local_connections",
         "fast_query_1s",
@@ -124,6 +133,9 @@ ALLOWED_SCENARIO_IDS = frozenset(
         "client_cancellation_mid_query",
     }
 )
+
+
+ALLOWED_SCENARIO_IDS = LEGACY_SCENARIOS | NATIVE_SCENARIOS
 
 
 class QualificationError(RuntimeError):
@@ -943,23 +955,69 @@ def _execute_scenarios(
         )
 
 
+def _complete_scenario_report(rows: list[dict[str, Any]]) -> bool:
+    if len(rows) != len(ALLOWED_SCENARIO_IDS):
+        return False
+    if {row["name"] for row in rows if row.get("result") == "PASS"} != ALLOWED_SCENARIO_IDS:
+        return False
+    for row in rows:
+        name = row["name"]
+        if name not in NATIVE_SCENARIOS:
+            continue
+        if row.get("cleanup_verified") is not True:
+            return False
+        if name.endswith("_disconnect") and not (
+            row.get("worker_start_verified") is True
+            and row.get("physical_exit_verified") is True
+            and row.get("peer_completed") is True
+            and row.get("recovery_status") == 200
+        ):
+            return False
+        if name.endswith("_timeout_recovery") and not (
+            row.get("worker_start_verified") is True
+            and row.get("physical_exit_verified") is True
+            and row.get("status") == 504
+            and row.get("recovery_status") == 200
+        ):
+            return False
+        if name == "native_shared_capacity_saturation" and not (
+            row.get("worker_start_verified") is True
+            and row.get("owned_workers") == 2
+            and row.get("third_worker_dispatched") is False
+            and row.get("status") == 429
+            and row.get("code") == "CAPACITY_EXCEEDED"
+        ):
+            return False
+    return True
+
+
 def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
     """Run full proxy qualification with bounded lifecycle cleanup and safe diagnostics."""
     token = secrets.token_hex(6)
     container_name = f"ml-catalog-qual-{token}"
     network_name = f"ml-catalog-qual-net-{token}"
     cleanup = CleanupStatus()
+    native_runtime = NativeRuntime()
 
+    try:
+        tree_id = git_candidate_identity(ROOT)["git_tree_id"]
+    except ProvenanceError:
+        tree_id = None
     report: dict[str, Any] = {
         "qualification": "catalog-discovery-runtime-proxy",
         "executed_at_utc": datetime.now(UTC).isoformat(),
         "source_revision": _git_revision(),
+        "git_tree_id": tree_id,
+        "required_scenarios": sorted(ALLOWED_SCENARIO_IDS),
         "nginx_image": nginx_image,
         "budgets": {
             "provider_timeout_seconds": DEFAULT_DISCOVERY_TIMEOUT_SECONDS,
             "sql_timeout_seconds": DEFAULT_DISCOVERY_SQL_TIMEOUT_SECONDS,
             "capacity": DEFAULT_DISCOVERY_CAPACITY,
             "nginx_catalog_read_timeout_seconds": 110,
+            "native_capacity": 2,
+            "native_timeout_seconds": native_runtime.timeout,
+            "native_max_response_bytes": MAX_RESPONSE_BYTES,
             "nginx_management_default_read_timeout_seconds": 30,
         },
         "rendered_nginx_verified": False,
@@ -1046,10 +1104,13 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
             )
             short_service = CatalogService(policy, short_provider)
 
+            native_directory = tmp_path / "native"
+            native_catalog = build_native_fixture(native_directory, native_runtime)
             mgmt_app = create_mgmt_app(
                 services=mgmt_components.services,
                 identity=identity,
                 catalog_service=catalog_service,
+                native_catalog=native_catalog,
             )
 
             # Harness-only endpoint on disposable test app to prove ordinary Management keeps 30s
@@ -1071,8 +1132,11 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
 
             run_state.stage = "network_init"
             bridge_ip = _create_task_network(network_name, stack, cleanup)
-            mgmt_port = _free_port(bridge_ip)
-            gw_port = _free_port(bridge_ip)
+            try:
+                mgmt_port = _free_port(bridge_ip)
+                gw_port = _free_port(bridge_ip)
+            except OSError:
+                raise QualificationError("network_init", "BRIDGE_BIND_UNAVAILABLE") from None
             proxy_port = _free_port("127.0.0.1")
 
             run_state.stage = "management_start"
@@ -1112,6 +1176,15 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
                 cleanup=cleanup,
             )
 
+            observed_image = _run_cmd(
+                ["docker", "inspect", "-f", "{{.Image}}", container_name],
+                timeout=15.0,
+                stage="container_start",
+                category="CONTAINER_START_FAILED",
+            ).stdout.strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", observed_image):
+                raise QualificationError("container_start", "CONTAINER_START_FAILED")
+            report["nginx_observed_image_id"] = observed_image
             base_url = f"http://127.0.0.1:{proxy_port}"
             headers = {"Authorization": f"Bearer {auth_token}"}
 
@@ -1150,6 +1223,23 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
                 report=report,
                 run_state=run_state,
             )
+
+            def begin_native(name: str) -> None:
+                run_state.scenario_id = name
+
+            try:
+                execute_native_scenarios(
+                    origin=base_url,
+                    headers=headers,
+                    app=mgmt_app,
+                    directory=native_directory,
+                    report=report,
+                    begin=begin_native,
+                )
+            except (AssertionError, httpx.HTTPError, OSError, ValueError):
+                raise QualificationError(
+                    "scenario", "SCENARIO_ASSERTION_FAILED", scenario_id=run_state.scenario_id
+                ) from None
     except QualificationError as error:
         failure_stage = error.stage
         error_category = error.category
@@ -1174,6 +1264,10 @@ def execute_qualification(nginx_image: str) -> tuple[dict[str, Any], int]:
         error_category = "CLEANUP_INCOMPLETE"
         exit_code = 1
 
+    completed = [row["name"] for row in report["scenarios"] if row.get("result") == "PASS"]
+    if exit_code == 0 and not _complete_scenario_report(report["scenarios"]):
+        failure_stage, error_category, exit_code = "scenario", "SCENARIO_ASSERTION_FAILED", 1
+    report["missing_scenarios"] = sorted(ALLOWED_SCENARIO_IDS - set(completed))
     if exit_code == 0:
         report["status"] = "PASS"
         report["exit_code"] = 0
