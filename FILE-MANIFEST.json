@@ -98,6 +98,11 @@
       "sha256": "6b53ca3ae07a23aa32a8973dfecf255e52ba51d589364046ebf9324d94fc0709"
     },
     {
+      "path": "DMA_PR02_DYNAMIC_MLFLOW_RUNTIME_DELIVERY_REPORT.md",
+      "bytes": 17081,
+      "sha256": "9070a22d4e974477eb09e5d6296ccd9c97b60eaf213c721cf223a1502d099f31"
+    },
+    {
       "path": "Dockerfile",
       "bytes": 1217,
       "sha256": "100b17a42282785ee9584cc3140b732a951d500581b307ed9372918670f9b3fa"
