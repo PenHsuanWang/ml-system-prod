@@ -54,8 +54,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 31337,
-      "sha256": "7998267bbf91707b192271185ed48ba9fa3200d8e5e9a5eb4dbb61c930501564"
+      "bytes": 31351,
+      "sha256": "87acaf73a50cdee2b70facb9ed924becf810ddb5246bb753483f17ed15b118d5"
     },
     {
       "path": ".github/workflows/mvp-qualification.yml",
@@ -2664,8 +2664,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 24130,
-      "sha256": "c7cd345419cc03da3fc1da540d5f719d40c39537305a75633c3f28328ad9f2c9"
+      "bytes": 24151,
+      "sha256": "187c81bfa7c602507e62d6816772dd73541ba353c6865f007ccc1a69cb94526c"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
@@ -4358,6 +4358,11 @@
       "sha256": "fbe9785d46f2a960d0bf4f63c3d28e367f1afe188cd267738fcef40eaf42eab6"
     },
     {
+      "path": "tests/ml/catalog/test_qualify_minio_reader_sdk.py",
+      "bytes": 2329,
+      "sha256": "e2817ac4e16c5a8f60c72a7bf924f71b65af58e39944df779227356912d8f3c5"
+    },
+    {
       "path": "tests/ml/catalog/test_s3_metadata_encoding.py",
       "bytes": 16254,
       "sha256": "17ef19ca7922878a53d2912c661d10c7a48bc7975bdb215a974e64fcfd5556cf"
@@ -4684,8 +4689,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 31882,
-      "sha256": "87e968383b75cd555e13b666fb2259e0aea23a4492fc55084a761147baeb442c"
+      "bytes": 31914,
+      "sha256": "79a144144218679f106682d54d6452875d21d2314c755e39d7d7ae45b213584f"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",
@@ -4709,8 +4714,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 22723,
-      "sha256": "5b65da5c27ab80aa0d1f2ae22df5041762f62331aece6bacad354be7cfdd01f6"
+      "bytes": 20557,
+      "sha256": "b6fdfbb19910f7a1b686d7d46001e2d9352cdf7de4bc0b27daef3be854b9d357"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",
