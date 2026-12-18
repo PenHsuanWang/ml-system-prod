@@ -158,6 +158,11 @@
       "sha256": "d43686f2aaa0cba2bba4f2cf459b010589bf145b0c5f67dcaef75d9f2768efcb"
     },
     {
+      "path": "IDE_PR06_INTEGRATED_SITE_QUALIFICATION_DELIVERY_REPORT.md",
+      "bytes": 28134,
+      "sha256": "7c3ab3415da9eee0aee9771a48ce2af54dc6a6bc4ee586bc4d02d005c56bd196"
+    },
+    {
       "path": "README.md",
       "bytes": 16684,
       "sha256": "2ea3c08f8cf584a17e6d2a817b9decb08b2d468f502afa543123ba031b852c7c"
@@ -859,8 +864,8 @@
     },
     {
       "path": "docs/deployment/evidence/ide-pr06-chromium.zip",
-      "bytes": 947752,
-      "sha256": "90e8a1e5aaec8138ea2a6b23761c3479fd02033c6cb714a3b249d7d381c37b04"
+      "bytes": 964907,
+      "sha256": "5e4c88182627ad548624d2ea9b177ab7429594d7ee4b246a13388b5733325113"
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
