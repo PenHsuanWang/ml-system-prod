@@ -541,7 +541,9 @@ if (discoveryOnly === "oracle") {
     await page.getByRole("button", { name: "Verify resource" }).click();
     await expect(page.getByText("Access restricted", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy reference" })).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("oracle-provider-restricted.png"), animations: "disabled" });
+    await page.screenshot({
+      path: info.outputPath("oracle-provider-restricted.png"), fullPage: true, animations: "disabled",
+    });
     await page.route("**/catalog/native/oracle/shared/table?*", () => new Promise<void>(resolve => {
       page.once("requestfailed", () => resolve());
     }), { times: 1 });
