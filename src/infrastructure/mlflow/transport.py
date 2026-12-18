@@ -145,7 +145,13 @@ class MLflowTransport:
         source = os.environ if self._authentication is None else self._authentication
         auth = {key: source[key] for key in AUTH_KEYS if source.get(key)}
         username, password, token = (key in auth for key in AUTH_KEYS)
-        if username != password or (token and username) or (auth and self.credentials is not None):
+        if (
+            username != password
+            or (token and username)
+            or (auth and self.credentials is not None)
+            or any(not value.strip() for value in auth.values())
+            or any(char.isspace() for char in auth.get("MLFLOW_TRACKING_TOKEN", ""))
+        ):
             raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION")
         return auth
 

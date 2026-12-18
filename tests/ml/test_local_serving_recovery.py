@@ -669,8 +669,9 @@ def test_real_serving_and_gateway_recover_same_approved_sql_route(
 
 
 @pytest.mark.parametrize("result", ["authorized", "denied", "fenced"])
+@pytest.mark.parametrize("reader", ["dynamic", "scoped-static"])
 def test_dynamic_reader_prepares_only_verified_bytes_before_local_launch(
-    components, actor, intent, tmp_path, monkeypatch, result
+    components, actor, intent, tmp_path, monkeypatch, result, reader
 ):
     import hashlib
     import os
@@ -752,17 +753,18 @@ def test_dynamic_reader_prepares_only_verified_bytes_before_local_launch(
     candidate = service.create(actor, "dynamic-reader", binding.binding_id, approval.approval_id)
     repo.transition(candidate.deployment_id, "REQUESTED", "STARTING")
     cache = tmp_path / "cache"
+    config = AuthConfig(
+        oauth_endpoint="https://issuer.example.invalid/oauth",
+        jwt_endpoint="https://issuer.example.invalid/jwt",
+        client_id="synthetic-reader",
+        secret_file=tmp_path / "reader",
+    )
     transport = MLflowTransport(
         "https://runtime.example.invalid",
-        credentials=MLflowCredentialProvider(
-            AuthConfig(
-                oauth_endpoint="https://issuer.example.invalid/oauth",
-                jwt_endpoint="https://issuer.example.invalid/jwt",
-                client_id="synthetic-reader",
-                secret_file=tmp_path / "reader",
-            )
-        ),
-        authentication={},
+        credentials=MLflowCredentialProvider(config) if reader == "dynamic" else None,
+        authentication={}
+        if reader == "dynamic"
+        else {"MLFLOW_TRACKING_TOKEN": "synthetic-reader-static"},
     )
     materializer = BundleMaterializer(cache, transport.uri, transport=transport)
     reads = []

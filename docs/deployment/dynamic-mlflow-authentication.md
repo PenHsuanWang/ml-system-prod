@@ -50,9 +50,10 @@ A `CredentialLease` exposes `token` explicitly, `expires_at` in the provider
 clock's timebase, and an opaque `generation`. Each returned lease is a
 snapshot. Ordinary representation and serialization provide no token or
 configuration values. Keep the lease in memory and pass only its generation to
-`invalidate(generation)`. Invalidation discards a matching current cached
-credential. A generation from an older lease or another provider instance
-cannot invalidate a newer lease. It performs no remote operation.
+`invalidate(generation)`. Invalidation marks the matching cached snapshot
+unusable without waiting for the state lock. A newer snapshot or another
+provider's cache remains usable according to its own generation and
+validity. Invalidation performs no remote operation.
 
 ## Lifetime, concurrency and deadline
 
@@ -155,15 +156,20 @@ within each runtime. Historical synchronization enrollment uses the writer
 and preserves the configured store ID and origin checks. The reader
 materializer is reused for evaluation and local deployment preparation.
 Prediction contract publication uses the same scoped reader composition
-for the operator invocation. The local deployment parent obtains and
-verifies the exact bundle. The Serving child verifies the prepared bundle
-again and performs predictions from it. If the required prepared cache entry
+for the operator invocation. When a dynamic writer is configured, these
+artifact consumers require a distinct dynamic reader or a complete scoped
+static Basic or bearer reader. Unscoped credentials cannot satisfy this
+requirement. Local Control obtains and verifies the exact bundle in either
+mixed or fully dynamic profiles. The Serving child receives the prepared
+cache context, verifies the exact bundle and performs predictions. If the required prepared cache entry
 is absent, startup fails without a remote read. Future starts with a cold
-cache use a new valid lease from the parent's reader provider.
+cache use the parent's configured reader transport.
 
 The configuration rejects incomplete settings, a shared configured client
 identifier or secret path between two dynamic identities, and simultaneous
-static and dynamic credentials for one identity. The historical writer
+static and dynamic credentials for one identity. Blank credentials,
+incomplete Basic credentials and a bearer value containing whitespace
+are rejected before SDK dispatch. The historical writer
 SDK keys are `MLFLOW_TRACKING_USERNAME`, `MLFLOW_TRACKING_PASSWORD` and
 `MLFLOW_TRACKING_TOKEN`. Reader static inputs are the corresponding
 `ML_SERVING_MLFLOW_USERNAME`, `ML_SERVING_MLFLOW_PASSWORD` and

@@ -237,18 +237,19 @@ class CredentialLease:
         raise TypeError("MLflow credential leases cannot be serialized")
 
 
-@dataclass(frozen=True, repr=False, slots=True)
+@dataclass(repr=False, slots=True)
 class _CachedCredential:
     token: str
     expires_at: float
     refresh_at: float
     generation: object
+    invalidated: bool = False
 
     def lease(self) -> CredentialLease:
         return CredentialLease(self.token, self.expires_at, self.generation)
 
     def usable(self, now: float, minimum: float) -> bool:
-        return now < self.expires_at and self.expires_at - now >= minimum
+        return not self.invalidated and now < self.expires_at and self.expires_at - now >= minimum
 
 
 class MLflowCredentialProvider:
@@ -365,10 +366,12 @@ class MLflowCredentialProvider:
                 flight.set_result(outcome)
 
     def invalidate(self, generation: object) -> None:
-        """Discard only the cached generation matching the caller's lease."""
-        with self._lock:
-            if self._cached is not None and self._cached.generation is generation:
-                self._cached = None
+        """Revoke only the matching snapshot, without waiting for cache publication."""
+        cached = self._cached
+        if cached is not None and cached.generation is generation:
+            # A concurrent refresh can replace the cache. Revoking this snapshot
+            # cannot clear the replacement or extend the SDK operation deadline.
+            cached.invalidated = True
 
 
 @dataclass(frozen=True, repr=False, slots=True)

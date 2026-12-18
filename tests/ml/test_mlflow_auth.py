@@ -1239,3 +1239,45 @@ def test_transport_401_does_not_invalidate_already_published_new_generation(
     assert transport.call("model_version.lookup", "name", "attempt") == "matching-model"
     assert len(attempts) == 2
     assert provider.get_credentials(deadline=time.monotonic() + 1).generation is attempts[-1]
+
+
+@pytest.mark.parametrize("operation", ["run.get", "run.terminate"])
+def test_transport_401_respects_deadline_while_provider_state_is_locked(
+    secret_file, monkeypatch, operation
+):
+    from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+
+    exchange = iter(("synthetic-rejected", "synthetic-replacement"))
+    monkeypatch.setattr(auth, "_run_exchange", lambda *_: auth._Issued(next(exchange), 120))
+    provider = auth.MLflowCredentialProvider(_config(secret_file))
+    rejected = _get(provider)
+    transport = MLflowTransport(
+        "https://runtime.example.invalid", credentials=provider, authentication={}
+    )
+    request_started = threading.Event()
+    respond = threading.Event()
+    dispatched = []
+
+    def reject(*arguments):
+        dispatched.append(arguments[0])
+        request_started.set()
+        assert respond.wait(3)
+        raise RemoteFailure("AUTHENTICATION_FAILURE", "HTTP_RESPONSE", http_status=401)
+
+    monkeypatch.setattr(transport, "_invoke", reject)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(transport.call, operation, "run", deadline=time.time() + 0.5)
+        assert request_started.wait(3)
+        # The lock cannot be released until the caller has returned its 401.
+        with provider._lock:
+            respond.set()
+            with pytest.raises(RemoteFailure) as error:
+                result.result(timeout=1.5)
+            assert error.value.code == "AUTHENTICATION_FAILURE"
+            assert error.value.evidence["http_status"] == 401
+
+    assert dispatched == [operation]
+    refreshed = _get(provider)
+    assert refreshed.token == "synthetic-replacement"
+    provider.invalidate(rejected.generation)
+    assert _get(provider).generation is refreshed.generation

@@ -78,7 +78,9 @@ def control(settings: MLSettings, once: bool) -> None:
         components = build_components(settings)
         stop = threading.Event()
         try:
-            if settings.serving_backend == "local" and settings.mlflow_reader_auth is not None:
+            if settings.serving_backend == "local" and (
+                settings.mlflow_writer_auth is not None or settings.mlflow_reader_auth is not None
+            ):
                 executor = serving_executor(
                     settings, components.deployments, reader_materializer=components.reader_materializer
                 )

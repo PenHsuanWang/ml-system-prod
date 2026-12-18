@@ -7,7 +7,7 @@ import logging
 import os
 import re
 
-from bootstrap.ml_config import MLSettings
+from bootstrap.ml_config import MLSettings, RuntimeSettingError
 from src.application.datasets.build_jobs import DatasetBuildService
 from src.application.deployments.service import DeploymentService
 from src.application.datasets.service import DatasetService
@@ -68,8 +68,10 @@ class Components:
         settings = self.settings
         scoped = serving_authentication(os.environ)
         config = settings.mlflow_reader_auth
+        if settings.mlflow_writer_auth is not None and config is None and not scoped:
+            raise RuntimeSettingError("ML_MLFLOW_READER_AUTH")
         transport = None
-        if scoped or config is not None or settings.mlflow_writer_auth is not None:
+        if scoped or config is not None:
             transport = MLflowTransport(
                 settings.tracking_uri,
                 credentials=MLflowCredentialProvider(config) if config is not None else None,

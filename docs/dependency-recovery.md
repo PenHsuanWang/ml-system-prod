@@ -9,6 +9,11 @@ timeout after SDK launch preserves possible remote dispatch. A confirmed
 SDK 401 invalidates the used lease generation. The transport only retries
 an explicitly safe observation, within the same deadline. Writes remain
 subject to the existing observation, fencing and reconciliation rules.
+Terminal synchronization reserves the last five seconds of its SQL lease
+for local completion. The SQL completion path checks the matching lease
+token and expiry after it acquires the row lock or SQLite write
+transaction. A successor verifies current remote run state before it
+decides whether termination is required.
 See [credential and dispatch evidence](deployment/dynamic-mlflow-authentication.md#transport-deadlines-and-dispatch-evidence).
 
 ## Architecture and consistency decisions

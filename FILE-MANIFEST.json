@@ -289,8 +289,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 15207,
-      "sha256": "e17c98f2a5d7fea022f6c62221840881ca718d7d1e1b01b8bd8bdd95a9efaf08"
+      "bytes": 15282,
+      "sha256": "7f3f813be5d1de9e84ba98fd1c57dbba07e119fe063d29cc4bde93398c2e3557"
     },
     {
       "path": "bootstrap/ml_compose_grants.py",
@@ -354,8 +354,8 @@
     },
     {
       "path": "bootstrap/ml_wiring.py",
-      "bytes": 8359,
-      "sha256": "0f0a6236d93bb507248d5c934a86945e484992a238284b5cc1f4db98e0f400a4"
+      "bytes": 8486,
+      "sha256": "9532e525a297f3275cd6b37465c598256b51d7dc23670895032d54682344f3cf"
     },
     {
       "path": "bootstrap/ml_worker.py",
@@ -844,8 +844,8 @@
     },
     {
       "path": "docs/dependency-recovery.md",
-      "bytes": 14662,
-      "sha256": "2c7d6c63e8dc099dff3f4b9f4072b92f8cab4c740f339107a5f36ace7f4996ad"
+      "bytes": 14981,
+      "sha256": "ddf4cecef4f815564a6e593c08fc766f9d0b5257242c414d663aff5e0eda107a"
     },
     {
       "path": "docs/deployment/compose-configuration-mounts.md",
@@ -859,8 +859,8 @@
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",
-      "bytes": 15159,
-      "sha256": "997bd441acff47e809542d1a5a182fce312d9070dc79651d795a8bb2e4864a7f"
+      "bytes": 15575,
+      "sha256": "2582766c8158fd3613b9ca7604f9420844e365a1dfa9fe0ec68d9f736d927d6d"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -1264,8 +1264,8 @@
     },
     {
       "path": "docs/serving-runtime-recovery.md",
-      "bytes": 12944,
-      "sha256": "f36c8983cdb34711a47bf6a3b4c420c35c15d6f4ca397d5a39d5e3e2986a72d9"
+      "bytes": 12962,
+      "sha256": "805e56289f098ca9d9a5b381bb5b67059864e8205dbf51c902d7b06e08918a4d"
     },
     {
       "path": "docs/software-design.md",
@@ -3889,8 +3889,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/auth.py",
-      "bytes": 22005,
-      "sha256": "78bf220bbe21448e4ec4a1823e4b65f57361a5df74ade0313cbe262f0c4ee31f"
+      "bytes": 22210,
+      "sha256": "8f4cd5126932ac554e1c9263e494980b20e01f4a5b08476ee3971980cbd9e3ee"
     },
     {
       "path": "src/infrastructure/mlflow/diagnostics.py",
@@ -3914,8 +3914,8 @@
     },
     {
       "path": "src/infrastructure/mlflow/transport.py",
-      "bytes": 20804,
-      "sha256": "46bd9147b41c102c636e792ec110439760d52d6badbb1088df50f972a8244d1b"
+      "bytes": 21002,
+      "sha256": "ba379a4bfa934bf861b6e884e66e4c5476bfc1121f46a0723195561507f6bd97"
     },
     {
       "path": "src/infrastructure/persistence/__init__.py",
@@ -4009,8 +4009,8 @@
     },
     {
       "path": "src/infrastructure/persistence/tracking_operations.py",
-      "bytes": 19831,
-      "sha256": "79447eb2f88f3507bd8673a48e899c65e21fdade3482d424160e1777f0d04048"
+      "bytes": 20073,
+      "sha256": "30e79565bf257cc11fc4c7da1a73bea37ca49ddf51c0331cc69ea2914db6cbce"
     },
     {
       "path": "src/infrastructure/security.py",
@@ -4854,13 +4854,13 @@
     },
     {
       "path": "tests/ml/test_local_serving_recovery.py",
-      "bytes": 36786,
-      "sha256": "c40df8ed7ce853d1eadbd124b4585366c35470c54db27f1b679011481a7ffadf"
+      "bytes": 36947,
+      "sha256": "247658c41419c2598a052ef4fea5fa019c5bac3ce89196767a7c535f54f8b341"
     },
     {
       "path": "tests/ml/test_mlflow_auth.py",
-      "bytes": 49861,
-      "sha256": "2a71f53c6df65505f2236bdf608544bbf18c3875eef43f7561ddecceb4ac69c3"
+      "bytes": 51645,
+      "sha256": "105c745cf8f3d5e59f440c62365351a8d0ee7baa2e3d79033cd422c07839888d"
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
@@ -4869,8 +4869,13 @@
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",
-      "bytes": 45151,
-      "sha256": "bc736947608f2a7e654c19f94ecad04dab5e47139b6c0948e0bcd501bcf470a5"
+      "bytes": 51620,
+      "sha256": "cabaef787fc179a3d27378c5fe77adb1da97644a152e91d800690dd0c9a79c4c"
+    },
+    {
+      "path": "tests/ml/test_mlflow_runtime_config.py",
+      "bytes": 8093,
+      "sha256": "d86aabb1a05ebc3cac5ac52264785a0effa2ff2e8747a85d5854d5a8f32d2bea"
     },
     {
       "path": "tests/ml/test_model_governance.py",
