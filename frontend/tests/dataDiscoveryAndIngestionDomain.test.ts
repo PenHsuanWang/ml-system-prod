@@ -880,3 +880,49 @@ describe("B2-V09..V10, V12..V14, V21..V22, V26, V30: Pagination, limits, polling
     }
   });
 });
+
+describe("IDE-PR05 Management Explorer read contract", () => {
+  it("sends six authenticated GETs and encodes exact object identities once", async () => {
+    const requests: { url: URL; init?: RequestInit | undefined }[] = [];
+    const { client, sessionManager } = await createAuthedClient((url, init) => {
+      requests.push({ url: new URL(url, ORIGIN), init });
+      return jsonRes({});
+    });
+    const abort = new AbortController();
+    const opts = { signal: abort.signal, timeoutMs: 35_000 };
+    const bucket = "sample-data";
+    const key = " equipment/測試%2F +é ";
+    const cursor = "x".repeat(43);
+    try {
+      await client.verifyCatalogTable("warehouse", { catalog: "lab", schema: "fdc", table: "trace" }, opts);
+      await client.searchCatalogTables("warehouse", { catalog: "lab", schema: "fdc", prefix: "trace_", offset: 50, limit: 50 }, opts);
+      await client.verifyOracleTable("reader", { owner: "LAB", table: "TRACE" }, opts);
+      await client.searchOracleTables("reader", { owner: "LAB", prefix: "TRACE_", offset: 25, limit: 25 }, opts);
+      await client.verifyS3Object("reader", { bucket, key }, opts);
+      await client.searchS3Objects("reader", { bucket, prefix: "導 +%2F/", name_prefix: " +%2B", limit: 25, cursor }, opts);
+      expect(requests.map(({ url }) => url.pathname)).toEqual([
+        "/mgmt/api/v1/catalog/warehouse/table", "/mgmt/api/v1/catalog/warehouse/tables/search",
+        "/mgmt/api/v1/catalog/native/oracle/reader/table", "/mgmt/api/v1/catalog/native/oracle/reader/tables/search",
+        "/mgmt/api/v1/catalog/native/s3/reader/object", "/mgmt/api/v1/catalog/native/s3/reader/objects/search",
+      ]);
+      expect(requests.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
+        { catalog: "lab", schema: "fdc", table: "trace" },
+        { catalog: "lab", schema: "fdc", prefix: "trace_", offset: "50", limit: "50" },
+        { owner: "LAB", table: "TRACE" }, { owner: "LAB", prefix: "TRACE_", offset: "25", limit: "25" },
+        { bucket, key }, { bucket, prefix: "導 +%2F/", name_prefix: " +%2B", limit: "25", cursor },
+      ]);
+      expect(requests[4]?.url.search).toContain("%252F+%2B");
+      for (const { url, init } of requests) {
+        expect(new Set(url.searchParams.keys()).size).toBe(url.searchParams.size);
+        expect(init?.method).toBe("GET");
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer tok-b2-test");
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+      }
+      const next = await client.searchS3Objects("reader", { bucket, prefix: "", name_prefix: "a", limit: 25, cursor: null }, opts);
+      expect(next.status).toBe(200);
+      expect(requests.at(-1)?.url.searchParams.has("cursor")).toBe(false);
+    } finally {
+      sessionManager.dispose();
+    }
+  });
+});

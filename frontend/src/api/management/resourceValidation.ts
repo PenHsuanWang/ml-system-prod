@@ -166,7 +166,7 @@ function isOptionalNullableBoolean(value: unknown): boolean {
   return value === undefined || value === null || typeof value === "boolean";
 }
 
-function isValidCatalogMetadataItemShape(item: unknown): boolean {
+export function isValidCatalogMetadataItemShape(item: unknown): boolean {
   if (typeof item !== "object" || item === null) {
     return false;
   }

@@ -28,13 +28,23 @@ from bootstrap.ml_wiring import build_components
 from src.api.auth import IdentityServices
 from src.api.identity.routers import router as identity_router
 from src.application.catalog.native import NativeCatalog, OracleDiscovery, S3Discovery
+from src.application.catalog.service import CatalogService
 from src.application.identity.service import IdentityService
 from src.config.settings import Settings
+from src.domain.catalog.models import MetadataItem
+from src.domain.catalog.native import (
+    ObjectLookupQuery,
+    ObjectMetadata,
+    ObjectPage,
+    ObjectSearchQuery,
+)
 from src.domain.ingestion.models import ExtractionLimits
 from src.domain.ml import Actor
 from src.infrastructure.catalog.native_policy import FileDiscoveryPolicy, object_scope, oracle_scope
 from src.infrastructure.catalog.oracle_metadata import OracleMetadataProvider
+from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
 from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
+from src.infrastructure.ingestion.adapters.databricks_contract import ConnectionConfig as Warehouse
 from src.infrastructure.ingestion.adapters.oracle import contract as oracle
 from src.infrastructure.ingestion.adapters.s3 import contract as s3
 from src.infrastructure.ingestion.adapters.s3 import worker
@@ -44,7 +54,6 @@ from tests.ml.catalog.test_native_discovery import (
     ORACLE_SCOPE,
     S3_SCOPE,
     FakeOracle,
-    FakeS3,
     grants,
 )
 from tests.ml.ingestion.multi_source_fixture import exact_enrollment, write_private_json
@@ -53,6 +62,118 @@ from tests.test_identity import PASSWORD, SECRET, FakePasswords, FakeRepository
 
 TENANT = "synthetic"
 BYTES = b'{"id":1}\n'
+
+
+ORACLE_ARCHIVE = ORACLE_SCOPE | {"table": "MEASUREMENTS_ARCHIVE"}
+
+
+class ExplorerOracle(FakeOracle):
+    def fetch(self, connection, query, scopes, cancelled):
+        if query.kind == "table_lookup":
+            return (MetadataItem(query.table),)
+        if query.kind == "table_search":
+            return tuple(
+                MetadataItem(name)
+                for name in ("MEASUREMENTS", "MEASUREMENTS_ARCHIVE")
+                if name.startswith(query.prefix)
+            )
+        return super().fetch(connection, query, scopes, cancelled)
+
+
+class ExplorerS3:
+    objects = tuple(
+        ObjectMetadata(key, size, "2026-01-01T12:00:00+00:00", '"opaque"')
+        for size, key in enumerate(
+            (
+                "equipment/data # é%?.jsonl",
+                "equipment/trace file.jsonl",
+                "equipment/trace+file.jsonl",
+                "equipment/trace%2B測試.jsonl",
+                "equipment/sub/child.jsonl",
+            ),
+            14,
+        )
+    )
+
+    def fetch(self, connection, query, token, cancelled):
+        if isinstance(query, ObjectLookupQuery):
+            return ObjectPage(
+                (), tuple(item for item in self.objects if item.key == query.key), None
+            )
+
+        directory = query.prefix
+
+        def child(key):
+            return key.startswith(directory) and "/" not in key[len(directory) :].removesuffix("/")
+
+        objects = tuple(item for item in self.objects if child(item.key))
+        prefixes = ("equipment/sub/",) if directory == "equipment/" else ()
+        if isinstance(query, ObjectSearchQuery):
+            objects = tuple(
+                item for item in objects if item.key.startswith(directory + query.name_prefix)
+            )
+            prefixes = tuple(
+                prefix for prefix in prefixes if prefix.startswith(directory + query.name_prefix)
+            )
+        if not objects and not prefixes:
+            return ObjectPage((), (), None)
+        if token is None:
+            return ObjectPage(prefixes, objects[:2], "fixture-next-page")
+        assert token == "fixture-next-page"
+        return ObjectPage((), objects[2:], None)
+
+
+def databricks_fixture(*actor_ids):
+    policy = DatabricksDiscoveryPolicy(
+        {
+            "warehouse": Warehouse(
+                "synthetic.cloud.databricks.com",
+                "/sql/1.0/warehouses/abcd",
+                access_token_env="ML_DISCOVERY_DATABRICKS_TOKEN",
+            )
+        },
+        lambda: {
+            "contract": "databricks-discovery-v1",
+            "grants": [
+                {
+                    "tenant_id": TENANT,
+                    "actor_ids": list(actor_ids),
+                    "connection_ref": "warehouse",
+                    "table_scope": ["synthetic", "fdc"],
+                    "columns": ["temperature"],
+                }
+            ],
+        },
+    )
+
+    class Metadata:
+        def fetch(self, connection, query, scopes):
+            if query.kind == "catalogs":
+                return (MetadataItem("synthetic"),)
+            if query.kind == "schemas":
+                return (MetadataItem("fdc"),)
+            if query.kind == "columns":
+                return (
+                    MetadataItem(
+                        "temperature",
+                        native_type="DOUBLE",
+                        nullable=False,
+                        ingestion_type="number",
+                        supported=True,
+                    ),
+                )
+            tables = ("event_trace", "event_unlisted")
+            if query.kind == "tables":
+                tables = tables[:1]
+            elif query.kind == "table_lookup":
+                tables = tuple(name for name in tables if name == query.path[-1])
+            else:
+                tables = tuple(name for name in tables if name.startswith(query.prefix))
+            return tuple(
+                MetadataItem(name, table_type="MANAGED", data_format="DELTA") for name in tables
+            )[query.offset : query.offset + query.limit + 1]
+
+    return CatalogService(policy, Metadata())
 
 
 class ObjectAcquisition:
@@ -219,8 +340,9 @@ def discovery_only_environment(root: Path, provider: Literal["oracle", "s3"], ac
             "connections": {"shared": connection},
         },
     )
-    approved = grants(provider, scope)
-    approved["grants"][0]["actor_ids"] = [actor_id]
+    approved = grants(provider, *((scope, ORACLE_ARCHIVE) if provider == "oracle" else (scope,)))
+    for grant in approved["grants"]:
+        grant["actor_ids"] = [actor_id]
     write_private_json(policy, approved)
     with patch.dict(
         os.environ,
@@ -239,7 +361,9 @@ def discovery_only_environment(root: Path, provider: Literal["oracle", "s3"], ac
 
 
 async def build(
-    root: Path, assets: Path, discovery_only: Literal["oracle", "s3"] | None = None
+    root: Path,
+    assets: Path,
+    discovery_only: Literal["oracle", "s3", "databricks", "off"] | None = None,
 ) -> FastAPI:
     identity_repo = FakeRepository()
     identity = IdentityService(
@@ -318,26 +442,50 @@ async def build(
         if discovery_only is None:
 
             def policy(kind, scope, parser):
-                value = grants(kind, scope)
-                value["grants"][0]["actor_ids"] = [manager.user_id, explorer.user_id]
+                value = grants(kind, *((scope, ORACLE_ARCHIVE) if kind == "oracle" else (scope,)))
+                for grant in value["grants"]:
+                    grant["actor_ids"] = [manager.user_id, explorer.user_id]
                 return FileDiscoveryPolicy(
                     kind + "-discovery-v1", {"shared": None}, lambda: value, parser
                 )
 
             native = NativeCatalog(
-                OracleDiscovery(policy("oracle", ORACLE_SCOPE, oracle_scope), FakeOracle()),
-                S3Discovery(policy("s3", S3_SCOPE, object_scope), FakeS3()),
+                OracleDiscovery(policy("oracle", ORACLE_SCOPE, oracle_scope), ExplorerOracle()),
+                S3Discovery(policy("s3", S3_SCOPE, object_scope), ExplorerS3()),
             )
 
             for target, value in (
                 ("bootstrap.ingestion_wiring.ingress_enabled", True),
                 ("bootstrap.ingestion_wiring.build_ingestion", ingress),
-                ("bootstrap.catalog_wiring.build_catalog", None),
+                (
+                    "bootstrap.catalog_wiring.build_catalog",
+                    databricks_fixture(manager.user_id, explorer.user_id),
+                ),
                 ("bootstrap.catalog_wiring.build_native_catalog", native),
             ):
                 stack.enter_context(patch(target, return_value=value))
         else:
-            stack.enter_context(discovery_only_environment(root, discovery_only, explorer.user_id))
+            if discovery_only in {"databricks", "off"}:
+                stack.enter_context(
+                    patch("bootstrap.ingestion_wiring.ingress_enabled", return_value=False)
+                )
+                stack.enter_context(
+                    patch(
+                        "bootstrap.catalog_wiring.build_catalog",
+                        return_value=(
+                            databricks_fixture(explorer.user_id)
+                            if discovery_only == "databricks"
+                            else None
+                        ),
+                    )
+                )
+                stack.enter_context(
+                    patch("bootstrap.catalog_wiring.build_native_catalog", return_value=None)
+                )
+            else:
+                stack.enter_context(
+                    discovery_only_environment(root, discovery_only, explorer.user_id)
+                )
             stack.enter_context(
                 patch(
                     "bootstrap.ingestion_wiring.build_ingestion",
@@ -348,7 +496,7 @@ async def build(
 
     if discovery_only is not None:
         paths = management.openapi()["paths"]
-        assert "/api/v1/catalog/native/providers" in paths
+        assert ("/api/v1/catalog/native/providers" in paths) is (discovery_only != "off")
         assert not any(path.startswith("/api/v1/ingestion") for path in paths)
 
     async def gateway_identity(token):
@@ -390,10 +538,12 @@ async def build(
         with ExitStack() as edges:
             if discovery_only == "oracle":
                 edges.enter_context(
-                    patch.object(OracleMetadataProvider, "fetch", new=FakeOracle().fetch)
+                    patch.object(OracleMetadataProvider, "fetch", new=ExplorerOracle().fetch)
                 )
             elif discovery_only == "s3":
-                edges.enter_context(patch.object(S3MetadataProvider, "fetch", new=FakeS3().fetch))
+                edges.enter_context(
+                    patch.object(S3MetadataProvider, "fetch", new=ExplorerS3().fetch)
+                )
 
             async with (
                 management.router.lifespan_context(management),
@@ -435,7 +585,7 @@ def main():
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--discovery-only", choices=("oracle", "s3"))
+    parser.add_argument("--discovery-only", choices=("oracle", "s3", "databricks", "off"))
     args = parser.parse_args()
     uvicorn.run(
         asyncio.run(build(args.work, args.assets, args.discovery_only)),
