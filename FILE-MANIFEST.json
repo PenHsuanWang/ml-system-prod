@@ -284,8 +284,8 @@
     },
     {
       "path": "bootstrap/ml_cli.py",
-      "bytes": 15209,
-      "sha256": "c0e3e21924877426f2fcde98f41b1a69fa07de06bbb08d6916b0f77eb174d3d4"
+      "bytes": 15207,
+      "sha256": "e17c98f2a5d7fea022f6c62221840881ca718d7d1e1b01b8bd8bdd95a9efaf08"
     },
     {
       "path": "bootstrap/ml_compose_grants.py",
