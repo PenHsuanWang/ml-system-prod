@@ -858,14 +858,24 @@
       "sha256": "ea1f3b5c5be1dee4d1267cc9d63a14d3383d902fda490bfd100b6e921e357364"
     },
     {
+      "path": "docs/deployment/evidence/ide-pr06-chromium.zip",
+      "bytes": 947752,
+      "sha256": "90e8a1e5aaec8138ea2a6b23761c3479fd02033c6cb714a3b249d7d381c37b04"
+    },
+    {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 31101,
       "sha256": "39acd7b151cece9f8a6fba816e4d1d1cd746aa9b4ffc01f2eea930d1f6fbc962"
     },
     {
+      "path": "docs/deployment/ide-site-qualification-checklist.md",
+      "bytes": 8629,
+      "sha256": "8f85a3022baa5810cd16ab3d44169078384483e8361b88c7070675a6f0d80699"
+    },
+    {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 13376,
-      "sha256": "1e56ce644efa68fd47f2e246b5e5183b37943f91aacd22e9a5b9c40f35dfe741"
+      "bytes": 13401,
+      "sha256": "af166e4e30ebe5e2dd5c280d7f12411a2ce3daa2d99fe60f26a108d55231473a"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -934,8 +944,8 @@
     },
     {
       "path": "docs/deployment/multi-source-integrated-qualification.md",
-      "bytes": 17996,
-      "sha256": "bd0ebc8afcc399c32c16a3f911decfc15ccfe28f3b3307926cd61ca1e1cb29aa"
+      "bytes": 19966,
+      "sha256": "f0e62c13062e8973cfd0829144b95f561fefc0f626f76a36d4f0c22b25c93f64"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
@@ -4679,8 +4689,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 13114,
-      "sha256": "1e24dae78f70214ad04237eb270e46080bb1eaf30b9e4aeb8367201cba040a63"
+      "bytes": 13195,
+      "sha256": "222adea5bda1b8261cf38f2449eaf580317d288ae1781915afc199b796e9cd39"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",

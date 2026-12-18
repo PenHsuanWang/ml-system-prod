@@ -66,10 +66,14 @@ def test_minio_discovery_verifier_reads_all_three_management_operations(corrupt_
                 assert results == [key]
             start = int(cursor[1:])
             more = start + 1 < len(results)
-            return httpx.Response(200, json={
-                "objects": [record(name) for name in results[start:start + 1]],
-                "has_more": more, "next_cursor": f"S{start + 1}" if more else None,
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "objects": [record(name) for name in results[start : start + 1]],
+                    "has_more": more,
+                    "next_cursor": f"S{start + 1}" if more else None,
+                },
+            )
         assert route == "object"
         key = params["key"]
         if key == virtual:

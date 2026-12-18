@@ -193,10 +193,9 @@ service and escalate to the runtime operator.
 
 ## Site and rollback
 
-Run live Databricks qualification from the existing approved Warehouse
-procedure. Only when the site has enrolled private fixtures, run the existing
-`DIE_LIVE_ORACLE_DISCOVERY` and `DIE_LIVE_S3_DISCOVERY` cases from
-`tests/ml/catalog/test_native_discovery_sdk.py`. Compare credential identities
+Run approved opt-in Databricks, Oracle and S3 cases through their dedicated
+discovery enrollment. See the [live fixture inventory](multi-source-integrated-qualification.md#external-live-provider-operator-handoff-q4)
+and [enterprise operator checklist](ide-site-qualification-checklist.md). Compare credential identities
 through approved database/IAM audit, TLS trust and workload placement. Retain
 candidate, image, policy revision, bounded timings, failures and cleanup
 evidence without private credentials or remote records. An approved Kubernetes

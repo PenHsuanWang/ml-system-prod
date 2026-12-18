@@ -118,7 +118,7 @@ Mandatory acceptance gate:
 - Status: `FUNCTIONAL_BACKEND_ACCEPTED`
 - `Failures: 0`, `Errors: 0`, `Skipped: 0`
 - Existing EBM Live E2E passes
-- Four external live provider cases remain deselected in `EXTERNAL_PROVIDER_CASES`
+- Five separately enrolled external live provider cases remain deselected in `EXTERNAL_PROVIDER_CASES`
 - Host-only Compose model cases remain in `SEPARATE_QUALIFICATIONS`
 
 ### 3. Provider-enabled Docker Compose runtime (`Q2`)
@@ -132,6 +132,8 @@ python -m pytest tests/ml/init_setup/test_qualify_provider_compose_runtime.py -v
 python -m scripts.qualify_provider_compose_runtime \
   --image <prebuilt-provider-image> \
   --with-disposable-minio \
+  --minio-image "$MINIO_IMAGE" --mc-image "$MC_IMAGE" \
+  --expected-candidate "$CANDIDATE_SHA" --strict-provenance \
   --output var/acceptance/provider-compose-runtime.json
 ```
 
@@ -144,6 +146,10 @@ complete config + derived credential inventories, pinned SDKs, unrelated
 service isolation (`postgres`), distinct positive/unauthorized/cross-tenant
 Management HTTP API authorization, source registration & immutable readback,
 authoritative S3 publication against disposable TLS MinIO (when enabled),
+and Browse/Exact Lookup/Search using its separately enrolled discovery identity.
+Strict MinIO qualification requires preloaded digest references for both
+MinIO and MinIO Client and records each observed ID and version. A mutable local
+tag remains usable for diagnostics without strict provenance. The report also retains
 explicit `NOT_VERIFIED` status for synthetic Oracle endpoints, candidate/image
 provenance (`provenance_status`, `evidence_class`, `is_protected_release_receipt: false`,
 `evidence_sha256`), and zero-leftover Compose cleanup. Pass `--strict-provenance`
@@ -394,11 +400,39 @@ DIE_LIVE_S3_DISCOVERY="$APPROVED_S3_DISCOVERY_FIXTURE" \
 
 ### Databricks live qualification
 
-Preserve the existing protected Databricks qualification path:
+The protected acquisition job remains a separate qualification:
 
 ```sh
 python -m pytest tests/ml/ingestion/test_databricks_live.py -v
 ```
+
+For discovery, enroll the dedicated Management identity and approved warehouse
+fixture independently:
+
+```sh
+DIE_LIVE_DATABRICKS_DISCOVERY="$APPROVED_DATABRICKS_DISCOVERY_FIXTURE" \
+  ML_CATALOG_ENABLED=true \
+  ML_CATALOG_CONNECTIONS_FILE="$APPROVED_DATABRICKS_DISC_CONNECTIONS" \
+  ML_CATALOG_POLICY_FILE="$APPROVED_DATABRICKS_DISC_POLICY" \
+  python -m pytest 'tests/ml/catalog/test_native_discovery_sdk.py::test_opt_in_live_native_discovery[databricks]' -v
+```
+
+The private discovery fixture uses `tenant_id`, `actor_id` and
+`connection_ref` for each provider. Databricks additionally requires
+`catalog`, `schema`, `table`, `column`, `name_prefix` and `denied_table`.
+Oracle requires `owner`, `table`, `column`, `name_prefix` and
+`denied_table`. Select a literal name prefix with an underscore, and
+configure the denied table outside policy. S3 requires `bucket`, `prefix`,
+`key`, `second_key`, `name_prefix` and `denied_key`. Enroll two stable,
+immediate-child objects under the same literal search prefix, an unauthorized
+sibling and stable metadata for comparison. Scope the fixture to exactly two
+search results so the two limit-one pages are deterministic.
+
+The opt-in live cases exercise the existing service and pinned runtime.
+Record provider-side version, collation, IAM and audit evidence independently,
+including remote Oracle cancellation wherever the operator is authorized to
+observe it. Use the [IDE site checklist](ide-site-qualification-checklist.md)
+for approval, evidence and rollback.
 
 ## Hosted CI and DMA-PR02 boundaries
 
