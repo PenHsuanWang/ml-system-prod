@@ -134,6 +134,29 @@ literal matching, owner validation and cancellation. A new live result is
 required for the enrolled database version and collation.
 [Oracle API contract](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
 
+## Qualify S3 exact lookup and search
+
+Use an approved S3-only discovery profile and a Catalog reader. Provision
+synthetic fixtures with a separate authorized identity. Enroll a discovery
+identity that can list the approved bucket and prefixes with TLS verification.
+Verify exact, missing and same-prefix neighboring keys, literal `%2F`, plus,
+whitespace, non-ASCII keys and both real folder markers and virtual prefixes.
+Use Browse, Exact Lookup and Scoped Search to verify distinct space and plus
+keys, including a root containing both characters. Check a filtered empty
+continuation and rejected cross-operation or changed-query cursors.
+
+The existing provider Compose runner's `--with-disposable-minio` mode
+provisions a TLS fixture with a separate setup identity and a list-only
+discovery identity. It checks actual wire encoding before enrolling
+`form_urlencoded`, then directly exercises all three Management Discovery
+operations. Its evidence includes the MinIO image identity, server version,
+trust, encoding mode, pagination, prefix isolation and owned-resource cleanup.
+Use a candidate-bound provider image and the documented Docker storage
+preflight. The acquisition publication result and controlled SDK tests each
+have their own evidence.
+[Existing TLS MinIO procedure](multi-source-integrated-qualification.md#3-provider-enabled-docker-compose-runtime-q2) ·
+[S3 API contract](../multi-source-catalog-discovery.md#s3-exact-object-lookup-and-prefix-search)
+
 ## Recover native discovery capacity
 
 Oracle and S3 share two worker slots per Management process by default. After

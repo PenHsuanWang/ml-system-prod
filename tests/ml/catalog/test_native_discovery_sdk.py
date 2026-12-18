@@ -4,16 +4,24 @@ import ssl
 import time
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from types import SimpleNamespace
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
 from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
-from src.domain.catalog.native import ObjectQuery, OracleQuery, OracleScope
+from src.domain.catalog.native import (
+    ObjectLookupQuery,
+    ObjectQuery,
+    ObjectSearchQuery,
+    OracleQuery,
+    OracleScope,
+    listing_prefix,
+)
 from src.domain.ml import SchemaMismatch
 from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.catalog.oracle_metadata import fetch_metadata
-from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
+from src.infrastructure.catalog.s3_metadata import S3MetadataProvider, _listing, _target
 from src.infrastructure.ingestion.adapters.oracle.contract import ConnectionConfig
 from tests.ml.ingestion.s3 import conftest as s3_fixtures
 from tests.ml.ingestion.s3 import test_s3_protocol as s3_protocol
@@ -284,3 +292,185 @@ def test_oracle_column_ingestion_capability(native_type, ingestion_type):
     assert column.nullable is True
     assert column.supported is (ingestion_type is not None)
     assert column.ingestion_type == ingestion_type
+
+
+@pytest.mark.parametrize("operation", ["exact", "marker", "search"])
+def test_new_s3_queries_pinned_tls_wire(tls_material, connection, monkeypatch, operation):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ambient-marker")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-marker")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "https://unapproved.example.test")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    bucket, directory = "synthetic-fixture", "equipment/測試/"
+    marker = directory + "trace_folder/"
+    key = directory + "trace_+ %2F%25測試%.json"
+    query = (
+        ObjectSearchQuery(bucket, directory, "trace_", 2)
+        if operation == "search"
+        else ObjectLookupQuery(bucket, marker if operation == "marker" else key)
+    )
+    selected = marker if operation == "marker" else key
+    private_token = "fixture+opaque/%="
+
+    def reply(handler, state):
+        params = parse_qs(urlsplit(handler.path).query)
+        more = operation == "search" and "continuation-token" not in params
+        cursor = f"<NextContinuationToken>{private_token}</NextContinuationToken>" if more else ""
+        virtual = (
+            f"<CommonPrefixes><Prefix>{quote(marker, safe='')}</Prefix></CommonPrefixes>"
+            if operation == "search"
+            else ""
+        )
+        xml = (
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f"<Name>{bucket}</Name><EncodingType>url</EncodingType>"
+            f"<Prefix>{quote(listing_prefix(query), safe='')}</Prefix><Delimiter>%2F</Delimiter>"
+            f"<IsTruncated>{str(more).lower()}</IsTruncated>{cursor}{virtual}"
+            f"<Contents><Key>{quote(selected, safe='')}</Key><Size>14</Size>"
+            "<LastModified>2026-12-01T00:00:00Z</LastModified>"
+            "<ETag>&quot;opaque-3&quot;</ETag></Contents></ListBucketResult>"
+        ).encode()
+        respond(handler, length=len(xml), body=xml, Content_Type="application/xml")
+
+    with listen(tls_material, reply) as (url, observed):
+        config = replace(connection, endpoint_url=url, ca_file=tls_material[0])
+        provider = S3MetadataProvider({config.reference: config}, NativeRuntime(timeout=7))
+        first = provider.fetch(config.reference, query, None, lambda: False)
+        assert tuple(o.key for o in first.objects) == (selected,)
+        assert first.objects[0].etag == '"opaque-3"'
+        if operation == "search":
+            assert first.prefixes == (marker,) and first.next_cursor == private_token
+            final = provider.fetch(config.reference, query, first.next_cursor, lambda: False)
+            assert final.next_cursor is None
+        else:
+            assert first.prefixes == () and first.next_cursor is None
+        assert observed.headers == {"approved_key": True, "approved_token": True}
+        assert len(observed.requests) == (2 if operation == "search" else 1)
+        for index, (method, path, _) in enumerate(observed.requests):
+            parsed = urlsplit(path)
+            assert method == "GET" and parsed.path == "/" + bucket
+            assert parse_qs(parsed.query) == {
+                "list-type": ["2"],
+                "prefix": [listing_prefix(query)],
+                "max-keys": ["2"],
+                "delimiter": ["/"],
+                "encoding-type": ["url"],
+                **({"continuation-token": [private_token]} if index else {}),
+            }
+
+
+@pytest.mark.parametrize("kind", ["exact", "search"])
+def test_guard_bucket_root_for_virtual_host_and_operation_specific_query(connection, kind):
+    config = replace(
+        connection, endpoint_url="https://objects.example.test", addressing_style="virtual"
+    )
+    query = (
+        ObjectLookupQuery("sample-data", "equipment/trace%2F+.parquet")
+        if kind == "exact"
+        else ObjectSearchQuery("sample-data", "equipment/", "trace%2F+", 2)
+    )
+    args = {
+        "list-type": "2",
+        "prefix": listing_prefix(query),
+        "max-keys": "2",
+        "delimiter": "/",
+        "encoding-type": "url",
+    }
+    base = "https://sample-data.objects.example.test/"
+    url = base + "?" + urlencode(args)
+    _target(SimpleNamespace(method="GET", url=url), config, query, None)
+    for method, target in (
+        ("HEAD", url),
+        ("GET", url.replace("https:", "http:")),
+        ("GET", url.replace("sample-data.", "another-bucket.")),
+        ("GET", base + "object?" + urlencode(args)),
+        ("GET", url + "&prefix=duplicate"),
+        ("GET", url + "&versions="),
+        ("GET", url + "#fragment"),
+        ("GET", base + "?" + urlencode(args | {"prefix": "equipment/"})),
+    ):
+        with pytest.raises(DiscoveryFailed, match="approved listing scope"):
+            _target(SimpleNamespace(method=method, url=target), config, query, None)
+    token = "controlled-private"
+    request = SimpleNamespace(method="GET", url=url + "&continuation-token=" + token)
+    if kind == "exact":
+        with pytest.raises(DiscoveryFailed, match="approved listing scope"):
+            _target(request, config, query, token)
+    else:
+        _target(request, config, query, token)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"IsTruncated": True},
+        {"IsTruncated": True, "NextContinuationToken": ""},
+        {"IsTruncated": True, "NextContinuationToken": "x" * 4097},
+        {"IsTruncated": False, "NextContinuationToken": "contradictory"},
+        {"EncodingType": "invalid"},
+        {"Name": "foreign-bucket"},
+        {"Contents": [{"Key": "equipment/trace%ZZ", "Size": 3}]},
+        {"Contents": [{"Key": "equipment/trace", "Size": -1}]},
+        {"CommonPrefixes": [{"Prefix": "equipment/trace"}]},
+        {"Contents": [{"Key": "equipment/trace", "Size": 1}] * 2},
+    ],
+)
+def test_new_search_malformed_listing_is_rejected(update):
+    query = ObjectSearchQuery("sample-data", "equipment/", "trace")
+    with pytest.raises(ValueError):
+        _listing({"IsTruncated": False, "EncodingType": "url"} | update, query)
+
+
+@pytest.mark.parametrize("failure", ["oversized", "redirect", "timeout", "wrong-ca"])
+def test_new_query_transport_rejects_bad_responses(tls_material, connection, failure):
+    query = ObjectLookupQuery("sample-data", "equipment/measurements.parquet")
+
+    def reply(handler, state):
+        if failure == "timeout":
+            state.release.wait(8)
+            return
+        if failure == "oversized":
+            body = b"X" * (256 * 1024 + 1)
+            respond(handler, length=len(body), body=body)
+            return
+        respond(
+            handler,
+            status=301,
+            length=0,
+            body=b"",
+            Location="https://unapproved.example.test/",
+        )
+
+    with listen(tls_material, reply) as (url, observed):
+        config = replace(
+            connection, endpoint_url=url, ca_file=tls_material[0] if failure != "wrong-ca" else None
+        )
+        runtime = NativeRuntime(timeout=2 if failure == "timeout" else 7, capacity=1)
+        provider = S3MetadataProvider({config.reference: config}, runtime)
+        expected = DiscoveryTimeout if failure == "timeout" else DiscoveryFailed
+        with pytest.raises(expected) as error:
+            provider.fetch(config.reference, query, None, lambda: False)
+        assert "unapproved" not in str(error.value)
+        assert len(observed.requests) == (0 if failure == "wrong-ca" else 1)
+
+
+def test_new_search_rejects_ambiguous_bare_plus_on_tls_wire(tls_material, connection):
+    query = ObjectSearchQuery("synthetic-fixture", "equipment/", "trace")
+
+    def reply(handler, state):
+        # A form-style encoder uses a bare plus for the space in "trace file".
+        # There is no declared encoding convention that distinguishes it from a plus key.
+        xml = (
+            b"<ListBucketResult><Name>synthetic-fixture</Name><EncodingType>url</EncodingType>"
+            b"<IsTruncated>false</IsTruncated><Prefix>equipment/trace</Prefix>"
+            b"<Contents><Key>equipment/trace+file</Key><Size>5</Size></Contents>"
+            b"</ListBucketResult>"
+        )
+        respond(handler, length=len(xml), body=xml, Content_Type="application/xml")
+
+    with listen(tls_material, reply) as (url, requests):
+        config = replace(connection, endpoint_url=url, ca_file=tls_material[0])
+        provider = S3MetadataProvider({config.reference: config}, NativeRuntime(timeout=7))
+        with pytest.raises(DiscoveryFailed) as error:
+            provider.fetch(config.reference, query, None, lambda: False)
+        assert "trace+file" not in str(error.value)
+        assert len(requests.requests) == 1

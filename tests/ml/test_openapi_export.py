@@ -1258,6 +1258,40 @@ if __name__ == "__main__":
                 )
             assert path not in pred_spec["paths"]
 
+        for suffix, operation_id, schema, required, optional in (
+            (
+                "object",
+                "verify_s3_catalog_object",
+                "ObjectLookupResponse",
+                {"bucket", "key"},
+                set(),
+            ),
+            (
+                "objects/search",
+                "search_s3_catalog_objects",
+                "ObjectSearchResponse",
+                {"bucket", "prefix", "name_prefix"},
+                {"limit", "cursor"},
+            ),
+        ):
+            path = f"/api/v1/catalog/native/s3/{{connection}}/{suffix}"
+            operation = mgmt_spec["paths"][path]["get"]
+            assert operation["operationId"] == operation_id
+            params = {p["name"]: p for p in operation["parameters"] if p["in"] == "query"}
+            assert params.keys() == required | optional
+            assert {name for name, p in params.items() if p["required"]} == required
+            if optional:
+                assert params["limit"]["schema"]["default"] == 25
+            responses = operation["responses"]
+            assert responses["200"]["content"]["application/json"]["schema"]["$ref"] == (
+                f"#/components/schemas/{schema}"
+            )
+            for status in ("404", "422"):
+                assert responses[status]["content"]["application/json"]["schema"]["$ref"] == (
+                    "#/components/schemas/CollectionError"
+                )
+            assert path not in pred_spec["paths"]
+
         expected_gateway_ops = {
             ("get", "/api/v1/platform/info"): "get_platform_info",
             ("get", "/api/v1/platform/capabilities"): "list_platform_capabilities",

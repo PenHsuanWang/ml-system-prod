@@ -3,8 +3,10 @@
 A Catalog reader can browse authorized external metadata through Management
 without creating a source registration or starting an ML lifecycle. The
 foundation qualifies the existing Data Catalog at `/studio/catalog`. Databricks
-and Oracle also expose exact table lookup and bounded prefix search through
-their Management APIs. The unified explorer follows in a later work package.
+and Oracle expose exact table lookup and bounded prefix search. S3-compatible
+discovery exposes exact object verification and single-directory prefix search
+through the same Management API. The unified explorer follows in a later work
+package.
 
 ## Boundaries
 
@@ -78,6 +80,13 @@ using explicit table grants. It checks returned parent identity before
 projecting metadata and enforces the uppercase literal prefix at readback.
 Both operations use the existing native runtime and HTTP disconnect behavior.
 [Oracle discovery API](../multi-source-catalog-discovery.md#oracle-exact-lookup-and-prefix-search)
+
+S3-compatible Browse, Exact Lookup and Scoped Search use one bounded `ListObjectsV2` call
+per page, with explicit bucket and key-prefix policy and a verified signed
+request. One startup-loaded connection mode governs response identity decoding
+in all three operations. Exact keys, directory marker objects and virtual prefixes
+retain distinct evidence. Browse and search continuations bind different query
+identities. [S3 discovery API](../multi-source-catalog-discovery.md#s3-exact-object-lookup-and-prefix-search)
 
 ## Execution model
 

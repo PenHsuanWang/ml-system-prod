@@ -73,3 +73,26 @@ def test_invalid_private_enrollment_rejected_before_publication(spec, files, app
     with pytest.raises(SetupError):
         load_providers(spec.private, files, manifest)
     assert not (spec.private / "providers").exists()
+
+
+@pytest.mark.parametrize(
+    "scope,mode,accepted",
+    [
+        ("s3-discovery", "form_urlencoded", True),
+        ("s3-discovery", None, False),
+        ("s3-acquisition", "form_urlencoded", False),
+    ],
+)
+def test_response_key_encoding_is_discovery_only(spec, files, approved, scope, mode, accepted):
+    selection, manifest = approved
+    path = Path(selection[scope]["configuration"])
+    metadata = json.loads(path.read_text())
+    metadata["connections"]["reader"]["response_key_encoding"] = mode
+    write_private_json(path, metadata)
+    write_private_json(manifest, selection)
+    if accepted:
+        providers = load_providers(spec.private, files, manifest)
+        assert providers[scope].metadata["connections"]["reader"]["response_key_encoding"] == mode
+    else:
+        with pytest.raises(SetupError):
+            load_providers(spec.private, files, manifest)

@@ -121,6 +121,63 @@ return metadata only and always report `version_discovery=unavailable`.
 [Oracle SQL INSTR reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/INSTR.html) ·
 [API examples and evidence](../IDE_PR03_ORACLE_DISCOVERY_DELIVERY_REPORT.md)
 
+## S3 exact object lookup and prefix search
+
+Both operations require `ml:catalog:read` and an explicit matching
+`s3-discovery-v1` grant for the tenant, actor, connection and bucket.
+
+| Management GET | Required query | Result |
+|---|---|---|
+| `/api/v1/catalog/native/s3/{connection}/object` | `bucket`, `key` | `found`, `not_visible` or `inconclusive` for the exact authorized key |
+| `/api/v1/catalog/native/s3/{connection}/objects/search` | `bucket`, `prefix`, `name_prefix` | Bounded page of immediate child objects and virtual prefixes |
+
+Exact lookup reads a single two-entry ListObjectsV2 page with the full key
+as the remote prefix and `Delimiter=/`. Only one exact `Contents` record
+establishes `found`, including on a truncated page. Without that record,
+an incomplete page or a virtual prefix equal to the key is inconclusive.
+A real folder-marker object ending in slash is visible when the provider
+returns it in `Contents`. Virtual prefixes are separate evidence.
+A complete authorized page without an exact match provides `not_visible`
+for the enrolled identity.
+
+Search first authorizes the directory in `prefix`, then appends the literal
+`name_prefix` to the provider prefix. Only an explicitly granted bucket root
+allows an empty directory. Names containing slash cannot be search prefixes.
+The service keeps direct child objects and virtual child prefixes separate.
+It filters out deeper descendants and values outside the literal prefix.
+Search defaults to 25 entries per page, with a limit of 1–100.
+
+Keys and name prefixes retain their case, spaces, plus signs and UTF-8 bytes.
+Use standard query-string encoding for Browse, Exact Lookup and Scoped Search.
+Send `%2B` for a literal plus and `%25` for a literal percent. For example,
+`trace%25ZZ` in the query identifies the literal key portion `trace%ZZ`.
+The three routes reject malformed percent escapes, malformed UTF-8 and repeated
+identity fields before dispatch.
+
+The pinned SDK explicitly requests `EncodingType=url`. Browse, Exact Lookup
+and Scoped Search decode listing identities once using the enrolled connection
+mode. The default `strict_percent` rejects a bare plus as ambiguous.
+Operators can enroll `form_urlencoded` for a verified server convention
+where a bare plus represents a space. Both modes preserve encoded `%2B`
+as a literal plus and `%20` as a space. A decoded key containing literal
+`%2F` remains distinct from a key containing slash. Continuation tokens and
+ETags remain opaque. Unsafe listing evidence yields the existing sanitized
+unavailable response. [Provider enrollment](deployment/multi-source-provider-enrollment.md)
+
+Search continuations bind the operation, directory, literal name, limit,
+bucket, connection, caller and matching grants. Browse and search handles
+cannot be interchanged. An empty filtered search page may have a continuation.
+The existing five-minute, 1,024-handle process-local registry applies.
+Restart the authorized search when a handle is no longer valid. The service
+rejects immediately repeated provider tokens and handles all continuation
+server-side. Exact lookup accepts and issues no cursor.
+
+These operations use the same approved HTTPS destination and dedicated
+list-only credentials as browse, with no access to object contents.
+An ETag is opaque and version discovery is unavailable. A mounted native
+router returns 404 when S3 discovery is disabled.
+[API examples and evidence](../IDE_PR04_S3_OBJECT_DISCOVERY_DELIVERY_REPORT.md)
+
 ## Manual enrollment
 
 The [deployment enrollment guide](deployment/multi-source-provider-enrollment.md)
@@ -158,7 +215,10 @@ enrollment envelope. For example:
 For S3 use `s3-discovery-connections-v1` with explicit endpoint_url, region,
 addressing_style, principal, access_key_id_file and secret_access_key_file.
 An optional session_token_file and ca_file follow the existing S3 connection
-contract. Discovery settings must point to distinct credential files from
+contract. The optional discovery-only `response_key_encoding` field
+defaults to `strict_percent`. Verify the provider's wire convention before
+enrolling `form_urlencoded` and use the controlled configuration rollout
+when changing modes. Discovery settings must point to distinct credential files from
 acquisition. When acquisition definitions are present, startup rejects
 overlapping Oracle identity or password reference and overlapping S3
 principal alias or credential references. Operators must verify the actual

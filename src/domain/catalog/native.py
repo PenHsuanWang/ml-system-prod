@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 from src.domain.catalog.models import MetadataItem, TableLookupStatus
 from src.domain.ml import SchemaMismatch
@@ -110,6 +110,43 @@ class ObjectQuery:
 
 
 @dataclass(frozen=True)
+class ObjectLookupQuery:
+    bucket: str
+    key: str
+    limit: ClassVar[int] = 2
+
+    def __post_init__(self) -> None:
+        bucket_name(self.bucket)
+        object_key(self.key)
+
+
+@dataclass(frozen=True)
+class ObjectSearchQuery:
+    bucket: str
+    prefix: str
+    name_prefix: str
+    limit: int = 25
+
+    def __post_init__(self) -> None:
+        ObjectQuery(self.bucket, self.prefix, self.limit)
+        object_key(self.name_prefix)
+        if "/" in self.name_prefix:
+            raise SchemaMismatch("Object name prefix must be within one directory")
+        object_key(self.prefix + self.name_prefix)
+
+
+ObjectListingQuery = ObjectQuery | ObjectLookupQuery | ObjectSearchQuery
+
+
+def listing_prefix(query: ObjectListingQuery) -> str:
+    if isinstance(query, ObjectLookupQuery):
+        return query.key
+    if isinstance(query, ObjectSearchQuery):
+        return query.prefix + query.name_prefix
+    return query.prefix
+
+
+@dataclass(frozen=True)
 class ObjectMetadata:
     key: str
     size: int
@@ -122,4 +159,13 @@ class ObjectPage:
     prefixes: tuple[str, ...]
     objects: tuple[ObjectMetadata, ...]
     next_cursor: str | None
+    version_discovery: Literal["unavailable"] = "unavailable"
+
+
+@dataclass(frozen=True)
+class ObjectLookup:
+    status: TableLookupStatus
+    bucket: str
+    key: str
+    item: ObjectMetadata | None
     version_discovery: Literal["unavailable"] = "unavailable"

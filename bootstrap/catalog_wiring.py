@@ -16,6 +16,7 @@ from src.infrastructure.catalog.databricks_metadata import DatabricksMetadataPro
 from src.infrastructure.catalog.native_policy import FileDiscoveryPolicy, object_scope, oracle_scope
 from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.catalog.policy import DatabricksDiscoveryPolicy
+from src.infrastructure.catalog.s3_metadata import S3ResponseKeyEncoding
 from src.infrastructure.ingestion.adapters.databricks_contract import parse_connections
 from src.infrastructure.ingestion.adapters.oracle.contract import (
     ConnectionConfig as OracleConnection,
@@ -94,6 +95,22 @@ def parse_native_connections(raw: dict[str, Any], provider: str) -> dict[str, di
     return connections
 
 
+def parse_s3_discovery_connections(
+    raw: dict[str, Any],
+) -> tuple[dict[str, S3Connection], dict[str, S3ResponseKeyEncoding]]:
+    connections = {}
+    encodings = {}
+    for key, value in parse_native_connections(raw, "s3").items():
+        fields = _paths(
+            value, "access_key_id_file", "secret_access_key_file", "session_token_file", "ca_file"
+        )
+        encodings[key] = S3ResponseKeyEncoding(
+            fields.pop("response_key_encoding", S3ResponseKeyEncoding.STRICT_PERCENT)
+        )
+        connections[key] = S3Connection(reference=key, **fields)
+    return connections, encodings
+
+
 def validate_oracle_identity(
     connections: dict[str, OracleConnection], workers: dict[str, OracleConnection]
 ) -> None:
@@ -154,15 +171,10 @@ def _oracle_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> Oracl
 
 def _s3_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> S3Discovery:
     from src.infrastructure.catalog.s3_metadata import S3MetadataProvider
-    from src.infrastructure.ingestion.adapters.s3.contract import ConnectionConfig
 
     if find_spec("boto3") is None or find_spec("botocore") is None:
         raise ValueError("Enabled S3 discovery requires optional boto3 and botocore SDKs")
-    secret_fields = ("access_key_id_file", "secret_access_key_file", "session_token_file")
-    connections = {
-        key: ConnectionConfig(reference=key, **_paths(value, *secret_fields, "ca_file"))
-        for key, value in parse_native_connections(private_mapping(paths[0]), "s3").items()
-    }
+    connections, encodings = parse_s3_discovery_connections(private_mapping(paths[0]))
     acquisition = os.environ.get("ML_S3_ENROLLMENT_FILE")
     if acquisition:
         workers, _ = s3_enrollment(Path(acquisition))
@@ -173,7 +185,9 @@ def _s3_discovery(paths: tuple[Path, Path], runtime: NativeRuntime) -> S3Discove
         partial(private_mapping, paths[1]),
         object_scope,
     )
-    return S3Discovery(policy, S3MetadataProvider(connections, runtime))
+    return S3Discovery(
+        policy, S3MetadataProvider(connections, runtime, response_key_encodings=encodings)
+    )
 
 
 def build_native_catalog() -> NativeCatalog | None:

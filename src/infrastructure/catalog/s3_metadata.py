@@ -1,16 +1,26 @@
 """Bounded S3 ListObjectsV2 metadata with an explicit TLS and signed-send boundary."""
 
 import os
+import re
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import asdict
 from datetime import datetime
+from enum import StrEnum
 from functools import partial
+from types import MappingProxyType
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
 
 from src.domain.catalog.models import DiscoveryFailed
-from src.domain.catalog.native import ObjectMetadata, ObjectPage, ObjectQuery, object_key
+from src.domain.catalog.native import (
+    ObjectListingQuery,
+    ObjectLookupQuery,
+    ObjectMetadata,
+    ObjectPage,
+    listing_prefix,
+    object_key,
+)
 from src.infrastructure.catalog.native_runtime import (
     MAX_RESPONSE_BYTES,
     NativeRuntime,
@@ -21,39 +31,71 @@ from src.infrastructure.ingestion.adapters.s3.contract import ConnectionConfig
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import relative_file_fd
 
 
+class S3ResponseKeyEncoding(StrEnum):
+    STRICT_PERCENT = "strict_percent"
+    FORM_URLENCODED = "form_urlencoded"
+
+
 def _target(
     request: Any,
     connection: ConnectionConfig,
-    query: ObjectQuery,
+    query: ObjectListingQuery,
     token: str | None,
 ) -> None:
     origin = urlsplit(connection.endpoint_url)
     url = urlsplit(request.url)
     virtual = connection.addressing_style == "virtual"
     host = f"{query.bucket}.{origin.netloc}" if virtual else origin.netloc
-    path = "/" if virtual else f"/{query.bucket}"
+    path = f"/{query.bucket}"
+    paths = ("/",) if virtual else (path, path + "/")
     expected = [
         ("list-type", "2"),
-        ("prefix", query.prefix),
+        ("prefix", listing_prefix(query)),
         ("max-keys", str(query.limit)),
         ("delimiter", "/"),
         ("encoding-type", "url"),
     ]
     if token is not None:
         expected.append(("continuation-token", token))
-    params = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+    params = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, errors="strict")
     if (
         request.method != "GET"
         or url.scheme != "https"
         or url.netloc != host
-        or url.path not in (path, path + "/")
+        or url.path not in paths
+        or isinstance(query, ObjectLookupQuery)
+        and token is not None
         or url.fragment
         or sorted(params) != sorted(expected)
     ):
         raise DiscoveryFailed("SDK request would leave the approved listing scope")
 
 
-def _listing(data: dict[str, Any], query: ObjectQuery) -> ObjectPage:
+def _decode_identity(value: str, encoding: S3ResponseKeyEncoding, *, prefix: bool = False) -> str:
+    if not isinstance(value, str) or re.search(r"%(?![0-9a-fA-F]{2})", value):
+        raise ValueError
+    if encoding is S3ResponseKeyEncoding.FORM_URLENCODED:
+        return object_key(unquote_plus(value, errors="strict"), prefix=prefix)
+    if encoding is not S3ResponseKeyEncoding.STRICT_PERCENT or "+" in value:
+        raise ValueError
+    return object_key(unquote(value, errors="strict"), prefix=prefix)
+
+
+def _listing(
+    data: dict[str, Any],
+    query: ObjectListingQuery,
+    encoding: S3ResponseKeyEncoding = S3ResponseKeyEncoding.STRICT_PERCENT,
+) -> ObjectPage:
+    if (
+        data.get("EncodingType") != "url"
+        or data.get("Name", query.bucket) != query.bucket
+        or (
+            "Prefix" in data
+            and _decode_identity(data["Prefix"], encoding, prefix=True) != listing_prefix(query)
+        )
+        or data.get("Delimiter", "/") not in ("/", "%2F", "%2f")
+    ):
+        raise ValueError
     prefixes, objects = data.get("CommonPrefixes", []), data.get("Contents", [])
     if (
         not isinstance(prefixes, list)
@@ -63,7 +105,7 @@ def _listing(data: dict[str, Any], query: ObjectQuery) -> ObjectPage:
         raise ValueError
     entries = []
     for item in objects:
-        key = object_key(unquote(item["Key"], errors="strict"))
+        key = _decode_identity(item["Key"], encoding)
         size, modified, etag = item.get("Size"), item.get("LastModified"), item.get("ETag")
         if (
             type(size) is not int
@@ -75,10 +117,12 @@ def _listing(data: dict[str, Any], query: ObjectQuery) -> ObjectPage:
         ):
             raise ValueError
         entries.append(ObjectMetadata(key, size, modified.isoformat() if modified else None, etag))
-    names = tuple(
-        object_key(unquote(item["Prefix"], errors="strict"), prefix=True) for item in prefixes
-    )
+    names = tuple(_decode_identity(item["Prefix"], encoding, prefix=True) for item in prefixes)
     if any(not name or not name.endswith("/") for name in names):
+        raise ValueError
+    if not isinstance(query, ObjectLookupQuery) and (
+        len(set(names)) != len(names) or len({item.key for item in entries}) != len(entries)
+    ):
         raise ValueError
     token, truncated = data.get("NextContinuationToken"), data.get("IsTruncated")
     if truncated is True:
@@ -91,10 +135,15 @@ def _listing(data: dict[str, Any], query: ObjectQuery) -> ObjectPage:
 
 def fetch_metadata(
     connection: ConnectionConfig,
-    query: ObjectQuery,
+    query: ObjectListingQuery,
     token: str | None,
     deadline: float,
+    *,
+    response_key_encoding: S3ResponseKeyEncoding = S3ResponseKeyEncoding.STRICT_PERCENT,
 ) -> dict[str, Any]:
+    if isinstance(query, ObjectLookupQuery) and token is not None:
+        raise DiscoveryFailed("Object lookup does not accept continuation")
+
     from boto3.session import Session  # type: ignore[import-not-found,import-untyped,unused-ignore]
     from botocore.config import Config  # type: ignore[import-not-found,import-untyped,unused-ignore]
     from botocore.session import Session as CoreSession  # type: ignore[import-not-found,import-untyped,unused-ignore]
@@ -168,29 +217,37 @@ def fetch_metadata(
         params = {"ContinuationToken": token} if token is not None else {}
         data = client.list_objects_v2(
             Bucket=query.bucket,
-            Prefix=query.prefix,
+            Prefix=listing_prefix(query),
             MaxKeys=query.limit,
             Delimiter="/",
             EncodingType="url",
             **params,
         )
-        return asdict(_listing(data, query))
+        return asdict(_listing(data, query, response_key_encoding))
 
 
 class S3MetadataProvider:
-    def __init__(self, connections: Mapping[str, ConnectionConfig], runtime: NativeRuntime) -> None:
+    def __init__(
+        self,
+        connections: Mapping[str, ConnectionConfig],
+        runtime: NativeRuntime,
+        *,
+        response_key_encodings: Mapping[str, S3ResponseKeyEncoding] | None = None,
+    ) -> None:
         self.connections, self.runtime = dict(connections), runtime
+        self._response_key_encodings = MappingProxyType(dict(response_key_encodings or {}))
 
     def fetch(
         self,
         connection: str,
-        query: ObjectQuery,
+        query: ObjectListingQuery,
         token: str | None,
         cancelled: Callable[[], bool],
     ) -> ObjectPage:
-        output = self.runtime.run(
-            partial(fetch_metadata, self.connections[connection], query, token), cancelled
-        )
+        fetch = partial(fetch_metadata, self.connections[connection], query, token)
+        if (encoding := self._response_key_encodings.get(connection)) is not None:
+            fetch = partial(fetch, response_key_encoding=encoding)
+        output = self.runtime.run(fetch, cancelled)
         return ObjectPage(
             tuple(output["prefixes"]),
             tuple(ObjectMetadata(**item) for item in output["objects"]),

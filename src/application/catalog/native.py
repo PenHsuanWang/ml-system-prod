@@ -7,14 +7,19 @@ from collections.abc import Callable
 from threading import Lock
 from typing import Protocol, TypeVar
 
-from src.domain.catalog.models import MetadataItem, MetadataPage
+from src.domain.catalog.models import DiscoveryFailed, MetadataItem, MetadataPage
 from src.domain.catalog.native import (
+    ObjectListingQuery,
+    ObjectLookup,
+    ObjectLookupQuery,
     ObjectPage,
     ObjectQuery,
     ObjectScope,
+    ObjectSearchQuery,
     OracleQuery,
     OracleScope,
     OracleTableLookup,
+    listing_prefix,
 )
 from src.domain.ingestion.models import identifier
 from src.domain.ml import Actor, Forbidden, SchemaMismatch
@@ -42,7 +47,7 @@ class ObjectMetadataReader(Protocol):
     def fetch(
         self,
         connection: str,
-        query: ObjectQuery,
+        query: ObjectListingQuery,
         token: str | None,
         cancelled: Callable[[], bool],
     ) -> ObjectPage: ...
@@ -154,7 +159,7 @@ class OracleDiscovery:
         )
 
 
-CursorScope = tuple[str, str, str, ObjectQuery, tuple[ObjectScope, ...]]
+CursorScope = tuple[str, str, str, ObjectQuery | ObjectSearchQuery, tuple[ObjectScope, ...]]
 
 
 class S3Discovery:
@@ -185,12 +190,14 @@ class S3Discovery:
         return prefixes
 
     def _matching(
-        self, actor: Actor, connection: str, query: ObjectQuery
+        self, actor: Actor, connection: str, query: ObjectListingQuery
     ) -> tuple[ObjectScope, ...]:
+        # Search authorizes the directory before adding the literal name prefix.
+        prefix = query.key if isinstance(query, ObjectLookupQuery) else query.prefix
         scopes = tuple(
             scope
             for scope in self._scopes(actor, connection)
-            if scope.bucket == query.bucket and query.prefix.startswith(scope.prefix)
+            if scope.bucket == query.bucket and prefix.startswith(scope.prefix)
         )
         if not scopes:
             raise Forbidden("Object metadata scope is not authorized")
@@ -213,6 +220,36 @@ class S3Discovery:
                 self._cursors.popitem(last=False)
         return cursor
 
+    def _fetch(
+        self,
+        actor: Actor,
+        connection: str,
+        query: ObjectListingQuery,
+        scopes: tuple[ObjectScope, ...],
+        token: str | None,
+        cancelled: Callable[[], bool],
+    ) -> ObjectPage:
+        page = self.provider.fetch(connection, query, token, cancelled)
+        if self._matching(actor, connection, query) != scopes:
+            raise Forbidden("Discovery access changed; repeat the request")
+        return page
+
+    def _list_page(
+        self,
+        actor: Actor,
+        connection: str,
+        query: ObjectQuery | ObjectSearchQuery,
+        cursor: str | None,
+        cancelled: Callable[[], bool],
+    ) -> tuple[ObjectPage, CursorScope]:
+        scopes = self._matching(actor, connection, query)
+        scope = (actor.tenant_id, actor.actor_id, connection, query, scopes)
+        token = self._read_cursor(cursor, scope) if cursor is not None else None
+        page = self._fetch(actor, connection, query, scopes, token, cancelled)
+        if isinstance(query, ObjectSearchQuery) and token is not None and page.next_cursor == token:
+            raise DiscoveryFailed("Object metadata continuation did not advance")
+        return page, scope
+
     def browse(
         self,
         actor: Actor,
@@ -221,15 +258,53 @@ class S3Discovery:
         cursor: str | None,
         cancelled: Callable[[], bool],
     ) -> ObjectPage:
-        scopes = self._matching(actor, connection, query)
-        scope = (actor.tenant_id, actor.actor_id, connection, query, scopes)
-        token = self._read_cursor(cursor, scope) if cursor is not None else None
-        page = self.provider.fetch(connection, query, token, cancelled)
-        if self._matching(actor, connection, query) != scopes:
-            raise Forbidden("Discovery access changed; repeat the request")
+        page, scope = self._list_page(actor, connection, query, cursor, cancelled)
         return ObjectPage(
             tuple(p for p in page.prefixes if p.startswith(query.prefix) and p != query.prefix),
             tuple(item for item in page.objects if item.key.startswith(query.prefix)),
+            self._issue_cursor(scope, page.next_cursor) if page.next_cursor is not None else None,
+        )
+
+    def verify_object(
+        self,
+        actor: Actor,
+        connection: str,
+        query: ObjectLookupQuery,
+        cancelled: Callable[[], bool],
+    ) -> ObjectLookup:
+        scopes = self._matching(actor, connection, query)
+        page = self._fetch(actor, connection, query, scopes, None, cancelled)
+        matches = [item for item in page.objects if item.key == query.key]
+        if any(not item.key.startswith(query.key) for item in page.objects) or any(
+            not prefix.startswith(query.key) for prefix in page.prefixes
+        ):
+            return ObjectLookup("inconclusive", query.bucket, query.key, None)
+        if len(matches) == 1:
+            return ObjectLookup("found", query.bucket, query.key, matches[0])
+        if matches or page.next_cursor is not None or query.key in page.prefixes:
+            return ObjectLookup("inconclusive", query.bucket, query.key, None)
+        return ObjectLookup("not_visible", query.bucket, query.key, None)
+
+    def search_objects(
+        self,
+        actor: Actor,
+        connection: str,
+        query: ObjectSearchQuery,
+        cursor: str | None,
+        cancelled: Callable[[], bool],
+    ) -> ObjectPage:
+        page, scope = self._list_page(actor, connection, query, cursor, cancelled)
+        effective_prefix = listing_prefix(query)
+
+        def immediate_child(key: str) -> bool:
+            if not key.startswith(effective_prefix):
+                return False
+            relative = key[len(query.prefix) :].removesuffix("/")
+            return bool(relative) and "/" not in relative
+
+        return ObjectPage(
+            tuple(prefix for prefix in page.prefixes if immediate_child(prefix)),
+            tuple(item for item in page.objects if immediate_child(item.key)),
             self._issue_cursor(scope, page.next_cursor) if page.next_cursor is not None else None,
         )
 
