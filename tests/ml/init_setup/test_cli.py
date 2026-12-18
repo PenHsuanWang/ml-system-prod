@@ -308,6 +308,7 @@ def test_real_terminal_hides_secret_echo():
         stdin=slave,
         stdout=slave,
         stderr=slave,
+        start_new_session=True,
     )
     os.close(slave)
     output = b""
