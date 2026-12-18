@@ -12,6 +12,7 @@ import pytest
 from scripts.qualify_provider_compose_runtime import (
     EXPECTED_SDK_PINS,
     MINIO_DISCOVERY_KEYS,
+    _require_disposable_image_provenance,
     _verify_minio_discovery,
     sanitized_env,
     validate_compose_isolation,
@@ -42,9 +43,11 @@ def test_minio_discovery_verifier_reads_all_three_management_operations(corrupt_
         if route == "objects":
             if params["prefix"] == "scope +/":
                 return httpx.Response(200, json={"objects": [record("scope +/trace file.parquet")]})
-            page = int(params.get("cursor", "0"))
+            if params["prefix"] in dirs[:2]:
+                return httpx.Response(200, json={"objects": [record(params["prefix"])]})
+            page = int(params.get("cursor", "B0")[1:])
             current = direct[page : page + 2]
-            cursor = str(page + 2) if page + 2 < len(direct) else None
+            cursor = f"B{page + 2}" if page + 2 < len(direct) else None
             return httpx.Response(
                 200,
                 json={
@@ -54,8 +57,19 @@ def test_minio_discovery_verifier_reads_all_three_management_operations(corrupt_
                 },
             )
         if route == "objects/search":
+            cursor = params.get("cursor", "S0")
+            if cursor.startswith("B"):
+                return httpx.Response(422)
             key = params["prefix"] + params["name_prefix"]
-            return httpx.Response(200, json={"objects": [record(key)], "has_more": False})
+            results = [name for name in sizes if name.startswith(key)]
+            if "limit" not in params:
+                assert results == [key]
+            start = int(cursor[1:])
+            more = start + 1 < len(results)
+            return httpx.Response(200, json={
+                "objects": [record(name) for name in results[start:start + 1]],
+                "has_more": more, "next_cursor": f"S{start + 1}" if more else None,
+            })
         assert route == "object"
         key = params["key"]
         if key == virtual:
@@ -76,6 +90,20 @@ def test_minio_discovery_verifier_reads_all_three_management_operations(corrupt_
             evidence = _verify_minio_discovery(client, headers)
             assert evidence["verified_object_identities"] == len(direct) + 1
             assert seen == {"objects", "object", "objects/search"}
+
+
+@pytest.mark.parametrize("mutable", ["server", "client", None])
+def test_strict_minio_requires_immutable_server_and_client(mutable):
+    server = "minio/minio@" + "sha256:" + "1" * 64
+    client = "minio/mc@" + "sha256:" + "2" * 64
+    if mutable is None:
+        _require_disposable_image_provenance(server, client)
+    else:
+        with pytest.raises(ValueError, match="digest-pinned"):
+            _require_disposable_image_provenance(
+                "minio/minio:latest" if mutable == "server" else server,
+                "minio/mc:latest" if mutable == "client" else client,
+            )
 
 
 def _mount(

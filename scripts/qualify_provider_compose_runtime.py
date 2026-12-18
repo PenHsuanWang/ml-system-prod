@@ -52,6 +52,7 @@ from scripts.qualification_provenance import (
     execution_environment_info,
     git_candidate_identity,
     inspect_docker_image_provenance,
+    parse_registry_manifest_digest,
     validate_candidate_and_image_identity,
     write_private_report,
 )
@@ -84,6 +85,9 @@ PROVIDER_ENV_PREFIXES = (
     "ML_CATALOG_S3_",
 )
 
+DEFAULT_MINIO_IMAGE = "minio/minio:latest"
+DEFAULT_MC_IMAGE = "minio/mc:latest"
+
 MINIO_SAMPLE_PAYLOAD = (
     b'{"schema_version":"ebm-raw-input-v1","id":1,"signal":"voltage","value":1.25}\n'
     b'{"schema_version":"ebm-raw-input-v1","id":2,"signal":"voltage","value":2.5}\n'
@@ -95,6 +99,7 @@ MINIO_DISCOVERY_KEYS = (
     "equipment/trace%2Ffile.parquet",
     "equipment/trace%25file.parquet",
     "equipment/測試 資料+.parquet",
+    "equipment/trace-e\u0301.parquet",
     "equipment/folder marker/",
     "equipment/folder+marker/",
     "equipment/virtual space/nested.parquet",
@@ -133,13 +138,20 @@ with NamedTemporaryFile() as ca:
     with client("reader") as reader:
         page = reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment/",
                                       Delimiter="/", MaxKeys=25, EncodingType="url")
-        try:
-            reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment-other/",
-                                   Delimiter="/", MaxKeys=1, EncodingType="url")
-        except ClientError as error:
-            assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 403
-        else:
-            raise RuntimeError("Disposable MinIO reader listed an unrelated prefix")
+        denied = (
+            ("list_objects_v2", {
+                "Prefix": "equipment-other/", "MaxKeys": 1, "EncodingType": "url",
+            }),
+            ("head_object", {"Key": "fixture/sample.ndjson"}),
+            ("list_object_versions", {"Prefix": "equipment/", "MaxKeys": 1}),
+        )
+        for operation, params in denied:
+            try:
+                getattr(reader, operation)(Bucket="fixture-bucket", **params)
+            except ClientError as error:
+                assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 403
+            else:
+                raise RuntimeError(f"Disposable MinIO reader unexpectedly allowed {operation}")
     expected = {
         quote_plus(key, safe="/") for key in fixture["keys"]
         if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
@@ -451,6 +463,9 @@ def _setup_disposable_tls_minio(
     network_name: str,
     container_name: str,
     compose_cmd: list[str],
+    *,
+    minio_image: str,
+    mc_image: str,
 ) -> dict[str, Any]:
     """Start a TLS-verified disposable MinIO container with separate read-only IAM users.
 
@@ -458,8 +473,16 @@ def _setup_disposable_tls_minio(
     :param network_name: Docker network name shared with the Compose project.
     :param container_name: Owned container name for teardown tracking.
     :param compose_cmd: Existing project with the provider-ready Management image.
+    :param minio_image: Preloaded MinIO server image reference.
+    :param mc_image: Preloaded MinIO Client image reference.
     :return: Dictionary containing endpoint URL, CA path, IAM credentials, and payload digest.
     """
+    server_provenance = inspect_docker_image_provenance(minio_image)
+    mc_provenance = inspect_docker_image_provenance(mc_image)
+    # Use the inspected config IDs so movement of a diagnostic tag cannot change the run.
+    server_id = server_provenance["observed_docker_image_id"]
+    mc_id = mc_provenance["observed_docker_image_id"]
+    mc_version = _run(["docker", "run", "--rm", "--entrypoint", "mc", mc_id, "--version"])
     minio_dir = workspace / "minio"
     certs_dir = minio_dir / "certs"
     (certs_dir / "CAs").mkdir(parents=True)
@@ -549,7 +572,7 @@ def _setup_disposable_tls_minio(
             f"MINIO_ROOT_PASSWORD={root_pw}",
             "-v",
             f"{certs_dir}:/root/.minio/certs:ro",
-            "minio/minio:latest",
+            server_id,
             "server",
             "/data",
         ]
@@ -607,7 +630,7 @@ def _setup_disposable_tls_minio(
                 f"{minio_dir / 'ca.crt'}:/tmp/mc/certs/CAs/ca.crt:ro",
                 "--entrypoint",
                 "sh",
-                "minio/mc:latest",
+                mc_id,
                 "-c",
                 f"mc --config-dir /tmp/mc alias set local "
                 f"https://minio-compose-qual:9000 minioadmin {root_pw} >/dev/null 2>&1",
@@ -640,7 +663,7 @@ def _setup_disposable_tls_minio(
             f"{disc_policy}:/tmp/disc-policy.json:ro",
             "--entrypoint",
             "sh",
-            "minio/mc:latest",
+            mc_id,
             "-c",
             "set -eu; "
             f"mc --config-dir /tmp/mc alias set local "
@@ -669,6 +692,8 @@ def _setup_disposable_tls_minio(
         ),
     )
     minio_image_id = _run(["docker", "inspect", "-f", "{{.Image}}", container_name]).stdout.strip()
+    if minio_image_id != server_id:
+        raise RuntimeError("Disposable MinIO server image differs from preflight")
     version = _run(["docker", "exec", container_name, "minio", "--version"]).stdout.splitlines()[0]
     return {
         "endpoint_url": "https://minio-compose-qual:9000",
@@ -680,7 +705,11 @@ def _setup_disposable_tls_minio(
         "payload_sha256": sample_sha,
         "discovery_evidence": {
             "server_version": version,
-            "image_provenance": inspect_docker_image_provenance(minio_image_id),
+            "image_provenance": server_provenance,
+            "mc_image_provenance": mc_provenance,
+            "mc_version": mc_version.stdout.splitlines()[0],
+            "distinct_fixture_principals": True,
+            "denied_outside_prefix_object_head_and_version_listing": True,
             "response_key_encoding": "form_urlencoded",
             "addressing_style": "path",
             "tls_ca_sha256": hashlib.sha256((minio_dir / "ca.crt").read_bytes()).hexdigest(),
@@ -1096,7 +1125,14 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
     browse = get("objects", prefix="equipment/", limit=2)
     items = {}
     observed_prefixes = set()
-    assert browse["next_cursor"] is not None, "MinIO fixture did not exercise pagination"
+    browse_cursor = browse["next_cursor"]
+    assert browse_cursor is not None, "MinIO fixture did not exercise pagination"
+    cross_operation = client.get(
+        f"{root}/objects/search", headers=headers,
+        params={"bucket": "fixture-bucket", "prefix": "equipment/", "name_prefix": "trace",
+                "limit": 2, "cursor": browse_cursor},
+    )
+    assert cross_operation.status_code == 422
     for _ in range(len(files) + len(prefixes)):
         for item in browse["objects"]:
             assert item["key"] not in items, "MinIO browse returned a duplicate identity"
@@ -1120,10 +1156,29 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
         search = get("objects/search", prefix=prefix + "/", name_prefix=name)
         assert search["objects"] == [item] and not search["has_more"]
 
+    search = get("objects/search", prefix="equipment/", name_prefix="trace", limit=1)
+    seen = set()
+    for _ in range(len(files)):
+        for item in search["objects"]:
+            assert item["key"] not in seen and item == items[item["key"]]
+            seen.add(item["key"])
+        if not search["has_more"]:
+            assert search["next_cursor"] is None
+            break
+        assert search["next_cursor"] is not None
+        search = get(
+            "objects/search", prefix="equipment/", name_prefix="trace", limit=1,
+            cursor=search["next_cursor"],
+        )
+    else:
+        raise RuntimeError("MinIO search did not terminate within the fixture bound")
+    assert seen == {key for key in files if key.startswith("equipment/trace")}
+
     for marker in ("equipment/folder marker/", "equipment/folder+marker/"):
         evidence = get("object", key=marker)
         assert evidence["status"] == "found"
         assert evidence["item"]["key"] == marker and evidence["item"]["size"] == sizes[marker]
+        assert get("objects", prefix=marker)["objects"] == [evidence["item"]]
     virtual = get("object", key="equipment/virtual space/")
     assert virtual["status"] in {"not_visible", "inconclusive"} and virtual["item"] is None
     denied = client.get(
@@ -1136,6 +1191,7 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
         "status": "PASSED_DISPOSABLE_TLS_MINIO",
         "verified_object_identities": len(files) + len(nested),
         "pagination_verified": True,
+        "browse_cursor_rejected_by_search": True,
         "folder_markers_and_virtual_prefixes_verified": True,
         "authorized_encoded_prefix_and_sibling_denial_verified": True,
     }
@@ -1391,6 +1447,13 @@ def _verify_project_cleanup(
     return (not leftovers), leftovers
 
 
+def _require_disposable_image_provenance(minio_image: str, mc_image: str) -> None:
+    if not all(parse_registry_manifest_digest(ref) for ref in (minio_image, mc_image)):
+        raise ValueError(
+            "Strict MinIO qualification requires digest-pinned --minio-image and --mc-image"
+        )
+
+
 def qualify(
     *,
     image: str,
@@ -1400,6 +1463,8 @@ def qualify(
     require_immutable_image: bool = False,
     strict_provenance: bool = False,
     with_disposable_minio: bool = False,
+    minio_image: str = DEFAULT_MINIO_IMAGE,
+    mc_image: str = DEFAULT_MC_IMAGE,
 ) -> dict[str, Any]:
     """Execute fail-closed provider-enabled Compose runtime qualification.
 
@@ -1412,8 +1477,13 @@ def qualify(
         revision, or observed image identity is missing.
     :param with_disposable_minio: Start a disposable TLS-verified MinIO container
         on the Compose network to qualify live S3 publication end-to-end.
+    :param minio_image: Preloaded MinIO server reference, pinned in strict mode.
+    :param mc_image: Preloaded MinIO Client reference, pinned in strict mode.
     :return: Structured candidate-bound qualification report.
     """
+    effective_strict = strict_provenance or (expected_candidate is not None)
+    if with_disposable_minio and (effective_strict or require_immutable_image):
+        _require_disposable_image_provenance(minio_image, mc_image)
     started_at = datetime.now(UTC).isoformat()
     t0 = time.monotonic()
     git_id = git_candidate_identity(ROOT)
@@ -1421,7 +1491,6 @@ def qualify(
     project_name = f"die-pr06-compose-{secrets.token_hex(4)}"
     minio_container = f"{project_name}-minio" if with_disposable_minio else None
     port = _free_loopback_port()
-    effective_strict = strict_provenance or (expected_candidate is not None)
 
     report: dict[str, Any] = {
         "schema": "die-pr06-provider-compose-qualification-v2",
@@ -1484,7 +1553,8 @@ def qualify(
             if with_disposable_minio and minio_container is not None:
                 network_name = f"{project_name}_default"
                 minio_info = _setup_disposable_tls_minio(
-                    workspace, network_name, minio_container, compose_cmd
+                    workspace, network_name, minio_container, compose_cmd,
+                    minio_image=minio_image, mc_image=mc_image,
                 )
                 report["minio_discovery_fixture"] = minio_info["discovery_evidence"]
 
@@ -1737,6 +1807,10 @@ def main() -> int:
         help="Attach disposable TLS-verified MinIO for live S3 publication and discovery",
     )
     parser.add_argument(
+        "--minio-image", default=DEFAULT_MINIO_IMAGE, help="Preloaded MinIO server image"
+    )
+    parser.add_argument("--mc-image", default=DEFAULT_MC_IMAGE, help="Preloaded MinIO Client image")
+    parser.add_argument(
         "--output",
         type=Path,
         default=ROOT / "var/acceptance/provider-compose-runtime.json",
@@ -1751,6 +1825,8 @@ def main() -> int:
         require_immutable_image=args.require_immutable_image,
         strict_provenance=args.strict_provenance,
         with_disposable_minio=args.with_disposable_minio,
+        minio_image=args.minio_image,
+        mc_image=args.mc_image,
     )
     print(f"PROVIDER_COMPOSE_RUNTIME: {report['status']} -> {args.output}")
     return 0 if report["status"] == "PASSED" else 1

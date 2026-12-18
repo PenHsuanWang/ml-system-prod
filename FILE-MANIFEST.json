@@ -1329,8 +1329,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 39497,
-      "sha256": "74b7c70b6b5c9aea535643f36348b3d87f9632f4ae642931dfb6e42007586338"
+      "bytes": 39997,
+      "sha256": "eabd01630a33ee08cc41b45bb4340ab0614dba1fd738327fcaf20f604ed56130"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -2074,8 +2074,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
-      "bytes": 127219,
-      "sha256": "1aa0b0a998cbf418911f90a0c0c8844cb0d5b818fa23d31f5659e74a54a5c522"
+      "bytes": 130388,
+      "sha256": "a3b523cfff220c2b51dbc603cb0f4ce6813d3a0a3315e8d419ec14b7133d4f03"
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
@@ -2569,8 +2569,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 68495,
-      "sha256": "ffef67a095a121ba328936124614305d6bcb9ec61be3bfa0d5114a73d6039678"
+      "bytes": 72079,
+      "sha256": "cd5f5c556ed2d6a8d3724cfe59f6775e23d8fb4489847b35766bf7a2cad3c020"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2674,8 +2674,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 14190,
-      "sha256": "daab1410b9d4d1d59d9be15dc9e608dc3e16cf98e7442d3ae2e4a05a68b82d0d"
+      "bytes": 14341,
+      "sha256": "9e6ca466914e0c7376ff8bcb1b61604d1ea00bf81f367ce660e1cd561a7068a8"
     },
     {
       "path": "scripts/verify_package.py",
@@ -4309,8 +4309,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 20780,
-      "sha256": "a270456587eac167829cd43ab8df2058fce01a4dc340a8eef37506f9c36cfa04"
+      "bytes": 24451,
+      "sha256": "1791f077bd396a26e1e9e93e8c47959d3bd25be1d136733289750878bebd2818"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
@@ -4679,8 +4679,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 11840,
-      "sha256": "00ea5b67afc9e00d4b95c348bc726c038c26f6cd5c185e72b118d41b3be500db"
+      "bytes": 13114,
+      "sha256": "1e24dae78f70214ad04237eb270e46080bb1eaf30b9e4aeb8367201cba040a63"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",

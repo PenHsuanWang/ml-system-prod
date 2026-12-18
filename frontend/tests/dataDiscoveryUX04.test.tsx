@@ -16,10 +16,10 @@
  *   isolation.
  */
 
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { notifyManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CONTRACT_BUILD_METADATA } from "../src/api/contractMetadata";
 import { validateCatalogMetadataPage } from "../src/api/management/resourceValidation";
@@ -2544,6 +2544,16 @@ describe("UX-PR04 Final Review Closure — RF01 & RF02", () => {
 });
 
 describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", () => {
+  beforeEach(() => {
+    // TanStack schedules observer notifications after transport resolution. Deliver those
+    // notifications inside React's test transaction, including between assertion retries.
+    notifyManager.setNotifyFunction(callback => { act(callback); });
+  });
+
+  afterEach(() => {
+    notifyManager.setNotifyFunction(callback => { callback(); });
+  });
+
   const prefix = "/mgmt/api/v1/catalog";
   const objectKey = "equipment/trace +%2Be\u0301 ";
   const otherKey = "equipment/trace other";
@@ -2720,7 +2730,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       }
       expect(browseRequests).toBe(2);
     } finally {
-      held.resolve(jsonRes({}, 503));
+      await flush(() => held.resolve(jsonRes({}, 503)));
       await app.close();
     }
   });
@@ -2753,7 +2763,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       expect({ abortedOnTransition, schemas, tables }).toEqual({ abortedOnTransition: true, schemas: 1, tables: 1 });
       expect(app.root.textContent).toContain("lab / fdc");
     } finally {
-      held.resolve(jsonRes(page(["lab"])));
+      await flush(() => held.resolve(jsonRes(page(["lab"]))));
       await app.close();
     }
   });
@@ -2812,6 +2822,67 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       }
     });
 
+  it("refreshes observed Databricks metadata and withdraws removed or revoked table evidence", async () => {
+    let observed = "ORIGINAL_COLUMN";
+    let policy: "allow" | "filtered" | "deny" = "allow";
+    let tableReads = 0;
+    let columnReads = 0;
+    const app = await fixture("databricks", (path) => {
+      if (path === "/reader/tables") {
+        tableReads++;
+        if (policy === "deny") return jsonRes({ code: "FORBIDDEN", message: "Catalog scope revoked" }, 403);
+        return jsonRes(page(policy === "filtered" ? ["TRACE_OTHER"] : ["TRACE_BASE"]));
+      }
+      if (path === "/reader/columns") {
+        columnReads++;
+        return jsonRes(page([observed]));
+      }
+      return undefined;
+    });
+    async function selectTable() {
+      const row = await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
+      await flush(() => (getReactProps(row)["onClick"] as () => void)());
+    }
+    async function refresh() {
+      await press(app.root, "Refresh");
+      await shown(() => byTestId(app.root, "catalog-refresh-button")?.disabled === false || undefined);
+    }
+    try {
+      await shown(() => byTestId(app.root, "catalog-item-lab"));
+      await selectScope(app, "databricks");
+      await selectTable();
+      await shown(() => app.root.textContent.includes("ORIGINAL_COLUMN") || undefined);
+      expect(byTestId(app.root, "catalog-copy-reference-button")).toBeDefined();
+      observed = "FRESH_COLUMN";
+      await press(app.root, "Find");
+      await press(app.root, "Browse");
+      expect(tableReads).toBe(1);
+      expect(columnReads).toBe(1);
+      await selectTable();
+      await shown(() => app.root.textContent.includes("FRESH_COLUMN") || undefined);
+      observed = "REFRESHED_COLUMN";
+      await refresh();
+      expect(app.root.textContent).toContain("REFRESHED_COLUMN");
+      expect(app.root.textContent).not.toContain("ORIGINAL_COLUMN");
+      expect(tableReads).toBe(2);
+      expect(columnReads).toBe(3);
+      policy = "filtered";
+      await refresh();
+      expect(byTestId(app.root, "catalog-table-select-TRACE_OTHER")).toBeDefined();
+      expect(byTestId(app.root, "catalog-copy-reference-button")).toBeUndefined();
+      expect(byTestId(app.root, "catalog-columns-table")).toBeUndefined();
+      expect(columnReads).toBe(3);
+      policy = "deny";
+      await refresh();
+      expect(byTestId(app.root, "catalog-connections-error")?.textContent).toContain("Restricted");
+      expect(byTestId(app.root, "catalog-copy-reference-button")).toBeUndefined();
+      expect(tableReads).toBe(4);
+      expect(columnReads).toBe(3);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("keeps Oracle Owner evidence and cancels the obsolete Browse column observer", async () => {
     const held = deferred<Response>();
     const columnReads: (AbortSignal | null | undefined)[] = [];
@@ -2833,7 +2904,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       expect(app.root.textContent).not.toContain("OBSOLETE_COLUMN");
       expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
     } finally {
-      held.resolve(jsonRes(page([], 25)));
+      await flush(() => held.resolve(jsonRes(page([], 25))));
       await app.close();
     }
   });
@@ -2864,7 +2935,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       await shown(() => byTestId(app.root, "catalog-table-select-TRACE_BASE"));
       expect(tables).toBe(2);
     } finally {
-      held.resolve(jsonRes(page([])));
+      await flush(() => held.resolve(jsonRes(page([]))));
       await app.close();
     }
   });
@@ -2938,7 +3009,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
         }
         if (boundary !== "session") expect(app.queryClient.getQueryData(app.unrelatedKey)).toEqual(app.unrelatedData);
       } finally {
-        held.resolve(exactResult(objectKey, "OBSOLETE_EVIDENCE"));
+        await flush(() => held.resolve(exactResult(objectKey, "OBSOLETE_EVIDENCE")));
         await app.close();
       }
     },
@@ -2973,7 +3044,7 @@ describe("IDE-PR05-FIX01 operation ownership and current Inspector evidence", ()
       else expect(node(app.root, "BUTTON", "Copy reference")).toBeUndefined();
       expect(app.root.textContent).not.toMatch(/Copied reference|Failed to copy reference/);
     } finally {
-      clipboard.resolve();
+      await flush(() => clipboard.resolve());
       await app.close();
     }
   });

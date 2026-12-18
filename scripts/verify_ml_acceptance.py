@@ -39,6 +39,10 @@ SEPARATE_QUALIFICATIONS = {
 EXTERNAL_PROVIDER_CASES = {
     "tests/ml/ingestion/oracle/test_oracle_live.py::test_live_oracle_enrolled_read_only_fixture": "Oracle acquisition",
     "tests/ml/ingestion/s3/test_s3_live.py::test_enrolled_live_object": "S3 acquisition",
+    (
+        "tests/ml/catalog/test_native_discovery_sdk.py::"
+        "test_opt_in_live_native_discovery[databricks]"
+    ): "Databricks discovery",
     "tests/ml/catalog/test_native_discovery_sdk.py::test_opt_in_live_native_discovery[oracle]": "Oracle discovery",
     "tests/ml/catalog/test_native_discovery_sdk.py::test_opt_in_live_native_discovery[s3]": "S3 discovery",
 }
