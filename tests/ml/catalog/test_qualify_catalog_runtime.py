@@ -13,10 +13,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.routing import Mount
 
+from scripts import catalog_native_qualification as native
 from scripts import qualify_catalog_runtime as qcr
 from src.domain.catalog.models import DiscoveryScope, MetadataQuery
 from src.domain.ml import AuthenticationRequired
+from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.ingestion.adapters.databricks_contract import ConnectionConfig
 
 _HOSTILE_AMBIENT_ENV = {
@@ -118,6 +122,7 @@ def _install_fake_harness_stubs(
     *,
     fail_at: str | None = None,
     cleanup_container_fail: bool = False,
+    cleanup_network_fail: bool = False,
 ) -> None:
     """Stub Docker/network/server boundaries cleanly for deterministic fault injection."""
     monkeypatch.setattr(qcr, "_preflight_docker", lambda *_a, **_kw: events.append("preflight"))
@@ -140,7 +145,7 @@ def _install_fake_harness_stubs(
 
         def remove_net() -> None:
             events.append("network_remove")
-            cleanup.network_removed = True
+            cleanup.network_removed = not cleanup_network_fail
 
         stack.callback(remove_net)
         if fail_at == "network_init":
@@ -200,6 +205,8 @@ def _install_fake_harness_stubs(
     monkeypatch.setattr(qcr, "_wait_proxy_ready", fake_wait_ready)
 
     def fake_run_cmd(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, stdout="sha256:" + "1" * 64)
         events.append("nginx_config_verify")
         conf = (
             "location = /mgmt/api/v1/catalog/connections {}\n"
@@ -226,6 +233,7 @@ def _install_fake_harness_stubs(
             raise KeyboardInterrupt()
 
     monkeypatch.setattr(qcr, "_execute_scenarios", fake_scenarios)
+    monkeypatch.setattr(qcr, "execute_native_scenarios", lambda **_: None)
 
 
 @pytest.mark.parametrize(
@@ -397,8 +405,14 @@ def test_pr05_catalog_harness_ordinary_delay_auth_bounds_and_proxy_isolation(
 
     monkeypatch.setattr(qcr, "_start_server", capture_start)
 
-    def capture_scenarios(*, headers: dict[str, str], **kwargs: Any) -> None:
+    def capture_scenarios(
+        *,
+        headers: dict[str, str],
+        report: dict[str, Any],
+        **kwargs: Any,
+    ) -> None:
         captured_app["headers"] = headers
+        report["scenarios"] = _complete_rows()
 
     monkeypatch.setattr(qcr, "_execute_scenarios", capture_scenarios)
 
@@ -461,3 +475,125 @@ def test_pr05_catalog_harness_bypasses_ambient_http_proxies(
     monkeypatch.setattr(qcr.httpx, "Client", FakeClient)
     qcr._wait_proxy_ready("http://127.0.0.1:19999", timeout=1.0)
     assert captured_trust_env == [False]
+
+
+def _complete_rows():
+    return [
+        {
+            "name": name,
+            "result": "PASS",
+            "cleanup_verified": True,
+            "peer_completed": True,
+            "worker_start_verified": True,
+            "physical_exit_verified": True,
+            "recovery_status": 200,
+            "owned_workers": 2,
+            "third_worker_dispatched": False,
+            "status": 429 if name == "native_shared_capacity_saturation" else 504,
+            "code": "CAPACITY_EXCEEDED",
+        }
+        for name in qcr.ALLOWED_SCENARIO_IDS
+    ]
+
+
+@pytest.mark.parametrize("missing", ["scenario", "start", "exit", "peer", "capacity", "cleanup"])
+def test_proxy_report_fails_closed_without_native_witnesses(missing):
+    assert len(qcr.LEGACY_SCENARIOS) == 11
+    assert len(native.NATIVE_SCENARIOS) == 9
+    rows = _complete_rows()
+    assert qcr._complete_scenario_report(rows)
+    if missing == "scenario":
+        rows = [row for row in rows if row["name"] != "s3_lookup_disconnect"]
+    elif missing == "capacity":
+        next(row for row in rows if row["name"] == "native_shared_capacity_saturation")[
+            "status"
+        ] = 503
+    else:
+        field = {
+            "start": "worker_start_verified",
+            "exit": "physical_exit_verified",
+            "peer": "peer_completed",
+            "cleanup": "cleanup_verified",
+        }[missing]
+        next(row for row in rows if row["name"] == "oracle_search_disconnect").pop(field)
+    assert not qcr._complete_scenario_report(rows)
+
+
+def test_missing_native_manifest_cannot_pass_the_existing_runner(monkeypatch):
+    _install_fake_harness_stubs(monkeypatch, [])
+    monkeypatch.setattr(
+        qcr,
+        "_execute_scenarios",
+        lambda **kwargs: kwargs["report"].update(
+            scenarios=[row for row in _complete_rows() if row["name"] in qcr.LEGACY_SCENARIOS],
+        ),
+    )
+    report, code = qcr.execute_qualification(qcr.DEFAULT_NGINX_IMAGE)
+    assert code == 1 and report["failure_stage"] == "scenario"
+    assert set(report["missing_scenarios"]) == native.NATIVE_SCENARIOS
+
+
+def test_nginx_missing_image_is_preflight_failure(monkeypatch):
+    def run(args, **kwargs):
+        rc = int(args[:3] == ["docker", "image", "inspect"])
+        return subprocess.CompletedProcess(args, rc, stdout="", stderr="private value")
+
+    monkeypatch.setattr(qcr.subprocess, "run", run)
+    report, code = qcr.execute_qualification(qcr.DEFAULT_NGINX_IMAGE)
+    assert code == 1 and report["error_category"] == "IMAGE_UNAVAILABLE"
+    assert not report["scenarios"] and "private value" not in json.dumps(report)
+
+
+def test_owned_network_cleanup_failure_is_visible(monkeypatch):
+    _install_fake_harness_stubs(monkeypatch, [], cleanup_network_fail=True)
+    report, code = qcr.execute_qualification(qcr.DEFAULT_NGINX_IMAGE)
+    assert code == 1 and report["failure_stage"] == "cleanup"
+    assert report["cleanup"]["network_removed"] is False
+
+
+def test_native_scenarios_over_controlled_tcp_without_nginx(components, tmp_path):
+    directory = tmp_path / "native"
+    catalog = native.build_native_fixture(directory, NativeRuntime())
+    assert catalog.oracle.provider.runtime is catalog.s3.provider.runtime
+    expected_token = "controlled-native-identity"
+    management = qcr.create_mgmt_app(
+        services=components.services,
+        identity=qcr._SyntheticIdentity(expected_token),
+        native_catalog=catalog,
+        catalog_service=object(),
+    )
+    routes = Starlette(routes=[Mount("/mgmt", app=management)])
+
+    async def controlled_app(scope, receive, send):
+        async def send_headers(message):
+            if message["type"] == "http.response.start":
+                message["headers"] += [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"DENY"),
+                    (b"referrer-policy", b"no-referrer"),
+                ]
+            await send(message)
+
+        await routes(scope, receive, send_headers)
+
+    cleanup = qcr.CleanupStatus()
+    port = qcr._free_port()
+    report = {"scenarios": []}
+    with ExitStack() as stack:
+        qcr._start_server(
+            controlled_app, "127.0.0.1", port, stack, cleanup, role="mgmt", stage="management_start"
+        )
+        native.execute_native_scenarios(
+            origin=f"http://127.0.0.1:{port}",
+            headers={"Authorization": f"Bearer {expected_token}"},
+            app=management,
+            directory=directory,
+            report=report,
+            begin=lambda _: None,
+        )
+    cleanup.finalize()
+    assert cleanup.verified
+    combined = report["scenarios"] + [
+        row for row in _complete_rows() if row["name"] in qcr.LEGACY_SCENARIOS
+    ]
+    assert qcr._complete_scenario_report(combined)

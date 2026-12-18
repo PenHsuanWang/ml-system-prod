@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import secrets
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,6 +54,7 @@ from scripts.qualification_provenance import (
     execution_environment_info,
     git_candidate_identity,
     inspect_docker_image_provenance,
+    parse_registry_manifest_digest,
     validate_candidate_and_image_identity,
     write_private_report,
 )
@@ -84,6 +87,9 @@ PROVIDER_ENV_PREFIXES = (
     "ML_CATALOG_S3_",
 )
 
+DEFAULT_MINIO_IMAGE = "minio/minio:latest"
+DEFAULT_MC_IMAGE = "minio/mc:latest"
+
 MINIO_SAMPLE_PAYLOAD = (
     b'{"schema_version":"ebm-raw-input-v1","id":1,"signal":"voltage","value":1.25}\n'
     b'{"schema_version":"ebm-raw-input-v1","id":2,"signal":"voltage","value":2.5}\n'
@@ -95,6 +101,7 @@ MINIO_DISCOVERY_KEYS = (
     "equipment/trace%2Ffile.parquet",
     "equipment/trace%25file.parquet",
     "equipment/測試 資料+.parquet",
+    "equipment/trace-e\u0301.parquet",
     "equipment/folder marker/",
     "equipment/folder+marker/",
     "equipment/virtual space/nested.parquet",
@@ -102,15 +109,60 @@ MINIO_DISCOVERY_KEYS = (
     "scope +/trace file.parquet",
 )
 
-MINIO_DISCOVERY_SETUP = """
+
+def _verify_minio_reader(reader, keys):
+    """Run from the candidate image using the pinned SDK and discovery principal."""
+    from urllib.parse import quote_plus
+
+    from botocore.exceptions import ClientError
+
+    page = reader.list_objects_v2(
+        Bucket="fixture-bucket", Prefix="equipment/", Delimiter="/", MaxKeys=25, EncodingType="url"
+    )
+    expected = {
+        quote_plus(key, safe="/")
+        for key in keys
+        if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
+    }
+    wire_keys = {obj["Key"] for obj in page.get("Contents", [])}
+    assert page.get("EncodingType") == "url" and not page["IsTruncated"]
+    assert expected == wire_keys, "Disposable MinIO did not return the approved form encoding"
+    key = "equipment/trace file.parquet"
+    assert quote_plus(key, safe="/") in wire_keys, "Missing exact discovery object positive control"
+    negatives = {
+        "unrelated_prefix": ("list_objects_v2", {"Prefix": "equipment-other/", "MaxKeys": 1}),
+        "discovery_head": ("head_object", {"Key": key}),
+        "discovery_get": ("get_object", {"Key": key}),
+        "acquisition_sample_head": ("head_object", {"Key": "fixture/sample.ndjson"}),
+        "version_listing": ("list_object_versions", {"Prefix": "equipment/", "MaxKeys": 1}),
+    }
+    evidence = {}
+    for label, (operation, params) in negatives.items():
+        try:
+            result = getattr(reader, operation)(Bucket="fixture-bucket", **params)
+        except ClientError as error:
+            status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            code = error.response["Error"]["Code"]
+            # HEAD has no error body; pinned botocore can only recover the status code.
+            allowed = {"AccessDenied", "403"} if operation == "head_object" else {"AccessDenied"}
+            assert status == 403 and code in allowed, f"{label}: not an IAM denial"
+            evidence[label] = {"status": status, "code": code}
+        else:
+            if operation == "get_object":
+                result["Body"].close()
+            raise AssertionError(f"{label}: discovery principal unexpectedly authorized")
+    return {"existing_discovery_object_listed": True, "denials": evidence}
+
+
+MINIO_DISCOVERY_SETUP = (
+    inspect.getsource(_verify_minio_reader)
+    + "\n"
+    + """
 import json
 import sys
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote_plus
-
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
 
 fixture = json.load(sys.stdin)
 with NamedTemporaryFile() as ca:
@@ -131,23 +183,9 @@ with NamedTemporaryFile() as ca:
         for index, key in enumerate(fixture["keys"], 1):
             provisioner.put_object(Bucket="fixture-bucket", Key=key, Body=b"x" * index)
     with client("reader") as reader:
-        page = reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment/",
-                                      Delimiter="/", MaxKeys=25, EncodingType="url")
-        try:
-            reader.list_objects_v2(Bucket="fixture-bucket", Prefix="equipment-other/",
-                                   Delimiter="/", MaxKeys=1, EncodingType="url")
-        except ClientError as error:
-            assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 403
-        else:
-            raise RuntimeError("Disposable MinIO reader listed an unrelated prefix")
-    expected = {
-        quote_plus(key, safe="/") for key in fixture["keys"]
-        if key.startswith("equipment/") and "/" not in key.removeprefix("equipment/")
-    }
-    wire_keys = {obj["Key"] for obj in page.get("Contents", [])}
-    assert page.get("EncodingType") == "url" and not page["IsTruncated"]
-    assert expected == wire_keys, "Disposable MinIO did not return the approved form encoding"
+        print(json.dumps(_verify_minio_reader(reader, fixture["keys"])))
 """
+)
 
 INSPECT_CONTAINER_SCRIPT = r"""
 import importlib.metadata, json, os, stat
@@ -282,7 +320,7 @@ def _parse_mode(value: object) -> int | None:
 
 def validate_compose_isolation(
     management: dict[str, Any],
-    worker: dict[str, Any],
+    worker: dict[str, Any] | None,
     *,
     expected_uid: int,
     expected_gid: int,
@@ -309,10 +347,12 @@ def validate_compose_isolation(
     if not unrelated_containers:
         violations.append("UNRELATED_SERVICES:MISSING_ISOLATION_OBSERVATION")
 
-    for role_name, data, dmounts in (
-        ("management", management, management_docker_mounts),
-        ("ingestion-worker", worker, worker_docker_mounts),
-    ):
+    roles = [("management", management, management_docker_mounts)]
+    if worker is not None:
+        roles.append(("ingestion-worker", worker, worker_docker_mounts))
+    elif any(cap.endswith("-acquisition") for cap in caps):
+        violations.append("ACQUISITION_WORKER_MISSING")
+    for role_name, data, dmounts in roles:
         if data.get("uid") != expected_uid or expected_uid <= 0:
             violations.append(f"{role_name}:UID_MISMATCH")
         if data.get("gid") != expected_gid or expected_gid <= 0:
@@ -451,6 +491,9 @@ def _setup_disposable_tls_minio(
     network_name: str,
     container_name: str,
     compose_cmd: list[str],
+    *,
+    minio_image: str,
+    mc_image: str,
 ) -> dict[str, Any]:
     """Start a TLS-verified disposable MinIO container with separate read-only IAM users.
 
@@ -458,8 +501,16 @@ def _setup_disposable_tls_minio(
     :param network_name: Docker network name shared with the Compose project.
     :param container_name: Owned container name for teardown tracking.
     :param compose_cmd: Existing project with the provider-ready Management image.
+    :param minio_image: Preloaded MinIO server image reference.
+    :param mc_image: Preloaded MinIO Client image reference.
     :return: Dictionary containing endpoint URL, CA path, IAM credentials, and payload digest.
     """
+    server_provenance = inspect_docker_image_provenance(minio_image)
+    mc_provenance = inspect_docker_image_provenance(mc_image)
+    # Use the inspected config IDs so movement of a diagnostic tag cannot change the run.
+    server_id = server_provenance["observed_docker_image_id"]
+    mc_id = mc_provenance["observed_docker_image_id"]
+    mc_version = _run(["docker", "run", "--rm", "--entrypoint", "mc", mc_id, "--version"])
     minio_dir = workspace / "minio"
     certs_dir = minio_dir / "certs"
     (certs_dir / "CAs").mkdir(parents=True)
@@ -549,7 +600,7 @@ def _setup_disposable_tls_minio(
             f"MINIO_ROOT_PASSWORD={root_pw}",
             "-v",
             f"{certs_dir}:/root/.minio/certs:ro",
-            "minio/minio:latest",
+            server_id,
             "server",
             "/data",
         ]
@@ -607,7 +658,7 @@ def _setup_disposable_tls_minio(
                 f"{minio_dir / 'ca.crt'}:/tmp/mc/certs/CAs/ca.crt:ro",
                 "--entrypoint",
                 "sh",
-                "minio/mc:latest",
+                mc_id,
                 "-c",
                 f"mc --config-dir /tmp/mc alias set local "
                 f"https://minio-compose-qual:9000 minioadmin {root_pw} >/dev/null 2>&1",
@@ -640,7 +691,7 @@ def _setup_disposable_tls_minio(
             f"{disc_policy}:/tmp/disc-policy.json:ro",
             "--entrypoint",
             "sh",
-            "minio/mc:latest",
+            mc_id,
             "-c",
             "set -eu; "
             f"mc --config-dir /tmp/mc alias set local "
@@ -657,18 +708,22 @@ def _setup_disposable_tls_minio(
         ]
     )
 
-    _run(
-        [*compose_cmd, "exec", "-T", "management", "python", "-c", MINIO_DISCOVERY_SETUP],
-        data=json.dumps(
-            {
-                "ca": (minio_dir / "ca.crt").read_text(encoding="ascii"),
-                "provisioner": ["minioadmin", root_pw],
-                "reader": ["die-disc-reader", disc_secret],
-                "keys": MINIO_DISCOVERY_KEYS,
-            }
-        ),
+    iam_evidence = json.loads(
+        _run(
+            [*compose_cmd, "exec", "-T", "management", "python", "-c", MINIO_DISCOVERY_SETUP],
+            data=json.dumps(
+                {
+                    "ca": (minio_dir / "ca.crt").read_text(encoding="ascii"),
+                    "provisioner": ["minioadmin", root_pw],
+                    "reader": ["die-disc-reader", disc_secret],
+                    "keys": MINIO_DISCOVERY_KEYS,
+                }
+            ),
+        ).stdout
     )
     minio_image_id = _run(["docker", "inspect", "-f", "{{.Image}}", container_name]).stdout.strip()
+    if minio_image_id != server_id:
+        raise RuntimeError("Disposable MinIO server image differs from preflight")
     version = _run(["docker", "exec", container_name, "minio", "--version"]).stdout.splitlines()[0]
     return {
         "endpoint_url": "https://minio-compose-qual:9000",
@@ -680,7 +735,11 @@ def _setup_disposable_tls_minio(
         "payload_sha256": sample_sha,
         "discovery_evidence": {
             "server_version": version,
-            "image_provenance": inspect_docker_image_provenance(minio_image_id),
+            "image_provenance": server_provenance,
+            "mc_image_provenance": mc_provenance,
+            "mc_version": mc_version.stdout.splitlines()[0],
+            "distinct_fixture_principals": True,
+            "iam_enforcement": iam_evidence,
             "response_key_encoding": "form_urlencoded",
             "addressing_style": "path",
             "tls_ca_sha256": hashlib.sha256((minio_dir / "ca.crt").read_bytes()).hexdigest(),
@@ -697,6 +756,7 @@ def _build_provider_inputs_for_actors(
     manager_id: str,
     actor_id: str,
     minio_info: dict[str, Any] | None,
+    catalog_reader_id: str | None = None,
 ) -> tuple[Path, dict[str, str]]:
     """Build private synthetic provider enrollment inputs bound to real provisioned actor IDs.
 
@@ -705,6 +765,7 @@ def _build_provider_inputs_for_actors(
     :param manager_id: Real provisioned Source Manager ``user_id``.
     :param actor_id: Real provisioned Ingestion Actor ``user_id``.
     :param minio_info: Optional disposable TLS MinIO configuration for live S3 acquisition.
+    :param catalog_reader_id: Additional actor with the same discovery scope.
     :return: Tuple of ``(manifest_path, expected_template_digests)``.
     """
     inputs_dir.mkdir(mode=0o700, exist_ok=True)
@@ -834,7 +895,8 @@ def _build_provider_inputs_for_actors(
                 "grants": [
                     {
                         "tenant_id": tenant_id,
-                        "actor_ids": [manager_id],
+                        "actor_ids": [manager_id]
+                        + ([catalog_reader_id] if catalog_reader_id else []),
                         "connection_ref": disc_conn.reference,
                         "scope": approved_scope,
                     }
@@ -884,29 +946,44 @@ def _init_project_skeleton(
         (project / "var" / sub).mkdir(parents=True, exist_ok=True)
 
     override = workspace / "runtime-override.yaml"
-    override.write_text(
-        "\n".join(
+    _write_runtime_override(override, image, port, postgres_image)
+    return project, override
+
+
+def _write_runtime_override(
+    override: Path,
+    image: str,
+    port: int,
+    postgres_image: str,
+    *,
+    discovery_only: bool = False,
+) -> None:
+    lines = [
+        "services:",
+        "  postgres:",
+        f"    image: {postgres_image}",
+        "  migrate:",
+        f"    image: {image}",
+        "    build: !reset null",
+        "  management:",
+        f"    image: {image}",
+        "    build: !reset null",
+        f'    ports: !override ["127.0.0.1:{port}:8000"]',
+    ]
+    if discovery_only:
+        # The initializer selects the official discovery overlays. Make its default-off
+        # ingestion setting explicit in the owned harness, with no worker service override.
+        lines.extend(["    environment:", '      ML_INGESTION_ENABLED: "false"'])
+    else:
+        lines.extend(
             [
-                "services:",
-                "  postgres:",
-                f"    image: {postgres_image}",
-                "  migrate:",
-                f"    image: {image}",
-                "    build: !reset null",
-                "  management:",
-                f"    image: {image}",
-                "    build: !reset null",
-                f'    ports: !override ["127.0.0.1:{port}:8000"]',
                 "  ingestion-worker:",
                 f"    image: {image}",
                 "    build: !reset null",
                 f'    user: "{os.geteuid()}:{os.getegid()}"',
-                "",
             ]
-        ),
-        encoding="utf-8",
-    )
-    return project, override
+        )
+    override.write_text("\n".join([*lines, ""]), encoding="utf-8")
 
 
 def _apply_initializer_plan(
@@ -977,7 +1054,7 @@ def _provision_real_identities(
     project: Path,
     port: int,
 ) -> dict[str, dict[str, str]]:
-    """Provision four real identities via public Identity APIs and return user metadata."""
+    """Provision distinct real identities and inspect their effective Identity grants."""
     env_map = env_values((project / ".env.ml").read_text(encoding="utf-8"))
     op_env = {**sanitized_env(), "APP_IDENTITY_DATABASE_URL": operator_identity_url(env_map)}
 
@@ -989,6 +1066,7 @@ def _provision_real_identities(
                 "tenant",
                 (
                     ("manager", ["ml.catalog.read", "ml.source.manage"]),
+                    ("catalog_reader", ["ml.catalog.read"]),
                     ("data_scientist", ["ml.ingest", "ml.ingestion.read"]),
                     ("unauthorized_user", ["ml.catalog.read", "ml.source.manage", "ml.ingest"]),
                 ),
@@ -1045,7 +1123,8 @@ def _provision_real_identities(
                 assert login_resp.status_code == 200
                 token = login_resp.json()["access_token"]
                 me = client.get("/api/v1/identity/me", headers={"Authorization": f"Bearer {token}"})
-                assert me.status_code == 200
+                assert me.status_code == 200 and set(me.json()["permissions"]) == set(perms)
+                assert me.json()["tenant_id"] == tenant
                 identities[username] = {
                     "tenant_id": tenant,
                     "user_id": me.json()["user_id"],
@@ -1059,25 +1138,29 @@ def _inspect_docker_container(compose_cmd: list[str], service: str) -> dict[str,
     if not cid:
         raise RuntimeError(f"Container for service '{service}' not found")
     info = json.loads(_run(["docker", "inspect", cid]).stdout)[0]
+    env_values_raw = (info.get("Config") or {}).get("Env") or []
     env_keys = [
-        item.split("=", 1)[0]
-        for item in ((info.get("Config") or {}).get("Env") or [])
-        if isinstance(item, str) and "=" in item
+        item.split("=", 1)[0] for item in env_values_raw if isinstance(item, str) and "=" in item
     ]
     return {
         "container_id": cid,
         "image_id": info.get("Image"),
         "mounts": info.get("Mounts") or [],
         "env_keys": sorted(env_keys),
+        "ingestion_explicitly_disabled": "ML_INGESTION_ENABLED=false" in env_values_raw,
     }
 
 
-def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> dict[str, Any]:
+def _verify_minio_discovery(
+    client: httpx.Client,
+    headers: dict[str, str],
+    peer_headers: dict[str, str],
+) -> dict[str, Any]:
     root = "/api/v1/catalog/native/s3/reader"
 
-    def get(path: str, **params: str | int) -> Any:
+    def get(path: str, *, actor: dict[str, str] = headers, **params: str | int) -> Any:
         response = client.get(
-            f"{root}/{path}", headers=headers, params={"bucket": "fixture-bucket", **params}
+            f"{root}/{path}", headers=actor, params={"bucket": "fixture-bucket", **params}
         )
         assert response.status_code == 200, f"MinIO discovery {path} HTTP {response.status_code}"
         return response.json()
@@ -1096,7 +1179,8 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
     browse = get("objects", prefix="equipment/", limit=2)
     items = {}
     observed_prefixes = set()
-    assert browse["next_cursor"] is not None, "MinIO fixture did not exercise pagination"
+    browse_cursor = browse["next_cursor"]
+    assert browse_cursor is not None, "MinIO fixture did not exercise pagination"
     for _ in range(len(files) + len(prefixes)):
         for item in browse["objects"]:
             assert item["key"] not in items, "MinIO browse returned a duplicate identity"
@@ -1120,10 +1204,81 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
         search = get("objects/search", prefix=prefix + "/", name_prefix=name)
         assert search["objects"] == [item] and not search["has_more"]
 
+    search_query = {"prefix": "equipment/", "name_prefix": "trace", "limit": 1}
+    browse_query = {"prefix": "equipment/", "limit": 2}
+    search = get("objects/search", **search_query)
+    search_cursor = search["next_cursor"]
+    assert search_cursor is not None
+    contexts = (
+        ("browse_to_search", "objects/search", search_query, browse_cursor, headers),
+        ("search_to_browse", "objects", browse_query, search_cursor, headers),
+        (
+            "search_prefix",
+            "objects/search",
+            search_query | {"name_prefix": "trace+"},
+            search_cursor,
+            headers,
+        ),
+        ("search_limit", "objects/search", search_query | {"limit": 2}, search_cursor, headers),
+        ("browse_limit", "objects", browse_query | {"limit": 1}, browse_cursor, headers),
+        (
+            "browse_directory",
+            "objects",
+            browse_query | {"prefix": "scope +/"},
+            browse_cursor,
+            headers,
+        ),
+        (
+            "search_directory",
+            "objects/search",
+            search_query | {"prefix": "scope +/"},
+            search_cursor,
+            headers,
+        ),
+        ("search_actor", "objects/search", search_query, search_cursor, peer_headers),
+    )
+    assert headers != peer_headers
+    rejected = {}
+    for label, route, query, cursor, actor in contexts:
+        # First-page positive control isolates context binding from access denial.
+        assert isinstance(get(route, actor=actor, **query)["objects"], list)
+        response = client.get(
+            f"{root}/{route}",
+            headers=actor,
+            params={"bucket": "fixture-bucket", **query, "cursor": cursor},
+        )
+        assert response.status_code == 422 and response.json().get("code") == "SCHEMA_MISMATCH", (
+            label
+        )
+        rejected[label] = {"status": 422, "code": "SCHEMA_MISMATCH"}
+    assert get("objects", **browse_query)["objects"]
+    assert get("objects", **browse_query, cursor=browse_cursor)["objects"]
+    assert get("objects/search", **search_query)["objects"] == search["objects"]
+    seen = set()
+    for _ in range(len(files)):
+        for item in search["objects"]:
+            assert item["key"] not in seen and item == items[item["key"]]
+            seen.add(item["key"])
+        if not search["has_more"]:
+            assert search["next_cursor"] is None
+            break
+        assert search["next_cursor"] is not None
+        search = get(
+            "objects/search",
+            prefix="equipment/",
+            name_prefix="trace",
+            limit=1,
+            cursor=search["next_cursor"],
+        )
+    else:
+        raise RuntimeError("MinIO search did not terminate within the fixture bound")
+    assert seen == {key for key in files if key.startswith("equipment/trace")}
+
     for marker in ("equipment/folder marker/", "equipment/folder+marker/"):
         evidence = get("object", key=marker)
         assert evidence["status"] == "found"
         assert evidence["item"]["key"] == marker and evidence["item"]["size"] == sizes[marker]
+        assert get("objects", prefix=marker)["objects"] == [evidence["item"]]
     virtual = get("object", key="equipment/virtual space/")
     assert virtual["status"] in {"not_visible", "inconclusive"} and virtual["item"] is None
     denied = client.get(
@@ -1136,9 +1291,26 @@ def _verify_minio_discovery(client: httpx.Client, headers: dict[str, str]) -> di
         "status": "PASSED_DISPOSABLE_TLS_MINIO",
         "verified_object_identities": len(files) + len(nested),
         "pagination_verified": True,
+        "browse_cursor_rejected_by_search": True,
+        "cursor_context_denials": rejected,
+        "fresh_and_continued_reads_after_denial": True,
         "folder_markers_and_virtual_prefixes_verified": True,
         "authorized_encoded_prefix_and_sibling_denial_verified": True,
     }
+
+
+def _actor_headers(
+    client: httpx.Client,
+    identities: dict[str, dict[str, str]],
+    username: str,
+) -> dict[str, str]:
+    info = identities[username]
+    response = client.post(
+        "/api/v1/identity/login",
+        json={"tenant_id": info["tenant_id"], "username": username, "password": info["password"]},
+    )
+    assert response.status_code == 200, f"Fixture login failed: HTTP {response.status_code}"
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
 def _verify_management_apis(
@@ -1152,23 +1324,10 @@ def _verify_management_apis(
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=15.0) as client:
         _wait_ready(client)
 
-        def auth_headers(username: str) -> dict[str, str]:
-            info = identities[username]
-            resp = client.post(
-                "/api/v1/identity/login",
-                json={
-                    "tenant_id": info["tenant_id"],
-                    "username": username,
-                    "password": info["password"],
-                },
-            )
-            assert resp.status_code == 200, f"Login failed for {username}: {resp.status_code}"
-            return {"Authorization": f"Bearer {resp.json()['access_token']}"}
-
-        mgr_h = auth_headers("manager")
-        ds_h = auth_headers("data_scientist")
-        unauth_h = auth_headers("unauthorized_user")
-        other_h = auth_headers("other_tenant_user")
+        mgr_h = _actor_headers(client, identities, "manager")
+        ds_h = _actor_headers(client, identities, "data_scientist")
+        unauth_h = _actor_headers(client, identities, "unauthorized_user")
+        other_h = _actor_headers(client, identities, "other_tenant_user")
 
         # 1. Provider capability advertisement.
         caps_resp = client.get("/api/v1/catalog/native/providers", headers=mgr_h)
@@ -1333,7 +1492,9 @@ def _verify_management_apis(
             "publication_status": "NOT_VERIFIED_NO_LIVE_ORACLE",
         }
         discovery = (
-            _verify_minio_discovery(client, mgr_h)
+            _verify_minio_discovery(
+                client, mgr_h, _actor_headers(client, identities, "catalog_reader")
+            )
             if live_minio_sha is not None
             else {"status": "NOT_EXECUTED_SYNTHETIC_ENDPOINT"}
         )
@@ -1353,6 +1514,199 @@ def _verify_management_apis(
         }
 
 
+_DISCOVERY_CAPS = {"oracle-discovery", "s3-discovery"}
+_DISCOVERY_MOUNTS = {
+    f"/run/private/config/providers/{provider}/discovery/{kind}"
+    for provider in ("oracle", "s3")
+    for kind in ("config", "secrets")
+}
+_BUSINESS_WITNESS = """
+import json, os
+from sqlalchemy import create_engine, text
+tables = (
+    "ingestion_source_definitions", "ingestion_jobs", "raw_snapshots", "dataset_versions",
+    "dataset_build_jobs", "training_jobs", "model_version_bindings", "deployments",
+    "endpoint_routes", "outbox_events", "evaluation_results", "promotion_approvals",
+)
+engine = create_engine(os.environ["ML_DATABASE_URL"])
+with engine.begin() as conn:
+    conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    evidence = {}
+    for table in tables:
+        statement = text(
+            "SELECT count(*), md5(coalesce(string_agg(digest, '' ORDER BY digest), '')) "
+            "FROM (SELECT md5(row_to_json(t)::text) AS digest "
+            f"FROM public.{table} AS t) AS observed_rows"
+        )
+        evidence[table] = list(conn.execute(statement).one())
+    print(json.dumps(evidence))
+engine.dispose()
+"""
+
+
+def _catalog_only_profile(
+    project: Path,
+    manifest: Path,
+    project_name: str,
+    image: str,
+    port: int,
+    postgres_image: str,
+) -> list[str]:
+    selected = json.loads(manifest.read_text(encoding="utf-8"))
+    discovery = manifest.with_name("catalog-only-providers.json")
+    write_private_json(discovery, {cap: selected[cap] for cap in sorted(_DISCOVERY_CAPS)})
+    env_files, compose_files = _apply_initializer_plan(project, discovery)
+    assert "compose.ml.ingestion.yaml" not in compose_files
+    override = project.parent / "catalog-only-override.yaml"
+    _write_runtime_override(override, image, port, postgres_image, discovery_only=True)
+    return _compose_cmd(
+        project, project_name, env_files, compose_files, override, include_ingestion=False
+    )
+
+
+def _verify_catalog_only_topology(
+    config: dict[str, Any],
+    running: set[str],
+    management: dict[str, Any],
+    *,
+    expected_image_id: str,
+    former_management: str,
+) -> None:
+    services = config["services"]
+    assert "ingestion-worker" not in services and "ingestion-worker" not in running
+    assert running == {"postgres", "management"}
+    service = services["management"]
+    environment = service["environment"]
+    assert environment["ML_INGESTION_ENABLED"] == "false"
+    assert all(
+        environment[f"ML_CATALOG_{provider}_ENABLED"] == "true" for provider in ("ORACLE", "S3")
+    )
+    targets = {mount["target"] for mount in service["volumes"] if "target" in mount}
+    providers = {target for target in targets if "/providers/" in target}
+    assert providers == _DISCOVERY_MOUNTS
+    acquisition_keys = {
+        key
+        for cap in CAPABILITIES
+        if cap.endswith("-acquisition")
+        for key in provider_environment(cap)
+    }
+    assert not acquisition_keys.intersection(environment)
+    assert not acquisition_keys.intersection(management["env_keys"])
+    assert management["ingestion_explicitly_disabled"] is True
+    assert management["image_id"] == expected_image_id
+    assert management["container_id"] != former_management
+
+
+class UnexpectedCatalogWrite(AssertionError):
+    """A disposable Catalog-only probe returned a successful business write response."""
+
+
+def _verify_catalog_only_apis(
+    client: httpx.Client,
+    *,
+    identities: dict[str, dict[str, str]],
+    live_minio: bool,
+    read_business_state: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    _wait_ready(client)
+    actor = _actor_headers(client, identities, "catalog_reader")
+    peer = _actor_headers(client, identities, "manager")
+    unprivileged = _actor_headers(client, identities, "data_scientist")
+    me = client.get("/api/v1/identity/me", headers=actor)
+    assert me.status_code == 200 and me.json()["permissions"] == ["ml.catalog.read"]
+    assert me.json()["user_id"] == identities["catalog_reader"]["user_id"]
+    assert me.json()["tenant_id"] == identities["catalog_reader"]["tenant_id"]
+
+    ledger: list[dict[str, Any]] = []
+
+    def record(response: httpx.Response) -> None:
+        ledger.append(
+            {
+                "method": response.request.method,
+                "path": response.request.url.path,
+                "status": response.status_code,
+            }
+        )
+
+    before = read_business_state()
+    client.event_hooks["response"].append(record)
+    try:
+        caps = client.get("/api/v1/platform/capabilities", headers=actor)
+        assert caps.status_code == 200
+        assert {entry["id"] for entry in caps.json()["items"]} == {"catalog"}
+        providers = "/api/v1/catalog/native/providers"
+        enabled = client.get(providers, headers=actor)
+        assert enabled.status_code == 200 and enabled.json() == {
+            "databricks": False,
+            "oracle": True,
+            "s3": True,
+        }
+        assert client.get(providers).status_code == 401
+        assert client.get(providers, headers=unprivileged).status_code == 403
+        for provider in ("oracle", "s3"):
+            listing = client.get(f"/api/v1/catalog/native/{provider}/connections", headers=actor)
+            assert listing.status_code == 200 and listing.json() == ["reader"]
+        root = "/api/v1/catalog/native/s3/reader"
+        buckets = client.get(f"{root}/buckets", headers=actor)
+        assert buckets.status_code == 200 and buckets.json() == ["fixture-bucket"]
+        prefixes = client.get(
+            f"{root}/prefixes", headers=actor, params={"bucket": "fixture-bucket"}
+        )
+        assert prefixes.status_code == 200
+        assert set(prefixes.json()) == (
+            {"fixture/", "equipment/", "scope +/"} if live_minio else {"fixture/"}
+        )
+        denied = client.get(
+            f"{root}/object",
+            headers=actor,
+            params={
+                "bucket": "fixture-bucket",
+                "key": "equipment-other/private.parquet",
+            },
+        )
+        assert denied.status_code == 403 and denied.json()["code"] == "FORBIDDEN"
+        for endpoint in ("sources", "jobs"):
+            path = f"/api/v1/ingestion/{endpoint}"
+            assert client.get(path, headers=actor).status_code == 404
+            # Empty body cannot register or submit a valid resource even if the route regresses.
+            probe = client.post(path, headers=actor, json={})
+            if probe.is_success:
+                raise UnexpectedCatalogWrite(
+                    "Catalog-only acquisition probe unexpectedly succeeded"
+                )
+            assert probe.status_code == 404
+        discovery = (
+            _verify_minio_discovery(client, actor, peer)
+            if live_minio
+            else {"status": "NOT_EXECUTED_SYNTHETIC_ENDPOINT"}
+        )
+    finally:
+        client.event_hooks["response"].remove(record)
+        after = read_business_state()
+    assert before and before == after
+    for event in ledger:
+        if event["method"] != "GET":
+            assert event["method"] == "POST" and event["status"] == 404
+            assert event["path"] in {"/api/v1/ingestion/sources", "/api/v1/ingestion/jobs"}
+    return {
+        "permissions": ["ml.catalog.read"],
+        "discovery": discovery,
+        "oracle_external_metadata": "NOT_EXECUTED_SYNTHETIC_ENDPOINT",
+        "business_records_unchanged": sorted(before),
+        "observation": "read-only PostgreSQL row counts and row digests before and after",
+        "queue_activity": "NOT_OBSERVED",
+        "requests": ledger,
+    }
+
+
+def _business_state(compose_cmd: list[str]) -> dict[str, Any]:
+    return json.loads(
+        _run(
+            [*compose_cmd, "exec", "-T", "management", "python", "-c", _BUSINESS_WITNESS],
+        ).stdout
+    )
+
+
 def _collect_container_stats(compose_cmd: list[str]) -> dict[str, dict[str, str]]:
     stats: dict[str, dict[str, str]] = {}
     for service in ("postgres", "management", "ingestion-worker"):
@@ -1367,28 +1721,53 @@ def _collect_container_stats(compose_cmd: list[str]) -> dict[str, dict[str, str]
     return stats
 
 
+def _cleanup_command(command: list[str], timeout: int) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            command,
+            env=sanitized_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _verify_project_cleanup(
     project_name: str, extra_container: str | None
 ) -> tuple[bool, list[str]]:
-    """Verify zero Compose containers, volumes, or networks remain after teardown."""
-    leftovers: list[str] = []
-    if extra_container:
-        subprocess.run(
-            ["docker", "rm", "-f", extra_container],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+    """Verify scoped teardown without relying on a removal command's exit alone."""
     label = f"label=com.docker.compose.project={project_name}"
-    for resource, flag in (("ps", "-aq"), ("volume", "ls"), ("network", "ls")):
-        cmd = ["docker", resource, flag, "--filter", label]
-        if resource != "ps":
-            cmd.append("--quiet")
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
-        if res.returncode != 0 or res.stdout.strip():
-            leftovers.append(f"{resource}:{res.stdout.strip() or 'CHECK_FAILED'}")
-    return (not leftovers), leftovers
+    commands = {
+        "containers": ["docker", "ps", "-aq", "--filter", label],
+        "volumes": ["docker", "volume", "ls", "--quiet", "--filter", label],
+        "networks": ["docker", "network", "ls", "--quiet", "--filter", label],
+    }
+    if extra_container:
+        commands["disposable_minio"] = [
+            "docker",
+            "ps",
+            "-aq",
+            "--filter",
+            f"name=^/{extra_container}$",
+        ]
+    leftovers = []
+    for resource, command in commands.items():
+        result = _cleanup_command(command, 15)
+        if result is None or result.returncode:
+            leftovers.append(f"{resource}:CHECK_FAILED")
+        elif result.stdout.strip():
+            leftovers.append(f"{resource}:STILL_PRESENT")
+    return not leftovers, leftovers
+
+
+def _require_disposable_image_provenance(minio_image: str, mc_image: str) -> None:
+    if not all(parse_registry_manifest_digest(ref) for ref in (minio_image, mc_image)):
+        raise ValueError(
+            "Strict MinIO qualification requires digest-pinned --minio-image and --mc-image"
+        )
 
 
 def qualify(
@@ -1400,6 +1779,8 @@ def qualify(
     require_immutable_image: bool = False,
     strict_provenance: bool = False,
     with_disposable_minio: bool = False,
+    minio_image: str = DEFAULT_MINIO_IMAGE,
+    mc_image: str = DEFAULT_MC_IMAGE,
 ) -> dict[str, Any]:
     """Execute fail-closed provider-enabled Compose runtime qualification.
 
@@ -1412,8 +1793,13 @@ def qualify(
         revision, or observed image identity is missing.
     :param with_disposable_minio: Start a disposable TLS-verified MinIO container
         on the Compose network to qualify live S3 publication end-to-end.
+    :param minio_image: Preloaded MinIO server reference, pinned in strict mode.
+    :param mc_image: Preloaded MinIO Client reference, pinned in strict mode.
     :return: Structured candidate-bound qualification report.
     """
+    effective_strict = strict_provenance or (expected_candidate is not None)
+    if with_disposable_minio and (effective_strict or require_immutable_image):
+        _require_disposable_image_provenance(minio_image, mc_image)
     started_at = datetime.now(UTC).isoformat()
     t0 = time.monotonic()
     git_id = git_candidate_identity(ROOT)
@@ -1421,7 +1807,6 @@ def qualify(
     project_name = f"die-pr06-compose-{secrets.token_hex(4)}"
     minio_container = f"{project_name}-minio" if with_disposable_minio else None
     port = _free_loopback_port()
-    effective_strict = strict_provenance or (expected_candidate is not None)
 
     report: dict[str, Any] = {
         "schema": "die-pr06-provider-compose-qualification-v2",
@@ -1439,6 +1824,9 @@ def qualify(
         "is_protected_release_receipt": False,
         "cleanup_status": "PENDING",
         "status": "FAILED",
+        "provider_enabled_integrated": {"status": "NOT_RUN"},
+        "catalog_only_discovery": {"status": "NOT_RUN"},
+        "minio_disposable_provider": {"status": "NOT_RUN"},
     }
 
     base_tmp = Path("/private/tmp") if Path("/private/tmp").is_dir() else None
@@ -1446,10 +1834,15 @@ def qualify(
     core_passed = False
     violations: list[str] = []
 
-    with tempfile.TemporaryDirectory(prefix="die-pr06-c2-", dir=base_tmp) as tmp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="die-pr06-c2-",
+        dir=base_tmp,
+        ignore_cleanup_errors=True,
+    ) as tmp_dir:
         workspace = Path(tmp_dir)
         project, override = _init_project_skeleton(workspace, image, port, postgres_image)
         try:
+            report["failure_stage"] = "identity_initialization"
             # Phase 1: Initialize disabled baseline, start postgres+migrate+management,
             # and provision real identities through public Identity APIs.
             env_files_0, compose_files_0 = _apply_initializer_plan(project, None)
@@ -1482,20 +1875,32 @@ def qualify(
             # Optional: attach disposable TLS-verified MinIO to the owned project network.
             minio_info = None
             if with_disposable_minio and minio_container is not None:
+                report["failure_stage"] = "disposable_minio_iam_and_wire"
                 network_name = f"{project_name}_default"
                 minio_info = _setup_disposable_tls_minio(
-                    workspace, network_name, minio_container, compose_cmd
+                    workspace,
+                    network_name,
+                    minio_container,
+                    compose_cmd,
+                    minio_image=minio_image,
+                    mc_image=mc_image,
                 )
                 report["minio_discovery_fixture"] = minio_info["discovery_evidence"]
+                report["minio_disposable_provider"] = {
+                    "status": "IAM_AND_WIRE_VERIFIED",
+                    **minio_info["discovery_evidence"],
+                }
 
             # Phase 2: Generate approved provider enrollment with REAL provisioned actor IDs
             # via the official initializer, then start provider-enabled management + worker.
+            report["failure_stage"] = "provider_enabled_integrated"
             manifest, expected_digests = _build_provider_inputs_for_actors(
                 workspace / "inputs",
                 tenant_id="tenant",
                 manager_id=identities["manager"]["user_id"],
                 actor_id=identities["data_scientist"]["user_id"],
                 minio_info=minio_info,
+                catalog_reader_id=identities["catalog_reader"]["user_id"],
             )
             env_files_1, compose_files_1 = _apply_initializer_plan(project, manifest)
             compose_cmd = _compose_cmd(
@@ -1661,27 +2066,131 @@ def qualify(
                     "resource_stats": _collect_container_stats(compose_cmd),
                 }
             )
-            core_passed = len(violations) == 0
+            report["provider_enabled_integrated"] = {
+                "status": "PASSED" if not violations else "FAILED",
+                "source_revision": observed_rev,
+                "image_id": mgmt_docker["image_id"],
+                "capabilities": list(CAPABILITIES),
+                "actor_roles_verified": ["manager", "data_scientist"],
+            }
+            assert not violations, "Integrated stage violations"
+
+            # Keep only the owned database and MinIO, then create a fresh Management
+            # container from the initializer's discovery-only selection.
+            report["failure_stage"] = "catalog_only_discovery"
+            report["catalog_only_discovery"] = {"status": "FAILED"}
+            _run([*compose_cmd, "rm", "--stop", "--force", "management", "ingestion-worker"])
+            compose_cmd = _catalog_only_profile(
+                project, manifest, project_name, image, port, postgres_image
+            )
+            config = json.loads(_run([*compose_cmd, "config", "--format", "json"]).stdout)
+            assert "ingestion-worker" not in config["services"]
+            _run(
+                [
+                    *compose_cmd,
+                    "up",
+                    "--no-build",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    "120",
+                    "management",
+                ],
+                timeout=180,
+            )
+            running = set(
+                _run(
+                    [*compose_cmd, "ps", "--status", "running", "--format", "{{.Service}}"]
+                ).stdout.splitlines()
+            )
+            fresh_management = _inspect_docker_container(compose_cmd, "management")
+            _verify_catalog_only_topology(
+                config,
+                running,
+                fresh_management,
+                expected_image_id=image_prov["observed_docker_image_id"],
+                former_management=mgmt_docker["container_id"],
+            )
+            inspected = json.loads(
+                _run(
+                    [
+                        *compose_cmd,
+                        "exec",
+                        "-T",
+                        "management",
+                        "python",
+                        "-c",
+                        INSPECT_CONTAINER_SCRIPT,
+                    ],
+                ).stdout
+            )
+            violations.extend(
+                validate_compose_isolation(
+                    inspected,
+                    None,
+                    expected_uid=os.geteuid(),
+                    expected_gid=os.getegid(),
+                    management_docker_mounts=fresh_management["mounts"],
+                    worker_docker_mounts=[],
+                    unrelated_containers={
+                        "postgres": _inspect_docker_container(compose_cmd, "postgres")
+                    },
+                    enabled_capabilities=_DISCOVERY_CAPS,
+                )
+            )
+            violations.extend(
+                validate_candidate_and_image_identity(
+                    expected_candidate=expected_candidate,
+                    observed_candidate=git_id["candidate_sha"],
+                    observed_source_revision=inspected.get("source_revision"),
+                    expected_image=image,
+                    observed_image_id=fresh_management["image_id"],
+                    observed_image_ref=image,
+                    observed_manifest_digest=image_prov.get("registry_manifest_digest"),
+                    require_immutable_image=require_immutable_image,
+                    strict=effective_strict,
+                )
+            )
+            assert not violations, "Catalog-only isolation or provenance violations"
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", timeout=35, trust_env=False
+            ) as client:
+                evidence = _verify_catalog_only_apis(
+                    client,
+                    identities=identities,
+                    live_minio=minio_info is not None,
+                    read_business_state=lambda: _business_state(compose_cmd),
+                )
+            report["catalog_only_discovery"] = {
+                **evidence,
+                "status": "PASSED" if minio_info else "INCOMPLETE_NO_PROVIDER",
+                "source_revision": inspected.get("source_revision"),
+                "image_id": fresh_management["image_id"],
+                "capabilities": sorted(_DISCOVERY_CAPS),
+                "management_isolation": inspected,
+                "running_services": sorted(running),
+            }
+            if minio_info:
+                report["minio_disposable_provider"]["status"] = "PASSED"
+            else:
+                violations.append("DISPOSABLE_PROVIDER_NOT_EXECUTED")
+            core_passed = not violations
+            report.pop("failure_stage")
+        except UnexpectedCatalogWrite:
+            report["failure_category"] = "CATALOG_ONLY_BUSINESS_MUTATION_ACCEPTED"
+            violations.append(report["failure_category"])
+        except (Exception, KeyboardInterrupt) as error:
+            report["failure_category"] = (
+                "INTERRUPTED" if isinstance(error, KeyboardInterrupt) else "QUALIFICATION_FAILED"
+            )
+            violations.append(report["failure_category"])
         finally:
             if minio_container is not None:
-                subprocess.run(
-                    ["docker", "rm", "-f", minio_container],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    check=False,
-                )
+                _cleanup_command(["docker", "rm", "-f", minio_container], 30)
             teardown_ok = True
             if compose_cmd is not None:
-                down = subprocess.run(
-                    [*compose_cmd, "down", "--volumes", "--remove-orphans"],
-                    env=sanitized_env(),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
-                )
-                teardown_ok = down.returncode == 0
+                down = _cleanup_command([*compose_cmd, "down", "--volumes", "--remove-orphans"], 60)
+                teardown_ok = down is not None and down.returncode == 0
             clean_ok, leftovers = _verify_project_cleanup(project_name, minio_container)
             if not teardown_ok or not clean_ok:
                 report["cleanup_status"] = "FAILED"
@@ -1693,10 +2202,23 @@ def qualify(
             report["violations"] = sorted(set(violations))
             passed = core_passed and not violations and report["cleanup_status"] == "CLEANED"
             report["status"] = "PASSED" if passed else "FAILED"
-            report["exit_code"] = 0 if passed else 1
+            report["exit_code"] = (
+                0 if passed else 130 if report.get("failure_category") == "INTERRUPTED" else 1
+            )
             report["finished_at"] = datetime.now(UTC).isoformat()
             report["elapsed_seconds"] = round(time.monotonic() - t0, 3)
-            write_private_report(output, report)
+    report["private_fixture_removed"] = not workspace.exists()
+    if not report["private_fixture_removed"]:
+        report.update(status="FAILED", exit_code=1, cleanup_status="FAILED")
+        report["violations"].append("PRIVATE_FIXTURE_NOT_REMOVED")
+    for stage in (
+        "provider_enabled_integrated",
+        "catalog_only_discovery",
+        "minio_disposable_provider",
+    ):
+        if report[stage]["status"] != "NOT_RUN":
+            report[stage]["cleanup_status"] = report["cleanup_status"]
+    write_private_report(output, report)
     return report
 
 
@@ -1737,6 +2259,10 @@ def main() -> int:
         help="Attach disposable TLS-verified MinIO for live S3 publication and discovery",
     )
     parser.add_argument(
+        "--minio-image", default=DEFAULT_MINIO_IMAGE, help="Preloaded MinIO server image"
+    )
+    parser.add_argument("--mc-image", default=DEFAULT_MC_IMAGE, help="Preloaded MinIO Client image")
+    parser.add_argument(
         "--output",
         type=Path,
         default=ROOT / "var/acceptance/provider-compose-runtime.json",
@@ -1751,9 +2277,11 @@ def main() -> int:
         require_immutable_image=args.require_immutable_image,
         strict_provenance=args.strict_provenance,
         with_disposable_minio=args.with_disposable_minio,
+        minio_image=args.minio_image,
+        mc_image=args.mc_image,
     )
     print(f"PROVIDER_COMPOSE_RUNTIME: {report['status']} -> {args.output}")
-    return 0 if report["status"] == "PASSED" else 1
+    return int(report["exit_code"])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 async function signIn(page: Page, path: string, username: string) {
   await page.goto(path);
@@ -382,6 +382,7 @@ if (discoveryOnly !== undefined && discoveryOnly !== "databricks") {
     });
 
     await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`${provider}-provider-disabled.png`), animations: "disabled" });
     await picker.selectOption("databricks");
     await expect(page.getByText("Provider disabled", { exact: true })).toBeVisible();
     await picker.selectOption(provider);
@@ -428,16 +429,19 @@ if (discoveryOnly !== undefined && discoveryOnly !== "databricks") {
   });
 }
 
-function trackDiscoveryOnlyReads(page: Page) {
+function trackDiscoveryOnlyReads(page: Page, info: TestInfo) {
   const requests: Array<{ path: string; method: string }> = [];
   page.on("request", request => requests.push({
     path: new URL(request.url()).pathname, method: request.method(),
   }));
-  return () => {
-    expect(requests.filter(({ path, method }) =>
-      /^\/(mgmt|gateway)\/api\/v1\//.test(path) && !path.includes("/identity/") &&
-      (method !== "GET" || /\/(ingestion|training|deployments|predictions)(\/|$)/.test(path)),
+  return async () => {
+    const apiRequests = requests.filter(({ path }) => /^\/(mgmt|gateway)\/api\/v1\//.test(path));
+    expect(apiRequests.filter(({ path, method }) => !path.includes("/identity/") &&
+      (method !== "GET" || !/^\/(?:mgmt|gateway)\/api\/v1\/(?:catalog|platform)\//.test(path)),
     )).toEqual([]);
+    await info.attach("catalog-only-request-ledger", {
+      body: JSON.stringify(apiRequests), contentType: "application/json",
+    });
   };
 }
 
@@ -450,7 +454,7 @@ async function inspectCopied(page: Page, reference: string) {
 
 if (discoveryOnly === undefined || discoveryOnly === "databricks") {
   test("unified explorer: Databricks Find and Verify on actual Management", async ({ page }, info) => {
-    const noWrites = trackDiscoveryOnlyReads(page);
+    const noWrites = trackDiscoveryOnlyReads(page, info);
     await signIn(page, "/studio/catalog", "explorer");
     await expect(page.getByLabel("Discovery provider")).toHaveValue("databricks");
     await page.getByTestId("catalog-item-synthetic").click();
@@ -508,13 +512,13 @@ if (discoveryOnly === undefined || discoveryOnly === "databricks") {
       await expect(page.getByRole("button", { name: "APP", exact: true })).toHaveCount(0);
       await expect(page.getByText("synthetic.fdc.event_unlisted")).toHaveCount(0);
     }
-    noWrites();
+    await noWrites();
   });
 }
 
 if (discoveryOnly === "oracle") {
   test("unified explorer: Oracle Find and Verify on actual Management", async ({ page }, info) => {
-    const noWrites = trackDiscoveryOnlyReads(page);
+    const noWrites = trackDiscoveryOnlyReads(page, info);
     await signIn(page, "/studio/catalog", "explorer");
     await expect(page.getByLabel("Discovery provider")).toHaveValue("oracle");
     await page.getByRole("button", { name: "shared", exact: true }).click();
@@ -537,6 +541,9 @@ if (discoveryOnly === "oracle") {
     await page.getByRole("button", { name: "Verify resource" }).click();
     await expect(page.getByText("Access restricted", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy reference" })).toHaveCount(0);
+    await page.screenshot({
+      path: info.outputPath("oracle-provider-restricted.png"), fullPage: true, animations: "disabled",
+    });
     await page.route("**/catalog/native/oracle/shared/table?*", () => new Promise<void>(resolve => {
       page.once("requestfailed", () => resolve());
     }), { times: 1 });
@@ -544,13 +551,13 @@ if (discoveryOnly === "oracle") {
     await page.getByRole("button", { name: "Verify resource" }).click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(page.getByText(/Metadata request cancelled/)).toBeVisible();
-    noWrites();
+    await noWrites();
   });
 }
 
 if (discoveryOnly === "s3") {
   test("unified explorer: S3 literal identities, continuation and inspector", async ({ page }, info) => {
-    const noWrites = trackDiscoveryOnlyReads(page);
+    const noWrites = trackDiscoveryOnlyReads(page, info);
     await signIn(page, "/studio/catalog", "explorer");
     await expect(page.getByLabel("Discovery provider")).toHaveValue("s3");
     await page.getByRole("button", { name: "shared", exact: true }).click();
@@ -589,7 +596,7 @@ if (discoveryOnly === "s3") {
     await expect(page.getByTestId("explorer-inspector")).toContainText(literal);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await page.screenshot({ path: info.outputPath("explorer-narrow.png"), fullPage: true });
-    noWrites();
+    await noWrites();
   });
 }
 
@@ -604,7 +611,7 @@ for (const scenario of [{
 }] as const) {
   if (discoveryOnly !== scenario.profile) continue;
   test(`unified explorer: ${scenario.provider} Browse cancellation and recovery across operation modes`, async ({ page }, info) => {
-    const noWrites = trackDiscoveryOnlyReads(page);
+    const noWrites = trackDiscoveryOnlyReads(page, info);
     let release!: () => void;
     let fetched!: () => void;
     let finished!: () => void;
@@ -662,7 +669,7 @@ for (const scenario of [{
       await expect(page.getByText("OBSOLETE_BROWSE")).toHaveCount(0);
       await expect(page.getByText(/Metadata request cancelled/)).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`fix01-${scenario.profile}-browse-recovered.png`) });
-      noWrites();
+      await noWrites();
     } finally {
       release();
     }

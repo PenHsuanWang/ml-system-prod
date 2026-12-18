@@ -117,6 +117,22 @@ Rendered Compose models and offline Kustomize do not establish live isolation.
 A synthetic SDK fixture establishes its controlled protocol and application
 assertions. Disposable TLS MinIO evidence is separate from enterprise S3.
 
+## Verify native runtime through Nginx
+
+On an eligible disposable host, preload the approved default Nginx image
+and run `python -m scripts.qualify_catalog_runtime --output "$EVIDENCE_DIR/catalog-runtime.json"`.
+The same runner verifies both Oracle and S3 against one production
+NativeRuntime and the actual Management routes. Only the external
+metadata edges use controlled fixture workers. The worker markers and
+observed child PIDs establish local worker start, peer isolation, physical
+exit and capacity recovery. They do not establish termination of a
+remote Oracle or Databricks operation.
+
+Require the [full scenario manifest](ide-site-qualification-checklist.md#inspect-the-ide-pr06-fix01-runtime-witnesses).
+The production 30-second native budget, two slots and 256 KiB response
+bound remain in effect. The timeout scenarios explicitly select a
+separate five-second test runtime with the same two slots.
+
 ## Qualify Databricks exact lookup and search
 
 Use a Catalog-only reader and a discovery-only Databricks identity.
@@ -193,10 +209,9 @@ service and escalate to the runtime operator.
 
 ## Site and rollback
 
-Run live Databricks qualification from the existing approved Warehouse
-procedure. Only when the site has enrolled private fixtures, run the existing
-`DIE_LIVE_ORACLE_DISCOVERY` and `DIE_LIVE_S3_DISCOVERY` cases from
-`tests/ml/catalog/test_native_discovery_sdk.py`. Compare credential identities
+Run approved opt-in Databricks, Oracle and S3 cases through their dedicated
+discovery enrollment. See the [live fixture inventory](multi-source-integrated-qualification.md#external-live-provider-operator-handoff-q4)
+and [enterprise operator checklist](ide-site-qualification-checklist.md). Compare credential identities
 through approved database/IAM audit, TLS trust and workload placement. Retain
 candidate, image, policy revision, bounded timings, failures and cleanup
 evidence without private credentials or remote records. An approved Kubernetes

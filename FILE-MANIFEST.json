@@ -54,8 +54,8 @@
     },
     {
       "path": ".github/workflows/ml-ci.yml",
-      "bytes": 31337,
-      "sha256": "7998267bbf91707b192271185ed48ba9fa3200d8e5e9a5eb4dbb61c930501564"
+      "bytes": 31351,
+      "sha256": "87acaf73a50cdee2b70facb9ed924becf810ddb5246bb753483f17ed15b118d5"
     },
     {
       "path": ".github/workflows/mvp-qualification.yml",
@@ -156,6 +156,16 @@
       "path": "IDE_PR05_UNIFIED_DATA_EXPLORER_DELIVERY_REPORT.md",
       "bytes": 27553,
       "sha256": "d43686f2aaa0cba2bba4f2cf459b010589bf145b0c5f67dcaef75d9f2768efcb"
+    },
+    {
+      "path": "IDE_PR06_FIX01_QUALIFICATION_COVERAGE_DELIVERY_REPORT.md",
+      "bytes": 40917,
+      "sha256": "cb23f85ebc1e353c00b755b55d8b971d41709c61608f9436cb2f1d190dbfe6c7"
+    },
+    {
+      "path": "IDE_PR06_INTEGRATED_SITE_QUALIFICATION_DELIVERY_REPORT.md",
+      "bytes": 28134,
+      "sha256": "7c3ab3415da9eee0aee9771a48ce2af54dc6a6bc4ee586bc4d02d005c56bd196"
     },
     {
       "path": "README.md",
@@ -858,14 +868,29 @@
       "sha256": "ea1f3b5c5be1dee4d1267cc9d63a14d3383d902fda490bfd100b6e921e357364"
     },
     {
+      "path": "docs/deployment/evidence/ide-pr06-chromium.zip",
+      "bytes": 964907,
+      "sha256": "5e4c88182627ad548624d2ea9b177ab7429594d7ee4b246a13388b5733325113"
+    },
+    {
+      "path": "docs/deployment/evidence/ide-pr06-fix01-candidate.zip",
+      "bytes": 130750,
+      "sha256": "6cd69d88850749e8aa153ac14f5962e31e665f025e476868577420efa32f6638"
+    },
+    {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
       "bytes": 31101,
       "sha256": "39acd7b151cece9f8a6fba816e4d1d1cd746aa9b4ffc01f2eea930d1f6fbc962"
     },
     {
+      "path": "docs/deployment/ide-site-qualification-checklist.md",
+      "bytes": 12756,
+      "sha256": "060f87b1d400e0489360a6c4ce8ca8af0ceaafaff4ef4c8ce51d4e4348047f97"
+    },
+    {
       "path": "docs/deployment/independent-data-exploration-qualification.md",
-      "bytes": 13376,
-      "sha256": "1e56ce644efa68fd47f2e246b5e5183b37943f91aacd22e9a5b9c40f35dfe741"
+      "bytes": 14315,
+      "sha256": "ac0f65007d203fa902581ad6bb7817a217b3f0970d9d3528fe365cb62fe49466"
     },
     {
       "path": "docs/deployment/integration-robustness-qualification.md",
@@ -934,8 +959,8 @@
     },
     {
       "path": "docs/deployment/multi-source-integrated-qualification.md",
-      "bytes": 17996,
-      "sha256": "bd0ebc8afcc399c32c16a3f911decfc15ccfe28f3b3307926cd61ca1e1cb29aa"
+      "bytes": 20728,
+      "sha256": "b5d3ff55b873773560d219dbd36cfa68c7eb254bd7dac901b68899cf41c91725"
     },
     {
       "path": "docs/deployment/multi-source-provider-enrollment.md",
@@ -1329,8 +1354,8 @@
     },
     {
       "path": "frontend/e2e/native-source-discovery.spec.ts",
-      "bytes": 39497,
-      "sha256": "74b7c70b6b5c9aea535643f36348b3d87f9632f4ae642931dfb6e42007586338"
+      "bytes": 40024,
+      "sha256": "4525a90681e81a588f53d5f1ae855ae571a1ee8fa31717a66c132fc036d55a4b"
     },
     {
       "path": "frontend/e2e/training-qualification.spec.ts",
@@ -2074,8 +2099,8 @@
     },
     {
       "path": "frontend/tests/dataDiscoveryUX04.test.tsx",
-      "bytes": 127219,
-      "sha256": "1aa0b0a998cbf418911f90a0c0c8844cb0d5b818fa23d31f5659e74a54a5c522"
+      "bytes": 130388,
+      "sha256": "a3b523cfff220c2b51dbc603cb0f4ce6813d3a0a3315e8d419ec14b7133d4f03"
     },
     {
       "path": "frontend/tests/dataIngestionUX05.test.tsx",
@@ -2383,6 +2408,11 @@
       "sha256": "35c56675b1552a6adf3b605acd04971d4a1f9f4d5212e5ad4508327f739a388f"
     },
     {
+      "path": "scripts/catalog_native_qualification.py",
+      "bytes": 16013,
+      "sha256": "65b781277b6b080fd0b3fe65111588707e28aa597714389c0bfe3ed7d2dfc894"
+    },
+    {
       "path": "scripts/check_boundaries.py",
       "bytes": 9058,
       "sha256": "fed0cf908f329a6ee3850fd1b274d00165edff3aa35faeb0c614bd90cde11419"
@@ -2554,8 +2584,8 @@
     },
     {
       "path": "scripts/qualify_catalog_runtime.py",
-      "bytes": 43263,
-      "sha256": "5f845ccdf721d5bcbb9624bde2ca60e2b438371ec3b805ffe41b5bb2960d827f"
+      "bytes": 47282,
+      "sha256": "e9c70f43a8937e280ec9c7db65d58b3e31f793d5d232a4ea4bc5334946f2d658"
     },
     {
       "path": "scripts/qualify_ebm_training_runtime.py",
@@ -2569,8 +2599,8 @@
     },
     {
       "path": "scripts/qualify_provider_compose_runtime.py",
-      "bytes": 68495,
-      "sha256": "ffef67a095a121ba328936124614305d6bcb9ec61be3bfa0d5114a73d6039678"
+      "bytes": 90951,
+      "sha256": "1b32474cb0595c0f155212b313935c46732de7508afd9871a1a07ea24e60a649"
     },
     {
       "path": "scripts/qualify_serving_compose.py",
@@ -2634,8 +2664,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 24130,
-      "sha256": "c7cd345419cc03da3fc1da540d5f719d40c39537305a75633c3f28328ad9f2c9"
+      "bytes": 24151,
+      "sha256": "187c81bfa7c602507e62d6816772dd73541ba353c6865f007ccc1a69cb94526c"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
@@ -2674,8 +2704,8 @@
     },
     {
       "path": "scripts/verify_ml_acceptance.py",
-      "bytes": 14190,
-      "sha256": "daab1410b9d4d1d59d9be15dc9e608dc3e16cf98e7442d3ae2e4a05a68b82d0d"
+      "bytes": 14341,
+      "sha256": "9e6ca466914e0c7376ff8bcb1b61604d1ea00bf81f367ce660e1cd561a7068a8"
     },
     {
       "path": "scripts/verify_package.py",
@@ -4309,8 +4339,8 @@
     },
     {
       "path": "tests/ml/catalog/test_native_discovery_sdk.py",
-      "bytes": 20780,
-      "sha256": "a270456587eac167829cd43ab8df2058fce01a4dc340a8eef37506f9c36cfa04"
+      "bytes": 24451,
+      "sha256": "1791f077bd396a26e1e9e93e8c47959d3bd25be1d136733289750878bebd2818"
     },
     {
       "path": "tests/ml/catalog/test_native_runtime_isolation.py",
@@ -4324,8 +4354,13 @@
     },
     {
       "path": "tests/ml/catalog/test_qualify_catalog_runtime.py",
-      "bytes": 18687,
-      "sha256": "408d81f9374e95dc872cb25d05156bb803962bd0ce86b74eb33e445268e2ada1"
+      "bytes": 24034,
+      "sha256": "fbe9785d46f2a960d0bf4f63c3d28e367f1afe188cd267738fcef40eaf42eab6"
+    },
+    {
+      "path": "tests/ml/catalog/test_qualify_minio_reader_sdk.py",
+      "bytes": 2329,
+      "sha256": "e2817ac4e16c5a8f60c72a7bf924f71b65af58e39944df779227356912d8f3c5"
     },
     {
       "path": "tests/ml/catalog/test_s3_metadata_encoding.py",
@@ -4654,8 +4689,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 31882,
-      "sha256": "87e968383b75cd555e13b666fb2259e0aea23a4492fc55084a761147baeb442c"
+      "bytes": 31914,
+      "sha256": "79a144144218679f106682d54d6452875d21d2314c755e39d7d7ae45b213584f"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",
@@ -4669,8 +4704,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_provider_compose_deployment.py",
-      "bytes": 10025,
-      "sha256": "e5948c55a443ca5bb396ed5deb7fa12987f898417c7454addc89b2f9ae9ad9ea"
+      "bytes": 11602,
+      "sha256": "b2aee83c998322137bdb929a1e16fcc554e8517f5c3bc7dd8fd3e79ce796d51e"
     },
     {
       "path": "tests/ml/init_setup/test_providers.py",
@@ -4679,8 +4714,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_qualify_provider_compose_runtime.py",
-      "bytes": 11840,
-      "sha256": "00ea5b67afc9e00d4b95c348bc726c038c26f6cd5c185e72b118d41b3be500db"
+      "bytes": 20557,
+      "sha256": "b6fdfbb19910f7a1b686d7d46001e2d9352cdf7de4bc0b27daef3be854b9d357"
     },
     {
       "path": "tests/ml/init_setup/test_upgrade_awareness.py",

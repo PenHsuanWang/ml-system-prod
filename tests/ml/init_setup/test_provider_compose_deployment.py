@@ -202,3 +202,43 @@ def test_hybrid_topology_with_combined_native_providers_and_external_mlflow(
     assert services["ingestion-worker"]["environment"]["ML_S3_ENABLED"] == "true"
     assert services["ingestion-worker"]["environment"].get("ML_CATALOG_ORACLE_ENABLED") != "true"
     assert services["ingestion-worker"]["environment"].get("ML_CATALOG_S3_ENABLED") != "true"
+
+
+def test_qualification_initializer_generates_catalog_only_topology(tmp_path):
+    import json
+
+    from scripts.qualify_provider_compose_runtime import (
+        _build_provider_inputs_for_actors,
+        _catalog_only_profile,
+        _init_project_skeleton,
+        _run,
+    )
+
+    project, _ = _init_project_skeleton(tmp_path, "qualification:test", 18098, "postgres:17-alpine")
+    manifest, _ = _build_provider_inputs_for_actors(
+        tmp_path / "inputs",
+        tenant_id="tenant",
+        manager_id="manager",
+        actor_id="analyst",
+        catalog_reader_id="catalog-reader",
+        minio_info=None,
+    )
+    command = _catalog_only_profile(
+        project,
+        manifest,
+        "qualification-offline-profile",
+        "qualification:test",
+        18098,
+        "postgres:17-alpine",
+    )
+    rendered = json.loads(_run([*command, "config", "--format", "json"]).stdout)
+    assert "ingestion-worker" not in rendered["services"]
+    management = rendered["services"]["management"]
+    assert management["environment"]["ML_INGESTION_ENABLED"] == "false"
+    assert management["environment"]["ML_CATALOG_S3_ENABLED"] == "true"
+    assert management["environment"]["ML_CATALOG_ORACLE_ENABLED"] == "true"
+    assert not any("acquisition" in mount["target"] for mount in management["volumes"])
+    root = project / ".local/ml-system/providers"
+    policy = json.loads((root / "s3/discovery/config/policy.json").read_text())
+    assert policy["grants"][0]["actor_ids"] == ["manager", "catalog-reader"]
+    assert not (root / "s3/acquisition").exists()

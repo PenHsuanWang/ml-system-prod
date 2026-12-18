@@ -342,7 +342,7 @@ def verify_build_model(program, project, env_files, manifests, mode):
 def verify() -> None:
     program = compose_command()
     with tempfile.TemporaryDirectory(prefix="ml-init-compose-") as temporary:
-        root = Path(temporary)
+        root = Path(temporary).resolve(strict=True)
         for mode in (
             "local",
             "file",

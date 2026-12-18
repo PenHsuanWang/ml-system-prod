@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import pytest
 
-from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout
+from src.domain.catalog.models import DiscoveryFailed, DiscoveryTimeout, MetadataQuery
 from src.domain.catalog.native import (
     ObjectLookupQuery,
     ObjectQuery,
@@ -18,7 +18,7 @@ from src.domain.catalog.native import (
     OracleScope,
     listing_prefix,
 )
-from src.domain.ml import SchemaMismatch
+from src.domain.ml import Forbidden, SchemaMismatch
 from src.infrastructure.catalog.native_runtime import NativeRuntime
 from src.infrastructure.catalog.oracle_metadata import fetch_metadata
 from src.infrastructure.catalog.s3_metadata import S3MetadataProvider, _listing, _target
@@ -233,11 +233,12 @@ def test_s3_sdk_tls_listing_and_signed_scope(tls_material, connection, case, mon
         assert not outside.requests
 
 
-@pytest.mark.parametrize("provider", ["oracle", "s3"])
+@pytest.mark.parametrize("provider", ["databricks", "oracle", "s3"])
 def test_opt_in_live_native_discovery(provider):
+    """Read approved synthetic metadata through the production service and dedicated identity."""
     import os
 
-    from bootstrap.catalog_wiring import build_native_catalog
+    from bootstrap.catalog_wiring import build_catalog, build_native_catalog
     from bootstrap.ingestion_enrollment import private_mapping
     from src.domain.ingestion.models import identifier
     from src.domain.ml import Actor
@@ -248,28 +249,95 @@ def test_opt_in_live_native_discovery(provider):
         pytest.skip(f"{name} private synthetic fixture not enrolled")
     data = private_mapping(Path(path))
     required = {"tenant_id", "actor_id", "connection_ref"}
-    provider_fields = (
-        {"owner", "table", "column"} if provider == "oracle" else {"bucket", "prefix", "key"}
-    )
-    assert set(data) == required | provider_fields
+    fields = {
+        "databricks": {"catalog", "schema", "table", "column", "name_prefix", "denied_table"},
+        "oracle": {"owner", "table", "column", "name_prefix", "denied_table"},
+        "s3": {"bucket", "prefix", "key", "second_key", "name_prefix", "denied_key"},
+    }
+    assert set(data) == required | fields[provider]
     actor = Actor(
         identifier(data["tenant_id"]), identifier(data["actor_id"]), frozenset({"ml:catalog:read"})
     )
     connection_ref = identifier(data["connection_ref"])
+    prefix = data["name_prefix"]
+
+    if provider == "databricks":
+        dbx = build_catalog()
+        assert dbx is not None and connection_ref in dbx.connections(actor)
+        parent = (data["catalog"], data["schema"])
+        table, denied_table = data["table"], data["denied_table"]
+        assert table.startswith(prefix) and "_" in prefix and denied_table != table
+        browse = dbx.browse(actor, connection_ref, MetadataQuery("tables", parent, limit=100))
+        assert any(item.name == table for item in browse.items)
+        columns = dbx.browse(
+            actor, connection_ref, MetadataQuery("columns", (*parent, table), limit=100)
+        )
+        assert any(item.name == data["column"] for item in columns.items)
+        exact = dbx.verify_table(actor, connection_ref, (*parent, table))
+        assert exact.status == "found" and exact.item is not None and exact.item.name == table
+        search = dbx.search_tables(actor, connection_ref, parent, prefix, limit=100)
+        assert any(item.name == table for item in search.items)
+        assert all(
+            item.name.startswith(prefix) and item.name != denied_table for item in search.items
+        )
+        with pytest.raises(Forbidden):
+            dbx.verify_table(actor, connection_ref, (*parent, denied_table))
+        return
+
+    def cancelled() -> bool:
+        return False
+
     catalog = build_native_catalog()
+    assert catalog is not None
     if provider == "oracle":
-        service = catalog.oracle
-        assert connection_ref in service.connections(actor)
-        query = OracleQuery("columns", data["owner"], data["table"], limit=100)
-        page = service.browse(actor, connection_ref, query, lambda: False)
-        assert data["column"] in {item.name for item in page.items}
-    else:
-        service = catalog.s3
-        assert connection_ref in service.connections(actor)
-        assert data["bucket"] in service.buckets(actor, connection_ref)
-        query = ObjectQuery(data["bucket"], data["prefix"], limit=100)
-        page = service.browse(actor, connection_ref, query, None, lambda: False)
-        assert data["key"] in {item.key for item in page.objects}
+        oracle = catalog.oracle
+        assert oracle is not None and connection_ref in oracle.connections(actor)
+        owner, table, denied_table = data["owner"], data["table"], data["denied_table"]
+        assert table.startswith(prefix) and "_" in prefix and denied_table != table
+        tables = oracle.browse(
+            actor, connection_ref, OracleQuery("tables", owner, limit=100), cancelled
+        )
+        assert any(item.name == table for item in tables.items)
+        columns = oracle.browse(
+            actor, connection_ref, OracleQuery("columns", owner, table, limit=100), cancelled
+        )
+        assert any(item.name == data["column"] for item in columns.items)
+        exact = oracle.verify_table(actor, connection_ref, owner, table, cancelled)
+        assert exact.status == "found" and exact.item is not None and exact.item.name == table
+        search = oracle.search_tables(actor, connection_ref, owner, prefix, cancelled, limit=100)
+        assert any(item.name == table for item in search.items)
+        assert all(
+            item.name.startswith(prefix) and item.name != denied_table for item in search.items
+        )
+        with pytest.raises(Forbidden):
+            oracle.verify_table(actor, connection_ref, owner, denied_table, cancelled)
+        return
+
+    s3 = catalog.s3
+    bucket, directory = data["bucket"], data["prefix"]
+    keys = {data["key"], data["second_key"]}
+    assert len(keys) == 2 and all(key.startswith(directory + prefix) for key in keys)
+    assert s3 is not None and connection_ref in s3.connections(actor)
+    assert bucket in s3.buckets(actor, connection_ref)
+    browse = s3.browse(
+        actor, connection_ref, ObjectQuery(bucket, directory, limit=100), None, cancelled
+    )
+    observed = {item.key: item for item in browse.objects}
+    assert keys <= observed.keys()
+    for key in keys:
+        result = s3.verify_object(actor, connection_ref, ObjectLookupQuery(bucket, key), cancelled)
+        assert result.status == "found" and result.item == observed[key]
+    query = ObjectSearchQuery(bucket, directory, prefix, limit=1)
+    first = s3.search_objects(actor, connection_ref, query, None, cancelled)
+    assert first.next_cursor is not None and len(first.objects) == 1
+    second = s3.search_objects(actor, connection_ref, query, first.next_cursor, cancelled)
+    assert second.next_cursor is None
+    assert {item.key: item for item in (*first.objects, *second.objects)} == {
+        key: observed[key] for key in keys
+    }
+    with pytest.raises(Forbidden):
+        denied = ObjectLookupQuery(bucket, data["denied_key"])
+        s3.verify_object(actor, connection_ref, denied, cancelled)
 
 
 @pytest.mark.parametrize(
