@@ -138,13 +138,56 @@ contract. Acquisition alone establishes no MLflow SDK dispatch. Operation
 recovery, Writer/Reader enforcement and existing static/basic authentication
 remain under their current contracts. [Current transport](../../src/infrastructure/mlflow/transport.py)
 
-- **Q01, multiple JWT validity** remains open. Confirm whether successive
-  exchanges revoke prior credentials before deciding process ownership or any
-  grace policy.
-- **Q02, Writer/Reader permission separation** remains open. Confirm
-  application enrollment and scoped permissions before projecting credentials
-  into distinct roles.
-- Early revocation, rate limits, secret rotation policy, actual gateway error
-  semantics, artifact authorization, and experiment enrollment and
-  permissions require approved enterprise evidence. Controlled loopback
-  exchanges establish the provisional protocol and execution boundary.
+## Deployment compatibility and security requirements
+
+### Q01 — Independent credential lifecycles
+
+Use process-local credential providers as the runtime integration design.
+Consumers with the same identity within a process may reuse a provider;
+separate processes maintain independent caches. This design requires a
+compatible token issuer to support overlapping validity of independently
+issued credentials for the same identity. Token issuance and revocation
+semantics are provider-specific; JWT format alone does not guarantee
+coexistence. Verify this prerequisite before enabling dynamic authentication
+in a target deployment.
+
+Do not introduce a shared token store, distributed refresh lock or broker
+for compatible deployments. Preserve strict refresh-failure behavior,
+generation-aware invalidation, minimum validity checks and operation
+deadlines. Do not assume that an unexpired token cannot be revoked. A
+deployment that cannot satisfy the coexistence requirement is not qualified
+for this runtime design.
+
+### Q02 — Least-privilege identity separation
+
+Use distinct writer and reader service identities. Authentication establishes
+identity; authorization must be enforced by the destination service and any
+applicable artifact storage boundary. Do not infer privileges from a token,
+a client identifier or separate credential configuration alone.
+
+Grant the writer only the permissions required for governed tracking,
+registration and recovery. Grant the reader only the permissions required
+for approved model and artifact retrieval. Verify resource-scoped access
+and denial of unauthorized writes and access to unshared resources.
+Preserve role-scoped credential projection; do not expose writer credentials
+or unnecessary client secrets to serving processes.
+
+### Qualification requirements
+
+- Verify overlapping token validity and independent refresh without restart
+  or fallback, and exercise expiration, revocation, rate limits and bounded
+  dependency failure.
+- Verify distinct identities, resource-scoped permissions, positive writer
+  operations, authorized reader retrieval and negative authorization cases.
+- Verify model registry, model-version and artifact storage permissions on the
+  actual deployment path, including exact-bundle materialization.
+- Verify secret rotation, TLS trust, gateway error classification, credential
+  isolation and the existing lifecycle, recovery and fencing contracts.
+- Keep deployment-specific configuration and operational evidence in approved
+  private locations. Use synthetic fixtures and examples in the repository.
+
+Q01 and Q02 are closed as architecture-design questions for DMA-PR02.
+The compatibility requirements remain mandatory deployment prerequisites;
+this decision does not claim any particular external service has passed them.
+The provider is not yet integrated into runtime composition. Existing
+SITE qualification and release gates remain unchanged.
