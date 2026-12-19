@@ -229,3 +229,10 @@ working tree and comparison with the tested executable. Raw test output
 and runtime credentials are kept out of Git.
 
 `SITE_QUALIFICATION_PENDING`
+
+## FIX01 follow-up
+
+The [FIX01 delivery report](DMA_PR02_FIX01_AUTHENTICATION_BOUNDARY_DELIVERY_REPORT.md)
+records the reader enrollment, generation invalidation and terminal lease
+findings, their corrections and independently rerun qualification. The
+results above remain bound to the original DMA-PR02 executable.

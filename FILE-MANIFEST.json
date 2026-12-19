@@ -99,8 +99,13 @@
     },
     {
       "path": "DMA_PR02_DYNAMIC_MLFLOW_RUNTIME_DELIVERY_REPORT.md",
-      "bytes": 17081,
-      "sha256": "9070a22d4e974477eb09e5d6296ccd9c97b60eaf213c721cf223a1502d099f31"
+      "bytes": 17398,
+      "sha256": "3d9cb5eb31bc73f2bff16d04b469590fceb0ca41699efdda0d8ef191c73b95e5"
+    },
+    {
+      "path": "DMA_PR02_FIX01_AUTHENTICATION_BOUNDARY_DELIVERY_REPORT.md",
+      "bytes": 9650,
+      "sha256": "9552d21280502b3194db71c00a197d7a18c491b844fa84bcfe5a7149f18de74b"
     },
     {
       "path": "Dockerfile",
