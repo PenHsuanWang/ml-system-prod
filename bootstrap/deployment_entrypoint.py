@@ -167,44 +167,26 @@ def _credential_identity(value: Mapping[str, str], prefix: str) -> tuple[str, st
     return identity
 
 
-def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return resolved configuration without printing secrets or mutating the caller."""
-    environment = {
-        key: value
-        for key, value in environ.items()
-        if not key.startswith("MLFLOW_") or key in SDK_SETTINGS or key in WRITER_KEYS
-    }
-    role = environment.get("ML_RUNTIME_ROLE", "")
-    if role not in ROLES:
-        raise ValueError("Unknown production runtime role")
-    if any(key in DEPLOYMENT_PRIVATE_KEYS or reserved_dynamic_key(key) for key in environ):
-        raise ValueError("Private values must come from the role configuration file")
-    private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
+def required_private_fields(role: str, serving_backend: str = "local") -> set[str]:
+    required = set(REQUIRED[role])
+    if role == "control" and serving_backend == "local":
+        required.update(("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"))
+    return required
+
+
+def validate_private_role_configuration(
+    private: Mapping[str, str], role: str, environment: Mapping[str, str]
+) -> None:
+    """Validate role fields independently of the namespace containing their mounts."""
     if (
         environment.get("ML_SERVING_BACKEND") == "kubernetes"
         or environment.get("ML_TRAINING_BACKEND") == "pod"
     ) and (private.keys() & (WRITER_DYNAMIC | READER_DYNAMIC)):
         raise ValueError("Native Kubernetes requires static MLflow enrollment")
-    required = set(REQUIRED[role])
-    if role == "control" and environment.get("ML_SERVING_BACKEND", "local") == "local":
-        required.update(("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"))
-    if not set(private) <= required | role_auth_keys(role) or not required <= set(private):
+    required = required_private_fields(role, environment.get("ML_SERVING_BACKEND", "local"))
+    if not required <= private.keys() <= required | role_auth_keys(role):
         raise ValueError("Role configuration has missing or overprivileged fields")
     validate_role_auth(private, role)
-    client_secrets = set()
-    for scope in DYNAMIC_KEYS:
-        directory = AUTH_ROOT / scope
-        names = expected_material(private, scope)
-        if not names and (directory.exists() or directory.is_symlink()):
-            raise ValueError("Unexpected MLflow credential mount for runtime role")
-        if names:
-            try:
-                secret = read_scope_material(directory, names)
-            except (OSError, SetupError):
-                raise ValueError("Scoped MLflow credential mount is invalid") from None
-            if secret in client_secrets:
-                raise ValueError("MLflow reader and writer client secrets must be separate")
-            client_secrets.add(secret)
     for key, schemes in (
         ("ML_DATABASE_URL", {"postgresql+psycopg"}),
         ("ML_RABBITMQ_URL", {"amqp", "amqps"}),
@@ -233,6 +215,36 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
                     )
     if "APP_JWT_SECRET" in private and len(private["APP_JWT_SECRET"].encode()) < 32:
         raise ValueError("JWT signing material is too short")
+
+
+def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """Return resolved configuration without printing secrets or mutating the caller."""
+    environment = {
+        key: value
+        for key, value in environ.items()
+        if not key.startswith("MLFLOW_") or key in SDK_SETTINGS or key in WRITER_KEYS
+    }
+    role = environment.get("ML_RUNTIME_ROLE", "")
+    if role not in ROLES:
+        raise ValueError("Unknown production runtime role")
+    if any(key in DEPLOYMENT_PRIVATE_KEYS or reserved_dynamic_key(key) for key in environ):
+        raise ValueError("Private values must come from the role configuration file")
+    private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
+    validate_private_role_configuration(private, role, environment)
+    client_secrets = set()
+    for scope in DYNAMIC_KEYS:
+        directory = AUTH_ROOT / scope
+        names = expected_material(private, scope)
+        if not names and (directory.exists() or directory.is_symlink()):
+            raise ValueError("Unexpected MLflow credential mount for runtime role")
+        if names:
+            try:
+                secret = read_scope_material(directory, names)
+            except (OSError, SetupError):
+                raise ValueError("Scoped MLflow credential mount is invalid") from None
+            if secret in client_secrets:
+                raise ValueError("MLflow reader and writer client secrets must be separate")
+            client_secrets.add(secret)
     if (
         environment.get("ML_MODEL_ENVIRONMENT") != "prod"
         or environment.get("ML_TRACKER_BACKEND") != "mlflow"

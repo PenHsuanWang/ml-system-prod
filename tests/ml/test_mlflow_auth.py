@@ -414,7 +414,7 @@ def test_independent_provider_cache_and_lease_protection(secret_file, exchange, 
     one = auth.MLflowCredentialProvider(config)
     two = auth.MLflowCredentialProvider(config)
     snapshot = dict(os.environ)
-    before_files = set(tmp_path.iterdir())
+    before_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
     with caplog.at_level(logging.WARNING):
         first = _get(one)
         second = _get(two)
@@ -429,7 +429,8 @@ def test_independent_provider_cache_and_lease_protection(secret_file, exchange, 
     first._token = "synthetic-caller-value"
     assert _get(two).token == JWT
     assert len(exchange.calls) == 6
-    assert dict(os.environ) == snapshot and set(tmp_path.iterdir()) == before_files
+    assert dict(os.environ) == snapshot
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before_files
     assert all(
         marker not in repr((config, one, first)) for marker in (CLIENT_ID, SECRET, ACCESS, JWT)
     )

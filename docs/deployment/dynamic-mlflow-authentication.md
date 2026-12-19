@@ -290,8 +290,28 @@ Control shares that container's runtime UID and filesystem boundary.
 
 Render the model with both `--profile ops` and `--profile publish`. Capture the
 model and approved image inspection as private JSON. Run `python -m bootstrap.deployment_cli preflight --compose-config "$MODEL" --image-inspect "$IMAGE_INSPECT" --output "$PREFLIGHT_RECEIPT"`
-on the enrollment host as the owning user. It validates the configuration and
-mount boundaries. Use the existing Operator Compose command for
+on the enrollment host as the non-root account that owns the private inputs.
+For an enrolled dynamic deployment, preflight requires readable role JSON for
+every selected service and applies the runtime checks for required fields,
+allowed fields and authentication profiles. It verifies each declared dynamic
+credential directory and referenced file. A successful dynamic receipt reports
+`private_configuration_verified: true`. The legacy Compose and image metadata
+check reports `private_configuration_verified: false`. An absent or unreadable
+input in a model with dynamic enrollment causes preflight to fail.
+
+The initializer and dynamic preflight require the declared Compose UID and GID
+to match the enrollment account's effective UID and GID. The role JSON and
+credential files must be regular owner-only files with mode `0400` or `0600`.
+The dynamic directories must belong to that UID and remain private. A matching
+numeric UID is usable only where the container sees the same owner for the
+bind-mounted input. Rootless Docker, user namespace remapping, remote daemons
+and network filesystems can change what the container sees. Prove effective
+ownership and read access in the actual container on the selected Docker host.
+Keep the files owner-only and use an approved identity mapping if they differ.
+
+Preflight establishes offline private role and model checks. The actual
+container mount and rotation witnesses remain part of deployment qualification.
+Use the existing Operator Compose command for
 `bootstrap.deployment_cli qualify-mlflow` with an approved experiment and model
 prefix. This operation retains a qualification run and registered model version.
 

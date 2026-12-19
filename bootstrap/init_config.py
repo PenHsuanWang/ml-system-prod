@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from bootstrap.deployment_entrypoint import DEPLOYMENT_PRIVATE_KEYS, REQUIRED
+from bootstrap.deployment_entrypoint import (
+    DEPLOYMENT_PRIVATE_KEYS,
+    REQUIRED,
+    required_private_fields,
+    validate_private_role_configuration,
+)
 from bootstrap.init_files import (
     PrivateFiles,
     SetupError,
@@ -39,7 +44,6 @@ from bootstrap.mlflow_deployment_auth import (
     reserved_dynamic_key,
     role_auth_keys,
     validate_private_material,
-    validate_role_auth,
 )
 from bootstrap.provider_configuration import CAPABILITIES, ProviderConfiguration, configuration_name
 from src.config.identity import identity_database_url
@@ -314,11 +318,7 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
     result = {}
     for role in ROLES:
         role_sql = ROLE_SQL_INPUTS.get(role)
-        required = set(REQUIRED[role])
-        if role_sql is not None:
-            required.add(role_sql[0])
-        if role == "control":
-            required.add("APP_JWT_SECRET")
+        required = required_private_fields(role)
         keys = required | role_auth_keys(role)
         previous = {
             k: v for k, v in spec.existing_roles.get(role, {}).items() if k != "APP_MONGO_URI"
@@ -348,7 +348,7 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
         if not required <= set(configuration) or not set(configuration) <= keys:
             raise SetupError("Missing or unsupported role configuration fields.")
         try:
-            validate_role_auth(configuration, role)
+            validate_private_role_configuration(configuration, role, {})
         except ValueError as error:
             raise SetupError(str(error)) from None
         for key, value in configuration.items():

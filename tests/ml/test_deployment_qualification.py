@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import certifi
 import pytest
 
 from bootstrap import deployment_cli as cli
+from bootstrap import deployment_entrypoint as entrypoint
 
 DIGEST = "sha256:" + "a" * 64
 IMAGE = "registry.example/ml-runtime@" + DIGEST
@@ -74,6 +76,7 @@ def test_preflight_checks_repository_digest_not_image_config_id():
     assert report["connectivity_qualified"] is False
     assert report["production_accepted"] is False
     assert report["image_ref"] == IMAGE
+    assert report["private_configuration_verified"] is False
 
 
 @pytest.mark.parametrize(
@@ -628,7 +631,25 @@ def dynamic_compose_model(tmp_path):
                     "bind": {"create_host_path": False},
                 }
             )
-    for role, config in profiles.items():
+    identity_roles = {"management", "gateway", "operator", "contract-publisher"}
+    for role, service in model["services"].items():
+        service["user"] = f"{os.geteuid()}:{os.getegid()}"
+        config = {"ML_DATABASE_URL": "postgresql+psycopg://runtime:test@database.example/release"}
+        if role in identity_roles:
+            config["APP_IDENTITY_DATABASE_URL"] = (
+                "postgresql+psycopg://identity:test@database.example/release"
+            )
+        if role == "control":
+            config["ML_LOCAL_SERVING_IDENTITY_DATABASE_URL"] = (
+                "postgresql+psycopg://serving:test@database.example/release"
+            )
+        if role in identity_roles | {"control"}:
+            config["APP_JWT_SECRET"] = "fixture-signing-material-" + "x" * 32
+        if role in {"relay", "supervisor"}:
+            config["ML_RABBITMQ_URL"] = "amqp://broker.example"
+        if role == "supervisor":
+            config["ML_REDIS_URL"] = "redis://cache.example"
+        config.update(profiles.get(role, {}))
         role_file = tmp_path / f"{role}.json"
         role_file.write_text(json.dumps(config))
         role_file.chmod(0o600)
@@ -636,14 +657,51 @@ def dynamic_compose_model(tmp_path):
     return model, inspection
 
 
+@pytest.mark.parametrize("static_scope", [None, "writer", "reader"])
 def test_preflight_checks_dynamic_identity_projection_with_no_connectivity_claim(
-    dynamic_compose_model,
+    dynamic_compose_model, static_scope, monkeypatch, tmp_path
 ):
-    report = cli.preflight(*dynamic_compose_model)
-    assert report["dynamic_auth_scopes"] == ["reader", "writer"]
+    model, inspection = dynamic_compose_model
+    if static_scope:
+        for role, service in model["services"].items():
+            path = Path(model["secrets"][f"runtime_{role}"]["file"])
+            config = json.loads(path.read_text())
+            prefix = f"ML_MLFLOW_{static_scope.upper()}_"
+            if any(key.startswith(prefix) for key in config):
+                config = {k: v for k, v in config.items() if not k.startswith(prefix)}
+                token_key = (
+                    "MLFLOW_TRACKING_TOKEN"
+                    if static_scope == "writer"
+                    else "ML_SERVING_MLFLOW_TOKEN"
+                )
+                config[token_key] = f"fixture-static-{static_scope}"
+                path.write_text(json.dumps(config))
+                service["volumes"] = [
+                    v
+                    for v in service["volumes"]
+                    if v["target"] != f"/run/mlflow-auth/{static_scope}"
+                ]
+        (tmp_path / static_scope).rename(tmp_path / "inactive")
+    report = cli.preflight(model, inspection)
+    assert report["dynamic_auth_scopes"] == [
+        scope for scope in ["reader", "writer"] if scope != static_scope
+    ]
+    assert report["private_configuration_verified"] is True
     assert report["connectivity_qualified"] is False
     assert report["production_accepted"] is False
     assert "fixture-writer-secret" not in json.dumps(report)
+
+    monkeypatch.setattr(entrypoint, "AUTH_ROOT", tmp_path)
+    env = {
+        **model["services"]["operator"]["environment"],
+        "ML_RUNTIME_CONFIG_FILE": model["secrets"]["runtime_operator"]["file"],
+        "MLFLOW_TRACKING_INSECURE_TLS": "false",
+        "MLFLOW_TRACKING_SERVER_CERT_PATH": certifi.where(),
+    }
+    runtime = entrypoint.load_runtime_environment(env)
+    assert runtime["ML_DEPLOYMENT_ROLE"] == "management"
+    assert "fixture-writer-secret" not in runtime.values()
+    assert "fixture-reader-secret" not in runtime.values()
 
 
 @pytest.mark.parametrize(
@@ -687,6 +745,112 @@ def test_preflight_rejects_dynamic_mount_and_projection_faults(dynamic_compose_m
         secret = Path(reader["source"]) / "client-secret"
         os.link(secret, secret.parent.parent / "unexpected-alias")
     with pytest.raises(cli.QualificationError):
+        cli.preflight(model, inspection)
+
+
+@pytest.mark.parametrize(
+    "role,fault",
+    [
+        ("contract-publisher", "static-writer"),
+        ("contract-publisher", "missing-field"),
+        ("contract-publisher", "overprivileged-field"),
+        ("management", "unsupported-field"),
+        ("management", "missing-file"),
+        ("management", "unreadable-file"),
+        ("contract-publisher", "missing-mount"),
+    ],
+)
+def test_dynamic_preflight_and_runtime_reject_the_same_private_role_fault(
+    dynamic_compose_model, role, fault, monkeypatch, tmp_path
+):
+    model, inspection = dynamic_compose_model
+    role_file = Path(model["secrets"][f"runtime_{role}"]["file"])
+    config = json.loads(role_file.read_text())
+    if fault == "static-writer":
+        config["MLFLOW_TRACKING_TOKEN"] = "fixture-unauthorized-writer"
+    elif fault == "missing-field":
+        del config["ML_DATABASE_URL"]
+    elif fault == "overprivileged-field":
+        config["ML_REDIS_URL"] = "redis://cache.example"
+    elif fault == "unsupported-field":
+        config["UNSUPPORTED_ROLE_FIELD"] = "fixture-only"
+    role_file.write_text(json.dumps(config))
+    if fault == "missing-file":
+        role_file.unlink()
+    elif fault == "unreadable-file":
+        role_file.chmod(0)
+    elif fault == "missing-mount":
+        model["services"][role]["volumes"].pop()
+
+    # Reuse the same role file and simulate the container's mount namespace.
+    monkeypatch.setattr(
+        entrypoint, "AUTH_ROOT", tmp_path if fault != "missing-mount" else tmp_path / "absent"
+    )
+    env = model["services"][role]["environment"]
+    with pytest.raises((OSError, ValueError)) as runtime:
+        entrypoint.load_runtime_environment({**env, "ML_RUNTIME_CONFIG_FILE": str(role_file)})
+    if fault in {"static-writer", "missing-field", "overprivileged-field"}:
+        assert "missing or overprivileged" in str(runtime.value)
+    with pytest.raises(cli.QualificationError) as preflight:
+        cli.preflight(model, inspection)
+    assert "fixture-unauthorized-writer" not in str(preflight.value)
+
+
+@pytest.mark.parametrize("identity", ["uid", "gid"])
+def test_dynamic_preflight_rejects_runtime_identity_different_from_enrollment_owner(
+    dynamic_compose_model, identity
+):
+    model, inspection = dynamic_compose_model
+    uid = os.geteuid() + (identity == "uid")
+    gid = os.getegid() + (identity == "gid")
+    for service in model["services"].values():
+        service["user"] = f"{uid}:{gid}"
+    with pytest.raises(cli.QualificationError, match="^PRIVATE_RUNTIME_OWNER_MISMATCH$"):
+        cli.preflight(model, inspection)
+
+
+@pytest.mark.parametrize("input_name", ["role-json", "credential-directory", "credential-file"])
+def test_dynamic_preflight_rejects_private_input_owned_by_another_uid(
+    dynamic_compose_model, input_name, tmp_path, monkeypatch
+):
+    model, inspection = dynamic_compose_model
+    if input_name == "credential-directory":
+        original_stat = Path.stat
+
+        def foreign_directory(path, *, follow_symlinks=True):
+            info = original_stat(path, follow_symlinks=follow_symlinks)
+            if path == tmp_path / "reader" and follow_symlinks:
+                return SimpleNamespace(st_uid=os.geteuid() + 1, st_mode=info.st_mode)
+            return info
+
+        monkeypatch.setattr(Path, "stat", foreign_directory)
+    else:
+        target = (
+            tmp_path / "contract-publisher.json"
+            if input_name == "role-json"
+            else tmp_path / "reader/client-secret"
+        )
+        owned = target.stat()
+        original_fstat = os.fstat
+
+        def foreign_file(descriptor):
+            info = original_fstat(descriptor)
+            if (info.st_dev, info.st_ino) == (owned.st_dev, owned.st_ino):
+                return SimpleNamespace(
+                    st_uid=os.geteuid() + 1,
+                    st_mode=info.st_mode,
+                    st_nlink=info.st_nlink,
+                    st_size=info.st_size,
+                )
+            return info
+
+        monkeypatch.setattr(os, "fstat", foreign_file)
+    match = (
+        "PRIVATE_RUNTIME_CONFIGURATION_UNAVAILABLE"
+        if input_name == "role-json"
+        else "INVALID_MLFLOW_ROLE_AUTH_MOUNT"
+    )
+    with pytest.raises(cli.QualificationError, match=f"^{match}$"):
         cli.preflight(model, inspection)
 
 

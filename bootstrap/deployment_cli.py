@@ -24,7 +24,11 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from bootstrap.deployment_entrypoint import _read_configuration
+from bootstrap.deployment_entrypoint import (
+    DEPLOYMENT_PRIVATE_KEYS,
+    _read_configuration,
+    validate_private_role_configuration,
+)
 from bootstrap.init_files import SetupError, no_links
 from bootstrap.ml_config import MLSettings
 from bootstrap.mlflow_deployment_auth import (
@@ -36,7 +40,6 @@ from bootstrap.mlflow_deployment_auth import (
     expected_material,
     read_scope_material,
     reserved_dynamic_key,
-    role_auth_keys,
     validate_role_auth,
 )
 from bootstrap.mlflow_qualification_transport import (
@@ -190,19 +193,13 @@ def _overlap(first: Path, second: Path) -> bool:
     return first.is_relative_to(second) or second.is_relative_to(first)
 
 
-def _check_role_auth_mounts(role: str, path: Path, mounts: dict[str, Path]) -> dict[str, str]:
+def _check_role_auth_mounts(
+    role: str, config: dict[str, str], environment: Mapping[str, str], mounts: dict[str, Path]
+) -> None:
     try:
-        config = _read_configuration(path)
-    except (ValueError, OSError):
-        # The legacy model check can run without access to private inputs.
-        # A declared dynamic mount always needs its private role file.
-        if mounts:
-            raise QualificationError("INVALID_MLFLOW_ROLE_AUTH_MOUNT") from None
-        return {}
-    if not mounts and not any(reserved_dynamic_key(key) for key in config):
-        return {}
-    try:
-        validate_role_auth(config, role)
+        if DEPLOYMENT_PRIVATE_KEYS & environment.keys():
+            raise ValueError
+        validate_private_role_configuration(config, role, environment)
         client_secrets = set()
         for scope in DYNAMIC_KEYS:
             names = expected_material(config, scope)
@@ -213,15 +210,8 @@ def _check_role_auth_mounts(role: str, path: Path, mounts: dict[str, Path]) -> d
                 if secret in client_secrets:
                     raise ValueError
                 client_secrets.add(secret)
-        if any(
-            key in DYNAMIC_KEYS["writer"] | DYNAMIC_KEYS["reader"]
-            and key not in role_auth_keys(role)
-            for key in config
-        ):
-            raise ValueError
     except (ValueError, OSError, SetupError):
         raise QualificationError("INVALID_MLFLOW_ROLE_AUTH_MOUNT") from None
-    return config
 
 
 def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, Any]:
@@ -241,9 +231,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     private_files: set[str] = set()
     runtime_roots: set[Path] = set()
     protected_inputs: set[Path] = set()
-    runtime_users: set[str] = set()
+    runtime_users: set[tuple[int, int]] = set()
     auth_sources: dict[str, Path] = {}
-    auth_configurations: dict[str, dict[str, str]] = {}
+    role_inputs: dict[str, tuple[Path, dict[str, str], dict[str, Path]]] = {}
     for section in ("secrets", "configs"):
         definitions = model.get(section, {})
         if not isinstance(definitions, dict):
@@ -287,11 +277,13 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             reserved_dynamic_key(key) for key in environment
         ):
             raise QualificationError("FILE_MOUNTED_SECRETS_REQUIRED")
-        if not re.fullmatch(r"[0-9]+:[0-9]+", str(service.get("user", ""))):
+        user = re.fullmatch(r"([0-9]{1,10}):([0-9]{1,10})", str(service.get("user", "")))
+        if user is None:
             raise QualificationError("EXPLICIT_RUNTIME_UID_REQUIRED")
-        if str(service["user"]).split(":", 1)[0] == "0":
+        uid, gid = int(user[1]), int(user[2])
+        if uid == 0:
             raise QualificationError("NONROOT_RUNTIME_REQUIRED")
-        runtime_users.add(str(service["user"]))
+        runtime_users.add((uid, gid))
         volumes = service.get("volumes", [])
         if not isinstance(volumes, list):
             raise QualificationError("CONTROLLED_SHARED_RUNTIME_MOUNT_REQUIRED")
@@ -379,9 +371,7 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             raise QualificationError("ROLE_CONFIGURATIONS_MUST_BE_SEPARATE")
         private_sources.add(source)
         private_files.add(normalized_file)
-        auth_configurations[role] = _check_role_auth_mounts(
-            role, Path(private_file), role_auth_mounts
-        )
+        role_inputs[role] = (Path(private_file), environment, role_auth_mounts)
         ca_file = environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", "")
         mounted_configs = service.get("configs", [])
         if not isinstance(mounted_configs, list) or not any(
@@ -403,6 +393,25 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         raise QualificationError("PRIVATE_INPUT_HAS_WRITABLE_RUNTIME_ALIAS")
     if auth_sources and "contract-publisher" not in roles:
         raise QualificationError("REQUIRED_RUNTIME_ROLES_MISSING")
+    # Capture the inputs first so every role is subject to the same deployment-wide
+    # evidence level, including roles that have no MLflow credential mount.
+    auth_configurations: dict[str, dict[str, str]] = {}
+    for role, (private_file, _, _) in role_inputs.items():
+        try:
+            auth_configurations[role] = _read_configuration(private_file)
+        except (OSError, ValueError):
+            continue
+    private_configuration_verified = bool(auth_sources) or any(
+        reserved_dynamic_key(key) for config in auth_configurations.values() for key in config
+    )
+    if private_configuration_verified:
+        if runtime_users != {(os.geteuid(), os.getegid())}:
+            raise QualificationError("PRIVATE_RUNTIME_OWNER_MISMATCH")
+        for role, (_, environment, mounts) in role_inputs.items():
+            if role not in auth_configurations:
+                raise QualificationError("PRIVATE_RUNTIME_CONFIGURATION_UNAVAILABLE")
+            _check_role_auth_mounts(role, auth_configurations[role], environment, mounts)
+
     for scope, scoped_source in auth_sources.items():
         if any(
             _overlap(scoped_source, path)
@@ -441,6 +450,7 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         "scope": "offline-release-configuration",
         "roles": sorted(roles),
         "dynamic_auth_scopes": sorted(auth_sources),
+        "private_configuration_verified": private_configuration_verified,
         "image_ref": image_ref,
         "code_revision": code_revision,
         "connectivity_qualified": False,
