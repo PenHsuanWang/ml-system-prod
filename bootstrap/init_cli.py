@@ -635,7 +635,9 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
         username_key = prefix + "USERNAME"
         password_key = prefix + "PASSWORD"
         saved_mode = "token" if previous_values.get(token_key) else "basic"
-        saved_keys = (token_key,) if saved_mode == "token" else (username_key, password_key)
+        saved_keys: tuple[str, ...] = (
+            (token_key,) if saved_mode == "token" else (username_key, password_key)
+        )
         saved_credentials = next(
             (
                 values

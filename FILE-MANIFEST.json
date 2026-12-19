@@ -229,8 +229,8 @@
     },
     {
       "path": "bootstrap/deployment_cli.py",
-      "bytes": 33546,
-      "sha256": "7e030a1bb9560735cb29813395dee4c619f77ce99449776725a742c1da8fdd53"
+      "bytes": 33594,
+      "sha256": "d00020875ba9161b8132f6530d9b68e903dd595a43c6e4367ca59e88007c631a"
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
@@ -269,8 +269,8 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 40812,
-      "sha256": "d86fd483003aebcc6ba613d1aa2cc39286cb89531bfbbb95283c9128e342f945"
+      "bytes": 40853,
+      "sha256": "18fdb3cde6ecff6d16bb54023b828e9d32caf6d63e60f95bc8e4b14fc45485a1"
     },
     {
       "path": "bootstrap/init_config.py",
@@ -4859,8 +4859,8 @@
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",
-      "bytes": 28009,
-      "sha256": "22f87fe8f30ce0bbcd238ad9265b944fc746b5ae652fb8143901008884df9426"
+      "bytes": 28029,
+      "sha256": "0983e740178888c07bee910b2743245ec53af49276beb0368dcfe6f4b7e7df27"
     },
     {
       "path": "tests/ml/test_experiment_tracking.py",

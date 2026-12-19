@@ -396,9 +396,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         raise QualificationError("PRIVATE_INPUT_HAS_WRITABLE_RUNTIME_ALIAS")
     if auth_sources and "contract-publisher" not in roles:
         raise QualificationError("REQUIRED_RUNTIME_ROLES_MISSING")
-    for scope, source in auth_sources.items():
+    for scope, scoped_source in auth_sources.items():
         if any(
-            _overlap(source, path)
+            _overlap(scoped_source, path)
             for path in protected_inputs
             | {runtime_root}
             | {path for other, path in auth_sources.items() if other != scope}
@@ -457,6 +457,7 @@ def reader_environment(parent: Mapping[str, str], private_home: Path) -> dict[st
         raise QualificationError("TLS_VERIFICATION_REQUIRED")
     environment.update(
         HOME=str(private_home),
+        TMPDIR=str(private_home),
         ML_TRACKING_URI=uri,
         MLFLOW_TRACKING_URI=uri,
         MLFLOW_REGISTRY_URI=uri,

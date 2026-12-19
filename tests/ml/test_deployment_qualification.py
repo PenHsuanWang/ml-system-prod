@@ -270,7 +270,7 @@ def test_reader_environment_uses_only_scoped_identity_and_private_home(tmp_path)
     assert result["HTTPS_PROXY"] == parent["HTTPS_PROXY"]
     assert result["NO_PROXY"] == parent["NO_PROXY"]
     assert "MLFLOW_TRACKING_AUTH" not in result
-    assert result["HOME"] == str(tmp_path)
+    assert result["HOME"] == result["TMPDIR"] == str(tmp_path)
     assert result["MLFLOW_TRACKING_PASSWORD"] == "reader-secret"
     assert result["MLFLOW_TRACKING_USERNAME"] == "reader"
     assert result["MLFLOW_TRACKING_URI"] == URI
