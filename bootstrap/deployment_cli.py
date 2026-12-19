@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,10 @@ REQUIRED_ROLES = frozenset(
         "operator",
     }
 )
+PROVIDER_SECRETS = {
+    "management": "discovery_client_secret",
+    "ingestion-worker": "databricks_client_secret",
+}
 INTERNAL_TRACKING = frozenset({"mlflow", "mlflow-db", "minio", "minio-init"})
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}\Z")
 CODE = re.compile(r"[a-f0-9]{40}\Z")
@@ -193,6 +198,50 @@ def _overlap(first: Path, second: Path) -> bool:
     return first.is_relative_to(second) or second.is_relative_to(first)
 
 
+def _file_mounts(
+    service: dict[str, Any], model: dict[str, Any], section: str, root: Path
+) -> dict[Path, tuple[str, Path]]:
+    entries = service.get(section, [])
+    if not isinstance(entries, list):
+        raise QualificationError("INVALID_ROLE_FILE_MOUNTS")
+    mounts: dict[Path, tuple[str, Path]] = {}
+    for entry in entries:
+        source: object
+        target: object
+        if isinstance(entry, str):
+            source, target = entry, entry
+        elif isinstance(entry, dict):
+            source, target = entry.get("source"), entry.get("target", entry.get("source"))
+        else:
+            raise QualificationError("INVALID_ROLE_FILE_MOUNTS")
+        if not isinstance(source, str) or not source or not isinstance(target, str) or not target:
+            raise QualificationError("INVALID_ROLE_FILE_MOUNTS")
+        definition = model.get(section, {}).get(source)
+        if not isinstance(definition, dict) or "file" not in definition:
+            raise QualificationError("FILE_MOUNTED_SECRETS_REQUIRED")
+        file = definition["file"]
+        host_path(file)
+        destination = root / Path(target)
+        destination = Path("/") / str(destination).lstrip("/")
+        if ".." in destination.parts or destination in mounts:
+            raise QualificationError("INVALID_ROLE_FILE_MOUNTS")
+        mounts[destination] = (source, Path(file))
+    return mounts
+
+
+def _check_private_role_aliases(private_files: set[Path], additional_sources: set[Path]) -> None:
+    for private_file in private_files:
+        if any(_overlap(private_file, source) for source in additional_sources):
+            raise QualificationError("PRIVATE_RUNTIME_CONFIG_MOUNT_ALIAS")
+        try:
+            info = private_file.stat()
+        except (FileNotFoundError, PermissionError):
+            # Metadata-only preflight can validate declared paths without local file access.
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+            raise QualificationError("PRIVATE_RUNTIME_CONFIG_MOUNT_ALIAS")
+
+
 def _check_role_auth_mounts(
     role: str, config: dict[str, str], environment: Mapping[str, str], mounts: dict[str, Path]
 ) -> None:
@@ -228,7 +277,8 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     code_revisions: set[str] = set()
     declared_digests: set[str] = set()
     private_sources: set[str] = set()
-    private_files: set[str] = set()
+    private_files: set[Path] = set()
+    additional_sources: set[Path] = set()
     runtime_roots: set[Path] = set()
     protected_inputs: set[Path] = set()
     runtime_users: set[tuple[int, int]] = set()
@@ -284,6 +334,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         if uid == 0:
             raise QualificationError("NONROOT_RUNTIME_REQUIRED")
         runtime_users.add((uid, gid))
+        if service.get("volumes_from"):
+            raise QualificationError("INHERITED_MOUNTS_NOT_ALLOWED")
+        occupied_targets: set[Path] = set()
         volumes = service.get("volumes", [])
         if not isinstance(volumes, list):
             raise QualificationError("CONTROLLED_SHARED_RUNTIME_MOUNT_REQUIRED")
@@ -296,6 +349,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             target = Path(str(volume.get("target", "")))
             if not target.is_absolute() or ".." in target.parts:
                 raise QualificationError("APPROVED_BIND_MOUNTS_REQUIRED")
+            target = Path("/") / str(target).lstrip("/")
+            occupied_targets.add(target)
+            additional_sources.add(source_path)
             if _overlap(target, AUTH_ROOT):
                 scope = target.name
                 if (
@@ -342,45 +398,34 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             raise QualificationError("APPROVED_ROLE_MEMORY_LIMIT_REQUIRED")
         if environment.get("ML_RUNTIME_ROLE") != role:
             raise QualificationError("RUNTIME_ROLE_MISMATCH")
-        config_file = environment.get("ML_RUNTIME_CONFIG_FILE", "")
-        mounted_secrets = service.get("secrets", [])
-        matching = (
-            [
-                secret
-                for secret in mounted_secrets
-                if isinstance(secret, dict)
-                and str(Path("/run/secrets") / str(secret.get("target", ""))) == config_file
-                and secret.get("source") in model.get("secrets", {})
-            ]
-            if isinstance(mounted_secrets, list)
-            else []
-        )
-        if len(matching) != 1:
+        config_file = Path(environment.get("ML_RUNTIME_CONFIG_FILE", ""))
+        secrets = _file_mounts(service, model, "secrets", Path("/run/secrets"))
+        configs = _file_mounts(service, model, "configs", Path("/"))
+        for target in (*secrets, *configs):
+            if any(_overlap(target, other) for other in occupied_targets):
+                raise QualificationError("OVERLAPPING_ROLE_MOUNT_TARGETS")
+            occupied_targets.add(target)
+        if config_file not in secrets:
             raise QualificationError("PRIVATE_RUNTIME_CONFIG_MOUNT_REQUIRED")
-        source = str(matching[0]["source"])
-        definition = model["secrets"][source]
-        private_file = definition.get("file") if isinstance(definition, dict) else None
-        if (
-            not isinstance(private_file, str)
-            or not Path(private_file).is_absolute()
-            or ".." in Path(private_file).parts
-        ):
-            raise QualificationError("PRIVATE_RUNTIME_CONFIG_FILE_REQUIRED")
-        normalized_file = str(Path(private_file))
-        if source in private_sources or normalized_file in private_files:
+        source, private_file = secrets.pop(config_file)
+        canonical_file = private_file.resolve()
+        if source in private_sources or canonical_file in private_files:
             raise QualificationError("ROLE_CONFIGURATIONS_MUST_BE_SEPARATE")
         private_sources.add(source)
-        private_files.add(normalized_file)
-        role_inputs[role] = (Path(private_file), environment, role_auth_mounts)
-        ca_file = environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", "")
-        mounted_configs = service.get("configs", [])
-        if not isinstance(mounted_configs, list) or not any(
-            isinstance(config, dict)
-            and config.get("target") == ca_file
-            and config.get("source") in model.get("configs", {})
-            for config in mounted_configs
-        ):
+        private_files.add(canonical_file)
+        role_inputs[role] = (private_file, environment, role_auth_mounts)
+
+        allowed_secret = PROVIDER_SECRETS.get(role)
+        for target, (secret, file) in secrets.items():
+            if secret != allowed_secret or target != Path("/run/secrets") / secret:
+                raise QualificationError("UNAPPROVED_ROLE_SECRET_MOUNT")
+            additional_sources.add(file.resolve())
+        ca_file = Path(environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", ""))
+        if ca_file not in configs:
             raise QualificationError("APPROVED_CA_MOUNT_REQUIRED")
+        if len(configs) != 1:
+            raise QualificationError("UNAPPROVED_ROLE_CONFIG_MOUNT")
+        additional_sources.add(configs[ca_file][1].resolve())
         image_refs.add(image)
         code_revisions.add(code)
         declared_digests.add(digest)
@@ -391,6 +436,12 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     runtime_root = next(iter(runtime_roots))
     if any(path == runtime_root or runtime_root in path.parents for path in protected_inputs):
         raise QualificationError("PRIVATE_INPUT_HAS_WRITABLE_RUNTIME_ALIAS")
+    private_files.update(
+        host_path(definition["file"])
+        for name, definition in model.get("secrets", {}).items()
+        if name.startswith("runtime_") and isinstance(definition, dict) and "file" in definition
+    )
+    _check_private_role_aliases(private_files, additional_sources)
     if auth_sources and "contract-publisher" not in roles:
         raise QualificationError("REQUIRED_RUNTIME_ROLES_MISSING")
     # Capture the inputs first so every role is subject to the same deployment-wide

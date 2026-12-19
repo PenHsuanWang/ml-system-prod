@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from bootstrap.deployment_cli import preflight
 from bootstrap.init_config import build_plan
 from bootstrap.init_files import PrivateFiles
 from bootstrap.init_providers import load_providers
@@ -72,9 +73,10 @@ def test_native_provider_on_prebuilt_external_without_databricks(
     for filename in plan.compose_files:
         shutil.copyfile(ROOT / filename, external.project / filename)
     publish(external, files, plan)
-    services = render(compose_command(), external.project, plan.env_files, plan.compose_files)[
-        "services"
-    ]
+    model = render(
+        compose_command(), external.project, plan.env_files, plan.compose_files, inputs={}
+    )
+    services = model["services"]
     assert "mlflow" not in services
     for role in ("management", "ingestion-worker"):
         service = services[role]
@@ -84,6 +86,22 @@ def test_native_provider_on_prebuilt_external_without_databricks(
         assert service["environment"]["ML_ORACLE_ENABLED"] == "true"
         assert service["environment"]["ML_S3_ENABLED"] == "true"
     assert "DATABRICKS_TOKEN" not in plan.outputs[external.project / ".env.ml.production"].decode()
+
+    receipt = preflight(
+        model,
+        {
+            "Os": "linux",
+            "Architecture": "amd64",
+            "RepoDigests": [external.environment["ML_RELEASE_IMAGE"]],
+            "Config": {
+                "Labels": {
+                    "org.opencontainers.image.revision": external.environment["ML_CODE_REVISION"]
+                }
+            },
+        },
+    )
+    assert receipt["status"] == "CONFIGURATION_PREFLIGHT_PASSED"
+    assert receipt["private_configuration_verified"] is False
 
 
 def test_provider_disabled_and_upgrade_enable_disable_roundtrip(spec, files, approved, publish):

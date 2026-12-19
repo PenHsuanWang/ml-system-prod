@@ -632,6 +632,8 @@ def dynamic_compose_model(tmp_path):
                 }
             )
     identity_roles = {"management", "gateway", "operator", "contract-publisher"}
+    roles_dir = tmp_path / "roles"
+    roles_dir.mkdir(mode=0o700)
     for role, service in model["services"].items():
         service["user"] = f"{os.geteuid()}:{os.getegid()}"
         config = {"ML_DATABASE_URL": "postgresql+psycopg://runtime:test@database.example/release"}
@@ -650,11 +652,29 @@ def dynamic_compose_model(tmp_path):
         if role == "supervisor":
             config["ML_REDIS_URL"] = "redis://cache.example"
         config.update(profiles.get(role, {}))
-        role_file = tmp_path / f"{role}.json"
+        role_file = roles_dir / f"{role}.json"
         role_file.write_text(json.dumps(config))
         role_file.chmod(0o600)
         model["secrets"][f"runtime_{role}"]["file"] = str(role_file)
     return model, inspection
+
+
+def _make_scope_static(model, static_scope, tmp_path):
+    for role, service in model["services"].items():
+        path = Path(model["secrets"][f"runtime_{role}"]["file"])
+        config = json.loads(path.read_text())
+        prefix = f"ML_MLFLOW_{static_scope.upper()}_"
+        if any(key.startswith(prefix) for key in config):
+            config = {k: v for k, v in config.items() if not k.startswith(prefix)}
+            token_key = (
+                "MLFLOW_TRACKING_TOKEN" if static_scope == "writer" else "ML_SERVING_MLFLOW_TOKEN"
+            )
+            config[token_key] = f"fixture-static-{static_scope}"
+            path.write_text(json.dumps(config))
+            service["volumes"] = [
+                v for v in service["volumes"] if v["target"] != f"/run/mlflow-auth/{static_scope}"
+            ]
+    (tmp_path / static_scope).rename(tmp_path / "inactive")
 
 
 @pytest.mark.parametrize("static_scope", [None, "writer", "reader"])
@@ -663,25 +683,7 @@ def test_preflight_checks_dynamic_identity_projection_with_no_connectivity_claim
 ):
     model, inspection = dynamic_compose_model
     if static_scope:
-        for role, service in model["services"].items():
-            path = Path(model["secrets"][f"runtime_{role}"]["file"])
-            config = json.loads(path.read_text())
-            prefix = f"ML_MLFLOW_{static_scope.upper()}_"
-            if any(key.startswith(prefix) for key in config):
-                config = {k: v for k, v in config.items() if not k.startswith(prefix)}
-                token_key = (
-                    "MLFLOW_TRACKING_TOKEN"
-                    if static_scope == "writer"
-                    else "ML_SERVING_MLFLOW_TOKEN"
-                )
-                config[token_key] = f"fixture-static-{static_scope}"
-                path.write_text(json.dumps(config))
-                service["volumes"] = [
-                    v
-                    for v in service["volumes"]
-                    if v["target"] != f"/run/mlflow-auth/{static_scope}"
-                ]
-        (tmp_path / static_scope).rename(tmp_path / "inactive")
+        _make_scope_static(model, static_scope, tmp_path)
     report = cli.preflight(model, inspection)
     assert report["dynamic_auth_scopes"] == [
         scope for scope in ["reader", "writer"] if scope != static_scope
@@ -702,6 +704,119 @@ def test_preflight_checks_dynamic_identity_projection_with_no_connectivity_claim
     assert runtime["ML_DEPLOYMENT_ROLE"] == "management"
     assert "fixture-writer-secret" not in runtime.values()
     assert "fixture-reader-secret" not in runtime.values()
+
+
+@pytest.mark.parametrize(
+    "role,extra_mount",
+    [
+        ("contract-publisher", "secret"),
+        ("management", "secret"),
+        ("contract-publisher", "read-only-file"),
+        ("management", "read-only-directory"),
+        ("management", "provider-directory"),
+        ("contract-publisher", "symlink"),
+        ("contract-publisher", "hardlink"),
+        ("management", "provider-secret-alias"),
+        ("management", "config-file-alias"),
+        ("management", "inherited"),
+    ],
+)
+def test_preflight_rejects_unapproved_private_role_exposure(
+    dynamic_compose_model, tmp_path, role, extra_mount
+):
+    model, inspection = dynamic_compose_model
+    _make_scope_static(model, "writer", tmp_path)
+    source = "runtime_operator"
+    private_file = Path(model["secrets"][source]["file"])
+    service = model["services"][role]
+    if extra_mount == "secret":
+        service["secrets"].append({"source": source, "target": "unexpected.json"})
+    elif extra_mount == "provider-secret-alias":
+        model["secrets"]["discovery_client_secret"] = {"file": str(private_file)}
+        service["secrets"].append(
+            {"source": "discovery_client_secret", "target": "discovery_client_secret"}
+        )
+    elif extra_mount == "config-file-alias":
+        model["configs"]["ca"]["file"] = str(private_file)
+    elif extra_mount == "inherited":
+        service["volumes_from"] = ["operator:ro"]
+    else:
+        path = private_file
+        target = "/run/fixture/extra"
+        if extra_mount in {"read-only-directory", "provider-directory"}:
+            path = private_file.parent
+        if extra_mount == "provider-directory":
+            target = "/app/config/catalog"
+        if extra_mount == "symlink":
+            path = tmp_path / "alias"
+            path.symlink_to(private_file)
+        if extra_mount == "hardlink":
+            path = tmp_path / "alias"
+            os.link(private_file, path)
+        service["volumes"].append(
+            {"type": "bind", "source": str(path), "target": target, "read_only": True}
+        )
+    with pytest.raises(cli.QualificationError):
+        cli.preflight(model, inspection)
+
+
+@pytest.mark.parametrize(
+    "mount, expected",
+    [
+        ("provider-secret-wrong-role", "UNAPPROVED_ROLE_SECRET_MOUNT"),
+        ("unselected-role-file", "PRIVATE_RUNTIME_CONFIG_MOUNT_ALIAS"),
+        ("additional-config", "UNAPPROVED_ROLE_CONFIG_MOUNT"),
+        ("shadow-primary", "OVERLAPPING_ROLE_MOUNT_TARGETS"),
+    ],
+)
+def test_metadata_only_preflight_checks_the_complete_file_mount_inventory(
+    mount, expected, tmp_path
+):
+    model, inspection = model_and_inspection()
+    assert cli.preflight(model, inspection)["private_configuration_verified"] is False
+    service = model["services"]["relay"]
+    extra = str(tmp_path / "unselected-config.json")
+    if mount == "provider-secret-wrong-role":
+        model["secrets"]["discovery_client_secret"] = {"file": extra}
+        service["secrets"].append("discovery_client_secret")
+    elif mount == "additional-config":
+        model["configs"]["extra"] = {"file": extra}
+        service["configs"].append("extra")
+    else:
+        model["secrets"]["runtime_contract_publisher"] = {"file": extra}
+        service["volumes"].append(
+            {
+                "type": "bind",
+                "source": str(tmp_path / "directory") if mount == "shadow-primary" else extra,
+                "target": "/run/secrets" if mount == "shadow-primary" else "/run/fixture/private",
+                "read_only": True,
+            }
+        )
+    with pytest.raises(cli.QualificationError, match=expected):
+        cli.preflight(model, inspection)
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_preflight_accepts_role_scoped_provider_mounts(dynamic_compose_model, tmp_path, dynamic):
+    model, inspection = dynamic_compose_model if dynamic else model_and_inspection()
+    if dynamic:
+        _make_scope_static(model, "writer", tmp_path)
+    for role, secret, target in (
+        ("management", "discovery_client_secret", "/app/config/catalog"),
+        ("ingestion-worker", "databricks_client_secret", "/app/config/databricks"),
+    ):
+        service = model["services"][role]
+        model["secrets"][secret] = {"file": str(tmp_path / "provider" / secret)}
+        service["secrets"].append({"source": secret, "target": secret})
+        service["volumes"].append(
+            {
+                "type": "bind",
+                "source": str(tmp_path / "provider" / role),
+                "target": target,
+                "read_only": True,
+            }
+        )
+    assert cli.preflight(model, inspection)["private_configuration_verified"] is dynamic
 
 
 @pytest.mark.parametrize(
@@ -826,7 +941,7 @@ def test_dynamic_preflight_rejects_private_input_owned_by_another_uid(
         monkeypatch.setattr(Path, "stat", foreign_directory)
     else:
         target = (
-            tmp_path / "contract-publisher.json"
+            tmp_path / "roles/contract-publisher.json"
             if input_name == "role-json"
             else tmp_path / "reader/client-secret"
         )
