@@ -4889,8 +4889,8 @@
     },
     {
       "path": "tests/ml/test_mlflow_network_contract.py",
-      "bytes": 30278,
-      "sha256": "0bd66579cc68c6c2ad26e991fe0488629e2ea7dfeb635cd9bdea00ba7d26951c"
+      "bytes": 30293,
+      "sha256": "093eea1d8eb9413e7e0b730c890f0ebfe248bb7f3d5947b07beccbb532af87a2"
     },
     {
       "path": "tests/ml/test_mlflow_recovery.py",

@@ -330,7 +330,7 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
                 pinned.setenv("ML_CODE_REVISION", "b" * 40)
                 pinned.setenv("ML_IMAGE_DIGEST", "sha256:" + "a" * 64)
                 for key in (*AUTH_KEYS, "ML_SERVING_MLFLOW_USERNAME", "ML_SERVING_MLFLOW_PASSWORD"):
-                    pinned.delenv(key)
+                    pinned.delenv(key, raising=False)
                 for principal in ("writer", "reader"):
                     for field, value in {
                         "OAUTH_ENDPOINT": uri + "/fixture-oauth",
