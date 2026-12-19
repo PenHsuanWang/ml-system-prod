@@ -192,10 +192,17 @@ def _overlap(first: Path, second: Path) -> bool:
 
 def _check_role_auth_mounts(role: str, path: Path, mounts: dict[str, Path]) -> dict[str, str]:
     try:
-        # A legacy offline model can name absent role files. A dynamic mount cannot.
-        config = _read_configuration(path) if path.exists() or mounts else {}
-        if config:
-            validate_role_auth(config, role)
+        config = _read_configuration(path)
+    except (ValueError, OSError):
+        # The legacy model check can run without access to private inputs.
+        # A declared dynamic mount always needs its private role file.
+        if mounts:
+            raise QualificationError("INVALID_MLFLOW_ROLE_AUTH_MOUNT") from None
+        return {}
+    if not mounts and not any(reserved_dynamic_key(key) for key in config):
+        return {}
+    try:
+        validate_role_auth(config, role)
         client_secrets = set()
         for scope in DYNAMIC_KEYS:
             names = expected_material(config, scope)

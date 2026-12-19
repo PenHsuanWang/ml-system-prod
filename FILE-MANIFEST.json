@@ -229,8 +229,8 @@
     },
     {
       "path": "bootstrap/deployment_cli.py",
-      "bytes": 33594,
-      "sha256": "d00020875ba9161b8132f6530d9b68e903dd595a43c6e4367ca59e88007c631a"
+      "bytes": 33852,
+      "sha256": "62c0e1b6732ea7e431a00d927af9c5c7924d2ff1428d3e5884be9b5e835858fe"
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
@@ -444,8 +444,8 @@
     },
     {
       "path": "compose.ml.external-mlflow.yaml",
-      "bytes": 10477,
-      "sha256": "cbf9e359ca48e11c97765480cdef7f42cbfc869ea872b4a981c3324d41ddd01b"
+      "bytes": 10481,
+      "sha256": "37905156747ca03ac49a593754209fd7086cdebb9830cc60245f206db3fad097"
     },
     {
       "path": "compose.ml.frontend.yaml",
@@ -879,13 +879,13 @@
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 30026,
-      "sha256": "aae74ddfd2f4dd6486d33e8d6ad26ae9c4afd61f17da5ee43e76d19eec8fbae9"
+      "bytes": 30071,
+      "sha256": "52ddc4382b2f6c2e5bbe5cf8dc18d36516c43b17c2ae7f1cc93fce985d53c6d4"
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",
-      "bytes": 21650,
-      "sha256": "b49a8f6bbcea5b5850e575d3eabfe854e0a283f32e0f8abf99203766fc2a33ba"
+      "bytes": 21729,
+      "sha256": "1209017cff5443c5c8a5317ca49d916dcc768cd23de22ed57e1eac55bc757248"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -909,8 +909,8 @@
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 31344,
-      "sha256": "6024fb9dccd7600ac3b6600f1bab64a1bacee3251f8f8c5370e1d0a77e7eac24"
+      "bytes": 31348,
+      "sha256": "f249a4984cb9121d4e47d0e90d794a4fe89d803042c9d308210c7403ff5b35ac"
     },
     {
       "path": "docs/deployment/ide-site-qualification-checklist.md",
@@ -2694,8 +2694,8 @@
     },
     {
       "path": "scripts/verify_init_compose.py",
-      "bytes": 26651,
-      "sha256": "bea09560f374b4e5fe2104f2d61130cb63c9e36d5d921c3ab935c308bc67c96e"
+      "bytes": 27737,
+      "sha256": "1f39364bf6896fb79aca5fe59bdaafb2523442d34a1dfa3493a2f55134f41aef"
     },
     {
       "path": "scripts/verify_k8s_acceptance.py",
@@ -4859,8 +4859,8 @@
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",
-      "bytes": 28029,
-      "sha256": "0983e740178888c07bee910b2743245ec53af49276beb0368dcfe6f4b7e7df27"
+      "bytes": 28183,
+      "sha256": "e2c2d8e55a693f4615329936ea1bc30dbab288dcd6f103e39d61c1a2dde3632b"
     },
     {
       "path": "tests/ml/test_experiment_tracking.py",

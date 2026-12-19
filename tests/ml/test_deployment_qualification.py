@@ -651,6 +651,7 @@ def test_preflight_checks_dynamic_identity_projection_with_no_connectivity_claim
     [
         "wrong-role",
         "missing",
+        "no-overlays",
         "writable",
         "wrong-context",
         "shared",
@@ -668,6 +669,9 @@ def test_preflight_rejects_dynamic_mount_and_projection_faults(dynamic_compose_m
         services["contract-publisher"]["volumes"].append(writer.copy())
     elif fault == "missing":
         services["supervisor"]["volumes"].pop()
+    elif fault == "no-overlays":
+        for service in services.values():
+            service["volumes"] = service["volumes"][:1]
     elif fault == "writable":
         writer["read_only"] = False
     elif fault == "wrong-context":

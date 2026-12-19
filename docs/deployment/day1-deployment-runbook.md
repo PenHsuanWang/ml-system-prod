@@ -155,8 +155,8 @@ ml_release_compose() {
     -f compose.ml.external-mlflow.yaml "${day1_auth[@]}" "$@"
 }
 
-ml_release_compose --profile ops config --quiet
-ml_release_compose --profile ops config --format json > "$day1_evidence/rendered-compose.json"
+ml_release_compose --profile ops --profile publish config --quiet
+ml_release_compose --profile ops --profile publish config --format json > "$day1_evidence/rendered-compose.json"
 ml_release_compose --profile ops pull
 docker image inspect --format '{{json .}}' "$day1_image" > "$day1_evidence/image-inspect.json"
 python -m bootstrap.deployment_cli preflight \
@@ -165,7 +165,7 @@ python -m bootstrap.deployment_cli preflight \
   --output "$day1_evidence/preflight.json"
 ```
 
-離線 metadata 包含 `ops` profile，讓 preflight 也能核對 Operator 和 Contract Publisher；`pull` 不會啟動服務。
+離線 metadata 包含 `ops` 與 `publish` profiles，供 preflight 核對 Operator 和 Contract Publisher；`pull` 不會啟動服務。
 在可信 release checkout 的受支援 Python 環境執行 preflight。`image-inspect.json`
 必須取自實際 pull 的 image，不手工編造；Docker `.Id` 是 image config digest，
 不等於 Registry RepoDigest。有效 Compose metadata 也應來自同一次設定，不手改

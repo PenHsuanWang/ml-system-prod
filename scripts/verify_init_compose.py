@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from bootstrap.deployment_cli import preflight
 from bootstrap.init_config import (
     DISCOVERY_SECRET_PATH,
     HYBRID_PASSWORDS,
@@ -510,11 +511,32 @@ def verify() -> None:
             files.write(plan.outputs, dict.fromkeys(plan.outputs, "overwrite"), plan.directories)
             model = render(program, project, plan.env_files, plan.compose_files)
             if external:
-                verify_mlflow_credentials(
-                    render(program, project, plan.env_files, plan.compose_files, inputs={}),
-                    spec,
-                    scopes,
+                model_with_ops = render(
+                    program, project, plan.env_files, plan.compose_files, inputs={}
                 )
+                verify_mlflow_credentials(model_with_ops, spec, scopes)
+                if not hybrid:
+                    image = spec.environment["ML_RELEASE_IMAGE"]
+                    offline = preflight(
+                        model_with_ops,
+                        {
+                            "Os": "linux",
+                            "Architecture": "amd64",
+                            "RepoDigests": [image],
+                            "Config": {
+                                "Labels": {
+                                    "org.opencontainers.image.revision": spec.environment[
+                                        "ML_CODE_REVISION"
+                                    ]
+                                }
+                            },
+                        },
+                    )
+                    assert offline["dynamic_auth_scopes"] == sorted(scopes)
+                    assert offline["connectivity_qualified"] is False
+                    assert model_with_ops["services"]["contract-publisher"]["profiles"] == [
+                        "publish"
+                    ]
             assert model["services"]["management"]["environment"]["ML_MODEL_ENVIRONMENT"] == (
                 "prod" if external else "dev"
             )

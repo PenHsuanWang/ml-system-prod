@@ -437,7 +437,7 @@ HTTP statuses, identifiers and digests through authorized readback rather than r
    Use **Verify governance**, **Inspect endpoint** and **Review & submit** for each rollout. [Model Delivery walkthrough](../frontend/model-delivery-experience.md)
 
 ```sh
-hybrid --profile ops run --rm --no-deps contract-publisher \
+hybrid --profile publish run --rm --no-deps contract-publisher \
   python -m bootstrap.prediction_contract_cli \
   --binding-id '<exact-verified-binding-id>' \
   --review-file /run/ml/operator-definitions/prediction-review.json \

@@ -186,7 +186,7 @@ services:
     mem_limit: ${ML_OPERATOR_MEMORY:?set approved operator memory limit}
   contract-publisher:
     <<: *runtime
-    profiles: [ops]
+    profiles: [publish]
     restart: "no"
     environment: {<<: [*runtime-environment, *runtime-proxy], ML_RUNTIME_ROLE: contract-publisher}
     secrets: [{source: runtime_contract_publisher, target: runtime.json}]

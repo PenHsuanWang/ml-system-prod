@@ -256,7 +256,7 @@ flowchart LR
 | Prepared-bundle local Serving | No authentication projected | No authentication projected |
 | Native Kubernetes Serving | None | Existing static reader |
 
-Use the named `contract-publisher` service. Overriding the Operator's runtime
+Use the named `contract-publisher` service under the `publish` profile. Overriding the Operator's runtime
 role leaves its original mounts attached. The prepared-bundle Serving child
 receives no projected OAuth or MLflow token configuration. A child inside
 Control shares that container's runtime UID and filesystem boundary.
@@ -288,8 +288,8 @@ Control shares that container's runtime UID and filesystem boundary.
 
 ### Bounded dependency qualification
 
-Capture the rendered Compose model and approved image inspection as private
-JSON. Run `python -m bootstrap.deployment_cli preflight --compose-config "$MODEL" --image-inspect "$IMAGE_INSPECT" --output "$PREFLIGHT_RECEIPT"`
+Render the model with both `--profile ops` and `--profile publish`. Capture the
+model and approved image inspection as private JSON. Run `python -m bootstrap.deployment_cli preflight --compose-config "$MODEL" --image-inspect "$IMAGE_INSPECT" --output "$PREFLIGHT_RECEIPT"`
 on the enrollment host as the owning user. It validates the configuration and
 mount boundaries. Use the existing Operator Compose command for
 `bootstrap.deployment_cli qualify-mlflow` with an approved experiment and model
