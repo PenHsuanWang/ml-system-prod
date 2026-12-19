@@ -184,6 +184,22 @@ services:
     command: [python, -m, bootstrap.deployment_cli, preflight, --help]
     cpus: ${ML_OPERATOR_CPUS:?set approved operator CPU limit}
     mem_limit: ${ML_OPERATOR_MEMORY:?set approved operator memory limit}
+  contract-publisher:
+    <<: *runtime
+    profiles: [ops]
+    restart: "no"
+    environment: {<<: [*runtime-environment, *runtime-proxy], ML_RUNTIME_ROLE: contract-publisher}
+    secrets: [{source: runtime_contract_publisher, target: runtime.json}]
+    volumes:
+      - type: bind
+        source: ${ML_RUNTIME_ROOT:?}
+        target: /app/var
+        bind: {create_host_path: false}
+      - *operator-definitions
+    command: [python, -m, bootstrap.prediction_contract_cli, --help]
+    cpus: ${ML_OPERATOR_CPUS:?set approved operator CPU limit}
+    mem_limit: ${ML_OPERATOR_MEMORY:?set approved operator memory limit}
+
 
 configs:
   mlflow_ca:
@@ -198,5 +214,6 @@ secrets:
   runtime_gateway: {file: "${ML_DEPLOYMENT_CONFIG_DIR:?}/gateway.json"}
   runtime_ingestion_worker: {file: "${ML_DEPLOYMENT_CONFIG_DIR:?}/ingestion-worker.json"}
   runtime_operator: {file: "${ML_DEPLOYMENT_CONFIG_DIR:?}/operator.json"}
+  runtime_contract_publisher: {file: "${ML_DEPLOYMENT_CONFIG_DIR:?}/contract-publisher.json"}
   databricks_client_secret:
     file: ${ML_DATABRICKS_CLIENT_SECRET_FILE:?set private OAuth secret file}

@@ -13,13 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from bootstrap.deployment_entrypoint import (
-    PRIVATE_KEYS,
-    READER_KEYS,
-    REQUIRED,
-    WRITER_KEYS,
-    _credential_identity,
-)
+from bootstrap.deployment_entrypoint import PRIVATE_KEYS, REQUIRED
 from bootstrap.init_files import (
     PrivateFiles,
     SetupError,
@@ -31,6 +25,22 @@ from bootstrap.init_files import (
     read_regular,
 )
 from bootstrap.ml_config import MLSettings
+from bootstrap.mlflow_deployment_auth import (
+    AUTH_DIR_KEYS,
+    CA_NAME,
+    DYNAMIC_KEYS,
+    DYNAMIC_ROLES,
+    READER_DYNAMIC,
+    READER_KEYS,
+    SECRET_NAME,
+    WRITER_DYNAMIC,
+    WRITER_KEYS,
+    expected_material,
+    reserved_dynamic_key,
+    role_auth_keys,
+    validate_private_material,
+    validate_role_auth,
+)
 from bootstrap.provider_configuration import CAPABILITIES, ProviderConfiguration, configuration_name
 from src.config.identity import identity_database_url
 from src.domain.ml import Actor
@@ -40,6 +50,7 @@ from src.infrastructure.ingestion.adapters.databricks_contract import (
     parse_templates,
 )
 from src.infrastructure.ingestion.adapters.source_approval import DatabricksSourceApproval
+from src.infrastructure.mlflow.auth import decode_client_secret
 from src.infrastructure.mlflow.environment import validate_production_network
 
 ROLES = tuple(role for role in REQUIRED if role != "serving")
@@ -182,7 +193,14 @@ def example_environment(project: Path) -> dict[str, str]:
 
 
 def validate_production_env(keys: Iterable[str]) -> None:
-    if any(compose_env_key(key) in PRIVATE_KEYS for key in keys):
+    if any(
+        compose_env_key(key) in PRIVATE_KEYS
+        or (
+            reserved_dynamic_key(compose_env_key(key))
+            and compose_env_key(key) not in AUTH_DIR_KEYS.values()
+        )
+        for key in keys
+    ):
         raise SetupError(
             "Production credentials belong only in private role JSON. Remove the private "
             "keys from .env.ml.production before setup."
@@ -205,6 +223,7 @@ class SetupSpec:
     private_values: dict[str, str] = field(default_factory=dict, repr=False)
     existing_roles: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     changed_private: set[str] = field(default_factory=set, repr=False)
+    mlflow_material: dict[str, dict[str, bytes]] = field(default_factory=dict, repr=False)
     discovery_connections: dict[str, Any] | None = field(default=None, repr=False)
     discovery_policy: dict[str, Any] = field(default_factory=dict, repr=False)
     discovery_secret: str | None = field(default=None, repr=False)
@@ -300,14 +319,17 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
             required.add(role_sql[0])
         if role == "control":
             required.add("APP_JWT_SECRET")
-        keys = required.copy()
-        if role in {"supervisor", "control", "operator"}:
-            keys.update(WRITER_KEYS)
-        if role in {"control", "operator", "contract-publisher"}:
-            keys.update(READER_KEYS)
+        keys = required | role_auth_keys(role)
         previous = {
             k: v for k, v in spec.existing_roles.get(role, {}).items() if k != "APP_MONGO_URI"
         }
+        if (
+            role == "supervisor"
+            and not (previous.keys() | spec.private_values.keys())
+            & (WRITER_DYNAMIC | READER_DYNAMIC)
+            and not previous.keys() & READER_KEYS
+        ):
+            keys -= READER_KEYS
         if set(previous) - keys:
             raise SetupError("Existing role file contains unsupported or overprivileged fields.")
         configuration = previous.copy()
@@ -325,12 +347,10 @@ def role_configurations(spec: SetupSpec) -> dict[str, dict[str, str]]:
                 configuration[key] = spec.private_values[source]
         if not required <= set(configuration) or not set(configuration) <= keys:
             raise SetupError("Missing or unsupported role configuration fields.")
-        if keys & WRITER_KEYS:
-            writer = _credential_identity(configuration, "MLFLOW_TRACKING_")
-            if keys & READER_KEYS and writer == _credential_identity(
-                configuration, "ML_SERVING_MLFLOW_"
-            ):
-                raise SetupError("MLflow writer and reader identities must be distinct.")
+        try:
+            validate_role_auth(configuration, role)
+        except ValueError as error:
+            raise SetupError(str(error)) from None
         for key, value in configuration.items():
             single_line(value)
             schemes = {
@@ -692,7 +712,63 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
             ):
                 raise SetupError("Inside the checkout, operator definitions must be private.")
         directories.append(definitions)
-        for role, configuration in role_configurations(spec).items():
+        configurations = role_configurations(spec)
+        scoped_secrets = set()
+        for scope, directory_key in AUTH_DIR_KEYS.items():
+            environment.pop(directory_key, None)
+            required_material = {
+                role: expected_material(configuration, scope)
+                for role, configuration in configurations.items()
+                if configuration.keys() & DYNAMIC_KEYS[scope]
+            }
+            if not required_material:
+                continue
+            # Compose mounts one identity for each scope; private role files must agree.
+            if (
+                required_material.keys() != DYNAMIC_ROLES[scope]
+                or len(
+                    {
+                        tuple(
+                            (key, configurations[role][key])
+                            for key in sorted(DYNAMIC_KEYS[scope] & configurations[role].keys())
+                        )
+                        for role in required_material
+                    }
+                )
+                != 1
+            ):
+                raise SetupError("Use one explicitly enrolled dynamic identity per MLflow scope.")
+            directory = spec.private / "mlflow-auth" / scope
+            if (
+                directory == runtime
+                or directory.is_relative_to(runtime)
+                or runtime.is_relative_to(directory)
+            ):
+                raise SetupError(
+                    "MLflow credential mounts must be separate from shared runtime storage."
+                )
+            check_config_directory(directory, frozenset({SECRET_NAME, CA_NAME}))
+            if directory.exists() and directory.stat().st_mode & 0o077:
+                raise SetupError("The MLflow credential directory must be private.")
+            for name in next(iter(required_material.values())):
+                path = directory / name
+                previous = files.read(path)
+                data = spec.mlflow_material.get(scope, {}).get(name, previous)
+                if data is None:
+                    raise SetupError("The selected MLflow credential files must be imported first.")
+                validate_private_material(name, data)
+                if name == SECRET_NAME:
+                    secret = decode_client_secret(data)
+                    if secret in scoped_secrets:
+                        raise SetupError(
+                            "MLflow reader and writer client secrets must be separate."
+                        )
+                    scoped_secrets.add(secret)
+                if data != previous:
+                    outputs[path] = data
+            environment[directory_key] = str(directory)
+            compose.append(f"compose.ml.mlflow-{scope}.yaml")
+        for role, configuration in configurations.items():
             outputs[spec.private / "roles" / (role + ".json")] = json_bytes(configuration)
         environment["ML_DEPLOYMENT_CONFIG_DIR"] = str(spec.private / "roles")
     provider_env = {}
@@ -759,10 +835,11 @@ def build_plan(spec: SetupSpec, files: PrivateFiles) -> SetupPlan:
     managed = {
         ".env.ml": provider_keys | {"ML_CATALOG_CONFIG_DIR", "ML_DISCOVERY_CLIENT_SECRET_FILE"},
         ".env.ml.ingestion": INGESTION_ENV_KEYS,
-        ".env.ml.production": DATABRICKS_ENV_KEYS | provider_keys,
+        ".env.ml.production": DATABRICKS_ENV_KEYS | provider_keys | set(AUTH_DIR_KEYS.values()),
         ".env.ml.hybrid": DATABRICKS_ENV_KEYS
         | HYBRID_KEYS
         | provider_keys
+        | set(AUTH_DIR_KEYS.values())
         | {"MLFLOW_DB_PASSWORD", "ML_S3_PASSWORD"},
     }
     for name, updates in values.items():

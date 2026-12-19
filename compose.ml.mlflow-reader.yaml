@@ -1,0 +1,17 @@
+# Optional external/Hybrid MLflow reader enrollment.
+x-mlflow-reader: &mlflow-reader
+  type: bind
+  source: ${ML_MLFLOW_READER_DIR:?set the private MLflow reader directory}
+  target: /run/mlflow-auth/reader
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  supervisor:
+    volumes: [*mlflow-reader]
+  control:
+    volumes: [*mlflow-reader]
+  operator:
+    volumes: [*mlflow-reader]
+  contract-publisher:
+    volumes: [*mlflow-reader]

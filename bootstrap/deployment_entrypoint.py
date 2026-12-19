@@ -12,7 +12,21 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from bootstrap.init_files import SetupError
 from bootstrap.ml_config import MLSettings, RuntimeSettingError, positive_seconds
+from bootstrap.mlflow_deployment_auth import (
+    AUTH_ROOT,
+    DYNAMIC_KEYS,
+    READER_KEYS,
+    READER_REQUIRED_ROLES,
+    WRITER_KEYS,
+    WRITER_ROLES,
+    expected_material,
+    read_scope_material,
+    reserved_dynamic_key,
+    role_auth_keys,
+    validate_role_auth,
+)
 from src.config.identity import identity_database_url
 from src.infrastructure.mlflow.environment import (
     NETWORK_KEYS,
@@ -75,20 +89,6 @@ CONNECTION_KEYS = frozenset(
         "APP_JWT_SECRET",
     }
 )
-WRITER_KEYS = frozenset(
-    {
-        "MLFLOW_TRACKING_USERNAME",
-        "MLFLOW_TRACKING_PASSWORD",
-        "MLFLOW_TRACKING_TOKEN",
-    }
-)
-READER_KEYS = frozenset(
-    {
-        "ML_SERVING_MLFLOW_USERNAME",
-        "ML_SERVING_MLFLOW_PASSWORD",
-        "ML_SERVING_MLFLOW_TOKEN",
-    }
-)
 PRIVATE_KEYS = CONNECTION_KEYS | WRITER_KEYS | READER_KEYS
 REQUIRED = {
     "migrate": {"ML_DATABASE_URL"},
@@ -149,17 +149,6 @@ def _read_configuration(path: Path) -> dict[str, str]:
     return result
 
 
-def _credential_identity(value: Mapping[str, str], prefix: str) -> tuple[str, ...]:
-    username, password, token = (
-        value.get(prefix + suffix) for suffix in ("USERNAME", "PASSWORD", "TOKEN")
-    )
-    if token and not username and not password:
-        return ("token", token)
-    if username and password and not token:
-        return ("basic", username)
-    raise ValueError("Exactly one complete credential mechanism is required")
-
-
 def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """Return resolved configuration without printing secrets or mutating the caller."""
     environment = {
@@ -170,27 +159,29 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     role = environment.get("ML_RUNTIME_ROLE", "")
     if role not in ROLES:
         raise ValueError("Unknown production runtime role")
-    if any(environ.get(key) for key in PRIVATE_KEYS):
+    if any(key in PRIVATE_KEYS or reserved_dynamic_key(key) for key in environ):
         raise ValueError("Private values must come from the role configuration file")
     private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
     required = set(REQUIRED[role])
     if role == "control" and environment.get("ML_SERVING_BACKEND", "local") == "local":
         required.update(("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"))
-    allowed = required.copy()
-    writer = role in {"supervisor", "control", "operator"}
-    reader = role in {"control", "operator", "serving", "contract-publisher"}
-    if writer:
-        allowed.update(WRITER_KEYS)
-    if reader:
-        allowed.update(READER_KEYS)
-    if not set(private) <= allowed or not required <= set(private):
+    if not set(private) <= required | role_auth_keys(role) or not required <= set(private):
         raise ValueError("Role configuration has missing or overprivileged fields")
-    if writer:
-        writer_identity = _credential_identity(private, "MLFLOW_TRACKING_")
-        if reader and writer_identity == _credential_identity(private, "ML_SERVING_MLFLOW_"):
-            raise ValueError("Writer and serving identities must be distinct")
-    elif reader:
-        _credential_identity(private, "ML_SERVING_MLFLOW_")
+    validate_role_auth(private, role)
+    client_secrets = set()
+    for scope in DYNAMIC_KEYS:
+        directory = AUTH_ROOT / scope
+        names = expected_material(private, scope)
+        if not names and (directory.exists() or directory.is_symlink()):
+            raise ValueError("Unexpected MLflow credential mount for runtime role")
+        if names:
+            try:
+                secret = read_scope_material(directory, names)
+            except (OSError, SetupError):
+                raise ValueError("Scoped MLflow credential mount is invalid") from None
+            if secret in client_secrets:
+                raise ValueError("MLflow reader and writer client secrets must be separate")
+            client_secrets.add(secret)
     for key, schemes in (
         ("ML_DATABASE_URL", {"postgresql+psycopg"}),
         ("ML_RABBITMQ_URL", {"amqp", "amqps"}),
@@ -226,7 +217,7 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
         or re.fullmatch(r"[a-f0-9]{40}", environment.get("ML_CODE_REVISION", "")) is None
     ):
         raise ValueError("Production requires a pinned MLflow release")
-    if writer or reader:
+    if role in WRITER_ROLES or role in READER_REQUIRED_ROLES:
         _validate_tracking_environment(environment)
     environment.update(private)
     if role in {"serving", "contract-publisher"}:

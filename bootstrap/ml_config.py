@@ -48,11 +48,24 @@ def _validate_uri(value: str, setting: str, schemes: set[str]) -> None:
     raise RuntimeSettingError(setting) from None
 
 
-def _mlflow_auth(environment: Mapping[str, str], role: str) -> AuthConfig | None:
+MLFLOW_DYNAMIC_SUFFIXES = (
+    "OAUTH_ENDPOINT",
+    "JWT_ENDPOINT",
+    "CLIENT_ID",
+    "SECRET_FILE",
+    "CA_FILE",
+    "PROXY",
+)
+
+
+def mlflow_dynamic_keys(role: str) -> frozenset[str]:
+    return frozenset(f"ML_MLFLOW_{role}_{suffix}" for suffix in MLFLOW_DYNAMIC_SUFFIXES)
+
+
+def mlflow_auth(environment: Mapping[str, str], role: str) -> AuthConfig | None:
     prefix = f"ML_MLFLOW_{role}_"
     required = ("OAUTH_ENDPOINT", "JWT_ENDPOINT", "CLIENT_ID", "SECRET_FILE")
-    optional = ("CA_FILE", "PROXY")
-    if not any(prefix + key in environment for key in (*required, *optional)):
+    if not environment.keys() & mlflow_dynamic_keys(role):
         return None
     setting = next((prefix + key for key in required if not environment.get(prefix + key)), None)
     if setting is not None:
@@ -163,8 +176,8 @@ class MLSettings:
                 raise RuntimeSettingError(variable) from None
         result = cls(
             **values,
-            mlflow_writer_auth=_mlflow_auth(environment, "WRITER"),
-            mlflow_reader_auth=_mlflow_auth(environment, "READER"),
+            mlflow_writer_auth=mlflow_auth(environment, "WRITER"),
+            mlflow_reader_auth=mlflow_auth(environment, "READER"),
         )
         result.validate()
         if result.role != "serving":

@@ -24,13 +24,34 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from bootstrap.deployment_entrypoint import _read_configuration
+from bootstrap.init_files import SetupError, no_links
 from bootstrap.ml_config import MLSettings
+from bootstrap.mlflow_deployment_auth import (
+    AUTH_ROOT,
+    DYNAMIC_KEYS,
+    DYNAMIC_ROLES,
+    READER_DYNAMIC,
+    auth_profile,
+    expected_material,
+    read_scope_material,
+    reserved_dynamic_key,
+    role_auth_keys,
+    validate_role_auth,
+)
+from bootstrap.mlflow_qualification_transport import (
+    QUALIFICATION_SECONDS,
+    READER_SECONDS,
+    QualificationTransport,
+)
 from src.infrastructure.mlflow.environment import (
     PROCESS_KEYS,
     http_timeout,
     network_environment,
     proxied_artifact,
+    static_authentication,
 )
+from src.infrastructure.mlflow.transport import RemoteFailure
 
 REQUIRED_ROLES = frozenset(
     {
@@ -165,6 +186,37 @@ def host_path(value: Any) -> Path:
     return Path(value).resolve()
 
 
+def _overlap(first: Path, second: Path) -> bool:
+    return first.is_relative_to(second) or second.is_relative_to(first)
+
+
+def _check_role_auth_mounts(role: str, path: Path, mounts: dict[str, Path]) -> dict[str, str]:
+    try:
+        # A legacy offline model can name absent role files. A dynamic mount cannot.
+        config = _read_configuration(path) if path.exists() or mounts else {}
+        if config:
+            validate_role_auth(config, role)
+        client_secrets = set()
+        for scope in DYNAMIC_KEYS:
+            names = expected_material(config, scope)
+            if bool(names) != (scope in mounts):
+                raise ValueError
+            if names:
+                secret = read_scope_material(mounts[scope], names)
+                if secret in client_secrets:
+                    raise ValueError
+                client_secrets.add(secret)
+        if any(
+            key in DYNAMIC_KEYS["writer"] | DYNAMIC_KEYS["reader"]
+            and key not in role_auth_keys(role)
+            for key in config
+        ):
+            raise ValueError
+    except (ValueError, OSError, SetupError):
+        raise QualificationError("INVALID_MLFLOW_ROLE_AUTH_MOUNT") from None
+    return config
+
+
 def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, Any]:
     """Compare the captured Compose model and Docker image inspection, without network I/O."""
     services = model.get("services")
@@ -172,7 +224,8 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         raise QualificationError("REQUIRED_RUNTIME_ROLES_MISSING")
     if INTERNAL_TRACKING & set(services):
         raise QualificationError("INTERNAL_TRACKING_SERVICES_PRESENT")
-    if set(services) != REQUIRED_ROLES:
+    roles = set(services)
+    if roles - REQUIRED_ROLES - {"contract-publisher"}:
         raise QualificationError("UNAPPROVED_SERVICES_PRESENT")
     image_refs: set[str] = set()
     code_revisions: set[str] = set()
@@ -182,6 +235,8 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     runtime_roots: set[Path] = set()
     protected_inputs: set[Path] = set()
     runtime_users: set[str] = set()
+    auth_sources: dict[str, Path] = {}
+    auth_configurations: dict[str, dict[str, str]] = {}
     for section in ("secrets", "configs"):
         definitions = model.get(section, {})
         if not isinstance(definitions, dict):
@@ -189,7 +244,7 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         for definition in definitions.values():
             if isinstance(definition, dict) and "file" in definition:
                 protected_inputs.add(host_path(definition["file"]))
-    for role in sorted(REQUIRED_ROLES):
+    for role in sorted(roles):
         service = services[role]
         if not isinstance(service, dict) or service.get("build"):
             raise QualificationError("PREBUILT_RELEASE_IMAGES_REQUIRED")
@@ -221,7 +276,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             "",
         }:
             raise QualificationError("TLS_VERIFICATION_REQUIRED")
-        if any(environment.get(key) for key in SECRET_ENV):
+        if any(environment.get(key) for key in SECRET_ENV) or any(
+            reserved_dynamic_key(key) for key in environment
+        ):
             raise QualificationError("FILE_MOUNTED_SECRETS_REQUIRED")
         if not re.fullmatch(r"[0-9]+:[0-9]+", str(service.get("user", ""))):
             raise QualificationError("EXPLICIT_RUNTIME_UID_REQUIRED")
@@ -232,11 +289,32 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
         if not isinstance(volumes, list):
             raise QualificationError("CONTROLLED_SHARED_RUNTIME_MOUNT_REQUIRED")
         role_roots = []
+        role_auth_mounts: dict[str, Path] = {}
         for volume in volumes:
             if not isinstance(volume, dict) or volume.get("type") != "bind":
                 raise QualificationError("APPROVED_BIND_MOUNTS_REQUIRED")
             source_path = host_path(volume.get("source"))
-            if volume.get("read_only") is True:
+            target = Path(str(volume.get("target", "")))
+            if not target.is_absolute() or ".." in target.parts:
+                raise QualificationError("APPROVED_BIND_MOUNTS_REQUIRED")
+            if _overlap(target, AUTH_ROOT):
+                scope = target.name
+                if (
+                    target != AUTH_ROOT / scope
+                    or role not in DYNAMIC_ROLES.get(scope, ())
+                    or scope in role_auth_mounts
+                    or volume.get("read_only") is not True
+                    or volume.get("bind", {}).get("create_host_path", False) is not False
+                ):
+                    raise QualificationError("UNAPPROVED_MLFLOW_AUTH_MOUNT")
+                try:
+                    no_links(Path(volume["source"]))
+                except SetupError:
+                    raise QualificationError("UNAPPROVED_MLFLOW_AUTH_MOUNT") from None
+                if auth_sources.setdefault(scope, source_path) != source_path:
+                    raise QualificationError("INCONSISTENT_MLFLOW_AUTH_MOUNT")
+                role_auth_mounts[scope] = source_path
+            elif volume.get("read_only") is True:
                 protected_inputs.add(source_path)
             elif volume.get("target") == "/app/var":
                 if volume.get("bind", {}).get("create_host_path", False) is not False:
@@ -294,6 +372,9 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
             raise QualificationError("ROLE_CONFIGURATIONS_MUST_BE_SEPARATE")
         private_sources.add(source)
         private_files.add(normalized_file)
+        auth_configurations[role] = _check_role_auth_mounts(
+            role, Path(private_file), role_auth_mounts
+        )
         ca_file = environment.get("MLFLOW_TRACKING_SERVER_CERT_PATH", "")
         mounted_configs = service.get("configs", [])
         if not isinstance(mounted_configs, list) or not any(
@@ -313,6 +394,28 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     runtime_root = next(iter(runtime_roots))
     if any(path == runtime_root or runtime_root in path.parents for path in protected_inputs):
         raise QualificationError("PRIVATE_INPUT_HAS_WRITABLE_RUNTIME_ALIAS")
+    if auth_sources and "contract-publisher" not in roles:
+        raise QualificationError("REQUIRED_RUNTIME_ROLES_MISSING")
+    for scope, source in auth_sources.items():
+        if any(
+            _overlap(source, path)
+            for path in protected_inputs
+            | {runtime_root}
+            | {path for other, path in auth_sources.items() if other != scope}
+        ):
+            raise QualificationError("MLFLOW_AUTH_MOUNT_ALIAS")
+        configurations = {
+            tuple((key, config[key]) for key in sorted(DYNAMIC_KEYS[scope] & config.keys()))
+            for config in auth_configurations.values()
+            if DYNAMIC_KEYS[scope] & config.keys()
+        }
+        if len(configurations) != 1:
+            raise QualificationError("INCONSISTENT_MLFLOW_AUTH_MOUNT")
+        if any(
+            not DYNAMIC_KEYS[scope] & auth_configurations[role].keys()
+            for role in DYNAMIC_ROLES[scope] & roles
+        ):
+            raise QualificationError("INCONSISTENT_MLFLOW_AUTH_MOUNT")
     image_ref = next(iter(image_refs))
     code_revision = next(iter(code_revisions))
     if inspection.get("Os") != "linux" or inspection.get("Architecture") != "amd64":
@@ -329,7 +432,8 @@ def preflight(model: dict[str, Any], inspection: dict[str, Any]) -> dict[str, An
     return {
         "status": "CONFIGURATION_PREFLIGHT_PASSED",
         "scope": "offline-release-configuration",
-        "roles": sorted(REQUIRED_ROLES),
+        "roles": sorted(roles),
+        "dynamic_auth_scopes": sorted(auth_sources),
         "image_ref": image_ref,
         "code_revision": code_revision,
         "connectivity_qualified": False,
@@ -362,27 +466,13 @@ def reader_environment(parent: Mapping[str, str], private_home: Path) -> dict[st
         NETRC=os.devnull,
         AWS_EC2_METADATA_DISABLED="true",
     )
-    scoped = {
-        "ML_SERVING_MLFLOW_USERNAME": "MLFLOW_TRACKING_USERNAME",
-        "ML_SERVING_MLFLOW_PASSWORD": "MLFLOW_TRACKING_PASSWORD",
-        "ML_SERVING_MLFLOW_TOKEN": "MLFLOW_TRACKING_TOKEN",
-    }
-    for source, target in scoped.items():
-        if parent.get(source):
-            environment[target] = parent[source]
-    basic = all(
-        environment.get(key)
-        for key in (
-            "MLFLOW_TRACKING_USERNAME",
-            "MLFLOW_TRACKING_PASSWORD",
-        )
-    )
-    token = bool(environment.get("MLFLOW_TRACKING_TOKEN"))
-    partial_basic = bool(environment.get("MLFLOW_TRACKING_USERNAME")) != bool(
-        environment.get("MLFLOW_TRACKING_PASSWORD")
-    )
-    if basic == token or partial_basic:
-        raise QualificationError("ONE_SCOPED_SERVING_IDENTITY_REQUIRED")
+    try:
+        dynamic, auth = auth_profile(parent, "reader", required=True)
+    except ValueError:
+        raise QualificationError("ONE_SCOPED_SERVING_IDENTITY_REQUIRED") from None
+    if dynamic:
+        environment.update({key: parent[key] for key in READER_DYNAMIC & parent.keys()})
+    environment.update(auth)
     return environment
 
 
@@ -419,7 +509,13 @@ def require_denied(operation: Callable[[], Any]) -> None:
     try:
         operation()
     except Exception as error:
-        if getattr(error, "error_code", None) == "PERMISSION_DENIED":
+        if (
+            isinstance(error, RemoteFailure)
+            and error.code == "AUTHORIZATION_FAILURE"
+            and error.evidence.get("http_status") == 403
+            and error.evidence.get("sdk_error_code") == "PERMISSION_DENIED"
+            or getattr(error, "error_code", None) == "PERMISSION_DENIED"
+        ):
             return
         raise QualificationError("EXPLICIT_WRITE_DENIAL_REQUIRED") from error
     raise QualificationError("SERVING_IDENTITY_CAN_WRITE")
@@ -441,7 +537,13 @@ def verify_reader(
         )
     ):
         raise QualificationError("INVALID_QUALIFICATION_REFERENCE")
-    client = factory(uri)
+    try:
+        dynamic, _ = auth_profile(os.environ, "reader")
+        if dynamic and static_authentication(os.environ):
+            raise ValueError
+    except ValueError:
+        raise QualificationError("ONE_SCOPED_SERVING_IDENTITY_REQUIRED") from None
+    client = QualificationTransport(uri, dynamic, READER_SECONDS) if dynamic else factory(uri)
     run = client.get_run(request["run_id"])
     version = client.get_model_version(request["registered_model_name"], request["model_version"])
     if (
@@ -497,15 +599,14 @@ def qualify_mlflow(
     validate_endpoint(uri)
     if parent.get("MLFLOW_TRACKING_URI") != uri:
         raise QualificationError("SDK_TRACKING_ENDPOINT_MISMATCH")
-    writer_basic = bool(parent.get("MLFLOW_TRACKING_USERNAME")) and bool(
-        parent.get("MLFLOW_TRACKING_PASSWORD")
-    )
-    writer_token = bool(parent.get("MLFLOW_TRACKING_TOKEN"))
-    writer_partial = bool(parent.get("MLFLOW_TRACKING_USERNAME")) != bool(
-        parent.get("MLFLOW_TRACKING_PASSWORD")
-    )
-    if writer_basic == writer_token or writer_partial:
-        raise QualificationError("ONE_WRITER_IDENTITY_REQUIRED")
+    try:
+        dynamic, _ = auth_profile(parent, "writer", required=True)
+    except ValueError:
+        raise QualificationError("ONE_WRITER_IDENTITY_REQUIRED") from None
+    try:
+        validate_role_auth(parent, "operator")
+    except ValueError:
+        raise QualificationError("DISTINCT_SCOPED_MLFLOW_IDENTITIES_REQUIRED") from None
     if (
         not experiment_name
         or len(experiment_name) > 256
@@ -537,7 +638,11 @@ def qualify_mlflow(
             home = root / "reader-home"
             home.mkdir(mode=0o700)
             reader_env = reader_environment(parent, home)
-            client = factory(uri)
+            client = (
+                QualificationTransport(uri, dynamic, QUALIFICATION_SECONDS)
+                if dynamic
+                else factory(uri)
+            )
             stage = "experiment"
             experiment = client.get_experiment_by_name(experiment_name)
             experiment_id = (
@@ -599,7 +704,7 @@ def qualify_mlflow(
             )
             write_report(request_path, request)
             stage = "serving-reader"
-            reader(request_path, response_path, reader_env, 60.0)
+            reader(request_path, response_path, reader_env, float(READER_SECONDS))
             response = load_object(response_path)
             if (
                 response.get("status") != "SERVING_READ_IDENTITY_PASSED"
@@ -616,7 +721,9 @@ def qualify_mlflow(
         report.update(error_code="MLFLOW_QUALIFICATION_FAILED", stage=stage)
         if isinstance(error, QualificationError) and str(error) in READER_FAILURE_CODES:
             report["serving_error_code"] = str(error)
-        if client is not None and run_id is not None:
+        # Dynamic mutations may have reached the dependency. Leave the witnessed
+        # run ID for reconciliation rather than following them with another mutation.
+        if dynamic is None and client is not None and run_id is not None:
             try:
                 client.set_terminated(run_id, status="FAILED")
             except Exception:

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -770,3 +771,68 @@ def test_reference_initializer_preserves_the_root_selected_by_its_env_files(
         resolved[key] == value for key, value in {**base_entries, **ingestion_entries}.items()
     )
     assert resolved["UNRELATED"] == "retained"
+
+
+def test_change_mlflow_identity_keeps_database_runtime_and_uses_private_transaction(
+    external, files, monkeypatch, capsys
+):
+    plan = build_plan(external, files)
+    files.write(plan.outputs, dict.fromkeys(plan.outputs, "overwrite"), plan.directories)
+    root = external.private
+    env_path = external.project / ".env.ml.production"
+    initial_public = env_values(env_path.read_text())
+    runtime_marker = external.project / "var" / "fixture-existing-artifact"
+    runtime_marker.write_bytes(b"fixture must survive")
+    original_management = (root / "roles/management.json").read_bytes()
+    source = root / "approved-writer"
+    source.write_bytes(b"synthetic-rotation-import")
+    source.chmod(0o600)
+    source_ca = root / "approved-exchange-ca"
+    source_ca.write_bytes(Path(external.environment["ML_MLFLOW_CA_FILE"]).read_bytes())
+    source_ca.chmod(0o600)
+    dynamic = {
+        "MLflow writer authentication": "dynamic",
+        "MLflow writer OAuth endpoint": "https://identity.example/oauth/token",
+        "MLflow writer JWT exchange endpoint": "https://identity.example/exchange",
+        "MLflow writer client ID": "writer-fixture",
+        "MLflow writer private client-secret file": str(source),
+        "MLflow writer private exchange CA file": str(source_ca),
+        "Existing file": "backup",
+    }
+    answers(monkeypatch, {**dynamic, "Write these files": "n"})
+    with pytest.raises(Cancelled):
+        configure(external.project, root, "external", Prompt())
+    assert not (root / "mlflow-auth").exists()
+    assert env_values(env_path.read_text()) == initial_public
+    answers(monkeypatch, {**dynamic, "Write these files": "y"})
+    configure(external.project, root, "external", Prompt())
+    writer = root / "mlflow-auth/writer/client-secret"
+    role = root / "roles/supervisor.json"
+    configured = json.loads(role.read_text())
+    assert configured["ML_MLFLOW_WRITER_SECRET_FILE"] == "/run/mlflow-auth/writer/client-secret"
+    assert configured["ML_MLFLOW_WRITER_CA_FILE"] == "/run/mlflow-auth/writer/exchange-ca.pem"
+    assert configured["ML_SERVING_MLFLOW_TOKEN"]
+    assert "MLFLOW_TRACKING_USERNAME" not in configured
+    assert writer.read_bytes() == source.read_bytes()
+    before = writer.stat().st_ino
+    answers(monkeypatch, {"Existing file": "overwrite", "Write these files": "y"})
+    configure(external.project, root, "external", Prompt())
+    assert writer.stat().st_ino == before
+    assert json.loads(role.read_text()) == configured
+    answers(
+        monkeypatch,
+        {
+            "MLflow writer authentication": "token",
+            "MLflow writer token": "fixture-static-replacement",
+            "Existing file": "overwrite",
+            "Write these files": "y",
+        },
+    )
+    restored = configure(external.project, root, "external", Prompt())
+    assert "compose.ml.mlflow-writer.yaml" not in restored.compose_files
+    assert not any(k.startswith("ML_MLFLOW_WRITER_") for k in json.loads(role.read_text()))
+    assert "ML_MLFLOW_WRITER_DIR" not in env_values(env_path.read_text())
+    assert (root / "roles/management.json").read_bytes() == original_management
+    assert runtime_marker.read_bytes() == b"fixture must survive"
+    captured = capsys.readouterr()
+    assert "synthetic-rotation-import" not in captured.out + captured.err

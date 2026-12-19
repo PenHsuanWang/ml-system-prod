@@ -416,3 +416,28 @@ def test_control_only_enrolls_the_forwarded_reader_in_local_mode(deployment_envi
     path.write_text(json.dumps(private))
     with pytest.raises(ValueError, match="missing or overprivileged"):
         entrypoint.load_runtime_environment(environment)
+
+
+@pytest.mark.parametrize("scope", ["writer", "reader"])
+def test_entrypoint_refuses_unclaimed_mlflow_credential_mount(
+    deployment_environment, tmp_path, monkeypatch, scope
+):
+    root = tmp_path / "fixture-auth-mount"
+    (root / scope).mkdir(mode=0o700, parents=True)
+    monkeypatch.setattr(entrypoint, "AUTH_ROOT", root)
+    with pytest.raises(ValueError, match="Unexpected MLflow credential mount"):
+        entrypoint.load_runtime_environment(deployment_environment)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "ML_MLFLOW_WRITER_SECRET_FILE",
+        "ML_MLFLOW_READER_SECRET_FILE",
+        "ML_MLFLOW_WRITER_CLIENT_SECRET",
+    ],
+)
+def test_entrypoint_rejects_ambient_dynamic_auth_keys(deployment_environment, key):
+    deployment_environment[key] = "fixture-ambient-input"
+    with pytest.raises(ValueError, match="Private values"):
+        entrypoint.load_runtime_environment(deployment_environment)

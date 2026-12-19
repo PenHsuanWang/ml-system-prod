@@ -588,3 +588,145 @@ def test_reference_compose_bootstrap_dependencies_are_role_specific():
     assert overlay["services"]["acceptance"]["depends_on"]["mlflow"] == {
         "condition": "service_healthy"
     }
+
+
+@pytest.fixture
+def dynamic_compose_model(tmp_path):
+    from bootstrap.mlflow_deployment_auth import DYNAMIC_ROLES
+
+    model, inspection = model_and_inspection()
+    publisher = json.loads(json.dumps(model["services"]["operator"]))
+    publisher["environment"]["ML_RUNTIME_ROLE"] = "contract-publisher"
+    publisher["secrets"][0]["source"] = "runtime_contract-publisher"
+    model["services"]["contract-publisher"] = publisher
+    model["secrets"]["runtime_contract-publisher"] = {}
+    profiles = {}
+    for scope, roles in DYNAMIC_ROLES.items():
+        directory = tmp_path / scope
+        directory.mkdir(mode=0o700)
+        material = directory / "client-secret"
+        material.write_text(f"fixture-{scope}-secret")
+        material.chmod(0o600)
+        for role in roles:
+            profiles.setdefault(role, {}).update(
+                {
+                    f"ML_MLFLOW_{scope.upper()}_{key}": value
+                    for key, value in {
+                        "CLIENT_ID": f"fixture-{scope}",
+                        "OAUTH_ENDPOINT": "https://identity.example/token",
+                        "JWT_ENDPOINT": "https://identity.example/exchange",
+                        "SECRET_FILE": f"/run/mlflow-auth/{scope}/client-secret",
+                    }.items()
+                }
+            )
+            model["services"][role]["volumes"].append(
+                {
+                    "type": "bind",
+                    "source": str(directory),
+                    "target": f"/run/mlflow-auth/{scope}",
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }
+            )
+    for role, config in profiles.items():
+        role_file = tmp_path / f"{role}.json"
+        role_file.write_text(json.dumps(config))
+        role_file.chmod(0o600)
+        model["secrets"][f"runtime_{role}"]["file"] = str(role_file)
+    return model, inspection
+
+
+def test_preflight_checks_dynamic_identity_projection_with_no_connectivity_claim(
+    dynamic_compose_model,
+):
+    report = cli.preflight(*dynamic_compose_model)
+    assert report["dynamic_auth_scopes"] == ["reader", "writer"]
+    assert report["connectivity_qualified"] is False
+    assert report["production_accepted"] is False
+    assert "fixture-writer-secret" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "wrong-role",
+        "missing",
+        "writable",
+        "wrong-context",
+        "shared",
+        "extra-alias",
+        "ambient",
+        "hardlink",
+    ],
+)
+def test_preflight_rejects_dynamic_mount_and_projection_faults(dynamic_compose_model, fault):
+    model, inspection = dynamic_compose_model
+    services = model["services"]
+    writer = services["operator"]["volumes"][1]
+    reader = services["operator"]["volumes"][2]
+    if fault == "wrong-role":
+        services["contract-publisher"]["volumes"].append(writer.copy())
+    elif fault == "missing":
+        services["supervisor"]["volumes"].pop()
+    elif fault == "writable":
+        writer["read_only"] = False
+    elif fault == "wrong-context":
+        writer["target"] = "/run/mlflow-auth/writer/../reader"
+    elif fault == "shared":
+        for role in ("supervisor", "control", "operator", "contract-publisher"):
+            services[role]["volumes"][-1]["source"] = writer["source"]
+    elif fault == "extra-alias":
+        services["management"]["volumes"].append({**reader, "target": "/other"})
+    elif fault == "ambient":
+        services["management"]["environment"]["ML_MLFLOW_READER_CLIENT_SECRET"] = "fixture"
+    else:
+        secret = Path(reader["source"]) / "client-secret"
+        os.link(secret, secret.parent.parent / "unexpected-alias")
+    with pytest.raises(cli.QualificationError):
+        cli.preflight(model, inspection)
+
+
+@pytest.mark.parametrize(
+    "status,sdk_code,accepted",
+    [
+        (403, "PERMISSION_DENIED", True),
+        (401, "UNAUTHENTICATED", False),
+        (403, None, False),
+        (404, "PERMISSION_DENIED", False),
+    ],
+)
+def test_dynamic_reader_requires_authoritative_denial(status, sdk_code, accepted):
+    def attempt():
+        evidence = {"http_status": status}
+        if sdk_code is not None:
+            evidence["sdk_error_code"] = sdk_code
+        raise cli.RemoteFailure("AUTHORIZATION_FAILURE", "HTTP_RESPONSE", **evidence)
+
+    if accepted:
+        cli.require_denied(attempt)
+    else:
+        with pytest.raises(cli.QualificationError, match="EXPLICIT_WRITE_DENIAL_REQUIRED"):
+            cli.require_denied(attempt)
+
+
+def test_dynamic_reader_environment_excludes_writer_and_ambient_secrets(tmp_path):
+    parent = writer_environment()
+    for suffix in ("USERNAME", "PASSWORD", "TOKEN"):
+        parent.pop("ML_SERVING_MLFLOW_" + suffix, None)
+    for scope in ("WRITER", "READER"):
+        parent.update(
+            {
+                f"ML_MLFLOW_{scope}_{key}": value
+                for key, value in {
+                    "OAUTH_ENDPOINT": "https://identity.example/oauth",
+                    "JWT_ENDPOINT": "https://identity.example/exchange",
+                    "CLIENT_ID": f"fixture-{scope.lower()}",
+                    "SECRET_FILE": f"/run/mlflow-auth/{scope.lower()}/client-secret",
+                }.items()
+            }
+        )
+    env = cli.reader_environment(parent, tmp_path)
+    assert env["ML_MLFLOW_READER_CLIENT_ID"] == "fixture-reader"
+    assert not any(key.startswith("ML_MLFLOW_WRITER_") for key in env)
+    assert "MLFLOW_TRACKING_TOKEN" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env

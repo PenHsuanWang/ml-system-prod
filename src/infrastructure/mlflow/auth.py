@@ -441,13 +441,20 @@ def _read_secret(path: str) -> str | None:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 return None
             raw = stream.read(_MAX_SECRET_BYTES + 1)
-        if len(raw) > _MAX_SECRET_BYTES:
-            return None
+        return decode_client_secret(raw)
+    except OSError:
+        return None
+
+
+def decode_client_secret(raw: bytes) -> str | None:
+    if len(raw) > _MAX_SECRET_BYTES:
+        return None
+    try:
         secret = raw.decode("utf-8").rstrip("\r\n")
-        if secret.strip() and all(ord(char) >= 32 and char != "\x7f" for char in secret):
-            return secret
-    except (OSError, ValueError):
-        pass
+    except UnicodeError:
+        return None
+    if secret.strip() and all(ord(char) >= 32 and char != "\x7f" for char in secret):
+        return secret
     return None
 
 

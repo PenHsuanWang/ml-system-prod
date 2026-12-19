@@ -20,6 +20,13 @@ from bootstrap.init_config import (
     local_defaults,
 )
 from bootstrap.init_files import PrivateFiles, env_values, merge_env
+from bootstrap.mlflow_deployment_auth import (
+    AUTH_ROOT,
+    DYNAMIC_ROLES,
+    READER_KEYS,
+    WRITER_KEYS,
+    reserved_dynamic_key,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PROXY_ARGS = {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
@@ -110,6 +117,7 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
         "ingestion-worker",
         "dataset-build-worker",
         "operator",
+        "contract-publisher",
     }
     assert set(services) == local | roles | {"contract-export", "frontend"}
     assert set(model["volumes"]) == {"app-db", "broker", "cache"}
@@ -166,16 +174,18 @@ def verify_hybrid(model: dict, spec: SetupSpec) -> None:
                 == spec.environment["ML_EXTERNAL_MLFLOW_URI"]
             )
             assert settings["MLFLOW_TRACKING_INSECURE_TLS"] == "false"
-            assert private["MLFLOW_TRACKING_TOKEN"] == "writer-test-only"
+            if "ML_MLFLOW_WRITER_CLIENT_ID" not in spec.private_values:
+                assert private["MLFLOW_TRACKING_TOKEN"] == "writer-test-only"
             assert (
                 settings["MLFLOW_TRACKING_SERVER_CERT_PATH"] == "/run/config/mlflow-ca.pem"
                 and service["configs"]
             )
         else:
             assert not any(key.startswith("MLFLOW_") for key in private)
-        assert (private.get("ML_SERVING_MLFLOW_TOKEN") == "reader-test-only") == (
-            name in {"control", "operator"}
-        )
+        if "ML_MLFLOW_READER_CLIENT_ID" not in spec.private_values:
+            assert (private.get("ML_SERVING_MLFLOW_TOKEN") == "reader-test-only") == (
+                name in {"control", "operator", "contract-publisher"}
+            )
         if name == "dataset-build-worker":
             assert set(private) == {"APP_IDENTITY_DATABASE_URL", "ML_DATABASE_URL"}
             assert urlsplit(private["APP_IDENTITY_DATABASE_URL"]).username == "ml_identity_builder"
@@ -339,6 +349,36 @@ def verify_build_model(program, project, env_files, manifests, mode):
     print("Default and restricted Compose build models verified:", mode)
 
 
+def verify_mlflow_credentials(model: dict, spec: SetupSpec, scopes: tuple[str, ...]) -> None:
+    for role, service in model["services"].items():
+        assert not any(reserved_dynamic_key(key) for key in service.get("environment", {}))
+        mounts = {
+            Path(volume["target"]).name: volume
+            for volume in service.get("volumes", [])
+            if Path(volume["target"]).is_relative_to(AUTH_ROOT)
+        }
+        assert set(mounts) == {scope for scope in scopes if role in DYNAMIC_ROLES[scope]}
+        for scope, volume in mounts.items():
+            assert volume["source"] == str(spec.private / "mlflow-auth" / scope)
+            assert volume["read_only"] is True
+            assert volume.get("bind", {}).get("create_host_path", False) is False
+    assert "synthetic-auth-secret" not in json.dumps(model)
+
+
+def enroll_dynamic_mlflow(spec: SetupSpec, scopes: tuple[str, ...]) -> None:
+    for scope in scopes:
+        for key in WRITER_KEYS if scope == "writer" else READER_KEYS:
+            spec.private_values.pop(key, None)
+        for key, value in {
+            "CLIENT_ID": f"synthetic-{scope}",
+            "OAUTH_ENDPOINT": "https://identity.example/token",
+            "JWT_ENDPOINT": "https://identity.example/exchange",
+            "SECRET_FILE": f"/run/mlflow-auth/{scope}/client-secret",
+        }.items():
+            spec.private_values[f"ML_MLFLOW_{scope.upper()}_{key}"] = value
+        spec.mlflow_material[scope] = {"client-secret": f"synthetic-auth-secret-{scope}".encode()}
+
+
 def verify() -> None:
     program = compose_command()
     with tempfile.TemporaryDirectory(prefix="ml-init-compose-") as temporary:
@@ -350,6 +390,8 @@ def verify() -> None:
             "token",
             "external-oauth",
             "external-token",
+            "external-dynamic-token",
+            "hybrid-dynamic-token",
             "hybrid-oauth",
             "hybrid-token",
             "hybrid-discovery-oauth",
@@ -367,6 +409,8 @@ def verify() -> None:
                 "compose.ml.databricks.yaml",
                 "compose.ml.databricks-token.yaml",
                 "compose.ml.external-mlflow.yaml",
+                "compose.ml.mlflow-writer.yaml",
+                "compose.ml.mlflow-reader.yaml",
                 "compose.ml.hybrid.yaml",
                 "compose.ml.catalog.yaml",
                 "compose.ml.dataset-build.yaml",
@@ -456,10 +500,21 @@ def verify() -> None:
                     }
                     spec.discovery_secret = "separate-metadata-secret"
                     spec.discovery_policy = {"contract": "databricks-discovery-v1", "grants": []}
+            scopes = {
+                "external-dynamic-token": ("writer", "reader"),
+                "hybrid-dynamic-token": ("reader",),
+            }.get(mode, ())
+            enroll_dynamic_mlflow(spec, scopes)
             files = PrivateFiles(project)
             plan = build_plan(spec, files)
             files.write(plan.outputs, dict.fromkeys(plan.outputs, "overwrite"), plan.directories)
             model = render(program, project, plan.env_files, plan.compose_files)
+            if external:
+                verify_mlflow_credentials(
+                    render(program, project, plan.env_files, plan.compose_files, inputs={}),
+                    spec,
+                    scopes,
+                )
             assert model["services"]["management"]["environment"]["ML_MODEL_ENVIRONMENT"] == (
                 "prod" if external else "dev"
             )

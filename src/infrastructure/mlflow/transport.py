@@ -31,11 +31,11 @@ from src.infrastructure.mlflow.diagnostics import (
     sdk_failure,
 )
 from src.infrastructure.mlflow.environment import (
-    AUTH_KEYS,
     PROCESS_KEYS,
     http_timeout,
     network_environment,
     proxied_artifact,
+    static_authentication,
 )
 from src.infrastructure.mlflow.environment import (
     tracking_endpoint as tracking_endpoint,
@@ -56,6 +56,7 @@ _AUTH_RETRY_READS = frozenset(
         "run.get",
         "experiment.read",
         "model_version.lookup",
+        "qualification.version.get",
     }
 )
 
@@ -143,15 +144,11 @@ class MLflowTransport:
 
     def _static_authentication(self) -> dict[str, str]:
         source = os.environ if self._authentication is None else self._authentication
-        auth = {key: source[key] for key in AUTH_KEYS if source.get(key)}
-        username, password, token = (key in auth for key in AUTH_KEYS)
-        if (
-            username != password
-            or (token and username)
-            or (auth and self.credentials is not None)
-            or any(not value.strip() for value in auth.values())
-            or any(char.isspace() for char in auth.get("MLFLOW_TRACKING_TOKEN", ""))
-        ):
+        try:
+            auth = static_authentication(source)
+        except ValueError:
+            raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION") from None
+        if auth and self.credentials is not None:
             raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION")
         return auth
 
@@ -224,7 +221,19 @@ class MLflowTransport:
         **identity: str,
     ) -> Any:
         started = time.monotonic()
-        budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
+        budget = (
+            30
+            if operation
+            in {
+                "upload",
+                "artifact.download",
+                "metrics",
+                "qualification.upload",
+                "qualification.download",
+                "qualification.version.create",
+            }
+            else 12
+        )
         cutoff = started + budget
         if deadline is not None:
             remaining = deadline - time.time() if math.isfinite(deadline) else 0
@@ -486,6 +495,36 @@ def _dispatch(
         return None
     if operation == "artifact.download":
         return client.download_artifacts(args[0], "bundle", args[1])
+    if operation in {"qualification.upload", "qualification.download"}:
+        from mlflow.store.artifact.mlflow_artifacts_repo import MlflowArtifactsRepository
+
+        artifact_uri = client.get_run(args[0]).info.artifact_uri
+        if not proxied_artifact(artifact_uri):
+            raise ValueError("Qualification requires tracking-proxied artifacts")
+        repository = MlflowArtifactsRepository(artifact_uri, tracking_uri=client.tracking_uri)
+        if operation == "qualification.upload":
+            repository.log_artifact(args[1], artifact_path="day1")
+            return None
+        downloaded = repository.download_artifacts("day1/proof.json", args[1])
+        return str(downloaded)
+    if operation == "qualification.registry.create":
+        name, tags = args
+        client.create_registered_model(name, tags=tags)
+        return None
+    if operation == "qualification.version.create":
+        name, source, run, tags = args
+        return _version(
+            client.create_model_version(name, source, run, tags=tags, await_creation_for=20)
+        )
+    if operation == "qualification.version.get":
+        return _version(client.get_model_version(*args))
+    if operation == "qualification.version.tag":
+        client.set_model_version_tag(*args)
+        return None
+    if operation == "qualification.metric":
+        run, key, value, timestamp = args
+        client.log_metric(run, key, value, timestamp=timestamp, synchronous=True)
+        return None
     if operation == "run.terminate":
         client.set_terminated(args[0], status=args[1])
         return None

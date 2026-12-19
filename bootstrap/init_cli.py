@@ -58,6 +58,14 @@ from bootstrap.init_files import (
     referenced_keys,
 )
 from bootstrap.init_providers import load_providers
+from bootstrap.mlflow_deployment_auth import (
+    AUTH_DIR_KEYS,
+    AUTH_ROOT,
+    CA_NAME,
+    DYNAMIC_KEYS,
+    SECRET_NAME,
+    validate_private_material,
+)
 from src.domain.ingestion.models import identifier
 from src.domain.ml import MLError
 from src.infrastructure.ingestion.adapters.databricks_contract import (
@@ -617,10 +625,12 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
     spec.changed_private = {
         k for k, v in spec.private_values.items() if previous_values.get(k) != v
     }
-    for prefix, label in (
-        ("MLFLOW_TRACKING_", "MLflow writer"),
-        ("ML_SERVING_MLFLOW_", "MLflow reader"),
+    for prefix, scope in (
+        ("MLFLOW_TRACKING_", "writer"),
+        ("ML_SERVING_MLFLOW_", "reader"),
     ):
+        label = f"MLflow {scope}"
+        dynamic_keys = DYNAMIC_KEYS[scope]
         token_key = prefix + "TOKEN"
         username_key = prefix + "USERNAME"
         password_key = prefix + "PASSWORD"
@@ -634,14 +644,23 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
             ),
             None,
         )
+        saved_dynamic = {k: v for k, v in previous_values.items() if k in dynamic_keys}
+        if saved_dynamic:
+            saved_credentials = saved_dynamic
+            saved_keys = tuple(saved_dynamic)
         mode = prompt.choose(
             label + " authentication",
-            ("keep", "basic", "token") if saved_credentials else ("basic", "token"),
+            ("keep", "basic", "token", "dynamic")
+            if saved_credentials
+            else ("basic", "token", "dynamic"),
             "keep" if saved_credentials else saved_mode,
         )
         if mode == "keep" and saved_credentials is not None:
             # Use one stored credential set as the default for roles without credentials.
             spec.private_values.update({key: saved_credentials[key] for key in saved_keys})
+            continue
+        if mode == "dynamic":
+            _import_mlflow_profile(spec, files, prompt, scope, saved_dynamic)
             continue
         if mode == "token":
             spec.private_values[token_key] = prompt.ask(
@@ -656,6 +675,55 @@ def _external(spec: SetupSpec, files: PrivateFiles, prompt: Prompt, saved: dict[
                 label + " password", previous_values.get(password_key), secret=True
             )
             spec.changed_private.update((username_key, password_key))
+
+
+def _import_mlflow_profile(
+    spec: SetupSpec, files: PrivateFiles, prompt: Prompt, scope: str, saved: dict[str, str]
+) -> None:
+    label = f"MLflow {scope}"
+    prefix = f"ML_MLFLOW_{scope.upper()}_"
+    target = AUTH_ROOT / scope
+    for suffix, description, validator in (
+        ("OAUTH_ENDPOINT", "OAuth endpoint", https_uri),
+        ("JWT_ENDPOINT", "JWT exchange endpoint", https_uri),
+        ("CLIENT_ID", "client ID", single_line),
+    ):
+        key = prefix + suffix
+        spec.private_values[key] = prompt.ask(
+            f"{label} {description}", saved.get(key), secret=True, validate=validator
+        )
+    proxy = prompt.ask(f"{label} exchange proxy (optional)", secret=True, allow_empty=True)
+    if proxy:
+        spec.private_values[prefix + "PROXY"] = proxy
+
+    def load(value: str, name: str) -> bytes:
+        path = absolute_path(value)
+        runtime = absolute_path(spec.environment["ML_RUNTIME_ROOT"])
+        if path.is_relative_to(runtime):
+            raise SetupError("MLflow private inputs must be outside runtime storage.")
+        data = files.read(path)
+        if data is None:
+            raise SetupError("The private input file must already exist.")
+        validate_private_material(name, data)
+        return data
+
+    secret = prompt.ask(
+        f"{label} private client-secret file",
+        secret=True,
+        validate=lambda value: load(value, SECRET_NAME),
+    )
+    ca = prompt.ask(
+        f"{label} private exchange CA file (optional)",
+        secret=True,
+        allow_empty=True,
+        validate=lambda value: load(value, CA_NAME),
+    )
+    spec.mlflow_material[scope] = {SECRET_NAME: load(secret, SECRET_NAME)}
+    spec.private_values[prefix + "SECRET_FILE"] = str(target / SECRET_NAME)
+    if ca:
+        spec.mlflow_material[scope][CA_NAME] = load(ca, CA_NAME)
+        spec.private_values[prefix + "CA_FILE"] = str(target / CA_NAME)
+    spec.changed_private.update(DYNAMIC_KEYS[scope])
 
 
 def configure(
@@ -688,6 +756,7 @@ def configure(
     external_keys = (
         set(env_values(read_regular(project / ".env.ml.production.example").decode()))
         | DATABRICKS_ENV_KEYS
+        | set(AUTH_DIR_KEYS.values())
     )
     if profile == "hybrid":
         external_keys |= HYBRID_KEYS

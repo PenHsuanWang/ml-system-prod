@@ -31,6 +31,19 @@ _SERVING_AUTH_KEYS = dict(
 )
 
 
+def static_authentication(source: Mapping[str, str]) -> dict[str, str]:
+    auth = {key: source[key] for key in AUTH_KEYS if source.get(key)}
+    username, password, token = (key in auth for key in AUTH_KEYS)
+    if (
+        username != password
+        or (token and username)
+        or any(not value.strip() for value in auth.values())
+        or any(char.isspace() for char in auth.get("MLFLOW_TRACKING_TOKEN", ""))
+    ):
+        raise ValueError("Exactly one complete credential mechanism is required")
+    return auth
+
+
 def serving_authentication(parent: Mapping[str, str]) -> dict[str, str]:
     return {
         target: parent[source]

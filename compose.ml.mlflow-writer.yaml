@@ -1,0 +1,15 @@
+# Optional external/Hybrid MLflow writer enrollment.
+x-mlflow-writer: &mlflow-writer
+  type: bind
+  source: ${ML_MLFLOW_WRITER_DIR:?set the private MLflow writer directory}
+  target: /run/mlflow-auth/writer
+  read_only: true
+  bind: {create_host_path: false}
+
+services:
+  supervisor:
+    volumes: [*mlflow-writer]
+  control:
+    volumes: [*mlflow-writer]
+  operator:
+    volumes: [*mlflow-writer]

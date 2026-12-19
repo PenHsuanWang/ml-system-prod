@@ -324,6 +324,46 @@ def test_sdk_and_reader_use_proxy_and_verify_ca(components, actor, intent, tmp_p
                 ("reader", "jwt"),
             ]
 
+            qualification_start = len(operations)
+            exchange_start = len(exchanges)
+            with monkeypatch.context() as pinned, quiet_sdk():
+                pinned.setenv("ML_CODE_REVISION", "b" * 40)
+                pinned.setenv("ML_IMAGE_DIGEST", "sha256:" + "a" * 64)
+                for key in (*AUTH_KEYS, "ML_SERVING_MLFLOW_USERNAME", "ML_SERVING_MLFLOW_PASSWORD"):
+                    pinned.delenv(key)
+                for principal in ("writer", "reader"):
+                    for field, value in {
+                        "OAUTH_ENDPOINT": uri + "/fixture-oauth",
+                        "JWT_ENDPOINT": uri + "/fixture-jwt",
+                        "CLIENT_ID": principal,
+                        "SECRET_FILE": str(tmp_path / f"fixture-{principal}-secret"),
+                        "CA_FILE": str(ca),
+                        "PROXY": proxy,
+                    }.items():
+                        pinned.setenv(f"ML_MLFLOW_{principal.upper()}_{field}", value)
+                qualification = qualify_mlflow("Default", "dynamic-" + uuid4().hex)
+            assert (qualification["status"], qualification["stage"]) == (
+                "MLFLOW_DEPENDENCY_QUALIFIED",
+                "complete",
+            ), qualification
+            assert qualification["serving_identity"]["tracking_write_denied"] is True
+            assert qualification["serving_identity"]["registry_write_denied"] is True
+            assert (
+                qualification["artifact_sha256"]
+                == qualification["serving_identity"]["artifact_sha256"]
+            )
+            assert exchanges[exchange_start:] == [
+                ("writer", "oauth"),
+                ("writer", "jwt"),
+                ("reader", "oauth"),
+                ("reader", "jwt"),
+            ]
+            qualified_operations = operations[qualification_start:]
+            assert ("writer", "PUT", "artifact") in qualified_operations
+            assert ("reader", "GET", "artifact") in qualified_operations
+            assert qualified_operations.count(("reader", "POST", "runs/log-metric")) == 1
+            assert qualified_operations.count(("reader", "POST", "model-versions/set-tag")) == 1
+
             before_serving = len(operations)
             reads.clear()
 

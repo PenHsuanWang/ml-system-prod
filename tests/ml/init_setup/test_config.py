@@ -306,3 +306,96 @@ def test_hybrid_invalid_plan_creates_no_outputs(external, files, fault):
         build_plan(external, files)
     assert not external.private.exists()
     assert not (external.project / ".env.ml.hybrid").exists()
+
+
+def _enroll_mlflow(spec, scope, *, client_id=None, secret=None):
+    from bootstrap.mlflow_deployment_auth import DYNAMIC_KEYS, READER_KEYS, WRITER_KEYS
+
+    keys = WRITER_KEYS if scope == "writer" else READER_KEYS
+    for key in keys:
+        spec.private_values.pop(key, None)
+    prefix = f"ML_MLFLOW_{scope.upper()}_"
+    spec.private_values.update(
+        {
+            prefix + "CLIENT_ID": client_id or f"fixture-{scope}",
+            prefix + "OAUTH_ENDPOINT": "https://identity.example/oauth/token",
+            prefix + "JWT_ENDPOINT": "https://identity.example/exchange",
+            prefix + "SECRET_FILE": f"/run/mlflow-auth/{scope}/client-secret",
+        }
+    )
+    spec.changed_private.update(DYNAMIC_KEYS[scope])
+    spec.mlflow_material[scope] = {"client-secret": secret or f"synthetic-{scope}\n".encode()}
+
+
+@pytest.mark.parametrize("scopes", [("writer",), ("reader",), ("writer", "reader")])
+def test_external_dynamic_setup_resolves_every_role_without_projecting_secret_values(
+    external, files, monkeypatch, scopes
+):
+    from bootstrap import deployment_entrypoint
+    from bootstrap.mlflow_deployment_auth import DYNAMIC_KEYS, DYNAMIC_ROLES
+
+    for scope in scopes:
+        _enroll_mlflow(external, scope)
+    plan = build_plan(external, files)
+    files.write(plan.outputs, dict.fromkeys(plan.outputs, "overwrite"), plan.directories)
+    auth_root = external.private / "mlflow-auth"
+    from bootstrap import mlflow_deployment_auth
+
+    # Only the host read location is redirected in the entrypoint, not the contract paths.
+    assert str(mlflow_deployment_auth.AUTH_ROOT) == "/run/mlflow-auth"
+    public = plan.outputs[external.project / ".env.ml.production"].decode()
+    for scope in scopes:
+        assert f"compose.ml.mlflow-{scope}.yaml" in plan.compose_files
+        assert f"ML_MLFLOW_{scope.upper()}_DIR" in public
+        assert f"synthetic-{scope}" not in public
+        assert (auth_root / scope / "client-secret").stat().st_mode & 0o777 == 0o600
+    for role in ROLES:
+        owned_mounts = external.private / "fixture-container" / role
+        for scope in scopes:
+            if role in DYNAMIC_ROLES[scope]:
+                target = owned_mounts / scope
+                target.mkdir(mode=0o700, parents=True)
+                credentials = target / "client-secret"
+                credentials.write_bytes((auth_root / scope / "client-secret").read_bytes())
+                credentials.chmod(0o600)
+        monkeypatch.setattr(deployment_entrypoint, "AUTH_ROOT", owned_mounts)
+        runtime = load_runtime_environment(
+            {
+                "ML_RUNTIME_ROLE": role,
+                "ML_RUNTIME_CONFIG_FILE": str(external.private / "roles" / f"{role}.json"),
+                "ML_CODE_REVISION": external.environment["ML_CODE_REVISION"],
+                "ML_IMAGE_DIGEST": external.environment["ML_IMAGE_DIGEST"],
+                "ML_MODEL_ENVIRONMENT": "prod",
+                "ML_TRACKER_BACKEND": "mlflow",
+                "ML_TRACKING_URI": "https://tracking.example",
+                "MLFLOW_TRACKING_URI": "https://tracking.example",
+                "MLFLOW_TRACKING_INSECURE_TLS": "false",
+                "MLFLOW_TRACKING_SERVER_CERT_PATH": external.environment["ML_MLFLOW_CA_FILE"],
+            }
+        )
+        for scope in scopes:
+            assert bool(runtime.keys() & DYNAMIC_KEYS[scope]) == (role in DYNAMIC_ROLES[scope])
+            assert f"synthetic-{scope}" not in runtime.values()
+    assert "ML_MLFLOW_WRITER_OAUTH_ENDPOINT" not in public
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing-reader", "same-client", "same-secret", "ambiguous", "bad-uri", "blank"]
+)
+def test_dynamic_setup_fails_before_writing_invalid_profiles(external, files, fault):
+    _enroll_mlflow(external, "writer")
+    if fault == "missing-reader":
+        external.private_values.pop("ML_SERVING_MLFLOW_TOKEN")
+    elif fault == "same-client":
+        _enroll_mlflow(external, "reader", client_id="fixture-writer")
+    elif fault == "same-secret":
+        _enroll_mlflow(external, "reader", secret=b"synthetic-writer")
+    elif fault == "ambiguous":
+        external.private_values["MLFLOW_TRACKING_TOKEN"] = "fixture-only"
+    elif fault == "bad-uri":
+        external.private_values["ML_MLFLOW_WRITER_OAUTH_ENDPOINT"] = "http://identity.example/token"
+    else:
+        external.private_values["ML_SERVING_MLFLOW_TOKEN"] = "   "
+    with pytest.raises((SetupError, ValueError)):
+        build_plan(external, files)
+    assert not (external.private / "roles").exists()
