@@ -2454,8 +2454,8 @@
     },
     {
       "path": "scripts/check_deployment.py",
-      "bytes": 1349,
-      "sha256": "f33cd660f10d3aa3113dd855bd731802b2cbb6a58454f133fc5a9ab9daaade8f"
+      "bytes": 1532,
+      "sha256": "087044e7217350a8239cc1fba8d6b50f0adfd1dd4cd65bc97fe6013bedb22bf9"
     },
     {
       "path": "scripts/check_docs.py",

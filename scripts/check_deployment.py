@@ -7,6 +7,8 @@ from pathlib import Path
 PRODUCTION = [
     "bootstrap/deployment_entrypoint.py",
     "bootstrap/deployment_cli.py",
+    "bootstrap/mlflow_deployment_auth.py",
+    "bootstrap/mlflow_qualification_transport.py",
     "src/api/governance_discovery.py",
     "src/application/governance.py",
     "src/infrastructure/persistence/governance_reads.py",
@@ -24,6 +26,8 @@ TYPING_DEPENDENCIES = [
     "src/domain/ml.py",
     "src/domain/pagination.py",
     "src/domain/prediction/catalog.py",
+    "src/infrastructure/mlflow/auth.py",
+    "src/infrastructure/mlflow/environment.py",
 ]
 
 
