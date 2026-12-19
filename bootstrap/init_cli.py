@@ -694,8 +694,13 @@ def _import_mlflow_profile(
         spec.private_values[key] = prompt.ask(
             f"{label} {description}", saved.get(key), secret=True, validate=validator
         )
-    proxy = prompt.ask(f"{label} exchange proxy (optional)", secret=True, allow_empty=True)
-    if proxy:
+    proxy = prompt.ask(
+        f"{label} exchange proxy (enter direct to remove a saved proxy)",
+        saved.get(prefix + "PROXY"),
+        secret=True,
+        allow_empty=True,
+    )
+    if proxy and proxy != "direct":
         spec.private_values[prefix + "PROXY"] = proxy
 
     def load(value: str, name: str) -> bytes:
@@ -715,16 +720,18 @@ def _import_mlflow_profile(
         validate=lambda value: load(value, SECRET_NAME),
     )
     ca = prompt.ask(
-        f"{label} private exchange CA file (optional)",
+        f"{label} private exchange CA file (blank retains saved CA, system uses system trust)",
         secret=True,
         allow_empty=True,
-        validate=lambda value: load(value, CA_NAME),
+        validate=lambda value: None if value == "system" else load(value, CA_NAME),
     )
     spec.mlflow_material[scope] = {SECRET_NAME: load(secret, SECRET_NAME)}
     spec.private_values[prefix + "SECRET_FILE"] = str(target / SECRET_NAME)
-    if ca:
+    if ca and ca != "system":
         spec.mlflow_material[scope][CA_NAME] = load(ca, CA_NAME)
         spec.private_values[prefix + "CA_FILE"] = str(target / CA_NAME)
+    elif not ca and prefix + "CA_FILE" in saved:
+        spec.private_values[prefix + "CA_FILE"] = saved[prefix + "CA_FILE"]
     spec.changed_private.update(DYNAMIC_KEYS[scope])
 
 

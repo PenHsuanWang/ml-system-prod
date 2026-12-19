@@ -269,8 +269,8 @@
     },
     {
       "path": "bootstrap/init_cli.py",
-      "bytes": 40853,
-      "sha256": "18fdb3cde6ecff6d16bb54023b828e9d32caf6d63e60f95bc8e4b14fc45485a1"
+      "bytes": 41186,
+      "sha256": "23db2feb668433cb714a1c7ed6e9a3f4c339d5a9e49b942a29440b5040605551"
     },
     {
       "path": "bootstrap/init_config.py",
@@ -874,18 +874,18 @@
     },
     {
       "path": "docs/deployment/compose-configuration-mounts.md",
-      "bytes": 12673,
-      "sha256": "c37955029fe8802c1ecd44dba47395a277305ac188253bb0c527acf17a5f676e"
+      "bytes": 13250,
+      "sha256": "4d0516b477a88f28820f535ab140ae0e448b4df169ee6be216b46f7d628f938a"
     },
     {
       "path": "docs/deployment/day1-deployment-runbook.md",
-      "bytes": 29411,
-      "sha256": "5e98666c7b87a6271e0a5c0c7e998ba1cc8e943b3cf691fb5d8694705e8c935f"
+      "bytes": 30026,
+      "sha256": "aae74ddfd2f4dd6486d33e8d6ad26ae9c4afd61f17da5ee43e76d19eec8fbae9"
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",
-      "bytes": 15575,
-      "sha256": "2582766c8158fd3613b9ca7604f9420844e365a1dfa9fe0ec68d9f736d927d6d"
+      "bytes": 21650,
+      "sha256": "b49a8f6bbcea5b5850e575d3eabfe854e0a283f32e0f8abf99203766fc2a33ba"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -909,8 +909,8 @@
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 31101,
-      "sha256": "39acd7b151cece9f8a6fba816e4d1d1cd746aa9b4ffc01f2eea930d1f6fbc962"
+      "bytes": 31344,
+      "sha256": "6024fb9dccd7600ac3b6600f1bab64a1bacee3251f8f8c5370e1d0a77e7eac24"
     },
     {
       "path": "docs/deployment/ide-site-qualification-checklist.md",
@@ -4719,8 +4719,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_cli.py",
-      "bytes": 35259,
-      "sha256": "861a26eec27d1332e582f85476b943aea4c203d09414d0f1729a29f79bf88193"
+      "bytes": 36086,
+      "sha256": "f4070d51cf90a5d9a123f9c607e64130ac5290baa7857b4b268f3b30c8fbd33c"
     },
     {
       "path": "tests/ml/init_setup/test_config.py",

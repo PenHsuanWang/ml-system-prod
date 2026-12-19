@@ -797,6 +797,7 @@ def test_change_mlflow_identity_keeps_database_runtime_and_uses_private_transact
         "MLflow writer client ID": "writer-fixture",
         "MLflow writer private client-secret file": str(source),
         "MLflow writer private exchange CA file": str(source_ca),
+        "MLflow writer exchange proxy": "http://proxy.example:3128",
         "Existing file": "backup",
     }
     answers(monkeypatch, {**dynamic, "Write these files": "n"})
@@ -819,6 +820,24 @@ def test_change_mlflow_identity_keeps_database_runtime_and_uses_private_transact
     configure(external.project, root, "external", Prompt())
     assert writer.stat().st_ino == before
     assert json.loads(role.read_text()) == configured
+    source.write_bytes(b"synthetic-new-client-secret")
+    answers(
+        monkeypatch,
+        {
+            "MLflow writer authentication": "dynamic",
+            "MLflow writer private client-secret file": str(source),
+            "Existing file": "backup",
+            "Write these files": "y",
+        },
+    )
+    configure(external.project, root, "external", Prompt())
+    assert json.loads(role.read_text()) == configured
+    assert writer.read_bytes() == b"synthetic-new-client-secret"
+    assert writer.stat().st_ino != before
+    assert any(
+        path.read_bytes() == b"synthetic-rotation-import" for path in (root / "backups").iterdir()
+    )
+    assert {path.name for path in writer.parent.iterdir()} == {"client-secret", "exchange-ca.pem"}
     answers(
         monkeypatch,
         {
