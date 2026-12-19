@@ -441,3 +441,13 @@ def test_entrypoint_rejects_ambient_dynamic_auth_keys(deployment_environment, ke
     deployment_environment[key] = "fixture-ambient-input"
     with pytest.raises(ValueError, match="Private values"):
         entrypoint.load_runtime_environment(deployment_environment)
+
+
+@pytest.mark.parametrize(
+    "backend", [{"ML_SERVING_BACKEND": "kubernetes"}, {"ML_TRAINING_BACKEND": "pod"}]
+)
+def test_native_kubernetes_does_not_receive_dynamic_enrollment(deployment_environment, backend):
+    update_private(deployment_environment, ML_MLFLOW_WRITER_CLIENT_ID="synthetic")
+    with pytest.raises(ValueError, match="Native Kubernetes requires static"):
+        entrypoint.load_runtime_environment(deployment_environment | backend)
+    assert all(not key.startswith("ML_MLFLOW_") for key in entrypoint.PRIVATE_KEYS)

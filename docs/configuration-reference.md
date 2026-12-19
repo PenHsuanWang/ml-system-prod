@@ -123,6 +123,7 @@ The Gateway keeps its configured ASGI root path for its own docs and prediction 
 | `ML_WAIT_FOR_SCHEMA` | K8s init 在值為 `true` 時最長等待 240 秒、每 2 秒查 schema；migrate／Serving 不使用此等待來建立資料表 |
 | `MLFLOW_TRACKING_USERNAME`／`MLFLOW_TRACKING_PASSWORD`／`MLFLOW_TRACKING_TOKEN` | private writer Basic pair 或 token；Serving entrypoint 將其獨立 reader 映射到 MLflow client 使用的欄位 |
 | `ML_SERVING_MLFLOW_USERNAME`／`ML_SERVING_MLFLOW_PASSWORD`／`ML_SERVING_MLFLOW_TOKEN` | private reader Basic pair 或 token；role 最小權限見 Day-1 矩陣 |
+| `ML_MLFLOW_WRITER_*`、`ML_MLFLOW_READER_*` | External／Hybrid 動態身分寫入對應的 private role JSON。公開 dotenv 的 `ML_MLFLOW_WRITER_DIR` 與 `ML_MLFLOW_READER_DIR` 只指定掛載來源。Exchange CA 與 tracking CA 分開管理。[動態憑證與權限矩陣](deployment/dynamic-mlflow-authentication.md#external-and-hybrid-compose-enrollment) |
 | `ML_PREDICTION_TIMEOUT_SECONDS` | [Serving](../bootstrap/ml_serving.py) 預設 `5` 秒；bounded executor 固定 capacity 2；逾時不代表底層計算已停止 |
 | Gateway HTTP timeout／connection pool | [Gateway](../bootstrap/ml_gateway.py) 固定 10 秒／32 connections；不是前一列的設定 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 未設定則不建立 OTLP exporter；[telemetry](../bootstrap/ml_telemetry.py) 明確啟動，需 observability extra |

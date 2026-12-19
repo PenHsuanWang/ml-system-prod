@@ -234,8 +234,8 @@
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
-      "bytes": 14289,
-      "sha256": "2e5e7d07d6f00682ce26e19293b3351b94c1bca1e746ec32466b1f1d932fb344"
+      "bytes": 15365,
+      "sha256": "d5108664567a6da6714f8a6ddc627c618c90447a1b633872e2852bbf968c4a19"
     },
     {
       "path": "bootstrap/ebm_cli.py",
@@ -274,8 +274,8 @@
     },
     {
       "path": "bootstrap/init_config.py",
-      "bytes": 39326,
-      "sha256": "9dee76aee7a90929a1fec08ff1fc55569e74f98ef6f17e094b510c24627520fa"
+      "bytes": 39348,
+      "sha256": "fccddea68a9f85cab9c9ecd4a429edff2584c077e7dae582ad8a521d07df7605"
     },
     {
       "path": "bootstrap/init_files.py",
@@ -369,8 +369,8 @@
     },
     {
       "path": "bootstrap/mlflow_deployment_auth.py",
-      "bytes": 4811,
-      "sha256": "c7bb8d3a8fce5bc873f68eb64d3232d7bc5c9b75b42a36f839a244afd54225d9"
+      "bytes": 4932,
+      "sha256": "73debd83aacf48479366fe48d96d872ee799cc5cf1c5229d94f45d8875bd4a5b"
     },
     {
       "path": "bootstrap/mlflow_qualification_transport.py",
@@ -854,8 +854,8 @@
     },
     {
       "path": "docs/configuration-reference.md",
-      "bytes": 26368,
-      "sha256": "a0609a586ac35506419af87aea276d5133bcafd03f253920726457a499eaabe9"
+      "bytes": 26733,
+      "sha256": "a3d378b6170d51cee0364f5d8759c9c2d671162fcd9846ca872f024769ca2e3c"
     },
     {
       "path": "docs/data-ingress-implementation.md",
@@ -929,8 +929,8 @@
     },
     {
       "path": "docs/deployment/interactive-setup.md",
-      "bytes": 12515,
-      "sha256": "ec05cc72026966414cdf28f2b2442cb57d4d76b9212485834b01299af6271849"
+      "bytes": 12903,
+      "sha256": "010820b09925d4a4dd3a73e71b7ee16af31a9829097f9c0d8b249684ebf4474c"
     },
     {
       "path": "docs/deployment/kubernetes-acceptance.md",
@@ -4854,8 +4854,8 @@
     },
     {
       "path": "tests/ml/test_deployment_entrypoint.py",
-      "bytes": 18973,
-      "sha256": "29526828eb8caca96809cc6930218f581ea7194fb2f9760a6981d99a52be1be2"
+      "bytes": 19510,
+      "sha256": "b7de92be46d57ae7811f7b7d03bceaa955113daa723f6bad4cdcb2c1af3157bd"
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",

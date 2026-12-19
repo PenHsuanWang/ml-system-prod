@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from bootstrap.deployment_entrypoint import PRIVATE_KEYS, REQUIRED
+from bootstrap.deployment_entrypoint import DEPLOYMENT_PRIVATE_KEYS, REQUIRED
 from bootstrap.init_files import (
     PrivateFiles,
     SetupError,
@@ -194,7 +194,7 @@ def example_environment(project: Path) -> dict[str, str]:
 
 def validate_production_env(keys: Iterable[str]) -> None:
     if any(
-        compose_env_key(key) in PRIVATE_KEYS
+        compose_env_key(key) in DEPLOYMENT_PRIVATE_KEYS
         or (
             reserved_dynamic_key(compose_env_key(key))
             and compose_env_key(key) not in AUTH_DIR_KEYS.values()

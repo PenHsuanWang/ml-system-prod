@@ -50,8 +50,8 @@ arguments。`--help` 可在非互動環境執行。選單不分大小寫，Enter
 | `compose`，File Batch | 另填 approved input directory，寫入 `.env.ml.ingestion` | 加 `compose.ml.ingestion.yaml`／`--profile ingestion` |
 | `compose`，Databricks OAuth | 另填連線與 OAuth、sources；產生 JSON／secret file／`.env.ml.ingestion` | 加 ingestion 與 `compose.ml.databricks.yaml` |
 | `compose`，Databricks Token | 同上，但 Token 寫入受保護環境檔、JSON 僅保存 env reference | 加 ingestion 與 `compose.ml.databricks-token.yaml` |
-| `external` | 外部 PostgreSQL（分離 Migration、ML runtime 與 Identity 登入身分）／RabbitMQ／Redis、JWT、MLflow writer／reader、release／CA／paths／limits，以及 Databricks | 僅 `compose.ml.external-mlflow.yaml` |
-| `hybrid` | 本地 PostgreSQL／RabbitMQ／Redis、專用 Dataset Build lookup、外部 MLflow／Databricks、Web 與 contract 目錄，輸出 `.env.ml.hybrid` | `compose.ml.external-mlflow.yaml` → 選用 `compose.ml.catalog.yaml` → `compose.ml.hybrid.yaml` |
+| `external` | 外部 PostgreSQL（分離 Migration、ML runtime 與 Identity 登入身分）／RabbitMQ／Redis、JWT、MLflow writer／reader、release／CA／paths／limits，以及 Databricks | `compose.ml.external-mlflow.yaml`，加上已選的 MLflow 驗證 overlays |
+| `hybrid` | 本地 PostgreSQL／RabbitMQ／Redis、專用 Dataset Build lookup、外部 MLflow／Databricks、Web 與 contract 目錄，輸出 `.env.ml.hybrid` | `compose.ml.external-mlflow.yaml` → 選用 `compose.ml.catalog.yaml` → `compose.ml.hybrid.yaml`，再加上已選的 MLflow 驗證 overlays |
 
 Hybrid 預設使用 `.local/ml-system/hybrid`。實際部署與 Web 啟動請依 [Hybrid Quick Start](hybrid-enterprise-compose-quickstart.md)。
 
@@ -100,7 +100,7 @@ definitions 必須在共享 runtime root 外。初始化建立所需目錄，保
 | Databricks Token | JSON 保存 `access_token_env=DATABRICKS_TOKEN`；實際 Token 在 `.env.ml.ingestion` 或 `.env.ml.production`，只傳給 ingestion worker |
 | Host JSON／secret 路徑 | `.env` 中的 `ML_DATABRICKS_CONFIG_DIR`／`ML_DATABRICKS_CLIENT_SECRET_FILE`；Compose 另映射為容器的 `*_FILE` 與 secret mount |
 | MLflow HTTPS endpoint／CA | `.env.ml.production` 的 `ML_EXTERNAL_MLFLOW_URI`／`ML_MLFLOW_CA_FILE`；URI 不含 credentials／query／fragment，CA 須為可讀 regular PEM file |
-| MLflow writer／reader | 各 role JSON 中允許的 `MLFLOW_TRACKING_*`／`ML_SERVING_MLFLOW_*`；各選完整 Basic pair 或 Token，writer／reader 身份必須不同 |
+| MLflow writer／reader | 各 role JSON 中允許的 `MLFLOW_TRACKING_*`／`ML_SERVING_MLFLOW_*`；選擇完整 Basic、靜態 Token 或獨立動態憑證。動態 writer 需要明確設定 reader，兩者使用不同身分 |
 | PostgreSQL／RabbitMQ／Redis／Identity URI | 區分 migration owner、ML runtime 和各 SQL Identity 角色。私有 role JSON 使用 `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` 及適用的 `APP_IDENTITY_DATABASE_URL`。Local Control 使用僅供 Serving 子程序的 `ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`。 |
 | JWT／Identity database | 私有角色中的 `APP_JWT_SECRET` 至少 32 bytes |
 | Release／source | 外部 profile 必填 `repository@sha256:<64 hex>` 與核准 40-hex source SHA；`ML_IMAGE_DIGEST` 從該 image reference 取得，不產生假 pin |
@@ -141,7 +141,9 @@ External profile 在 Token 模式仍會將未使用的 OAuth mount 指向 `/dev/
 切換模式後，先前的 Databricks JSON 與 OAuth secret 檔可能仍留在磁碟，供日後重新使用。
 
 MLflow writer／reader 已有憑證時，選擇預設的 `keep` 會保留各角色原有的認證方式與憑證。
-明確選擇 `basic` 或 `token` 會將指定的憑證套用到對應的所有角色，並移除舊認證欄位。
+明確選擇 `basic`、`token` 或 `dynamic` 會更新對應角色的欄位並移除舊認證設定。
+`dynamic` 從受保護檔案匯入 client secret。保留初始化器列出的 Compose overlays，輪替後重建使用該身分的容器。
+[動態憑證初始化與輪替](dynamic-mlflow-authentication.md#external-and-hybrid-compose-enrollment)
 明確更改共同連線值才更新相關角色。Wizard 會再次檢查各角色的必要與允許欄位。
 本地舊密碼若不符合原 Compose URI 的安全字元集合，Wizard 停止而不自行旋轉。
 
@@ -178,7 +180,7 @@ python -m scripts.verify_init_compose
 
 最後一個命令需要 Compose v2，使用 disposable Git checkout、測試憑證與有效 CA 格式，
 只做真實 Compose 離線 rendering；不存取 Docker daemon、不啟動服務。它涵蓋本地、
-File、Databricks OAuth／Token 及外部 OAuth／Token 六種組合，以及 literal 特殊字元。
+File Batch、Databricks OAuth／Token、外部靜態與動態 MLflow 及 Hybrid 組合，以及 literal 特殊字元。
 CI 另以隔離 base/dev venv 驗證 console entrypoint、隱藏輸入與故障回復。
 
 ## Runtime source management

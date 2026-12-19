@@ -19,7 +19,8 @@ from src.infrastructure.mlflow.environment import (
 WRITER_DYNAMIC = mlflow_dynamic_keys("WRITER")
 READER_DYNAMIC = mlflow_dynamic_keys("READER")
 DYNAMIC_KEYS = {"writer": WRITER_DYNAMIC, "reader": READER_DYNAMIC}
-WRITER_KEYS = frozenset(AUTH_KEYS) | WRITER_DYNAMIC
+STATIC_WRITER_KEYS = frozenset(AUTH_KEYS)
+WRITER_KEYS = STATIC_WRITER_KEYS | WRITER_DYNAMIC
 STATIC_READER_KEYS = frozenset(
     f"ML_SERVING_MLFLOW_{suffix}" for suffix in ("USERNAME", "PASSWORD", "TOKEN")
 )
@@ -55,8 +56,12 @@ def auth_profile(
     return dynamic, auth
 
 
-def _static_identity(auth: Mapping[str, str]) -> str | None:
-    return auth.get("MLFLOW_TRACKING_TOKEN") or auth.get("MLFLOW_TRACKING_USERNAME")
+def static_identity(auth: Mapping[str, str]) -> tuple[str, str] | None:
+    if "MLFLOW_TRACKING_TOKEN" in auth:
+        return "token", auth["MLFLOW_TRACKING_TOKEN"]
+    if "MLFLOW_TRACKING_USERNAME" in auth:
+        return "basic", auth["MLFLOW_TRACKING_USERNAME"]
+    return None
 
 
 def validate_role_auth(values: Mapping[str, str], role: str) -> None:
@@ -70,8 +75,7 @@ def validate_role_auth(values: Mapping[str, str], role: str) -> None:
         and writer.shares_identity_with(reader)
         or writer_auth
         and reader_auth
-        and writer_auth.keys() == reader_auth.keys()
-        and _static_identity(writer_auth) == _static_identity(reader_auth)
+        and static_identity(writer_auth) == static_identity(reader_auth)
     ):
         raise ValueError("Writer and serving identities must be distinct")
 

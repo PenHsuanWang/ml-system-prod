@@ -13,6 +13,7 @@ An initialized private tree has the following structure. Create only the directo
   discovery/config/{connections.json,policy.json}
   discovery/secrets/oauth-secret
   roles/*.json
+  mlflow-auth/{writer,reader}/{client-secret,exchange-ca.pem}
   backups/
   operator-definitions/
 ```
@@ -28,6 +29,7 @@ An initialized private tree has the following structure. Create only the directo
 | `ML_DISCOVERY_CLIENT_SECRET_FILE`, or `ML_DISCOVERY_DATABRICKS_TOKEN` where supported | `/run/secrets/discovery_client_secret`, or Management environment | Management when Catalog is enabled | Separate private credential, rotate and recreate Management. The Hybrid wizard configures discovery OAuth |
 | Role JSON in `ML_DEPLOYMENT_CONFIG_DIR`, or scoped Reference SQL credentials | `/run/secrets/runtime.json`, or role environment | Each enrolled role | Target-specific Identity/SQL credentials and other runtime settings, rotate and recreate affected roles |
 | `ML_MLFLOW_CA_FILE` | `/run/config/mlflow-ca.pem` | External/Hybrid tracking clients using the approved CA | Runtime trust input, recreate affected roles |
+| Optional scoped MLflow directories | `/run/mlflow-auth/writer` and `/run/mlflow-auth/reader` | Roles in the [MLflow enrollment matrix](dynamic-mlflow-authentication.md#external-and-hybrid-compose-enrollment) | Separate read-only client-secret and exchange trust inputs. Recreate affected roles for rotation |
 | Optional BuildKit CA source | `/run/secrets/ml_build_ca` during build | Build stages | Build-time input, rebuild through the approved Buildx procedure |
 | `ML_INGESTION_INPUT_DIR` | `/app/ingestion-input` | Reference Ingestion Worker | Approved File Batch input, read-only and separate from runtime |
 | `ML_OPERATOR_DEFINITIONS_DIR` | `/run/ml/operator-definitions` | External/Hybrid Operator | Approved SourceDefinition input, read-only. Registration remains explicit |
@@ -47,7 +49,7 @@ Check the effective model using the complete existing project and environment ar
 
 ## Overlay order and shared storage
 
-Reference starts with `compose.ml.yaml`. Add `compose.ml.ingestion.yaml` and enable its `ingestion` profile for File Batch. Add one of `compose.ml.databricks.yaml` and `compose.ml.databricks-token.yaml` after Ingestion when extraction is needed. Add `compose.ml.catalog.yaml` after the extraction overlay for discovery. Add `compose.ml.dataset-build.yaml` with profile `dataset-build` when needed. The Frontend overlay may appear before or after extraction and Catalog. It removes direct Management and Gateway host publications and sets the same-origin API prefixes. Hybrid uses External, optional Catalog, then Hybrid. Keep Hybrid last to retain immutable backend images and its single-host environment.
+Reference starts with `compose.ml.yaml`. Add `compose.ml.ingestion.yaml` and enable its `ingestion` profile for File Batch. Add one of `compose.ml.databricks.yaml` and `compose.ml.databricks-token.yaml` after Ingestion when extraction is needed. Add `compose.ml.catalog.yaml` after the extraction overlay for discovery. Add `compose.ml.dataset-build.yaml` with profile `dataset-build` when needed. The Frontend overlay may appear before or after extraction and Catalog. It removes direct Management and Gateway host publications and sets the same-origin API prefixes. Hybrid starts with External, optional Catalog, then Hybrid. The initializer appends the selected MLflow authentication overlays to add role-specific mounts without overriding the pinned images or local infrastructure.
 
 All Reference bind sources resolve using `ML_RUNTIME_ROOT`, then `ML_FRONTEND_VAR_DIR`, then `ML_ACCEPTANCE_VAR_DIR`, then `C2_RUNTIME_DIR`, then `./var` relative to the Compose project directory. Each role uses the same first nonempty setting. Set only the canonical key for new configurations. Before upgrading an existing installation, check which root contains the authoritative data and set the canonical key to that existing path. Compare a redacted effective mount inventory before recreating roles. External and Hybrid still require an explicit `ML_RUNTIME_ROOT`. Backend acceptance also requires this key to point to its dedicated runtime directory. The Reference initializer validates the effective root from the env files printed for the selected profile and retains the saved selectors. If the ingestion env file is in use, its values override matching keys from the base env file.
 
@@ -57,6 +59,7 @@ All Reference bind sources resolve using `ML_RUNTIME_ROOT`, then `ML_FRONTEND_VA
 | Ingestion Worker | Shared `/app/var` including `raw-snapshots` for publication | Read-only File Batch inbox in Reference or approved extraction config and worker credential |
 | Dataset Build Worker | `datasets` and `executions` read/write, `raw-snapshots` read-only, each from the common root | Existing scoped Builder SQL identity |
 | External/Hybrid Operator | Existing shared `/app/var` bind | Extraction JSON, operator definitions and its own role config |
+| Contract Publisher | Shared `/app/var` bind | Reader identity only, its own role JSON and approved operator definitions |
 | Contract Exporter | Separate export parent | No shared backend storage |
 | Frontend | None | Contracts used during image build. No backend config, policy or credential mounts at runtime |
 

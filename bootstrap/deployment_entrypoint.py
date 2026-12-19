@@ -17,20 +17,25 @@ from bootstrap.ml_config import MLSettings, RuntimeSettingError, positive_second
 from bootstrap.mlflow_deployment_auth import (
     AUTH_ROOT,
     DYNAMIC_KEYS,
-    READER_KEYS,
+    READER_DYNAMIC,
     READER_REQUIRED_ROLES,
-    WRITER_KEYS,
+    STATIC_READER_KEYS,
+    STATIC_WRITER_KEYS,
+    WRITER_DYNAMIC,
     WRITER_ROLES,
     expected_material,
     read_scope_material,
     reserved_dynamic_key,
     role_auth_keys,
+    static_identity,
     validate_role_auth,
 )
 from src.config.identity import identity_database_url
 from src.infrastructure.mlflow.environment import (
     NETWORK_KEYS,
     http_timeout,
+    serving_authentication,
+    static_authentication,
     validate_production_network,
 )
 from src.infrastructure.storage_errors import check_directory_path
@@ -89,7 +94,11 @@ CONNECTION_KEYS = frozenset(
         "APP_JWT_SECRET",
     }
 )
+# Keep the native Kubernetes generator's private role schema static.
+WRITER_KEYS = STATIC_WRITER_KEYS
+READER_KEYS = STATIC_READER_KEYS
 PRIVATE_KEYS = CONNECTION_KEYS | WRITER_KEYS | READER_KEYS
+DEPLOYMENT_PRIVATE_KEYS = PRIVATE_KEYS | WRITER_DYNAMIC | READER_DYNAMIC
 REQUIRED = {
     "migrate": {"ML_DATABASE_URL"},
     "management": {"ML_DATABASE_URL", "APP_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"},
@@ -138,7 +147,7 @@ def _read_configuration(path: Path) -> dict[str, str]:
     result: dict[str, str] = {}
     for key, item in value.items():
         if (
-            key not in PRIVATE_KEYS
+            key not in DEPLOYMENT_PRIVATE_KEYS
             or not isinstance(item, str)
             or not item
             or len(item.encode()) > 16384
@@ -147,6 +156,15 @@ def _read_configuration(path: Path) -> dict[str, str]:
             raise ValueError("Invalid private role configuration field")
         result[key] = item
     return result
+
+
+def _credential_identity(value: Mapping[str, str], prefix: str) -> tuple[str, str]:
+    """Resolve an approved static identity for the native Kubernetes generator."""
+    auth = serving_authentication(value) if prefix == "ML_SERVING_MLFLOW_" else value
+    identity = static_identity(static_authentication(auth))
+    if identity is None:
+        raise ValueError("Exactly one complete credential mechanism is required")
+    return identity
 
 
 def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
@@ -159,9 +177,14 @@ def load_runtime_environment(environ: Mapping[str, str]) -> dict[str, str]:
     role = environment.get("ML_RUNTIME_ROLE", "")
     if role not in ROLES:
         raise ValueError("Unknown production runtime role")
-    if any(key in PRIVATE_KEYS or reserved_dynamic_key(key) for key in environ):
+    if any(key in DEPLOYMENT_PRIVATE_KEYS or reserved_dynamic_key(key) for key in environ):
         raise ValueError("Private values must come from the role configuration file")
     private = _read_configuration(Path(environment.get("ML_RUNTIME_CONFIG_FILE", "")))
+    if (
+        environment.get("ML_SERVING_BACKEND") == "kubernetes"
+        or environment.get("ML_TRAINING_BACKEND") == "pod"
+    ) and (private.keys() & (WRITER_DYNAMIC | READER_DYNAMIC)):
+        raise ValueError("Native Kubernetes requires static MLflow enrollment")
     required = set(REQUIRED[role])
     if role == "control" and environment.get("ML_SERVING_BACKEND", "local") == "local":
         required.update(("ML_LOCAL_SERVING_IDENTITY_DATABASE_URL", "APP_JWT_SECRET"))

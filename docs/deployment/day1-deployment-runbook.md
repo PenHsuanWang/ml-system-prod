@@ -44,7 +44,9 @@ TLS ingress／network policy，再驗證實際使用者會經過的路徑。
 ## 2. 準備設定、Secrets 與 filesystem
 
 可先使用 [互動式初始化](interactive-setup.md) 的 `ml-system init --profile external`
-產生本節的環境檔及角色 JSON。以核准的非 root runtime UID／GID 操作；產生成功
+產生本節的環境檔及角色 JSON。啟用動態 writer 或 reader 時，依
+[動態憑證初始化與輪替](dynamic-mlflow-authentication.md#external-and-hybrid-compose-enrollment)
+匯入各身分的私密檔案，保留初始化器列出的 overlays。以核准的非 root runtime UID／GID 操作；產生成功
 不取代以下 release preflight、外部依賴資格、migration 或 Go／No-Go。
 
 從 `.env.ml.production.example` 複製出受保護、未追蹤的站台設定檔，填入核准值。
@@ -74,23 +76,24 @@ TLS ingress／network policy，再驗證實際使用者會經過的路徑。
 
 每個 role 的 private JSON 以該 role 名稱命名：`migrate.json`、`management.json`、
 `relay.json`、`supervisor.json`、`control.json`、`gateway.json`、`ingestion-worker.json`、
-`operator.json`。它們各自唯讀掛載為 `/run/secrets/runtime.json`，由
+`operator.json`、`contract-publisher.json`。它們各自唯讀掛載為 `/run/secrets/runtime.json`，由
 `bootstrap.deployment_entrypoint` 驗證並載入允許的連線／憑證欄位。
 請依交付的 role 範例與 loader 規則提供最小權限設定，不能將同一份 admin JSON
 複製給每個服務。
 
-Private JSON 最低必要欄位如下；`writer`／`reader` 各選完整 Basic pair 或單一 token：
+Private JSON 最低必要欄位如下。各身分選擇一套完整的 Basic、靜態 token 或動態憑證設定。
 
 | File | 連線／Identity 欄位 | MLflow 權限 |
 | --- | --- | --- |
 | `migrate.json` | `ML_DATABASE_URL` | 不提供 writer／reader |
 | `management.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | 不提供 writer／reader |
 | `relay.json` | `ML_DATABASE_URL`、`ML_RABBITMQ_URL` | 不提供 writer／reader |
-| `supervisor.json` | `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` | writer |
+| `supervisor.json` | `ML_DATABASE_URL`、`ML_RABBITMQ_URL`、`ML_REDIS_URL` | writer，動態 writer 另需獨立 reader |
 | `control.json` | `ML_DATABASE_URL`、`ML_LOCAL_SERVING_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | writer + 獨立 reader |
 | `gateway.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | 不提供 writer／reader |
 | `ingestion-worker.json` | `ML_DATABASE_URL` | 不提供 writer／reader；OAuth 另掛載 |
 | `operator.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | writer + 獨立 reader，只授予核准操作範圍 |
+| `contract-publisher.json` | `ML_DATABASE_URL`、`APP_IDENTITY_DATABASE_URL`、`APP_JWT_SECRET` | 獨立 reader |
 
 `ML_DATABASE_URL` 必須使用 `postgresql+psycopg://`，與統一應用映像內的
 psycopg 3 driver 一致；未指定 driver 的 `postgresql://` 會被拒絕。
@@ -117,11 +120,11 @@ Basic 方式改用 `MLFLOW_TRACKING_USERNAME`／`MLFLOW_TRACKING_PASSWORD`，rea
 核准 signing material 必須一致。Connection URI 的 TLS／CA、帳號與 scope 由
 對應服務 owner 核准，不能把示例 URI 當作已連通的值。
 
-外部 MLflow 的 writer credentials 僅提供給 Supervisor、Controller 及已授權的
-operator；Controller／operator 另有 `ML_SERVING_MLFLOW_*` 唯讀 credentials。
-Serving 子程序只取得其專用憑證、核准 CA 與 endpoint，不繼承 writer credentials
-或父程序 home。核准代理使用[執行設定契約](../configuration-reference.md#external-mlflow-network-contract)。
-Basic username/password 與 token 應依實際服務選擇一種核准方式。
+外部 MLflow 的 writer credentials 只提供給 Supervisor、Control 和授權的 Operator。
+Contract Publisher 使用獨立 reader。動態身分以固定的容器內路徑取得 client secret；
+父程序取得並驗證 bundle 後，才啟動無 OAuth 或 JWT 設定的本地 Serving 子程序。
+既有靜態驗證及 Kubernetes 靜態 Serving 設定仍受支援。
+核准代理使用[執行設定契約](../configuration-reference.md#external-mlflow-network-contract)。
 不要停用 TLS certificate verification 來繞過連線失敗。
 
 Private JSON／OAuth secret 使用 runtime UID 擁有的 `0400` 或 `0600` regular files，
@@ -141,12 +144,15 @@ day1_env=/absolute/private/ml-system-production.env
 day1_project=ml-prod-site-a
 day1_evidence=/absolute/private/day1-evidence/release-id/attempt-001
 day1_image='registry.example.org/team/ml-system@sha256:<approved-64-hex-digest>'
+day1_auth=()
+# 依初始化器輸出的清單選用，例如兩個動態身分
+# day1_auth=(-f compose.ml.mlflow-writer.yaml -f compose.ml.mlflow-reader.yaml)
 mkdir -p "$day1_evidence"
 chmod 0700 "$day1_evidence"
 
 ml_release_compose() {
   docker compose --env-file "$day1_env" -p "$day1_project" \
-    -f compose.ml.external-mlflow.yaml "$@"
+    -f compose.ml.external-mlflow.yaml "${day1_auth[@]}" "$@"
 }
 
 ml_release_compose --profile ops config --quiet
@@ -159,7 +165,7 @@ python -m bootstrap.deployment_cli preflight \
   --output "$day1_evidence/preflight.json"
 ```
 
-離線 metadata 包含 `ops` profile，讓 preflight 也能核對 operator；`pull` 不會啟動它。
+離線 metadata 包含 `ops` profile，讓 preflight 也能核對 Operator 和 Contract Publisher；`pull` 不會啟動服務。
 在可信 release checkout 的受支援 Python 環境執行 preflight。`image-inspect.json`
 必須取自實際 pull 的 image，不手工編造；Docker `.Id` 是 image config digest，
 不等於 Registry RepoDigest。有效 Compose metadata 也應來自同一次設定，不手改

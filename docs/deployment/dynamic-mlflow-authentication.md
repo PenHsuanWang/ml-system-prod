@@ -131,8 +131,8 @@ semantics. [Synthetic and real loopback TLS tests](../../tests/ml/test_mlflow_au
 `MLSettings` accepts independent `AuthConfig` objects. Its current runtime
 loader reads the following inputs for either `ML_MLFLOW_WRITER_` or
 `ML_MLFLOW_READER_`. The absence of all fields for an identity keeps that
-identity on its existing profile. Initializer, Compose and Kubernetes
-enrollment are separate work.
+identity on its existing profile. External and Hybrid Compose support enrollment
+through the initializer. Native Kubernetes continues to use static enrollment.
 
 | Suffix | Input |
 | --- | --- |
@@ -156,7 +156,7 @@ within each runtime. Historical synchronization enrollment uses the writer
 and preserves the configured store ID and origin checks. The reader
 materializer is reused for evaluation and local deployment preparation.
 Prediction contract publication uses the same scoped reader composition
-for the operator invocation. When a dynamic writer is configured, these
+for its dedicated Compose service. When a dynamic writer is configured, these
 artifact consumers require a distinct dynamic reader or a complete scoped
 static Basic or bearer reader. Unscoped credentials cannot satisfy this
 requirement. Local Control obtains and verifies the exact bundle in either
@@ -202,6 +202,107 @@ later materialization starts with fresh staging. The tracking journal
 continues to govern uncertain mutation outcomes and verified adoption.
 [Transport](../../src/infrastructure/mlflow/transport.py) ·
 [Tracking adapter](../../src/infrastructure/mlflow/tracking.py)
+
+## External and Hybrid Compose enrollment
+
+```mermaid
+flowchart LR
+    Init["Initializer and private transaction"] --> Roles["Private role JSON"]
+    Init --> Writer["Writer credential directory"]
+    Init --> Reader["Reader credential directory"]
+    Roles --> Entry["Validated deployment entrypoint"]
+    Writer --> Workers["Supervisor, Control, Operator"]
+    Reader --> Workers
+    Reader --> Publisher["Contract Publisher"]
+    Entry --> Workers
+    Entry --> Publisher
+    Workers --> Exchange["Scoped OAuth and JWT exchange"]
+    Publisher --> Exchange
+    Exchange --> SDK["Bounded MLflow SDK helper"]
+    Workers --> Bundle["Verified prepared bundle"]
+    Bundle --> Serving["Local Serving"]
+```
+
+1. Run `ml-system init --profile external` or `ml-system init --profile hybrid` as
+   the configured non-root runtime user. For an upgrade, retain the private root,
+   project name, runtime root, named volumes and database and Identity logins.
+2. Select `dynamic` separately for each approved identity. Enter the verified
+   HTTPS OAuth and JWT exchange endpoints and client ID in the hidden prompts.
+   Import the client secret from an owner-only file. If the exchange requires its
+   own CA or proxy, supply the approved private trust file or explicit proxy.
+   A synthetic exchange URL is `https://identity.example/token`, and SDK traffic
+   can use `https://tracking.example/mlflow`.
+3. Select `basic` or `token` for a mixed profile. A dynamic writer requires an
+   explicit reader. Select `keep` during subsequent initialization to retain the
+   stored profile. An explicit change replaces that scope's role fields.
+   Review the planned files, select private backup where appropriate and confirm
+   the transaction. Cancellation before the write leaves existing files intact.
+4. Use the Compose file list printed by setup. It adds only the selected
+   `compose.ml.mlflow-writer.yaml` and `compose.ml.mlflow-reader.yaml` overlays.
+   The dotenv carries host directory paths. Role JSON carries the exchange
+   configuration and fixed container-side references. Keep full rendered
+   Compose output private because other deployment settings may be sensitive.
+5. Keep each scope's `client-secret` and optional `exchange-ca.pem` inside its
+   own directory mounted under `/run/mlflow-auth`. Use directories of mode
+   `0700` and owner-only regular files with mode `0400` or `0600`. Keep
+   links, backups, unrelated files and writable runtime storage outside these
+   mounts. The SDK tracking trust configuration remains separate.
+
+| Role | Writer | Reader |
+| --- | --- | --- |
+| Supervisor, Control, Operator | Approved writer | Approved reader for the applicable profile |
+| Contract Publisher | None | Scoped reader |
+| Management, Gateway, Relay, Ingestion Worker, Dataset Build Worker, Migration | None | None |
+| Prepared-bundle local Serving | No authentication projected | No authentication projected |
+| Native Kubernetes Serving | None | Existing static reader |
+
+Use the named `contract-publisher` service. Overriding the Operator's runtime
+role leaves its original mounts attached. The prepared-bundle Serving child
+receives no projected OAuth or MLflow token configuration. A child inside
+Control shares that container's runtime UID and filesystem boundary.
+
+### Client-secret rotation and rollback
+
+1. Arrange issuance and revocation with the identity operator. Quiesce affected
+   clients using the existing deployment procedure. Import the new approved
+   secret with the initializer. Keep the saved exchange proxy and CA by leaving
+   those fields blank. To clear either intentionally, enter `direct` for the
+   proxy or `system` for the CA. Retain the previous private configuration
+   in the separate backup directory. Keep backups outside mounts and runtime
+   storage.
+2. Review the rendered mount inventory, immutable image and source revision.
+   Recreate affected Supervisor and Control containers with the same project and
+   generated overlay list using `up -d --force-recreate --no-deps supervisor control`.
+   Run Operator and Contract Publisher as fresh one-shot containers. Preserve
+   the named volumes and runtime data paths.
+3. Verify readiness, a scoped credential exchange and the required SDK
+   operations after recreation. A file bind can retain its original inode after
+   replacement on the host. Replacing a bound directory requires a new mount.
+   Recreate the services as part of rotation even for a file inside a stable
+   directory. JWT refresh alone does not verify client-secret rotation.
+4. If verification fails, preserve a sanitized result. Restore the approved,
+   still-valid credential files and corresponding role JSON and dotenv from
+   the backup. Render and recreate affected roles, then repeat readiness and
+   authorization checks. Keep inactive files and backups private until their
+   approved retention period ends.
+
+### Bounded dependency qualification
+
+Capture the rendered Compose model and approved image inspection as private
+JSON. Run `python -m bootstrap.deployment_cli preflight --compose-config "$MODEL" --image-inspect "$IMAGE_INSPECT" --output "$PREFLIGHT_RECEIPT"`
+on the enrollment host as the owning user. It validates the configuration and
+mount boundaries. Use the existing Operator Compose command for
+`bootstrap.deployment_cli qualify-mlflow` with an approved experiment and model
+prefix. This operation retains a qualification run and registered model version.
+
+The qualifying writer exercises metrics, tracking-proxied artifacts with a
+verified digest and registration. A separate reader subprocess proves retrieval
+of the same artifact and explicit tracking and registry write denial. Dynamic
+operations use the existing provider and bounded SDK execution. Reconcile the
+recorded run ID before taking corrective action after an uncertain mutation.
+Store actual operational evidence in approved private storage. A successful
+controlled dependency probe leaves external SITE qualification and release
+approval pending.
 
 ## Deployment compatibility and security requirements
 
