@@ -263,28 +263,99 @@ Control shares that container's runtime UID and filesystem boundary.
 
 ### Client-secret rotation and rollback
 
-1. Arrange issuance and revocation with the identity operator. Quiesce affected
-   clients using the existing deployment procedure. Import the new approved
-   secret with the initializer. Keep the saved exchange proxy and CA by leaving
-   those fields blank. To clear either intentionally, enter `direct` for the
-   proxy or `system` for the CA. Retain the previous private configuration
-   in the separate backup directory. Keep backups outside mounts and runtime
-   storage.
-2. Review the rendered mount inventory, immutable image and source revision.
-   Recreate affected Supervisor and Control containers with the same project and
-   generated overlay list using `up -d --force-recreate --no-deps supervisor control`.
-   Run Operator and Contract Publisher as fresh one-shot containers. Preserve
-   the named volumes and runtime data paths.
-3. Verify readiness, a scoped credential exchange and the required SDK
-   operations after recreation. A file bind can retain its original inode after
-   replacement on the host. Replacing a bound directory requires a new mount.
-   Recreate the services as part of rotation even for a file inside a stable
-   directory. JWT refresh alone does not verify client-secret rotation.
-4. If verification fails, preserve a sanitized result. Restore the approved,
-   still-valid credential files and corresponding role JSON and dotenv from
-   the backup. Render and recreate affected roles, then repeat readiness and
-   authorization checks. Keep inactive files and backups private until their
-   approved retention period ends.
+1. Arrange issuance and revocation with the identity operator. Schedule a
+   maintenance window and quiesce affected clients. For an existing ACTIVE
+   route, privately record its deployment ID, generation, approval, spec and
+   artifact digests, route revision and an authorized prediction result.
+   Preserve the database, artifact store, runtime directory and Serving lock
+   inode. Check the original runtime's ownership evidence before replacement.
+   [Serving recovery procedure](../serving-runtime-recovery.md#operator-procedure)
+2. Use the same Compose project, generated overlay list and immutable release
+   image throughout. In Hybrid, stop the running frontend before stopping
+   Gateway. Gateway uses `network_mode: service:control`. Stop Gateway before
+   replacing Control so the dependent service can join the new namespace.
+3. Import the new approved secret with the initializer. Keep the saved exchange
+   proxy and CA by leaving those fields blank. To clear either intentionally,
+   enter `direct` for the proxy or `system` for the CA. Retain the prior role
+   JSON, dotenv and secret files in a separate private backup outside deployed
+   mounts and runtime storage. Before starting the affected services, review
+   the rendered mounts, image identity and source revision, then run the
+   applicable configuration checks on the new inputs.
+4. Recreate Supervisor and Control, wait for Control to start, then recreate
+   Gateway. The examples use the existing project wrapper for each deployment
+   model. Run only the commands for the deployed model, and use the frontend
+   commands only when it is part of the deployment.
+
+   External:
+
+   ```sh
+   ml_release_compose stop gateway
+   # Import and validate the replacement inputs before starting the roles.
+   ml_release_compose up -d --no-deps --force-recreate supervisor control
+   ml_release_compose ps supervisor control
+   ml_release_compose up -d --no-deps --force-recreate gateway
+   ```
+
+   Hybrid:
+
+   ```sh
+   hybrid --profile frontend stop frontend
+   hybrid stop gateway
+   # Import and validate the replacement inputs before starting the roles.
+   hybrid up -d --no-deps --force-recreate supervisor control
+   hybrid ps supervisor control
+   hybrid up -d --no-deps --force-recreate gateway
+   # Verify Management and the new Gateway are ready before starting Web.
+   hybrid --profile frontend up -d --no-deps --wait --wait-timeout 180 frontend
+   ```
+
+5. Check that Gateway's `HostConfig.NetworkMode` is `container:<Control ID>`
+   using the full ID of the **new** Control container. With the selected
+   Compose wrapper, obtain each container ID with `ps -q SERVICE`, then read
+   the full Control ID with `docker inspect --format '{{.Id}}'` and the
+   Gateway network mode with `docker inspect --format '{{.HostConfig.NetworkMode}}'`.
+   Confirm service readiness and authorized prediction on the existing ACTIVE
+   assignment. Compare the deployment ID, generation, approval and artifact
+   digest, and check the route revision and owner transition against the
+   Serving recovery contract. In Hybrid, confirm readiness through Web at
+   `/mgmt/health/ready` and `/gateway/health/ready` and verify an authenticated
+   prediction through Web's Gateway path. Before starting Web, check
+   `hybrid ps management gateway` for healthy services. For External, probe
+   `/health/ready` on the configured Management and Prediction host ports.
+   Starting Web after the new Gateway is ready lets its proxy resolve the
+   current Control upstream.
+6. Verify scoped exchanges and the required SDK operations through the
+   recreated consumers. Start Operator and Contract Publisher as fresh
+   one-shot containers when applicable. An atomic file replacement can leave
+   a file bind attached to the previous inode. A replaced directory mount
+   also requires recreation. Recreate the affected roles even for a file
+   inside a stable directory. The mounted replacement and authenticated
+   operation provide rotation evidence. JWT refresh verifies token renewal.
+7. If a check fails, keep ingress quiesced and retain sanitized evidence.
+   Stop frontend when deployed, then stop Gateway. Restore the approved,
+   still-valid files and their corresponding role JSON and dotenv. Render
+   and validate the restored configuration, repeat the same recreation order
+   and verify the new namespace, readiness and authorized prediction before
+   resuming traffic. If the former credential is no longer valid, obtain a
+   replacement through the identity operator. Keep backups private for their
+   approved retention period.
+
+#### Pending DMA-PR04 container witness
+
+Run rotation and rollback against the exact immutable candidate in actual
+External Docker Compose and in Hybrid with Web enrolled where applicable.
+Record the old and new container IDs, observed runtime UID and read-only
+mounts, and confirm the mounted replacement using synthetic inputs. Record
+Gateway's attachment to the replacement Control namespace. Compare
+`/proc/self/ns/net` from inside both new containers to confirm they share the
+namespace, and compare it with the recorded pre-rotation namespace. Retain
+readiness checks, authenticated prediction provenance on the existing ACTIVE
+assignment and Hybrid proxy recovery. Exercise rollback with a controlled invalid replacement
+and a still-valid previous secret. Verify restoration and owned-resource
+cleanup. Report sanitized outcomes and keep private configuration outside Git.
+Rendered topology provides configuration evidence. Container startup, the
+mounted replacement, network reattachment and route recovery require
+independent runtime evidence.
 
 ### Bounded dependency qualification
 
@@ -294,7 +365,13 @@ on the enrollment host as the non-root account that owns the private inputs.
 For an enrolled dynamic deployment, preflight requires readable role JSON for
 every selected service and applies the runtime checks for required fields,
 allowed fields and authentication profiles. It verifies each declared dynamic
-credential directory and referenced file. A successful dynamic receipt reports
+credential directory and referenced file. Preflight inventories every declared
+bind, secret and config on selected roles. It allows the designated private role
+JSON and tracking CA, and the existing role-specific provider mounts. It rejects
+additional named secrets and configs, inherited mounts, mounts that shadow
+approved file targets, and other mounted paths that alias a declared private
+role JSON or contain it. Preflight checks visible path aliases and hard links on
+the enrollment host. A successful dynamic receipt reports
 `private_configuration_verified: true`. The legacy Compose and image metadata
 check reports `private_configuration_verified: false`. An absent or unreadable
 input in a model with dynamic enrollment causes preflight to fail.

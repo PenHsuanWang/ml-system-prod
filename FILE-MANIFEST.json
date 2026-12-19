@@ -118,6 +118,11 @@
       "sha256": "0a3508e98a5b737e848621123c04c4cca66d7fed8a6eff0ce46b4fd03eaaf95a"
     },
     {
+      "path": "DMA_PR03_FIX02_SECRET_MOUNT_ROTATION_DELIVERY_REPORT.md",
+      "bytes": 14680,
+      "sha256": "7554f1fda2d8203768b53665e120d221f389d7a3239740eaf7958d4a08291c78"
+    },
+    {
       "path": "Dockerfile",
       "bytes": 1217,
       "sha256": "100b17a42282785ee9584cc3140b732a951d500581b307ed9372918670f9b3fa"
@@ -239,8 +244,8 @@
     },
     {
       "path": "bootstrap/deployment_cli.py",
-      "bytes": 34552,
-      "sha256": "a5b1d497a79614a293ac7646d3c8c52ebf02a96d1a2d5383f3eb6c9fd5ea320d"
+      "bytes": 37136,
+      "sha256": "ccfea0da892711535251a4990c444e7acbe47f4ba923ea9c1a98ba153d86313d"
     },
     {
       "path": "bootstrap/deployment_entrypoint.py",
@@ -894,13 +899,13 @@
     },
     {
       "path": "docs/deployment/dma-pr03-acceptance-traceability.md",
-      "bytes": 28917,
-      "sha256": "0ff16848e4c51abb2ce28e1f8572a8ab505d635a9357d2e005b5d3a9a7923cba"
+      "bytes": 29616,
+      "sha256": "6add5a6924f57c14944ca403adc090917dbae6fae1e179d3ce3d7c1b659e9822"
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",
-      "bytes": 23096,
-      "sha256": "3e40a9444b58deebd54c910df47e8b3e0f634a0ce07f8b0acc43e07e7079081b"
+      "bytes": 27633,
+      "sha256": "285923051a7f6d484a2118e5d38db538ea0d0f026f05747616d591439fe8e2e8"
     },
     {
       "path": "docs/deployment/enterprise-build-portability.md",
@@ -924,8 +929,8 @@
     },
     {
       "path": "docs/deployment/hybrid-enterprise-compose-quickstart.md",
-      "bytes": 31348,
-      "sha256": "f249a4984cb9121d4e47d0e90d794a4fe89d803042c9d308210c7403ff5b35ac"
+      "bytes": 31612,
+      "sha256": "0328ee105e19a3ed0eb9f89fc388868ebda11761c51dbc0f3f5b2e9f9977e57c"
     },
     {
       "path": "docs/deployment/ide-site-qualification-checklist.md",
@@ -4749,8 +4754,8 @@
     },
     {
       "path": "tests/ml/init_setup/test_provider_compose_deployment.py",
-      "bytes": 11602,
-      "sha256": "b2aee83c998322137bdb929a1e16fcc554e8517f5c3bc7dd8fd3e79ce796d51e"
+      "bytes": 12191,
+      "sha256": "40b05aa52b1c4e4f2f6d4a5c40fa40ac6362d761368b52bbc98136d24044f632"
     },
     {
       "path": "tests/ml/init_setup/test_providers.py",
@@ -4874,8 +4879,8 @@
     },
     {
       "path": "tests/ml/test_deployment_qualification.py",
-      "bytes": 35383,
-      "sha256": "8feb02c59bf1ac273c5819351511cf6c9e520b172b651fe9ba112652982f3af3"
+      "bytes": 40109,
+      "sha256": "8d32f73f67a53899cebd4d06f27519299f5c0703768b169492e3c8a5ebb27beb"
     },
     {
       "path": "tests/ml/test_experiment_tracking.py",

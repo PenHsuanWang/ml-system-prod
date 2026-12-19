@@ -502,6 +502,10 @@ Use the same project and manifests for restart. If Control must be recreated, st
 Gateway before recreating Control, then recreate Gateway in its new namespace and start Web.
 Verify the active route and actual prediction after recovering. See the
 [existing recovery procedure](day1-deployment-runbook.md#重建-control-與-gateway).
+For MLflow authentication changes, follow the linked rotation and rollback
+procedure, including the new namespace and prediction checks before reopening
+traffic.
+[MLflow client-secret rotation](dynamic-mlflow-authentication.md#client-secret-rotation-and-rollback)
 
 ```sh
 hybrid --profile frontend stop
