@@ -130,21 +130,47 @@ Original JUnit receipt SHA-256 digests
 - SQLITE `c5c428e71c7fbd1f6a7afe02d89975a9a77356b9e69043c2c39329a4d280f964`
 - POSTGRES `978959bf337de6226fca7731db3b6da0572a3720d57547aa3078b51ab2ad54ec`
 
-## Acceptance and Git delivery
+## Final acceptance traceability closure
 
-The earlier delivery evidence remains tied to its earlier executable. The
-available original assignment supplies the six AC ranges and their categories.
-Exact text by individual AC ID was not provided in that source. The updated
-trace records those ranges, the candidate's verified requirement evidence, and
-the unresolved individual mappings. Historical report labels remain readable
-as a historical engineering crosswalk.
-[Original acceptance trace](docs/deployment/dma-pr03-acceptance-traceability.md)
-[Prior candidate evidence](DMA_PR03_DYNAMIC_MLFLOW_DEPLOYMENT_DELIVERY_REPORT.md)
+Independent source review accepted the shared private-role validation (F01)
+and runtime ownership correction (F02). The authoritative individual AC01–AC48
+requirements were then recovered from the original DMA-PR03 engineering plan
+and supplied for F03. The restored matrix transcribes those requirements and
+records the implementation, exact evidence, verification level, candidate,
+assessment and remaining conditions for each item. The earlier report remains
+a historical engineering crosswalk. [Authoritative matrix](docs/deployment/dma-pr03-acceptance-traceability.md)
+[Historical crosswalk](DMA_PR03_DYNAMIC_MLFLOW_DEPLOYMENT_DELIVERY_REPORT.md#historical-engineering-crosswalk)
 
-Executable changes are limited to shared validation in `bootstrap/deployment_entrypoint.py`,
-`bootstrap/deployment_cli.py`, `bootstrap/init_config.py`, and
-the two focused test files. The Compose overlays, native Kubernetes configuration,
-provider, prepared-bundle Serving code and historical gate implementations are
-byte-identical to the feature baseline. The delivery commit records this report
-and trace, and regenerates the file manifest. The feature ref identifies the
-delivery commit, and its executable paths match the tested candidate.
+The restored assessments are **46 PASS, 0 FAIL, 2 BLOCKED and 0 NOT_RUN**.
+The two blocked items are AC16, Existing-volume upgrade preservation, and
+AC40, Controlled actual runtime evidence. AC16 has controlled file and
+configuration preservation checks, with candidate upgrade execution on an
+existing volume still pending. AC40 has passed loopback MLflow, SDK and TLS
+evidence, with the actual candidate Dynamic Compose witness still BLOCKED.
+AC24 passes for the explicit secret rotation contract and local replacement
+assertions. Actual client-secret mount replacement and rotation remain
+independently BLOCKED.
+
+For AC37, the supplemental check ran from executable candidate
+`4adce8289a52806de8c5fd0bdda99b63f3966280`. It used
+`scripts.qualify_provider_compose_runtime._init_project_skeleton`,
+`_build_provider_inputs_for_actors` and `_catalog_only_profile` to generate
+synthetic inputs, then ran the resulting `docker compose ... config --format json`
+command. The model had provider discovery enabled and ingestion disabled.
+Assertions confirmed that Management had no MLflow credential environment
+keys, secret declarations or credential mounts, and the profile selected no
+MLflow authentication overlay. The render exited 0. Evidence level is
+`RENDERED_CONFIGURATION`. Actual catalog-only container execution and
+deployment-specific UID mapping continue under their runtime gates.
+
+The closure started from reviewed HEAD
+`1c1046a39b5f8529eac9ac76fae368f45000afa8`. The prior test results and
+candidate identities in this report remain bound to their tested executable.
+The delivery diff contains the acceptance matrix, this report, the historical
+crosswalk pointer and the regenerated file manifest. An exact Git comparison
+against the reviewed HEAD permits only these documentation and manifest paths.
+The final executable paths match `4adce8289a52806de8c5fd0bdda99b63f3966280`.
+Documentation, canonical manifest and whitespace checks apply to the delivery
+commit.
+
+`SITE_QUALIFICATION_PENDING` and `RELEASE_NO_GO` remain in effect.

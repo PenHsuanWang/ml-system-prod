@@ -109,13 +109,13 @@
     },
     {
       "path": "DMA_PR03_DYNAMIC_MLFLOW_DEPLOYMENT_DELIVERY_REPORT.md",
-      "bytes": 22198,
-      "sha256": "9f785ac349a2017be2a6bb3e707efa7a2341915bf4eebde4cbe5d68a671aac45"
+      "bytes": 22201,
+      "sha256": "a48d524bab90521e252e30964b9ef72d08f9d96a6d05137874c58780165ac304"
     },
     {
       "path": "DMA_PR03_FIX01_PREFLIGHT_DELIVERY_REPORT.md",
-      "bytes": 10301,
-      "sha256": "5b0e0993c883f381b48d9e390578a67d846422cb5a29a0769c524d4f6a71edf9"
+      "bytes": 11908,
+      "sha256": "0a3508e98a5b737e848621123c04c4cca66d7fed8a6eff0ce46b4fd03eaaf95a"
     },
     {
       "path": "Dockerfile",
@@ -894,8 +894,8 @@
     },
     {
       "path": "docs/deployment/dma-pr03-acceptance-traceability.md",
-      "bytes": 10966,
-      "sha256": "2d2506a3e9ca7572d9613adabf00d21950b33708923b9c52769ef6c00d73ee33"
+      "bytes": 28917,
+      "sha256": "0ff16848e4c51abb2ce28e1f8572a8ab505d635a9357d2e005b5d3a9a7923cba"
     },
     {
       "path": "docs/deployment/dynamic-mlflow-authentication.md",

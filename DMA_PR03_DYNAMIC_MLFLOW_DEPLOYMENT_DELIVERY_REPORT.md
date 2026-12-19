@@ -196,7 +196,7 @@ The matrix contains 46 PASS and two BLOCKED.
 The assignment groups 48 criteria by category. The checks below map those
 numbers to concrete evidence delivered in this package. The item labels below are the historical report's
 engineering crosswalk. The [FIX01 acceptance trace](docs/deployment/dma-pr03-acceptance-traceability.md)
-records the original source ranges and the limits of item-level attribution.
+records the restored original item wording and its candidate-bound assessments.
 
 | ID | Requirement | Status and evidence |
 | --- | --- | --- |
