@@ -15,7 +15,6 @@ from bootstrap.prediction_contracts import extract_public_contract
 from src.application.prediction.catalog import ContractPublicationService
 from src.domain.ml import MLError
 from src.infrastructure.ingestion.storage.raw_snapshot_writer import relative_file_fd
-from src.infrastructure.serving.materializer import BundleMaterializer
 
 
 def bounded_file(path: Path, maximum: int, *, private: bool = False) -> bytes:
@@ -39,14 +38,13 @@ async def publish(binding_id: str, usage_file: Path, token_file: Path) -> int:
         usage = json.loads(bounded_file(usage_file, 16384))
         components = build_components(settings)
         try:
-            materializer = BundleMaterializer(settings.artifact_root, settings.tracking_uri)
             service = ContractPublicationService(
                 components.registry,
                 components.registry,
                 lambda binding: extract_public_contract(
                     # Do not substitute the bundle's historical revision for this trust input.
                     binding,
-                    materializer,
+                    components.reader_materializer,
                     expected_code_digest=settings.code_revision,
                 ),
             )

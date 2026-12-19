@@ -351,7 +351,6 @@ class SQLTrackingSync:
     def complete(
         self, claim: SyncClaim, error: str | None = None, *, retryable: bool = False
     ) -> str | None:
-        now = time.time()
         state = (
             "DONE"
             if error is None
@@ -359,16 +358,23 @@ class SQLTrackingSync:
             if retryable and claim.tries < MAX_TRIES
             else "BLOCKED"
         )
+        owned = (
+            operation(claim.attempt_id, "FINISH"),
+            ledger.c.store_id == self.store,
+            ledger.c.state == "PENDING",
+            ledger.c.lease_token == claim.token,
+        )
         with self.database.transaction() as connection:
+            lease_until = connection.scalar(
+                select(ledger.c.lease_until).where(*owned).with_for_update()
+            )
+            # Check expiry after any connection, transaction or row lock wait.
+            now = time.time()
+            if lease_until is None or lease_until <= now:
+                return None
             result = connection.execute(
                 update(ledger)
-                .where(
-                    operation(claim.attempt_id, "FINISH"),
-                    ledger.c.store_id == self.store,
-                    ledger.c.state == "PENDING",
-                    ledger.c.lease_token == claim.token,
-                    ledger.c.lease_until > now,
-                )
+                .where(*owned)
                 .values(
                     state=state,
                     last_error=error,

@@ -65,7 +65,12 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
     remote = MlflowClient(tracking_uri=url, registry_uri=url)
     transport = MLflowTransport.call
     pending = [
-        "run.create", "metrics", "metrics", "upload", "model_version.create", "artifact.download"
+        "run.create",
+        "metrics",
+        "metrics",
+        "upload",
+        "model_version.create",
+        "artifact.download",
     ]
     calls: list[str] = []
     metric_commits: list[int] = []
@@ -99,8 +104,12 @@ def test_real_mlflow_durable_recovery(components, actor, intent, monkeypatch, tm
                 else:
                     assert len(points) == 4 and not params
                 transport(self, operation, run_id, timestamp, points, params, **kwargs)
-                metric_commits.append(sum(len(remote.get_metric_history(run_id, key))
-                                          for key in ("loss", "validation_accuracy")))
+                metric_commits.append(
+                    sum(
+                        len(remote.get_metric_history(run_id, key))
+                        for key in ("loss", "validation_accuracy")
+                    )
+                )
             elif operation in {"run.create", "upload", "model_version.create"}:
                 transport(self, operation, *args, **kwargs)
             raise RemoteFailure("DEPENDENCY_TIMEOUT")
@@ -334,12 +343,14 @@ def test_tracking_sync_fences_distinct_leases_and_retains_exhausted_intent(
 
 
 @pytest.mark.parametrize("wrong_source", [False, True])
+@pytest.mark.parametrize("cli", [False, True])
 def test_historical_recovery_requires_verified_model_origin(
-    components, actor, intent, monkeypatch, wrong_source
+    components, actor, intent, monkeypatch, wrong_source, cli
 ):
     claim, binding, evaluation = _sql_result(components, actor, intent, managed=False)
     components.training.finish(claim, binding.binding_id, evaluation.evaluation_id)
-    adapter = MLflowExperimentTracker("http://127.0.0.1:1")
+    uri = "https://runtime.example.invalid" if cli else "http://127.0.0.1:1"
+    adapter = MLflowExperimentTracker(uri)
     recovery = MLflowFinalization(adapter, components.training)
     dataset = json.loads(claim.job.spec_json)["dataset"]
     tags = {
@@ -376,6 +387,58 @@ def test_historical_recovery_requires_verified_model_origin(
                 }
             ],
         }
+
+    if cli:
+        from bootstrap import mlflow_recovery
+        from src.infrastructure.mlflow import auth
+
+        config = auth.AuthConfig(
+            oauth_endpoint=uri + "/oauth",
+            jwt_endpoint=uri + "/jwt",
+            client_id="synthetic-writer",
+            secret_file=components.settings.artifact_root.absolute() / "writer-secret",
+        )
+        settings = replace(
+            components.settings,
+            tracking_uri=uri,
+            tracker_backend="mlflow",
+            mlflow_writer_auth=config,
+        )
+
+        def exchange(configuration, _):
+            assert configuration["client_id"] == "synthetic-writer"
+            return auth._Issued("synthetic-recovery-writer", 120)
+
+        def invoke(self, operation, args, deadline, timeout, authentication, lease, guard):
+            assert self.uri == uri and lease.token == "synthetic-recovery-writer"
+            return read(operation, *args)
+
+        monkeypatch.setattr(mlflow_recovery.MLSettings, "from_env", lambda: settings)
+        monkeypatch.setattr(auth, "_run_exchange", exchange)
+        monkeypatch.setattr(MLflowTransport, "_invoke", invoke)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "mlflow_recovery",
+                "--job-id",
+                claim.job.job_id,
+                "--evaluation-id",
+                evaluation.evaluation_id,
+                "--approved-store-id",
+                adapter.store_id,
+            ],
+        )
+        if wrong_source:
+            with pytest.raises(SystemExit) as failure:
+                mlflow_recovery.main()
+            assert failure.value.code == 1
+        else:
+            mlflow_recovery.main()
+        with components.database.transaction() as connection:
+            witness = row(connection, claim.job.attempt_id, "FINISH")
+            assert (witness is None) == wrong_source
+        return
 
     monkeypatch.setattr(adapter.transport, "call", read)
     if wrong_source:
@@ -859,3 +922,274 @@ def test_remote_result_never_reopens_dispatch(components, actor, intent, monkeyp
     assert calls == ["run.create"]
     with components.database.transaction() as connection:
         assert row(connection, job.attempt_id, "RUN")["state"] == state
+
+
+@pytest.mark.parametrize("kind", ["RUN", "VERSION"])
+def test_dynamic_acquisition_failure_leaves_mutation_retryable_only_as_non_dispatch(
+    components, actor, intent, monkeypatch, tmp_path, kind
+):
+    from src.infrastructure.mlflow import auth
+
+    job = components.services.training.submit(actor, "dynamic-non-dispatch", intent)
+    claim = components.training.claim(SQLOutboxRepository(components.database).lease(1)[0].command)
+    url = "https://runtime.example.invalid"
+    config = auth.AuthConfig(
+        oauth_endpoint=url + "/oauth",
+        jwt_endpoint=url + "/jwt",
+        client_id="synthetic-writer",
+        secret_file=tmp_path / "missing",
+    )
+    transport = MLflowTransport(
+        url, credentials=auth.MLflowCredentialProvider(config), authentication={}
+    )
+    tracker = MLflowFinalization(
+        MLflowExperimentTracker(url, transport=transport), components.training
+    ).begin(claim)
+    spawns = []
+
+    def spawn(argv, **kwargs):
+        if argv[1:3] == ["-m", "src.infrastructure.mlflow.transport"]:
+            spawns.append(argv)
+            pytest.fail("SDK mutation dispatched despite missing credential")
+        return launch(argv, **kwargs)
+
+    launch = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    with pytest.raises(NotDispatched) as error:
+        tracker._create(kind, "a" * 64, "run.create")
+    assert not spawns and error.value.evidence["failure_stage"] == "CREDENTIAL_ACQUISITION"
+    with components.database.transaction() as connection:
+        witness = row(connection, job.attempt_id, kind)
+        assert witness["state"] == "NOT_DISPATCHED" and witness["remote_id"] is None
+
+    monkeypatch.setattr(auth, "_run_exchange", lambda *_: auth._Issued("synthetic-live", 120))
+
+    def fence(_):
+        raise Conflict("Fenced")
+
+    monkeypatch.setattr(type(tracker.journal), "check", fence)
+    with pytest.raises(Conflict, match="Fenced"):
+        tracker._create(kind, "a" * 64, "run.create")
+    assert not spawns
+    with components.database.transaction() as connection:
+        assert row(connection, job.attempt_id, kind)["state"] == "DISPATCH_POSSIBLE"
+
+
+def test_runtime_composition_reuses_only_the_matching_identity(components, tmp_path, monkeypatch):
+    from bootstrap.ml_config import MLSettings, RuntimeSettingError
+    from bootstrap.ml_wiring import build_components
+    from src.infrastructure.mlflow import auth
+
+    url = "https://runtime.example.invalid"
+    environment = {"ML_TRACKER_BACKEND": "mlflow", "ML_TRACKING_URI": url}
+    for role in ("WRITER", "READER"):
+        prefix = f"ML_MLFLOW_{role}_"
+        environment.update(
+            {
+                prefix + "OAUTH_ENDPOINT": url + "/oauth",
+                prefix + "JWT_ENDPOINT": url + "/jwt",
+                prefix + "CLIENT_ID": "synthetic-" + role.lower(),
+                prefix + "SECRET_FILE": str(tmp_path / role.lower()),
+            }
+        )
+    options = MLSettings.from_env(environment)
+    assert options.mlflow_writer_auth is not None and options.mlflow_reader_auth is not None
+    assert str(tmp_path) not in repr(options)
+    with pytest.raises(RuntimeSettingError, match="ML_MLFLOW_READER_AUTH"):
+        MLSettings.from_env(environment | {"ML_MLFLOW_READER_CLIENT_ID": "synthetic-writer"})
+    with pytest.raises(RuntimeSettingError, match="SECRET_FILE"):
+        MLSettings.from_env(environment | {"ML_MLFLOW_READER_SECRET_FILE": ""})
+    with pytest.raises(ValueError, match="HTTPS"):
+        MLflowTransport(
+            "http://runtime.example.invalid",
+            credentials=auth.MLflowCredentialProvider(options.mlflow_writer_auth),
+        )
+
+    settings = replace(
+        components.settings,
+        tracker_backend="mlflow",
+        tracking_uri=url,
+        mlflow_writer_auth=options.mlflow_writer_auth,
+        mlflow_reader_auth=options.mlflow_reader_auth,
+    )
+    runtime = build_components(settings)
+    try:
+        assert runtime.supervisor().tracking.tracker.transport is runtime.writer_transport
+        assert runtime.supervisor().tracking.tracker.transport is runtime.writer_transport
+        materializer = runtime.reader_materializer
+        assert materializer is runtime.reader_materializer
+        assert materializer.transport.credentials is not runtime.writer_transport.credentials
+        assert all(
+            p is not None
+            for p in (materializer.transport.credentials, runtime.writer_transport.credentials)
+        )
+
+        acquired = []
+
+        def exchange(config, deadline):
+            acquired.append(config["client_id"])
+            return auth._Issued(config["client_id"] + "-jwt", 120)
+
+        monkeypatch.setattr(auth, "_run_exchange", exchange)
+        for provider in (runtime.writer_transport.credentials, materializer.transport.credentials):
+            lease = provider.get_credentials(deadline=time.monotonic() + 12)
+            assert (
+                provider.get_credentials(deadline=time.monotonic() + 12).generation
+                is lease.generation
+            )
+        assert acquired == ["synthetic-writer", "synthetic-reader"]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.parametrize(
+    ("delay", "confirmation"),
+    [(10.5, False), (11.5, False), (16.5, False), (16.5, True)],
+)
+def test_sync_credential_acquisition_is_bounded_by_terminal_authority(
+    components, actor, intent, monkeypatch, tmp_path, delay, confirmation
+):
+    from types import SimpleNamespace
+
+    from src.infrastructure.mlflow import auth
+    from src.infrastructure.mlflow import transport as transport_module
+    from src.infrastructure.persistence import tracking_operations
+
+    claim, binding, evaluation = _sql_result(components, actor, intent)
+    components.training.finish(claim, binding.binding_id, evaluation.evaluation_id)
+    wall, mono = time.time(), time.monotonic()
+    clock = SimpleNamespace(time=lambda: wall, monotonic=lambda: mono)
+    monkeypatch.setattr(tracking_operations, "time", clock)
+    monkeypatch.setattr(transport_module, "time", clock)
+    monkeypatch.setattr(tracking_operations, "LEASE_SECONDS", 16)
+    uri = "https://tracking.example.invalid"
+    provider = auth.MLflowCredentialProvider(
+        auth.AuthConfig(
+            oauth_endpoint=uri + "/oauth",
+            jwt_endpoint=uri + "/jwt",
+            client_id="synthetic-writer",
+            secret_file=tmp_path / "writer",
+            acquisition_timeout_seconds=30,
+        ),
+        clock=clock.monotonic,
+    )
+    transport = MLflowTransport(uri, credentials=provider, authentication={})
+    finalization = MLflowFinalization(
+        MLflowExperimentTracker(uri, transport=transport), components.training
+    )
+    finalization.sync = tracking_operations.SQLTrackingSync(components.database, "e" * 64)
+    delays = iter((0, delay, 0) if confirmation else (delay, 0))
+    exchanges = []
+    calls = []
+    status = "RUNNING"
+    tags = {
+        "attempt_id": claim.job.attempt_id,
+        "training_job_id": claim.job.job_id,
+        "spec_digest": claim.job.spec_digest,
+    }
+
+    def exchange(config, deadline):
+        nonlocal wall, mono
+        advances = next(delays)
+        exchanges.append(advances)
+        mono += advances
+        wall += advances
+        return auth._Issued("synthetic-writer-jwt", 120)
+
+    def invoke(operation, args, deadline, timeout, authentication, lease, guard):
+        nonlocal status
+        assert mono < deadline
+        calls.append(operation)
+        if operation == "run.terminate":
+            assert args == (binding.run_id, "FINISHED")
+            status = "FINISHED"
+            if confirmation:
+                # Expiry of the current generation forces a lease request for read-back.
+                provider.invalidate(lease.generation)
+            return None
+        assert args == (binding.run_id,)
+        return {"run_id": binding.run_id, "lifecycle": "active", "tags": tags, "status": status}
+
+    monkeypatch.setattr(auth, "_run_exchange", exchange)
+    monkeypatch.setattr(transport, "_invoke", invoke)
+    original_time = wall
+    assert finalization.reconcile() == (1, delay >= 11)
+    with components.database.transaction() as connection:
+        stored = row(connection, claim.job.attempt_id, "FINISH")
+        assert stored["state"] == ("PENDING" if delay >= 11 else "DONE")
+        if delay >= 16:
+            assert stored["lease_token"] is not None
+            assert stored["lease_until"] == original_time + 16
+        else:
+            assert stored["lease_token"] is None
+    if delay >= 11:
+        expected = ["run.get", "run.terminate"] if confirmation else []
+        assert calls == expected
+        # The successor verifies the terminal state, including a write whose
+        # credential renewal expired before the original owner could read it back.
+        status = "FINISHED"
+        wall += 20
+        mono += 20
+        assert finalization.reconcile() == (1, False)
+        assert calls == [*expected, "run.get"]
+        assert exchanges == ([0, delay, 0] if confirmation else [delay, 0])
+    else:
+        assert calls == ["run.get", "run.terminate", "run.get"]
+        assert exchanges == [delay]
+    with components.database.transaction() as connection:
+        assert row(connection, claim.job.attempt_id, "FINISH")["state"] == "DONE"
+    assert components.training.get(claim.job.job_id).state == "SUCCEEDED"
+
+
+def test_sync_completion_rechecks_lease_after_waiting_for_database_lock(
+    components, actor, intent, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    from sqlalchemy import event, select
+
+    from src.infrastructure.persistence import tracking_operations
+    from src.infrastructure.persistence.ml_database import tracking_operations as ledger
+
+    claim, binding, evaluation = _sql_result(components, actor, intent)
+    components.training.finish(claim, binding.binding_id, evaluation.evaluation_id)
+    now = time.time()
+    monkeypatch.setattr(tracking_operations, "time", SimpleNamespace(time=lambda: now))
+    sync = tracking_operations.SQLTrackingSync(components.database, "e" * 64)
+    owner, blocked = sync.claim()
+    assert owner is not None and not blocked
+    now = owner.lease_until - 0.25
+    acquiring = Event()
+    db = components.database
+
+    def observe_lock(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement == "BEGIN IMMEDIATE" or (
+            "tracking_operations" in statement
+            and ("FOR UPDATE" in statement or statement.startswith("UPDATE"))
+        ):
+            acquiring.set()
+
+    event.listen(db.engine, "before_cursor_execute", observe_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with db.transaction() as holder:
+                holder.execute(
+                    select(ledger.c.lease_until)
+                    .where(ledger.c.attempt_id == owner.attempt_id, ledger.c.kind == "FINISH")
+                    .with_for_update()
+                ).scalar_one()
+                acquiring.clear()
+                completion = pool.submit(sync.complete, owner)
+                assert acquiring.wait(5)
+                assert not completion.done()
+                now = owner.lease_until
+            assert completion.result(timeout=5) is None
+    finally:
+        event.remove(db.engine, "before_cursor_execute", observe_lock)
+
+    successor, blocked = sync.claim()
+    assert successor is not None and not blocked and successor.token != owner.token
+    assert sync.complete(owner) is None
+    assert sync.complete(successor) == "DONE"

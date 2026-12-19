@@ -1,9 +1,9 @@
 # Dynamic MLflow credential provider
 
-DMA-PR01 adds an explicitly constructed Infrastructure provider. The existing
-MLflow writer and reader clients continue to use their configured authentication.
-This provider has no runtime enrollment, environment configuration keys or
-deployment command. [Provider source](../../src/infrastructure/mlflow/auth.py)
+The governed runtime optionally uses the Infrastructure credential provider
+for MLflow tracking, registry writes, recovery and exact-bundle reads.
+Existing static token, Basic and unauthenticated configurations are supported.
+[Provider source](../../src/infrastructure/mlflow/auth.py)
 
 ## Authentication exchange
 
@@ -50,9 +50,10 @@ A `CredentialLease` exposes `token` explicitly, `expires_at` in the provider
 clock's timebase, and an opaque `generation`. Each returned lease is a
 snapshot. Ordinary representation and serialization provide no token or
 configuration values. Keep the lease in memory and pass only its generation to
-`invalidate(generation)`. Invalidation discards a matching current cached
-credential. A generation from an older lease or another provider instance
-cannot invalidate a newer lease. It performs no remote operation.
+`invalidate(generation)`. Invalidation marks the matching cached snapshot
+unusable without waiting for the state lock. A newer snapshot or another
+provider's cache remains usable according to its own generation and
+validity. Invalidation performs no remote operation.
 
 ## Lifetime, concurrency and deadline
 
@@ -125,18 +126,82 @@ exchange, response validation, deadline or helper. Classifications describe
 observed client-side behavior. They do not establish enterprise gateway
 semantics. [Synthetic and real loopback TLS tests](../../tests/ml/test_mlflow_auth.py)
 
-## Runtime integration handoff
+## Runtime configuration and role ownership
 
-DMA-PR02 can adapt the existing MLflow Transport and process-environment
-seams. It must translate the remaining epoch-clock operation budget to an
-absolute monotonic deadline at the provider boundary, preserving the existing
-general 12-second budget, 30-second artifact and metrics budget and earlier
-caller deadline. Projection would use the JWT only as the approved child
-process tracking bearer. Provider failures may be grouped as
-`MLFLOW_TOKEN_FETCH_FAILED` when mapped to the existing pre-dispatch error
-contract. Acquisition alone establishes no MLflow SDK dispatch. Operation
-recovery, Writer/Reader enforcement and existing static/basic authentication
-remain under their current contracts. [Current transport](../../src/infrastructure/mlflow/transport.py)
+`MLSettings` accepts independent `AuthConfig` objects. Its current runtime
+loader reads the following inputs for either `ML_MLFLOW_WRITER_` or
+`ML_MLFLOW_READER_`. The absence of all fields for an identity keeps that
+identity on its existing profile. Initializer, Compose and Kubernetes
+enrollment are separate work.
+
+| Suffix | Input |
+| --- | --- |
+| `OAUTH_ENDPOINT` | Required explicit HTTPS OAuth endpoint. |
+| `JWT_ENDPOINT` | Required explicit HTTPS JWT endpoint. |
+| `CLIENT_ID` | Required service client identifier. |
+| `SECRET_FILE` | Required absolute path to the provider's private credential file. |
+| `CA_FILE` | Optional absolute path to the trust bundle for the credential exchange. |
+| `PROXY` | Optional explicitly configured proxy for the credential exchange. |
+
+Use an explicit HTTPS `ML_TRACKING_URI` for dynamic mode. The exchange
+trust bundle and proxy are specific to the exchange. The MLflow SDK helper
+continues to use `MLFLOW_TRACKING_SERVER_CERT_PATH` and the approved tracking
+network settings. Dynamic artifact operations require an authority-free
+`mlflow-artifacts:/` reference served through the configured tracking
+authority. They operate on the repository selected from the verified run
+metadata.
+
+Writer transports are reused by the Supervisor and Control composition
+within each runtime. Historical synchronization enrollment uses the writer
+and preserves the configured store ID and origin checks. The reader
+materializer is reused for evaluation and local deployment preparation.
+Prediction contract publication uses the same scoped reader composition
+for the operator invocation. When a dynamic writer is configured, these
+artifact consumers require a distinct dynamic reader or a complete scoped
+static Basic or bearer reader. Unscoped credentials cannot satisfy this
+requirement. Local Control obtains and verifies the exact bundle in either
+mixed or fully dynamic profiles. The Serving child receives the prepared
+cache context, verifies the exact bundle and performs predictions. If the required prepared cache entry
+is absent, startup fails without a remote read. Future starts with a cold
+cache use the parent's configured reader transport.
+
+The configuration rejects incomplete settings, a shared configured client
+identifier or secret path between two dynamic identities, and simultaneous
+static and dynamic credentials for one identity. Blank credentials,
+incomplete Basic credentials and a bearer value containing whitespace
+are rejected before SDK dispatch. The historical writer
+SDK keys are `MLFLOW_TRACKING_USERNAME`, `MLFLOW_TRACKING_PASSWORD` and
+`MLFLOW_TRACKING_TOKEN`. Reader static inputs are the corresponding
+`ML_SERVING_MLFLOW_USERNAME`, `ML_SERVING_MLFLOW_PASSWORD` and
+`ML_SERVING_MLFLOW_TOKEN`. The standalone static Serving startup path
+continues to use the scoped reader variables. If neither scoped reader nor
+dynamic writer or reader is configured, evaluation and contract publication
+preserve their historical ambient SDK profile. A configured dynamic writer
+is never acquired for a reader call. Check real identity separation and
+permissions at the deployment boundary.
+
+## Transport deadlines and dispatch evidence
+
+The Transport starts one monotonic deadline for the operation, using the
+earlier of its 12-second general budget or 30-second artifact/metrics budget
+and the caller's epoch deadline. It requests sufficient lease validity for
+the remaining operation, then charges local setup, dispatch fencing, the
+helper's execution, result decoding and cleanup to the same budget. Local
+process creation, filesystem calls and mandatory child reaping may add
+shutdown overhead. Only the leased JWT is added to the isolated SDK helper's
+environment. OAuth endpoints, client credentials and secret paths stay in
+the provider and its exchange helper.
+
+Acquisition failures report sanitized `NotDispatched` evidence. OAuth/JWT
+HTTP status is distinct from SDK HTTP status. A verified SDK HTTP 401
+invalidates only the used generation. A lookup or metadata read can retry
+once, within the original deadline. A 403 is authorization denial. An
+SDK-only code lacking HTTP status cannot authorize an authentication retry.
+Writes and artifact downloads are never replayed by the Transport. Each
+later materialization starts with fresh staging. The tracking journal
+continues to govern uncertain mutation outcomes and verified adoption.
+[Transport](../../src/infrastructure/mlflow/transport.py) ·
+[Tracking adapter](../../src/infrastructure/mlflow/tracking.py)
 
 ## Deployment compatibility and security requirements
 
@@ -189,5 +254,5 @@ or unnecessary client secrets to serving processes.
 Q01 and Q02 are closed as architecture-design questions for DMA-PR02.
 The compatibility requirements remain mandatory deployment prerequisites;
 this decision does not claim any particular external service has passed them.
-The provider is not yet integrated into runtime composition. Existing
-SITE qualification and release gates remain unchanged.
+Runtime integration is implemented. External deployment qualification
+and existing release gates remain independent.

@@ -1086,3 +1086,198 @@ def test_real_blocked_tls_handshake_obeys_deadline(secret_file, tls_fixture, mon
             )
         finally:
             released.set()
+
+
+@pytest.mark.parametrize(
+    ("mode", "operation", "expected"),
+    [
+        ("expired", "run.get", "success"),
+        ("expired", "run.create", "AUTHENTICATION_FAILURE"),
+        ("denied", "run.get", "AUTHORIZATION_FAILURE"),
+        ("redirect", "run.get", "UNEXPECTED_ERROR"),
+        ("issuer_denied", "run.get", "AUTHORIZATION_FAILURE"),
+    ],
+)
+def test_runtime_transport_uses_real_exchange_and_sdk_over_tls(
+    tls_fixture, secret_file, monkeypatch, caplog, mode, operation, expected
+):
+    from src.infrastructure.mlflow.transport import MLflowTransport, NotDispatched, RemoteFailure
+
+    tls, ca_file = tls_fixture
+    issuer, issued, sdk = [], [], []
+    run_id = "a" * 32
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, response, *, location=None):
+            payload = json.dumps(response).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            if location:
+                self.send_header("Location", location)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if self.path == "/oauth":
+                issuer.append(parse_qs(data.decode()))
+                self.respond(200, {"access_token": ACCESS})
+            else:
+                self._sdk()
+
+        def do_GET(self):
+            if self.path == "/jwt?get_jwt_key=true":
+                assert self.headers["Authorization"] == f"Bearer {ACCESS}"
+                if mode == "issuer_denied":
+                    self.respond(403, {"message": SECRET})
+                    return
+                jwt = f"{JWT}.{len(issued) + 1}"
+                issued.append(jwt)
+                self.respond(200, {"jwt": jwt, "expires_in_mins": 10})
+            else:
+                self._sdk()
+
+        def _sdk(self):
+            sdk.append((self.command, self.path, self.headers["Authorization"]))
+            if mode == "redirect":
+                self.respond(302, {"message": SECRET}, location="/must-not-follow")
+            elif mode == "denied" or (mode == "expired" and len(sdk) == 1):
+                code = 403 if mode == "denied" else 401
+                self.respond(code, {"error_code": "PERMISSION_DENIED", "message": SECRET})
+            else:
+                self.respond(
+                    200,
+                    {
+                        "run": {
+                            "info": {"run_id": run_id, "experiment_id": "1", "status": "RUNNING"},
+                            "data": {},
+                        }
+                    },
+                )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    previous = dict(os.environ)
+    for key in ("MLFLOW_TRACKING_TOKEN", "MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_SERVER_CERT_PATH", str(ca_file))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("ML_MLFLOW_WRITER_SECRET_FILE", str(secret_file))
+    configured = dict(os.environ)
+    with _running(server) as port:
+        url = f"https://127.0.0.1:{port}"
+        provider = auth.MLflowCredentialProvider(
+            _config(
+                secret_file,
+                oauth_endpoint=url + "/oauth",
+                jwt_endpoint=url + "/jwt",
+                ca_file=ca_file,
+            )
+        )
+        transport = MLflowTransport(url, credentials=provider)
+        args = (run_id,) if operation == "run.get" else ("1", {}, "synthetic")
+        if expected == "success":
+            assert transport.call(operation, *args)["run_id"] == run_id
+            assert transport.call(operation, *args)["run_id"] == run_id
+            assert len(issuer) == 2 and len(sdk) == 3
+            assert [request[2] for request in sdk] == [
+                f"Bearer {issued[0]}",
+                f"Bearer {issued[1]}",
+                f"Bearer {issued[1]}",
+            ]
+        else:
+            with pytest.raises(RemoteFailure) as failure:
+                transport.call(operation, *args)
+            assert failure.value.code == expected
+            assert isinstance(failure.value, NotDispatched) == (mode == "issuer_denied")
+            assert len(issuer) == 1 and len(sdk) == (0 if mode == "issuer_denied" else 1)
+            if mode == "issuer_denied":
+                assert failure.value.evidence["auth_http_status"] == 403
+                assert "http_status" not in failure.value.evidence
+            else:
+                assert sdk[0][2] == f"Bearer {issued[0]}"
+    assert all(request["client_secret"] == [SECRET] for request in issuer)
+    assert all("/must-not-follow" not in request[1] for request in sdk)
+    assert all(value not in caplog.text for value in (JWT, ACCESS, SECRET, str(secret_file)))
+    assert dict(os.environ) == configured
+    assert (previous.keys() - configured.keys()) <= {
+        "MLFLOW_TRACKING_TOKEN",
+        "MLFLOW_TRACKING_USERNAME",
+        "MLFLOW_TRACKING_PASSWORD",
+    }
+
+
+def test_transport_401_does_not_invalidate_already_published_new_generation(
+    secret_file, monkeypatch
+):
+    from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+
+    tokens = iter(("synthetic-first", "synthetic-current"))
+    monkeypatch.setattr(auth, "_run_exchange", lambda *_: auth._Issued(next(tokens), 180))
+    provider = auth.MLflowCredentialProvider(_config(secret_file))
+    transport = MLflowTransport(
+        "https://runtime.example.invalid", credentials=provider, authentication={}
+    )
+    attempts = []
+
+    def deliver(operation, args, deadline, timeout, authentication, lease, fence):
+        attempts.append(lease.generation)
+        if len(attempts) == 1:
+            provider.invalidate(lease.generation)
+            current = provider.get_credentials(deadline=deadline)
+            assert current.generation is not lease.generation
+            raise RemoteFailure("AUTHENTICATION_FAILURE", "HTTP_RESPONSE", http_status=401)
+        assert lease.token == "synthetic-current"
+        return "matching-model"
+
+    monkeypatch.setattr(transport, "_invoke", deliver)
+    assert transport.call("model_version.lookup", "name", "attempt") == "matching-model"
+    assert len(attempts) == 2
+    assert provider.get_credentials(deadline=time.monotonic() + 1).generation is attempts[-1]
+
+
+@pytest.mark.parametrize("operation", ["run.get", "run.terminate"])
+def test_transport_401_respects_deadline_while_provider_state_is_locked(
+    secret_file, monkeypatch, operation
+):
+    from src.infrastructure.mlflow.transport import MLflowTransport, RemoteFailure
+
+    exchange = iter(("synthetic-rejected", "synthetic-replacement"))
+    monkeypatch.setattr(auth, "_run_exchange", lambda *_: auth._Issued(next(exchange), 120))
+    provider = auth.MLflowCredentialProvider(_config(secret_file))
+    rejected = _get(provider)
+    transport = MLflowTransport(
+        "https://runtime.example.invalid", credentials=provider, authentication={}
+    )
+    request_started = threading.Event()
+    respond = threading.Event()
+    dispatched = []
+
+    def reject(*arguments):
+        dispatched.append(arguments[0])
+        request_started.set()
+        assert respond.wait(3)
+        raise RemoteFailure("AUTHENTICATION_FAILURE", "HTTP_RESPONSE", http_status=401)
+
+    monkeypatch.setattr(transport, "_invoke", reject)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(transport.call, operation, "run", deadline=time.time() + 0.5)
+        assert request_started.wait(3)
+        # The lock cannot be released until the caller has returned its 401.
+        with provider._lock:
+            respond.set()
+            with pytest.raises(RemoteFailure) as error:
+                result.result(timeout=1.5)
+            assert error.value.code == "AUTHENTICATION_FAILURE"
+            assert error.value.evidence["http_status"] == 401
+
+    assert dispatched == [operation]
+    refreshed = _get(provider)
+    assert refreshed.token == "synthetic-replacement"
+    provider.invalidate(rejected.generation)
+    assert _get(provider).generation is refreshed.generation

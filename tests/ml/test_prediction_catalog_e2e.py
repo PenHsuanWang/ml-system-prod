@@ -295,10 +295,10 @@ def _build_dataset(manager, runtime, tmp_path, builder):
     return ebm_intent(result.json()["dataset_id"], result.json()["version"])
 
 
-@pytest.mark.parametrize("profile", ["mlp", "ebm"])
+@pytest.mark.parametrize(("profile", "dynamic"), [("mlp", False), ("ebm", False), ("mlp", True)])
 @pytest.mark.asyncio
 async def test_cli_rejects_historical_code_and_publishes_new_matching_bundle(
-    components, actor, intent, tmp_path, monkeypatch, profile
+    components, actor, intent, tmp_path, monkeypatch, profile, dynamic
 ):
     historical_revision, current_revision = "a" * 40, "b" * 40
     settings = components.settings
@@ -319,6 +319,41 @@ async def test_cli_rejects_historical_code_and_publishes_new_matching_bundle(
         )
         intent = canonical_json(ebm_intent())
     current_settings = replace(settings, code_revision=current_revision)
+    downloads = {}
+    observed = []
+    if dynamic:
+        from pathlib import Path
+        from shutil import copytree
+
+        from src.infrastructure.mlflow import auth
+        from src.infrastructure.mlflow.transport import MLflowTransport
+
+        url = "https://runtime.example.invalid"
+        current_settings = replace(
+            current_settings,
+            tracking_uri=url,
+            mlflow_reader_auth=auth.AuthConfig(
+                oauth_endpoint=url + "/oauth",
+                jwt_endpoint=url + "/jwt",
+                client_id="synthetic-reader",
+                secret_file=tmp_path / "reader",
+            ),
+        )
+
+        def exchange(configuration, _):
+            assert configuration["client_id"] == "synthetic-reader"
+            return auth._Issued("synthetic-publication-reader", 120)
+
+        def download(self, operation, args, deadline, timeout, authentication, lease, guard):
+            assert self.uri == url and operation == "artifact.download"
+            assert lease.token == "synthetic-publication-reader" and authentication == {}
+            run, staging = args
+            observed.append(run)
+            return str(copytree(downloads[run], Path(staging) / "bundle"))
+
+        monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "synthetic-ambient-writer")
+        monkeypatch.setattr(auth, "_run_exchange", exchange)
+        monkeypatch.setattr(MLflowTransport, "_invoke", download)
     monkeypatch.setattr(prediction_contract_cli.MLSettings, "from_env", lambda: current_settings)
 
     # The resolver remains injectable while SQL publication and bundle validation run.
@@ -348,6 +383,19 @@ async def test_cli_rejects_historical_code_and_publishes_new_matching_bundle(
             directory = materializer.materialize(binding.artifact_ref, binding.manifest_digest)
             before = verify_bundle(directory, binding.manifest_digest)
             assert before["model"]["trusted_code_digest"] == revision
+            if dynamic:
+                from sqlalchemy import update
+
+                from src.infrastructure.persistence.ml_database import models
+
+                run = revision[0] * 32
+                downloads[run] = directory
+                with components.database.transaction() as connection:
+                    connection.execute(
+                        update(models)
+                        .where(models.c.id == binding.binding_id)
+                        .values(artifact_ref=f"runs:/{run}/bundle")
+                    )
             if revision == historical_revision:
                 with pytest.raises(MLError):
                     await prediction_contract_cli.publish(
@@ -377,3 +425,5 @@ async def test_cli_rejects_historical_code_and_publishes_new_matching_bundle(
             assert verify_bundle(directory, binding.manifest_digest) == before
         finally:
             runtime.database.close()
+    if dynamic:
+        assert observed == [historical_revision[0] * 32, current_revision[0] * 32]

@@ -94,13 +94,21 @@ class LocalExperimentTracker:
 class MLflowExperimentTracker:
     """Locally validated tracking-store scope with a verified experiment cache."""
 
-    def __init__(self, tracking_uri: str, experiment_name: str = "ml-training") -> None:
+    def __init__(
+        self,
+        tracking_uri: str,
+        experiment_name: str = "ml-training",
+        *,
+        transport: MLflowTransport | None = None,
+    ) -> None:
         if (
             not re.fullmatch(r"[a-zA-Z0-9_. -]{1,128}", experiment_name)
             or not experiment_name.strip()
         ):
             raise ValueError("Invalid MLflow experiment name")
-        self.transport = MLflowTransport(tracking_uri)
+        self.transport = transport if transport is not None else MLflowTransport(tracking_uri)
+        if self.transport.uri != tracking_uri.rstrip("/"):
+            raise ValueError("MLflow transport does not match the tracking store")
         self.store_id = digest(
             [
                 "mlflow-v1",
@@ -125,7 +133,12 @@ class MLflowExperimentTracker:
                 journal.check()
                 try:
                     self.transport.call(
-                        "experiment.create", self.experiment_name, deadline=deadline
+                        "experiment.create",
+                        self.experiment_name,
+                        deadline=deadline,
+                        before_dispatch=journal.check
+                        if self.transport.credentials is not None
+                        else None,
                     )
                 except RemoteFailure as error:
                     if error.code != "REMOTE_ALREADY_EXISTS":
@@ -149,15 +162,26 @@ class MLflowExperimentTracker:
         tags: dict[str, str],
         deadline: float,
     ) -> None:
-        identity = {"run_id": run_id, "attempt_id": tags["attempt_id"]}
-        run = self.transport.call("run.get", run_id, deadline=deadline, **identity)
+        attempt_id = tags["attempt_id"]
+        run = self.transport.call(
+            "run.get", run_id, deadline=deadline, run_id=run_id, attempt_id=attempt_id
+        )
         _verify_run(run, run_id, tags)
         if run["status"] == "FINISHED":
             return
         if run["status"] != "RUNNING":
             raise Conflict("MLflow run has a conflicting terminal state")
-        self.transport.call("run.terminate", run_id, "FINISHED", deadline=deadline, **identity)
-        result = self.transport.call("run.get", run_id, deadline=deadline, **identity)
+        self.transport.call(
+            "run.terminate",
+            run_id,
+            "FINISHED",
+            deadline=deadline,
+            run_id=run_id,
+            attempt_id=attempt_id,
+        )
+        result = self.transport.call(
+            "run.get", run_id, deadline=deadline, run_id=run_id, attempt_id=attempt_id
+        )
         _verify_run(result, run_id, tags)
         if result["status"] != "FINISHED":
             raise Conflict("MLflow did not confirm expected terminal state")
@@ -195,10 +219,25 @@ class MLflowAttemptTracker:
         self.run: dict[str, Any] | None = None
 
     def _call(self, method: str, *args: Any, **identity: str) -> Any:
-        return self.adapter.transport.call(
+        transport = self.adapter.transport
+        guard = (
+            self.journal.check
+            if transport.credentials is not None
+            and method
+            in {
+                "run.create",
+                "metrics",
+                "upload",
+                "registered_model.create",
+                "model_version.create",
+            }
+            else None
+        )
+        return transport.call(
             method,
             *args,
             deadline=self.deadline,
+            before_dispatch=guard,
             attempt_id=self.journal.claim.job.attempt_id,
             **identity,
         )
@@ -215,7 +254,14 @@ class MLflowAttemptTracker:
             self.journal.record_non_dispatch(kind, fingerprint)
             raise
         except RemoteFailure as error:
-            if error.code in REMOTE_REJECTIONS:
+            # With dynamic auth, only observed HTTP auth rejection establishes
+            # this evidence. SDK classifications without a status stay ambiguous.
+            auth_unconfirmed = (
+                self.adapter.transport.credentials is not None
+                and error.code in {"AUTHENTICATION_FAILURE", "AUTHORIZATION_FAILURE"}
+                and error.evidence.get("http_status") not in {401, 403}
+            )
+            if error.code in REMOTE_REJECTIONS and not auth_unconfirmed:
                 self.journal.reject(kind, fingerprint)
             raise
         return result

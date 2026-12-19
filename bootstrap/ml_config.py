@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from src.infrastructure.mlflow.auth import AuthConfig, AuthFailure
 from src.infrastructure.mlflow.environment import http_timeout, tracking_endpoint
 
 
@@ -47,6 +48,31 @@ def _validate_uri(value: str, setting: str, schemes: set[str]) -> None:
     raise RuntimeSettingError(setting) from None
 
 
+def _mlflow_auth(environment: Mapping[str, str], role: str) -> AuthConfig | None:
+    prefix = f"ML_MLFLOW_{role}_"
+    required = ("OAUTH_ENDPOINT", "JWT_ENDPOINT", "CLIENT_ID", "SECRET_FILE")
+    optional = ("CA_FILE", "PROXY")
+    if not any(prefix + key in environment for key in (*required, *optional)):
+        return None
+    setting = next((prefix + key for key in required if not environment.get(prefix + key)), None)
+    if setting is not None:
+        raise RuntimeSettingError(setting)
+    ca = environment.get(prefix + "CA_FILE")
+    if ca == "":
+        raise RuntimeSettingError(prefix + "CA_FILE")
+    try:
+        return AuthConfig(
+            oauth_endpoint=environment[prefix + "OAUTH_ENDPOINT"],
+            jwt_endpoint=environment[prefix + "JWT_ENDPOINT"],
+            client_id=environment[prefix + "CLIENT_ID"],
+            secret_file=Path(environment[prefix + "SECRET_FILE"]),
+            ca_file=Path(ca) if ca is not None else None,
+            proxy=environment.get(prefix + "PROXY"),
+        )
+    except AuthFailure:
+        raise RuntimeSettingError(prefix + "AUTH") from None
+
+
 @dataclass(frozen=True)
 class MLSettings:
     role: str = "management"
@@ -57,6 +83,8 @@ class MLSettings:
     environment: str = "dev"
     tracker_backend: str = "local"
     tracking_uri: str = field(default="http://localhost:5000", repr=False)
+    mlflow_writer_auth: AuthConfig | None = field(default=None, repr=False)
+    mlflow_reader_auth: AuthConfig | None = field(default=None, repr=False)
     rabbitmq_url: str = field(default="amqp://guest:guest@localhost:5672/", repr=False)
     queue_name: str = "ml.training.v1"
     training_timeout: int = 300
@@ -133,7 +161,11 @@ class MLSettings:
                     values[name] = raw
             except ValueError:
                 raise RuntimeSettingError(variable) from None
-        result = cls(**values)
+        result = cls(
+            **values,
+            mlflow_writer_auth=_mlflow_auth(environment, "WRITER"),
+            mlflow_reader_auth=_mlflow_auth(environment, "READER"),
+        )
         result.validate()
         if result.role != "serving":
             _validate_uri(
@@ -170,6 +202,12 @@ class MLSettings:
         return result
 
     def validate(self) -> None:
+        if (
+            self.mlflow_writer_auth is not None
+            and self.mlflow_reader_auth is not None
+            and self.mlflow_writer_auth.shares_identity_with(self.mlflow_reader_auth)
+        ):
+            raise RuntimeSettingError("ML_MLFLOW_READER_AUTH")
         if self.training_backend not in {"local", "pod"}:
             raise RuntimeSettingError("ML_TRAINING_BACKEND")
         if self.training_backend == "pod" and self.role in {"supervisor", "control"}:

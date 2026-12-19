@@ -2,6 +2,17 @@
 
 Current local Linux runtime contract. This does not extend Kubernetes or qualify multi-host storage.
 
+
+When [dynamic MLflow authentication](deployment/dynamic-mlflow-authentication.md#runtime-configuration-and-role-ownership)
+is configured, local Control keeps its lifetime lock while it materializes and verifies
+the exact bundle within the rollout deadline. It releases SQL locks for
+the remote download, then checks SQL authority and the deadline again
+before spawning. The Serving child receives only the prepared cache
+context, verifies the exact digest and exits if the prepared bundle is
+missing. A candidate's authentication failure leaves the healthy ACTIVE
+route in place. Standalone legacy static startup and native Kubernetes retain their
+existing configuration.
+
 ## Design before implementation
 
 A PID marker loses ownership evidence when a controller dies before the child

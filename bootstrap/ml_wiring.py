@@ -1,12 +1,13 @@
 """The only place assembling SQL, approved plugins and runtime adapters."""
 
 from dataclasses import dataclass
-from functools import partial
+from functools import cached_property, partial
 import json
 import logging
+import os
 import re
 
-from bootstrap.ml_config import MLSettings
+from bootstrap.ml_config import MLSettings, RuntimeSettingError
 from src.application.datasets.build_jobs import DatasetBuildService
 from src.application.deployments.service import DeploymentService
 from src.application.datasets.service import DatasetService
@@ -19,7 +20,10 @@ from src.infrastructure.datasets.ml_recipes import ApprovedRecipeResolver
 from src.infrastructure.datasets.snapshots import FileDatasetSource
 from src.infrastructure.datasets.ebm_snapshots import EBMFileDatasetSource
 from bootstrap.ml_training_wiring import training_executor
+from src.infrastructure.mlflow.auth import MLflowCredentialProvider
+from src.infrastructure.mlflow.environment import serving_authentication
 from src.infrastructure.mlflow.finalization import MLflowFinalization
+from src.infrastructure.mlflow.transport import MLflowTransport
 from src.infrastructure.mlflow.tracking import LocalExperimentTracker, MLflowExperimentTracker
 from src.infrastructure.ingestion.persistence.ingestion_jobs import SQLIngestionJobRepository
 from src.infrastructure.persistence.dataset_build_jobs import SQLDatasetBuildJobs
@@ -38,6 +42,14 @@ from src.plugins.models.ebm_cnn_v1 import build_ebm_cnn
 from src.plugins.evaluation.ebm_v1 import EBMQualityPolicy, evaluate_neural_outputs
 
 
+def mlflow_writer(settings: MLSettings) -> MLflowTransport:
+    config = settings.mlflow_writer_auth
+    return MLflowTransport(
+        settings.tracking_uri,
+        credentials=MLflowCredentialProvider(config) if config is not None else None,
+    )
+
+
 @dataclass(frozen=True)
 class Components:
     settings: MLSettings
@@ -46,6 +58,27 @@ class Components:
     registry: SQLRegistryRepository
     deployments: SQLDeploymentRepository
     services: MLServices
+
+    @cached_property
+    def writer_transport(self) -> MLflowTransport:
+        return mlflow_writer(self.settings)
+
+    @cached_property
+    def reader_materializer(self) -> BundleMaterializer:
+        settings = self.settings
+        scoped = serving_authentication(os.environ)
+        config = settings.mlflow_reader_auth
+        if settings.mlflow_writer_auth is not None and config is None and not scoped:
+            raise RuntimeSettingError("ML_MLFLOW_READER_AUTH")
+        transport = None
+        if scoped or config is not None:
+            transport = MLflowTransport(
+                settings.tracking_uri,
+                credentials=MLflowCredentialProvider(config) if config is not None else None,
+                authentication=scoped,
+            )
+            transport.validate_local_configuration()
+        return BundleMaterializer(settings.artifact_root, settings.tracking_uri, transport=transport)
 
     def supervisor(self, *, draining=None) -> TrainingSupervisor:
         settings = self.settings
@@ -69,9 +102,9 @@ class Components:
             tracker = LocalExperimentTracker(settings.artifact_root)
         else:
             tracking = MLflowFinalization(
-                MLflowExperimentTracker(settings.tracking_uri), self.training
+                MLflowExperimentTracker(settings.tracking_uri, transport=self.writer_transport), self.training
             )
-        materializer = BundleMaterializer(self.settings.artifact_root, self.settings.tracking_uri)
+        materializer = self.reader_materializer
         classifier = BundleEvaluator(materializer, partial(PyTorchRuntime, model_factory=build_mlp,
                                                           expected_code_digest=self.settings.code_revision), FileDatasetSource(self.settings.dataset_root))
         ebm = EBMBundleEvaluator(materializer, partial(EBMRuntime, model_factory=build_ebm_cnn,

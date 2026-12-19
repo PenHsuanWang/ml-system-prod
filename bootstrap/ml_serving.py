@@ -79,7 +79,14 @@ def create_app(
                     stack.push_async_callback(provider.aclose)
                 directory = BundleMaterializer(
                     settings.artifact_root, settings.tracking_uri
-                ).materialize(spec["artifact_ref"], spec["manifest_digest"])
+                ).materialize(
+                    spec["artifact_ref"],
+                    spec["manifest_digest"],
+                    cached_only=(
+                        runtime_id is not None
+                        and os.environ.get("ML_SERVING_PREPARED_BUNDLE") == "1"
+                    ),
+                )
                 manifest = verify_bundle(directory, spec["manifest_digest"])
                 logger.info(
                     "serving.bundle.verified",

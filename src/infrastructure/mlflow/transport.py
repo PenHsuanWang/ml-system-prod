@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from src.domain.ml import Unavailable
 from src.domain.training.execution import MAX_EXPERIMENT_PARAMS, MAX_FIT_EPOCHS, MAX_PARAM_BYTES
+from src.infrastructure.mlflow.auth import (
+    AuthFailure,
+    CredentialLease,
+    MLflowCredentialProvider,
+    _https_endpoint,
+)
 from src.infrastructure.mlflow.diagnostics import (
     EXCEPTION_CATEGORIES,
     SDK_ERROR_CODES,
@@ -38,6 +46,18 @@ logger = logging.getLogger(__name__)
 METRIC_BATCH_SIZE = 1000
 MAX_METRIC_KEYS = 5
 MAX_HELPER_RESULT_BYTES = 1 << 20
+
+# These SDK operations only observe remote state. Artifact downloads have local
+# side effects and are retried by a later materialization with fresh staging.
+_AUTH_RETRY_READS = frozenset(
+    {
+        "experiment.lookup",
+        "run.lookup",
+        "run.get",
+        "experiment.read",
+        "model_version.lookup",
+    }
+)
 
 REMOTE_REJECTIONS = frozenset(
     {
@@ -108,23 +128,112 @@ def _read_helper_result(output: Path) -> Any:
 
 
 class MLflowTransport:
-    def __init__(self, uri: str) -> None:
+    def __init__(
+        self,
+        uri: str,
+        *,
+        credentials: MLflowCredentialProvider | None = None,
+        authentication: Mapping[str, str] | None = None,
+    ) -> None:
         self.uri = tracking_endpoint(uri)
+        self.credentials = credentials
+        self._authentication = dict(authentication) if authentication is not None else None
+        if credentials is not None and not _https_endpoint(self.uri):
+            raise ValueError("Dynamic MLflow authentication requires a verified HTTPS endpoint")
 
-    @staticmethod
-    def validate_local_configuration() -> int:
+    def _static_authentication(self) -> dict[str, str]:
+        source = os.environ if self._authentication is None else self._authentication
+        auth = {key: source[key] for key in AUTH_KEYS if source.get(key)}
+        username, password, token = (key in auth for key in AUTH_KEYS)
+        if (
+            username != password
+            or (token and username)
+            or (auth and self.credentials is not None)
+            or any(not value.strip() for value in auth.values())
+            or any(char.isspace() for char in auth.get("MLFLOW_TRACKING_TOKEN", ""))
+        ):
+            raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION")
+        return auth
+
+    def validate_local_configuration(self) -> int:
+        self._static_authentication()
         try:
             return http_timeout(os.environ)
         except ValueError:
             raise NotDispatched("LOCAL_CONFIGURATION_INVALID", "LOCAL_CONFIGURATION") from None
 
+    def _lease(self, deadline: float) -> CredentialLease | None:
+        provider = self.credentials
+        if provider is None:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise NotDispatched("DEPENDENCY_TIMEOUT", "DEADLINE")
+        try:
+            return provider.get_credentials(deadline=deadline, minimum_validity_seconds=remaining)
+        except AuthFailure as error:
+            # OAuth/JWT status is dependency evidence, distinct from MLflow SDK dispatch.
+            failure = NotDispatched(
+                error.error_code, "CREDENTIAL_ACQUISITION", auth_failure_stage=error.failure_stage
+            )
+            failure.retryable = error.retryable
+            if error.http_status is not None:
+                failure.evidence["auth_http_status"] = error.http_status
+            raise failure from None
+
+    def _call_with_credentials(
+        self,
+        operation: str,
+        args: tuple[Any, ...],
+        deadline: float,
+        before_dispatch: Callable[[], None] | None,
+    ) -> Any:
+        timeout = self.validate_local_configuration()
+        authentication = self._static_authentication()
+        provider = self.credentials
+        lease = self._lease(deadline)
+        try:
+            return self._invoke(
+                operation, args, deadline, timeout, authentication, lease, before_dispatch
+            )
+        except RemoteFailure as first:
+            if provider is None or lease is None or first.evidence.get("http_status") != 401:
+                raise
+            provider.invalidate(lease.generation)
+            if operation not in _AUTH_RETRY_READS or time.monotonic() >= deadline:
+                raise
+            try:
+                lease = self._lease(deadline)
+                return self._invoke(
+                    operation, args, deadline, timeout, authentication, lease, before_dispatch
+                )
+            except NotDispatched:
+                # The original read reached MLflow even if its replay could not start.
+                raise first from None
+            except RemoteFailure as retry:
+                if lease is not None and retry.evidence.get("http_status") == 401:
+                    provider.invalidate(lease.generation)
+                raise
+
     def call(
-        self, operation: str, *args: Any, deadline: float | None = None, **identity: str
+        self,
+        operation: str,
+        *args: Any,
+        deadline: float | None = None,
+        before_dispatch: Callable[[], None] | None = None,
+        **identity: str,
     ) -> Any:
         started = time.monotonic()
+        budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
+        cutoff = started + budget
+        if deadline is not None:
+            remaining = deadline - time.time() if math.isfinite(deadline) else 0
+            cutoff = min(cutoff, started + remaining)
         fields = {**identity, "phase": operation, "dependency": "mlflow"}
         try:
-            result = self._invoke(operation, args, deadline)
+            if time.monotonic() >= cutoff:
+                raise NotDispatched("DEPENDENCY_TIMEOUT", "DEADLINE")
+            result = self._call_with_credentials(operation, args, cutoff, before_dispatch)
         except RemoteFailure as error:
             logger.warning(
                 "MLflow operation failed",
@@ -154,19 +263,57 @@ class MLflowTransport:
         )
         return result
 
-    def _invoke(self, operation: str, args: tuple[Any, ...], deadline: float | None) -> Any:
-        timeout = self.validate_local_configuration()
+    def _invoke(
+        self,
+        operation: str,
+        args: tuple[Any, ...],
+        deadline: float,
+        timeout: int,
+        authentication: dict[str, str],
+        lease: CredentialLease | None,
+        before_dispatch: Callable[[], None] | None,
+    ) -> Any:
+        if time.monotonic() >= deadline:
+            raise NotDispatched("DEPENDENCY_TIMEOUT", "DEADLINE")
         try:
-            payload = json.dumps([self.uri, operation, args])
+            payload = json.dumps([self.uri, operation, args, lease is not None])
             temporary = tempfile.TemporaryDirectory(prefix="mlflow-call-")
         except (OSError, TypeError, ValueError):
             raise NotDispatched("LOCAL_PREFLIGHT_FAILED", "PREFLIGHT") from None
         with temporary as directory:
             output = Path(directory) / "result.json"
-            budget = 30 if operation in {"upload", "artifact.download", "metrics"} else 12
-            remaining = min(budget, deadline - time.time()) if deadline is not None else budget
-            if remaining <= 0:
+            environment = {
+                **{
+                    key: os.environ[key]
+                    for key in (*PROCESS_KEYS, "ML_MODEL_ENVIRONMENT")
+                    if key in os.environ
+                },
+                **network_environment(os.environ),
+                **authentication,
+                "HOME": directory,
+                "NETRC": os.devnull,
+                "AWS_EC2_METADATA_DISABLED": "true",
+                "MLFLOW_ENABLE_SYSTEM_METRICS_LOGGING": "false",
+                "MLFLOW_TRACKING_INSECURE_TLS": "false",
+                # Older SDK artifact repositories read the child-local settings.
+                "MLFLOW_TRACKING_URI": self.uri,
+                "MLFLOW_REGISTRY_URI": self.uri,
+                "MLFLOW_HTTP_REQUEST_TIMEOUT": str(timeout),
+                "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
+                "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
+                "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
+                "MLFLOW_ARTIFACT_UPLOAD_DOWNLOAD_TIMEOUT": str(timeout),
+                "MLFLOW_ENABLE_MULTIPART_UPLOAD": "false",
+                "MLFLOW_ENABLE_MULTIPART_DOWNLOAD": "false",
+                "AWS_MAX_ATTEMPTS": "1",
+            }
+            if before_dispatch is not None:
+                before_dispatch()
+            now = time.monotonic()
+            if now >= deadline or (lease is not None and now >= lease.expires_at):
                 raise NotDispatched("DEPENDENCY_TIMEOUT", "DEADLINE")
+            if lease is not None:
+                environment["MLFLOW_TRACKING_TOKEN"] = lease.token
             try:
                 process = subprocess.Popen(
                     [sys.executable, "-m", "src.infrastructure.mlflow.transport", str(output)],
@@ -174,30 +321,7 @@ class MLflowTransport:
                     text=True,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    env={
-                        **{
-                            key: os.environ[key]
-                            for key in (*PROCESS_KEYS, *AUTH_KEYS, "ML_MODEL_ENVIRONMENT")
-                            if key in os.environ
-                        },
-                        **network_environment(os.environ),
-                        "HOME": directory,
-                        "NETRC": os.devnull,
-                        "AWS_EC2_METADATA_DISABLED": "true",
-                        "MLFLOW_ENABLE_SYSTEM_METRICS_LOGGING": "false",
-                        "MLFLOW_TRACKING_INSECURE_TLS": "false",
-                        # Older SDK artifact repositories read the child-local settings.
-                        "MLFLOW_TRACKING_URI": self.uri,
-                        "MLFLOW_REGISTRY_URI": self.uri,
-                        "MLFLOW_HTTP_REQUEST_TIMEOUT": str(timeout),
-                        "MLFLOW_HTTP_REQUEST_MAX_RETRIES": "0",
-                        "MLFLOW_HTTP_RESPECT_RETRY_AFTER_HEADER": "false",
-                        "MLFLOW_ALLOW_HTTP_REDIRECTS": "false",
-                        "MLFLOW_ARTIFACT_UPLOAD_DOWNLOAD_TIMEOUT": str(timeout),
-                        "MLFLOW_ENABLE_MULTIPART_UPLOAD": "false",
-                        "MLFLOW_ENABLE_MULTIPART_DOWNLOAD": "false",
-                        "AWS_MAX_ATTEMPTS": "1",
-                    },
+                    env=environment,
                 )
             except (FileNotFoundError, PermissionError) as error:
                 # POSIX reports failure to exec the exact interpreter here.
@@ -209,7 +333,7 @@ class MLflowTransport:
             try:
                 with process:
                     try:
-                        process.communicate(payload, timeout=remaining)
+                        process.communicate(payload, timeout=max(0, deadline - time.monotonic()))
                     except BaseException:
                         # Reap the helper. A remote service may still commit.
                         process.kill()
@@ -226,7 +350,10 @@ class MLflowTransport:
                 raise RemoteFailure(
                     "UNEXPECTED_ERROR", "EXECUTION", **_exit_details(process.returncode)
                 )
-            return _read_helper_result(output)
+            result = _read_helper_result(output)
+        if time.monotonic() >= deadline:
+            raise RemoteFailure("DEPENDENCY_TIMEOUT", "DEADLINE")
+        return result
 
 
 def _exit_details(returncode: int | None) -> dict[str, int]:
@@ -283,7 +410,9 @@ def _experiment_read(client: Any, args: list[Any]) -> dict[str, Any]:
     return {"conflict": False, "run": _run(run), "params": params, "history": history}
 
 
-def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
+def _dispatch(
+    client: Any, operation: str, args: list[Any], *, require_proxied_artifacts: bool = False
+) -> Any:
     if operation == "experiment.lookup":
         found = client.get_experiment_by_name(args[0])
         return (
@@ -334,12 +463,24 @@ def _dispatch(client: Any, operation: str, args: list[Any]) -> Any:
     if operation == "registered_model.create":
         client.create_registered_model(args[0])
         return None
-    if (
-        operation in {"upload", "artifact.download"}
-        and os.environ.get("ML_MODEL_ENVIRONMENT") == "prod"
+    if operation in {"upload", "artifact.download"} and (
+        require_proxied_artifacts or os.environ.get("ML_MODEL_ENVIRONMENT") == "prod"
     ):
-        if not proxied_artifact(client.get_run(args[0]).info.artifact_uri):
-            raise ValueError("Production requires artifacts proxied through the tracking endpoint")
+        artifact_uri = client.get_run(args[0]).info.artifact_uri
+        if not proxied_artifact(artifact_uri):
+            raise ValueError(
+                "MLflow operation requires artifacts proxied through the tracking endpoint"
+            )
+        if require_proxied_artifacts:
+            from mlflow.store.artifact.mlflow_artifacts_repo import MlflowArtifactsRepository
+
+            # Use the verified response, not a fresh resolution that can select
+            # another artifact repository after the trust check.
+            repository = MlflowArtifactsRepository(artifact_uri, tracking_uri=client.tracking_uri)
+            if operation == "upload":
+                repository.log_artifacts(args[1], artifact_path="bundle")
+                return None
+            return repository.download_artifacts("bundle", args[1])
     if operation == "upload":
         client.log_artifacts(args[0], args[1], artifact_path="bundle")
         return None
@@ -372,10 +513,15 @@ def main() -> None:
 
     rest_utils.verify_rest_response = verify_with_status
 
-    uri, operation, args = json.load(sys.stdin)
+    uri, operation, args, require_proxied_artifacts = json.load(sys.stdin)
     try:
         outcome = {
-            "value": _dispatch(MlflowClient(tracking_uri=uri, registry_uri=uri), operation, args)
+            "value": _dispatch(
+                MlflowClient(tracking_uri=uri, registry_uri=uri),
+                operation,
+                args,
+                require_proxied_artifacts=require_proxied_artifacts,
+            )
         }
     except Exception as error:
         outcome = {"error": sdk_failure(error)}

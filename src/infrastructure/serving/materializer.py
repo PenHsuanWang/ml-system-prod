@@ -1,6 +1,7 @@
 import os
 import re
 import tempfile
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +26,27 @@ def verify_bundle(directory: Path, expected_digest: str) -> dict[str, Any]:
 
 
 class BundleMaterializer:
-    def __init__(self, local_root: Path, tracking_uri: str) -> None:
+    def __init__(
+        self, local_root: Path, tracking_uri: str, *, transport: MLflowTransport | None = None
+    ) -> None:
         self.local_root = local_root.absolute()
         self.tracking_uri = tracking_uri
+        self._transport = transport
 
-    def materialize(self, artifact_ref: str, expected_digest: str) -> Path:
+    @cached_property
+    def transport(self) -> MLflowTransport:
+        return (
+            self._transport if self._transport is not None else MLflowTransport(self.tracking_uri)
+        )
+
+    def materialize(
+        self,
+        artifact_ref: str,
+        expected_digest: str,
+        *,
+        deadline: float | None = None,
+        cached_only: bool = False,
+    ) -> Path:
         if re.fullmatch(r"[a-f0-9]{64}", expected_digest) is None:
             raise MLError("Invalid manifest digest")
         check_directory_path(self.local_root, access=os.R_OK | os.X_OK)
@@ -41,11 +58,18 @@ class BundleMaterializer:
             if cache.is_symlink():
                 raise MLError("Artifact cache path must be a directory")
             if not cache.exists():
+                if cached_only:
+                    raise MLError("Prepared artifact cache entry is unavailable")
                 self.local_root.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(dir=self.local_root) as staging:
-                    transport = MLflowTransport(self.tracking_uri)
                     result = Path(
-                        transport.call("artifact.download", match[1], staging, run_id=match[1])
+                        self.transport.call(
+                            "artifact.download",
+                            match[1],
+                            staging,
+                            deadline=deadline,
+                            run_id=match[1],
+                        )
                     )
                     if not result.resolve().is_relative_to(Path(staging).resolve()):
                         raise MLError("Artifact download escaped the approved staging directory")
